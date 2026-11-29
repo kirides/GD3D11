@@ -159,6 +159,12 @@ XRESULT D3D12GraphicsEngine::Init() {
     Engine::GAPI->GetRendererState().RendererSettings.ApplyDeviceCapabilities( m_DeviceCapabilities );
     Logging::Inf( "Device is {}integrated; integrated-GPU shader tuning {}.", m_DeviceCapabilities.IntegratedGpu ? "" : "not ",
         Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.IntegratedGpuTuning ? "on" : "off" );
+    m_UmaDirectBufferWrites = caps.Integrated && caps.GpuUploadHeap
+        && Engine::GAPI->GetRendererState().RendererSettings.UseUmaDirectBufferWrites;
+    if ( caps.Integrated ) {
+        Logging::Inf( "UMA: cache-coherent {}, GPU_UPLOAD heap {}; direct static buffer writes {}.",
+            caps.CacheCoherentUma ? "yes" : "no", caps.GpuUploadHeap ? "yes" : "no", m_UmaDirectBufferWrites ? "on" : "off" );
+    }
 
     if ( !CreateUploadObjects() ) {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to create upload objects." );
@@ -885,6 +891,39 @@ bool D3D12GraphicsEngine::UploadBufferData( Rhi::Resource* dst, UINT64 dstOffset
 		FlushTextureUploadsLocked();
 
 	ReleaseCompletedCopyResources( m_CopyFence->GetCompletedValue() );
+	return true;
+}
+
+
+HRESULT D3D12GraphicsEngine::CreateStaticBuffer( const D3D12_RESOURCE_DESC& desc, ComPtr<Rhi::Resource>& out, bool& outDirect ) {
+	outDirect = false;
+	if ( m_UmaDirectBufferWrites ) {
+		// Same COMMON birth state as the DEFAULT path: buffers promote implicitly, and the arenas' explicit
+		// COPY_DEST -> read barriers (morph refresh) keep working unchanged.
+		const HRESULT hr = m_Rhi->CreateResource( D3D12_HEAP_TYPE_GPU_UPLOAD, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+			out.ReleaseAndGetAddressOf() );
+		if ( SUCCEEDED( hr ) ) {
+			outDirect = true;
+			return hr;
+		}
+		static std::atomic<bool> s_logged{ false };
+		if ( !s_logged.exchange( true ) )
+			Logging::Wrn( "UMA: a GPU_UPLOAD static buffer failed to allocate (0x{:08X}); falling back to DEFAULT + copy.",
+				static_cast<uint32_t>( hr ) );
+	}
+	return m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, out.ReleaseAndGetAddressOf() );
+}
+
+
+bool D3D12GraphicsEngine::WriteBufferDirect( Rhi::Resource* dst, UINT64 dstOffset, const void* srcData, UINT64 sizeInBytes ) {
+	if ( !dst || !srcData || sizeInBytes == 0 ) return false;
+	// Write-combined on D3D12: one sequential memcpy, never read back.
+	D3D12_RANGE noRead = { 0, 0 };
+	void* mapped = nullptr;
+	if ( FAILED( dst->Map( 0, &noRead, &mapped ) ) ) return false;
+	memcpy( static_cast<uint8_t*>( mapped ) + dstOffset, srcData, static_cast<size_t>( sizeInBytes ) );
+	const D3D12_RANGE written = { static_cast<SIZE_T>( dstOffset ), static_cast<SIZE_T>( dstOffset + sizeInBytes ) };
+	dst->Unmap( 0, &written );
 	return true;
 }
 

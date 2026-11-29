@@ -137,9 +137,14 @@ void D3D12MeshArena::AllocateGrowing( FreeList& list, UINT& capacity, UINT count
 
 
 bool D3D12MeshArena::Upload( D3D12GraphicsEngine* engine, const Record& r ) {
-    bool ok = engine->UploadBufferData( m_VertexBuffer.Get(), static_cast<UINT64>( r.BaseVertex ) * m_VertexStride,
+    // A record's ranges are fresh or retired (Flush reclaims them only after their frame's fence), so on UMA
+    // the CPU may write them in place while the GPU reads other ranges of the same buffer.
+    auto write = [&]( Rhi::Resource* dst, bool direct, UINT64 offset, const void* src, UINT64 bytes ) {
+        return direct ? engine->WriteBufferDirect( dst, offset, src, bytes ) : engine->UploadBufferData( dst, offset, src, bytes );
+    };
+    bool ok = write( m_VertexBuffer.Get(), m_VertexDirect, static_cast<UINT64>( r.BaseVertex ) * m_VertexStride,
         r.Vertices, static_cast<UINT64>( r.VertexCount ) * m_VertexStride );
-    ok = engine->UploadBufferData( m_IndexBuffer.Get(), static_cast<UINT64>( r.StartIndex ) * kIndexStride,
+    ok = write( m_IndexBuffer.Get(), m_IndexDirect, static_cast<UINT64>( r.StartIndex ) * kIndexStride,
         r.Indices, static_cast<UINT64>( r.IndexCount ) * kIndexStride ) && ok;
     return ok;
 }
@@ -151,12 +156,14 @@ bool D3D12MeshArena::Reallocate( D3D12GraphicsEngine* engine ) {
 
     // COMMON with no explicit barriers: buffers promote implicitly (COPY_DEST for the copy-queue uploads,
     // VERTEX/INDEX for the draws) and decay back at the end of each ExecuteCommandLists.
+    // Integrated GPUs get CPU-writable GPU memory instead and Upload memcpys into it (CreateStaticBuffer).
     Microsoft::WRL::ComPtr<Rhi::Resource> vb, ib;
+    bool vbDirect = false, ibDirect = false;
     const D3D12_RESOURCE_DESC vbDesc = MakeBufferDesc( static_cast<UINT64>( m_VertexCapacity ) * m_VertexStride );
     const D3D12_RESOURCE_DESC ibDesc = MakeBufferDesc( static_cast<UINT64>( m_IndexCapacity ) * kIndexStride );
-    if ( FAILED( rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &vbDesc, D3D12_RESOURCE_STATE_COMMON, nullptr, vb.ReleaseAndGetAddressOf() ) ) )
+    if ( FAILED( engine->CreateStaticBuffer( vbDesc, vb, vbDirect ) ) )
         return false;
-    if ( FAILED( rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &ibDesc, D3D12_RESOURCE_STATE_COMMON, nullptr, ib.ReleaseAndGetAddressOf() ) ) )
+    if ( FAILED( engine->CreateStaticBuffer( ibDesc, ib, ibDirect ) ) )
         return false;
     vb->SetName( m_VbName );
     ib->SetName( m_IbName );
@@ -167,6 +174,8 @@ bool D3D12MeshArena::Reallocate( D3D12GraphicsEngine* engine ) {
     }
     m_VertexBuffer = std::move( vb );
     m_IndexBuffer = std::move( ib );
+    m_VertexDirect = vbDirect;
+    m_IndexDirect = ibDirect;
 
     // Every live mesh keeps its offsets, so ranges handed out earlier stay valid.
     bool ok = true;

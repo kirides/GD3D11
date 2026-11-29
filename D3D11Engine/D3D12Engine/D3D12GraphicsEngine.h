@@ -205,6 +205,14 @@ public:
     }
     /** dstOffset variant, for filling one slice of a larger DEFAULT-heap buffer (the VOB arena). */
     bool UploadBufferData( Rhi::Resource* dst, UINT64 dstOffset, const void* srcData, UINT64 sizeInBytes );
+    /** Integrated GPUs (UMA): a static buffer the GPU only reads after the CPU fills it. Created in GPU_UPLOAD memory
+        when UseUmaDirectBufferWrites is on and the device is integrated, so the CPU fills it with WriteBufferDirect
+        instead of a staging copy on the copy queue; `outDirect` says which heap it got. Otherwise (and if GPU_UPLOAD
+        creation fails) a DEFAULT-heap buffer filled through UploadBufferData. Born in COMMON either way. */
+    HRESULT CreateStaticBuffer( const D3D12_RESOURCE_DESC& desc, Microsoft::WRL::ComPtr<Rhi::Resource>& out, bool& outDirect );
+    /** memcpy into a CPU-writable buffer from CreateStaticBuffer (outDirect). The range must not be read by work the
+        GPU still has in flight; a fresh buffer or a retired range qualifies. */
+    bool WriteBufferDirect( Rhi::Resource* dst, UINT64 dstOffset, const void* srcData, UINT64 sizeInBytes );
     bool InitCopyQueue();
     UINT64 GetCopyFenceValue() const { return m_CopyFenceValue; }
     void WaitForCopyFence( UINT64 fenceValue );
@@ -614,6 +622,8 @@ private:
     HANDLE m_CopyFenceEvent = nullptr;
     std::atomic<UINT64> m_LastDirectSignal{ 0 };     // latest m_Fence value signalled on the direct queue
     std::atomic<bool>   m_CopyWaitsForDirect{ false };
+    // Fixed at Init: integrated device + GPU_UPLOAD heap + UseUmaDirectBufferWrites. See CreateStaticBuffer.
+    bool                m_UmaDirectBufferWrites = false;
     bool m_TearingSupported;
 
     /** DXGI frame-latency waitable handle (DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT),
