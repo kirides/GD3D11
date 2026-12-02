@@ -54,6 +54,7 @@ class D3D12MeshArena;
 class D3D12RayTracing;
 class D3D12GeometryStreams;
 class D3D12VertexPullSelfTest;
+class D3D12VisPick;
 class D3D12HeapCheck;
 class D3D12GpuTimers;
 struct FrameSkelDraw;
@@ -81,6 +82,7 @@ class D3D12GraphicsEngine : public BaseGraphicsEngine {
     // Stream table + startup self-test for vertex pulling (VERTEX_PULLING_PLAN.md).
     friend class D3D12GeometryStreams;
     friend class D3D12VertexPullSelfTest;
+    friend class D3D12VisPick;
 
 public:
     /** Compile-time array-sizing bound for every per-frame resource ring (1 current + up to 2 queued).
@@ -121,6 +123,7 @@ public:
     HANDLE GetFrameLatencyWaitableObject() const override { return m_FrameLatencyWaitableObject; }
     /** DXGI waits on the handle; Vulkan has none and waits on present ids inside the swapchain. */
     void WaitForFrameLatencyWaitable() override;
+    bool PickVisibilityBuffer( int x, int y, VisPickHit& out ) override;
 
     /** Settings/ImGui-driven shader hot-reload. Only RECORDS the request (ORs into m_PendingShaderReload) —
         callable any number of times per frame (e.g. an ImGui button held/spammed, or several settings
@@ -1020,6 +1023,7 @@ private:
     std::unique_ptr<D3D12RayTracing> m_RayTracing;
     std::unique_ptr<D3D12GeometryStreams> m_GeometryStreams;       // bindless raw SRVs of every vertex resource
     std::unique_ptr<D3D12VertexPullSelfTest> m_VertexPullSelfTest; // one-shot SV_VertexID/InstanceID base check
+    std::unique_ptr<D3D12VisPick> m_VisPick;   // editor picking from the visibility buffer (D3D12VisPick.cpp)
     // [Debug] VertexPulling A/B: latched once per frame in OnStartWorldRendering (after the stream table refresh); every
     // world and VOB pass of the frame reads these, so prepass and lit pass always agree and the two never mix.
     // m_WorldVbSlot = the world VB's heap index = the stream table's base.

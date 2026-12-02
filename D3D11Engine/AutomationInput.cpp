@@ -266,6 +266,51 @@ namespace AutomationInput {
             return {};
         }
 
+        std::string DescribeVob( const zCVob* vob ) {
+            if ( !vob ) return "?";
+            const std::string name = vob->GetName();
+            return std::format( "{:08X}:{}", reinterpret_cast<uintptr_t>( vob ), name.empty() ? "-" : name );
+        }
+
+        /** "pick X Y" (backbuffer pixels): asks the visibility buffer for the object there and answers with the
+            newest result it has (which lags a few frames, so poll until its pixel matches), next to what the old
+            CPU ray casts find through the same pixel. */
+        std::string ExecutePick( const std::string& arg ) {
+            int x = -1, y = -1;
+            if ( sscanf_s( arg.c_str(), "%d %d", &x, &y ) != 2 ) return "ERR usage: pick X Y";
+            if ( !Engine::GraphicsEngine ) return "ERR no graphics engine";
+            VisPickHit hit;
+            if ( !Engine::GraphicsEngine->PickVisibilityBuffer( x, y, hit ) ) return "ERR no visibility buffer";
+
+            std::string vis = "none";
+            switch ( hit.Kind ) {
+            case VisPickHit::EKind::WorldMesh: vis = std::format( "world:{:08X}", reinterpret_cast<uintptr_t>( hit.Mesh ) ); break;
+            case VisPickHit::EKind::Vob: vis = "vob:" + DescribeVob( hit.Vob ? hit.Vob->Vob : nullptr ); break;
+            case VisPickHit::EKind::Skeletal: vis = "skel:" + DescribeVob( hit.SkeletalVob ? hit.SkeletalVob->Vob : nullptr ); break;
+            case VisPickHit::EKind::Vegetation: vis = std::format( "grass:{:08X}", reinterpret_cast<uintptr_t>( hit.VegetationBox ) ); break;
+            default: break;
+            }
+
+            XMVECTOR pos, dirV;
+            Engine::GAPI->UnprojectXM( float2( static_cast<float>( x ), static_cast<float>( y ) ), pos, dirV );
+            XMFLOAT3 dir; XMStoreFloat3( &dir, dirV );
+            const XMFLOAT3 cam = Engine::GAPI->GetCameraPosition();
+            XMFLOAT3 hw( FLT_MAX, FLT_MAX, FLT_MAX ), hv = hw, hs = hw;
+            MeshInfo* mesh = nullptr;
+            const bool world = Engine::GAPI->TraceWorldMesh( cam, dir, hw, nullptr, nullptr, &mesh );
+            VobInfo* vob = Engine::GAPI->TraceStaticMeshVobsBB( cam, dir, hv );
+            SkeletalVobInfo* skel = Engine::GAPI->TraceSkeletalMeshVobsBB( cam, dir, hs );
+            auto dist = [&]( const XMFLOAT3& p ) { return XMVectorGetX( XMVector3Length( XMLoadFloat3( &p ) - XMLoadFloat3( &cam ) ) ); };
+            const float dw = world ? dist( hw ) : FLT_MAX, dv = vob ? dist( hv ) : FLT_MAX, ds = skel ? dist( hs ) : FLT_MAX;
+            std::string ray = "none";
+            if ( world && dw <= dv && dw <= ds ) ray = std::format( "world:{:08X}", reinterpret_cast<uintptr_t>( mesh ) );
+            else if ( skel && ds <= dv ) ray = "skel:" + DescribeVob( skel->Vob );
+            else if ( vob ) ray = "vob:" + DescribeVob( vob->Vob );
+
+            return std::format( "OK at {} {} valid {} vis={} ray={} pos {:.0f} {:.0f} {:.0f}", hit.X, hit.Y, hit.Valid ? 1 : 0,
+                vis, ray, hit.Position.x, hit.Position.y, hit.Position.z );
+        }
+
         /** Loads the runtime ini over the live settings (the driver writes launch ini + overrides there). Never saves. */
         std::string ApplyRuntimeSettings( bool reloadShaders ) {
             if ( !Toolbox::FileExists( kRuntimeSettingsIni ) ) return std::string( "ERR " ) + kRuntimeSettingsIni + " missing";
@@ -291,6 +336,7 @@ namespace AutomationInput {
                 return "OK";
             }
             if ( cmd == "freecam" || cmd == "campos" || cmd == "lookat" || cmd == "camget" ) return ExecuteCamera( cmd, arg );
+            if ( cmd == "pick" ) return ExecutePick( arg );
 #ifdef AUTOMATION_HAS_BEAM
             oCNPC* player = oCGame::GetPlayer();
             if ( !player ) return "ERR no player (world not loaded)";

@@ -687,62 +687,124 @@ GVegetationBox* ImGuiEditorView::FindVegetationFromMeshInfo(MeshInfo* info) {
 }
 
 void ImGuiEditorView::DoSelection() {
-    XMFLOAT3 wDir; XMStoreFloat3(&wDir, Engine::GAPI->UnprojectCursorXM());
-    XMFLOAT3 hitVob(FLT_MAX, FLT_MAX, FLT_MAX), hitSkel(FLT_MAX, FLT_MAX, FLT_MAX), hitWorld(FLT_MAX, FLT_MAX, FLT_MAX);
-    XMFLOAT3 hitTri[3];
-    MeshInfo* hitMesh = nullptr;
-    zCMaterial* hitMaterial = nullptr, *hitMaterialVob = nullptr;
     TracedTexture = "";
-
     TracedSkeletalVobInfo = nullptr;
     TracedVobInfo = nullptr;
     TracedMaterial = nullptr;
     TracedVegetationBox = nullptr;
 
-    // Trace mesh-less vegetationboxes. This tests the grass instances themselves, so an empty spot
-    // between two boxes lets the click through to whatever is behind it.
-    float lenVeg = FLT_MAX;
-    GVegetationBox* tVegBox = TraceVegetationBoxes(GetCameraPosition(), wDir, &lenVeg);
+    enum class EHit { None, Vegetation, World, Skeletal, Vob };
+    EHit winner = EHit::None;
+    XMFLOAT3 hitWorld(FLT_MAX, FLT_MAX, FLT_MAX);
+    XMFLOAT3 hitTri[3] = {};
+    bool hasTri = false;
+    MeshInfo* hitMesh = nullptr;
+    zCMaterial* hitMaterial = nullptr, *hitMaterialVob = nullptr;
+    GVegetationBox* tVegBox = nullptr;
+    VobInfo* tVob = nullptr;
+    SkeletalVobInfo* tSkelVob = nullptr;
 
-    // Trace vobs
-    VobInfo* tVob = Engine::GAPI->TraceStaticMeshVobsBB(GetCameraPosition(), wDir, hitVob, &hitMaterialVob);
-    SkeletalVobInfo* tSkelVob = Engine::GAPI->TraceSkeletalMeshVobsBB(GetCameraPosition(), wDir, hitSkel);
+    // D3D12/Vulkan with the visibility buffer: the object under the cursor is a readback, a few frames behind
+    // the cursor. A pixel it cannot name (a MOB, something the editor deleted since) falls through to the ray casts.
+    VisPickHit pick;
+    const POINT cursor = Engine::GAPI->GetCursorPosition();
+    bool picked = false;
+    if (Engine::GraphicsEngine->PickVisibilityBuffer(cursor.x, cursor.y, pick) && pick.Valid) {
+        picked = true;
+        switch (pick.Kind) {
+        case VisPickHit::EKind::None:
+            break;   // sky, water, particles: nothing to select
+        case VisPickHit::EKind::Vegetation:
+            tVegBox = pick.VegetationBox;
+            winner = EHit::Vegetation;
+            break;
+        case VisPickHit::EKind::WorldMesh:
+            hitWorld = pick.Position;
+            hitMesh = pick.Mesh;
+            hitMaterial = pick.Material;
+            hasTri = pick.HasTriangle;
+            memcpy(hitTri, pick.Triangle, sizeof(hitTri));
+            if (hitMaterial && hitMaterial->GetTextureSingle())
+                TracedTexture = hitMaterial->GetTextureSingle()->GetNameWithoutExt();
+            winner = EHit::World;
+            break;
+        case VisPickHit::EKind::Skeletal:
+            tSkelVob = pick.SkeletalVob;
+            winner = tSkelVob ? EHit::Skeletal : EHit::None;
+            break;
+        case VisPickHit::EKind::Vob:
+            tVob = pick.Vob;
+            hitMaterialVob = pick.Material;
+            winner = tVob ? EHit::Vob : EHit::None;
+            break;
+        }
+        // A kind with no object behind it: let the ray casts decide.
+        if (pick.Kind != VisPickHit::EKind::None && winner == EHit::None) picked = false;
+    }
 
-    // Trace the worldmesh from the cursor
-    bool hasWorldHit = Engine::GAPI->TraceWorldMesh(GetCameraPosition(), wDir, hitWorld, &TracedTexture, hitTri, &hitMesh, &hitMaterial);
+    if (!picked) {
+        XMFLOAT3 wDir; XMStoreFloat3(&wDir, Engine::GAPI->UnprojectCursorXM());
+        XMFLOAT3 hitVob(FLT_MAX, FLT_MAX, FLT_MAX), hitSkel(FLT_MAX, FLT_MAX, FLT_MAX);
 
-    float lenVob;
-    XMStoreFloat(&lenVob, XMVector3Length(GetCameraPositionXM() - XMLoadFloat3(&hitVob)));
-    float lenSkel;
-    XMStoreFloat(&lenSkel, XMVector3Length(GetCameraPositionXM() - XMLoadFloat3(&hitSkel)));
-    float lenWorld = FLT_MAX;
-    if (hasWorldHit)
-        XMStoreFloat(&lenWorld, XMVector3Length(GetCameraPositionXM() - XMLoadFloat3(&hitWorld)));
+        // Trace mesh-less vegetationboxes. This tests the grass instances themselves, so an empty spot
+        // between two boxes lets the click through to whatever is behind it.
+        float lenVeg = FLT_MAX;
+        tVegBox = TraceVegetationBoxes(GetCameraPosition(), wDir, &lenVeg);
 
-    // Check vegetation hit. Only wins when the grass is actually the nearest thing under the cursor,
-    // so it can't steal the selection from a mesh standing in front of it.
-    if (tVegBox && lenVeg < lenVob && lenVeg < lenSkel && lenVeg < lenWorld) {
+        // Trace vobs
+        tVob = Engine::GAPI->TraceStaticMeshVobsBB(GetCameraPosition(), wDir, hitVob, &hitMaterialVob);
+        tSkelVob = Engine::GAPI->TraceSkeletalMeshVobsBB(GetCameraPosition(), wDir, hitSkel);
+
+        // Trace the worldmesh from the cursor
+        bool hasWorldHit = Engine::GAPI->TraceWorldMesh(GetCameraPosition(), wDir, hitWorld, &TracedTexture, hitTri, &hitMesh, &hitMaterial);
+        hasTri = hasWorldHit;
+
+        float lenVob;
+        XMStoreFloat(&lenVob, XMVector3Length(GetCameraPositionXM() - XMLoadFloat3(&hitVob)));
+        float lenSkel;
+        XMStoreFloat(&lenSkel, XMVector3Length(GetCameraPositionXM() - XMLoadFloat3(&hitSkel)));
+        float lenWorld = FLT_MAX;
+        if (hasWorldHit)
+            XMStoreFloat(&lenWorld, XMVector3Length(GetCameraPositionXM() - XMLoadFloat3(&hitWorld)));
+
+        // Vegetation only wins when the grass is actually the nearest thing under the cursor, so it can't
+        // steal the selection from a mesh standing in front of it.
+        if (tVegBox && lenVeg < lenVob && lenVeg < lenSkel && lenVeg < lenWorld)
+            winner = EHit::Vegetation;
+        else if (hasWorldHit && lenWorld < lenVob && lenWorld < lenSkel)
+            winner = EHit::World;
+        else if (tSkelVob && lenSkel < lenVob && lenSkel < lenWorld)
+            winner = EHit::Skeletal;
+        else if (tVob && lenVob < lenSkel && lenVob < lenWorld)
+            winner = EHit::Vob;
+    }
+
+    switch (winner) {
+    case EHit::None:
+        return;
+
+    case EHit::Vegetation:
         TracedVegetationBox = tVegBox;
         TracedVegetationBox->VisualizeGrass(XMFLOAT4(1, 1, 1, 1));
         return;
-    }
 
-    // Check world hit
-    if (hasWorldHit && lenWorld < lenVob && lenWorld < lenSkel) {
+    case EHit::World:
         TracedPosition = hitWorld;
 
         if (SelectTrianglesOnly) {
-            memcpy(SelectedTriangle, hitTri, sizeof(SelectedTriangle));
+            if (hasTri) {
+                memcpy(SelectedTriangle, hitTri, sizeof(SelectedTriangle));
 
-            // Visualize triangle
-            FXMVECTOR nrm = Toolbox::ComputeNormal(hitTri[0], hitTri[1], hitTri[2]);
-            XMFLOAT3 hitTri0_XMFLOAT3;
-            XMFLOAT3 hitTri1_XMFLOAT3;
-            XMFLOAT3 hitTri2_XMFLOAT3;
-            XMStoreFloat3(&hitTri0_XMFLOAT3, XMLoadFloat3(&hitTri[0]) + nrm);
-            XMStoreFloat3(&hitTri1_XMFLOAT3, XMLoadFloat3(&hitTri[1]) + nrm);
-            XMStoreFloat3(&hitTri2_XMFLOAT3, XMLoadFloat3(&hitTri[2]) + nrm);
-            Engine::GraphicsEngine->GetLineRenderer()->AddTriangle(hitTri0_XMFLOAT3, hitTri1_XMFLOAT3, hitTri2_XMFLOAT3);
+                // Visualize triangle
+                FXMVECTOR nrm = Toolbox::ComputeNormal(hitTri[0], hitTri[1], hitTri[2]);
+                XMFLOAT3 hitTri0_XMFLOAT3;
+                XMFLOAT3 hitTri1_XMFLOAT3;
+                XMFLOAT3 hitTri2_XMFLOAT3;
+                XMStoreFloat3(&hitTri0_XMFLOAT3, XMLoadFloat3(&hitTri[0]) + nrm);
+                XMStoreFloat3(&hitTri1_XMFLOAT3, XMLoadFloat3(&hitTri[1]) + nrm);
+                XMStoreFloat3(&hitTri2_XMFLOAT3, XMLoadFloat3(&hitTri[2]) + nrm);
+                Engine::GraphicsEngine->GetLineRenderer()->AddTriangle(hitTri0_XMFLOAT3, hitTri1_XMFLOAT3, hitTri2_XMFLOAT3);
+            }
 
             TracedMaterial = hitMaterial;
         } else {
@@ -757,15 +819,12 @@ void ImGuiEditorView::DoSelection() {
             TracedMesh = hitMesh;
             TracedMaterial = hitMaterial;
 
-            if (Selection.SelectedMesh != TracedMesh)
+            if (hitMesh && Selection.SelectedMesh != TracedMesh)
                 VisualizeMeshInfo(hitMesh);
         }
-
         return;
-    }
 
-    // Check skeletal hit
-    if (tSkelVob && lenSkel < lenVob && lenSkel < lenWorld) {
+    case EHit::Skeletal: {
         TracedSkeletalVobInfo = tSkelVob;
         XMFLOAT3 minAABB;
         XMFLOAT3 maxAABB;
@@ -773,14 +832,14 @@ void ImGuiEditorView::DoSelection() {
         XMStoreFloat3(&maxAABB, XMVectorSet(TracedSkeletalVobInfo->Vob->GetBBoxLocal().Max.x, TracedSkeletalVobInfo->Vob->GetBBoxLocal().Max.y, TracedSkeletalVobInfo->Vob->GetBBoxLocal().Max.z, 0) + TracedSkeletalVobInfo->Vob->GetPositionWorldXM());
         Engine::GraphicsEngine->GetLineRenderer()->AddAABBMinMax(minAABB, maxAABB, XMFLOAT4(1, 1, 1, 1));
 
-        if (!TracedSkeletalVobInfo->VisualInfo->Meshes.empty())
+        if (picked && pick.Material)
+            TracedMaterial = pick.Material;
+        else if (!TracedSkeletalVobInfo->VisualInfo->Meshes.empty())
             TracedMaterial = (*TracedSkeletalVobInfo->VisualInfo->Meshes.begin()).first;
-
         return;
     }
 
-    // Check vob hit
-    if (tVob && lenVob < lenSkel && lenVob < lenWorld) {
+    case EHit::Vob: {
         TracedVobInfo = tVob;
         XMFLOAT3 min_XMFloat3;
         XMFLOAT3 max_XMFloat3;
@@ -791,12 +850,15 @@ void ImGuiEditorView::DoSelection() {
         TracedMaterial = hitMaterialVob;
 
         if (Selection.SelectedVobInfo != TracedVobInfo && hitMaterialVob) {
-            XMFLOAT4X4 world;
-            XMStoreFloat4x4(&world, XMMatrixTranspose(XMLoadFloat4x4(TracedVobInfo->Vob->GetWorldMatrixPtr())));
-            VisualizeMeshInfo(TracedVobInfo->VisualInfo->Meshes[hitMaterialVob][0].get(), XMFLOAT4(1, 1, 1, 1), false, &world);
+            auto meshes = TracedVobInfo->VisualInfo->Meshes.find(hitMaterialVob);
+            if (meshes != TracedVobInfo->VisualInfo->Meshes.end() && !meshes->second.empty()) {
+                XMFLOAT4X4 world;
+                XMStoreFloat4x4(&world, XMMatrixTranspose(XMLoadFloat4x4(TracedVobInfo->Vob->GetWorldMatrixPtr())));
+                VisualizeMeshInfo(meshes->second[0].get(), XMFLOAT4(1, 1, 1, 1), false, &world);
+            }
         }
-
         return;
+    }
     }
 }
 

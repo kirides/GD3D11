@@ -24,6 +24,25 @@ struct FpsLimiter;
 struct UIVertex2D;
 struct UIBatch2D;
 struct UIItemFrame;
+class GVegetationBox;
+
+/** What the visibility buffer saw under a pixel, resolved to the editor's objects (BaseGraphicsEngine::PickVisibilityBuffer).
+    Exactly one of the object pointers is set for a resolved hit; Kind None with Valid set means the pixel shows
+    nothing the visibility buffer records (sky, water, particles). */
+struct VisPickHit {
+    enum class EKind { None, WorldMesh, Vob, Skeletal, Vegetation };
+    bool Valid = false;            // false: no result yet (first frames) or the backend has no visibility buffer
+    EKind Kind = EKind::None;
+    DirectX::XMFLOAT3 Position = {};   // world position from the depth buffer
+    MeshInfo* Mesh = nullptr;          // world mesh, or the VOB's mesh under the pixel
+    zCMaterial* Material = nullptr;
+    bool HasTriangle = false;          // world meshes only
+    DirectX::XMFLOAT3 Triangle[3] = {};
+    VobInfo* Vob = nullptr;
+    SkeletalVobInfo* SkeletalVob = nullptr;
+    GVegetationBox* VegetationBox = nullptr;
+    int X = -1, Y = -1;                // the pixel this result is for
+};
 
 static void UpdateShouldBlockGameInput();
 
@@ -411,6 +430,11 @@ public:
 
     /** An inventory preview is about to draw this visual; D3D12 moves it into its VOB arena. */
     virtual void OnInventoryVisualUsed( MeshVisualInfo* visual ) {}
+
+    /** Asks for the object under backbuffer pixel (x, y) and returns the newest answer, which is a few frames behind
+        the request (out.X/out.Y say which pixel it is for). False when the backend cannot pick this way (no
+        visibility buffer), so the caller falls back to CPU ray casts. Keep calling it every frame while picking. */
+    virtual bool PickVisibilityBuffer( int x, int y, VisPickHit& out ) { return false; }
 
     /** Union's font-scaling plugins set this through the ddraw export of the same name. Backend-neutral so
         every renderer's DrawString scales its glyphs by it. Returns the previous value. */

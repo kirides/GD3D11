@@ -1130,3 +1130,12 @@ void D3D12GpuScene::GatherMobInstances( uint32_t visual, const XMFLOAT3& center,
         vii.color = ms.Color;
     }
 }
+
+
+void D3D12GpuScene::SlotVobs( uint32_t visual, std::vector<VobInfo*>& out ) const {
+    out.clear();
+    if ( visual >= m_Visuals.size() ) return;
+    const Visual& v = m_Visuals[visual];
+    for ( uint32_t s = v.SlotBase; s < v.SlotBase + v.SlotCount && s < m_SlotVob.size(); ++s )
+        if ( m_SlotVob[s] && m_SlotState[s] == kSlotLive ) out.push_back( m_SlotVob[s] );
+}

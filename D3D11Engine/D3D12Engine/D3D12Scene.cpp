@@ -39,6 +39,7 @@
 #include "D3D12RayTracing.h"
 #include "D3D12GeometryStreams.h"
 #include "D3D12VertexPullSelfTest.h"
+#include "D3D12VisPick.h"
 #include "InstancingUtils.h"
 #include "../ThreadPool.h"   // Engine::RenderingThreadPool — MT shadow-cascade cull/record fan-out
 
@@ -3005,6 +3006,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 			&& rts.EnablePointlightShadows != GothicRendererSettings::PLS_DISABLED
 			&& m_Pipelines.RtShadows.PSO && m_RayTracing->CanTrace();
 	}
+	m_VisPick->BeginFrame();   // resolves this slot's last pick before the builds record the next one
 	g_FrameVobs.clear(); g_FrameLights.clear(); g_FrameMobs.clear();
 	Engine::GAPI->CollectVisibleVobs( g_FrameVobs, g_FrameLights, g_FrameMobs,
 		EGothicCullFlags::CullAll, EBspTreeCollectFlags::COLLECT_ALL_MUTATE, m_GpuVobCullActive,
@@ -3123,6 +3125,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		m_VobDrawCount = 0;
 		m_VobOpaqueDrawCount = 0;
 	}
+	if ( m_VisPick->Recording() ) m_VisPick->RecordVobs();   // the VOB instance blocks the commands address
 	// VOB submission shape for the ImGui stats panel.
 	m_VobStats.Commands = m_VobDrawCount;
 	m_VobStats.OpaqueCommands = m_VobOpaqueDrawCount;
@@ -3353,6 +3356,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// buffer is COMPLETE, and the fill reconstructs world positions from it. Only touches pixels still holding
 	// the clear sentinel, so the true per-object velocities the prepass wrote are left alone. See D3D12Motion.cpp.
 	FillCameraVelocity();
+	m_VisPick->Dispatch();   // editor picking: the visibility buffer and the depth are final here
 
 	// --- Post-FX tail, issued through D3D12RenderGraph. --------------------------------------------------
 	// First live-frame use of the render-graph infrastructure (D3D12RenderGraph.h / D3D12AliasedTextureArena.h)
@@ -4789,11 +4793,13 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
                 c.Draw.StartInstanceLocation = 0;
                 if ( alphaTested ) alphaSkelCmds.push_back( c );
                 else               { c.DrawKey = VisDrawKey( EVisKind::Skeletal, count ); cmds[count++] = c; }
+                if ( m_VisPick->Recording() ) m_VisPick->RecordSkeletal( d.vobInfo, sub.Material, alphaTested );
                 m_SkeletalDrawnTriangles += range->IndexCount / 3;
             }
             if ( count + alphaSkelCmds.size() >= kMaxSkeletalDrawCommands ) break;
         }
         // Alpha-tested run appended behind the opaque one — see m_WorldOpaqueDrawCount.
+        if ( m_VisPick->Recording() ) m_VisPick->FinishSkeletal();
         m_SkeletalOpaqueDrawCount = count;
         if ( !alphaSkelCmds.empty() ) {
             for ( size_t i = 0; i < alphaSkelCmds.size(); ++i ) alphaSkelCmds[i].DrawKey = VisDrawKey( EVisKind::Skeletal, count + static_cast<UINT>( i ) );
@@ -4934,7 +4940,14 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
             c.LodBucket   = kLodBucketNear;   // attachments never split; VisualIndex already skips them
             if ( b.alphaTested ) alphaAttachCmds.push_back( c );
             else                 { c.DrawKey = VisDrawKey( EVisKind::Attach, count ); cmds[count++] = c; }
+            if ( m_VisPick->Recording() ) {
+                static std::vector<const zCVob*> owners;
+                owners.clear();
+                for ( const FrameAttachDraw* m : b.members ) owners.push_back( m->owner );
+                m_VisPick->RecordAttach( b.head->mesh, b.head->mat, b.alphaTested, owners.data(), owners.size() );
+            }
         }
+        if ( m_VisPick->Recording() ) m_VisPick->FinishAttach();
         m_AttachOpaqueDrawCount = count;
         if ( !alphaAttachCmds.empty() ) {
             for ( size_t i = 0; i < alphaAttachCmds.size(); ++i ) alphaAttachCmds[i].DrawKey = VisDrawKey( EVisKind::Attach, count + static_cast<UINT>( i ) );

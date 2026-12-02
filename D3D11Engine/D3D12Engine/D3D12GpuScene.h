@@ -107,6 +107,8 @@ public:
     /** Static VOBs the CPU path still draws: floating plants, visual alpha, visuals with a blended material. */
     const std::vector<VobInfo*>& CpuVobs() const { return m_CpuVobs; }
     uint32_t SlotOf( const zCVob* vob ) const;
+    /** The live vobs drawn through a visual's slots (empty for a MOB visual). */
+    void SlotVobs( uint32_t visual, std::vector<VobInfo*>& out ) const;
 
     Rhi::Resource* Table() const { return m_Table.Get(); }
     Rhi::Resource* Records() const { return m_Records.Get(); }
