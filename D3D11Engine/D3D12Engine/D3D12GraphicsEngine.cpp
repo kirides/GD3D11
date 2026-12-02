@@ -475,6 +475,9 @@ bool D3D12GraphicsEngine::InitScene() {
     if ( !m_Pipelines.CreateSsgi() ) {
         Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the SSGI pipeline (screen-space GI will be unavailable)." );
     }
+    if ( !m_Pipelines.CreateDdgi() ) {
+        Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the DDGI pipeline (ray-traced GI will be unavailable)." );
+    }
     // Motion-vector G-buffer support (camera-velocity fill + debug overlay). Non-fatal: nothing consumes the
     // velocity/normal targets yet (TAA consumes velocity; FSR3 is still to come, and XeGTAO deliberately derives
     // its own normals from the depth snapshot instead), so a failure here costs TAA, never the frame. CreateMotionConstantBuffers must succeed too — without

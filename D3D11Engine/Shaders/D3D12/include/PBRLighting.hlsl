@@ -417,11 +417,9 @@ float ComputeSpecularOcclusion( float NdotV, float ao, float roughness )
     return saturate( pow( abs( NdotV + ao ), exp2( -16.0 * roughness - 1.0 ) ) - 1.0 + ao );
 }
 
-// Returns the full indirect term (diffuse + specular). `ao` is the combined diffuse occlusion
-// (vertex-light AO * material AO * SSAO); the caller has already folded those together.
-float3 EvaluateSkyIBL( float3 N, float3 V, float3 albedo, float roughness, float metallic, float ao )
+// Indirect specular of the sky cube alone, before SkyIblIntensity (EvaluateSkyIBL's specular half).
+float3 EvaluateSkySpecular( float3 N, float3 V, float3 albedo, float roughness, float metallic, float ao )
 {
-    TextureCube irrTex  = GD_HEAP( SkyIrradianceIndex );
     TextureCube specTex = GD_HEAP( SkySpecularIndex );
 
     float  NdotV = saturate( dot( N, V ) );
@@ -430,11 +428,6 @@ float3 EvaluateSkyIBL( float3 N, float3 V, float3 albedo, float roughness, float
     float  cr = saturate( roughness );
     float3 F0 = lerp( float3( 0.04, 0.04, 0.04 ), albedo, cm );
 
-    // Diffuse: irradiance * albedo, with the metal/Fresnel energy removed exactly as the direct term does.
-    float3 kD = ( 1.0 - F0 ) * ( 1.0 - cm );
-    float3 irradiance = irrTex.SampleLevel( smp, N, 0 ).rgb;
-    float3 diffuse = irradiance * albedo * kD * ao;
-
     // Specular: split-sum. Perceptual roughness maps to mip via sqrt so the sharp end of the chain gets the
     // resolution it needs (a linear map spends too many mips on the mirror-like range nothing in Gothic uses).
     float  mip = sqrt( cr ) * ( SkySpecularMips - 1.0 );
@@ -442,7 +435,23 @@ float3 EvaluateSkyIBL( float3 N, float3 V, float3 albedo, float roughness, float
     float2 ab = EnvBRDFApprox( NdotV, cr );
     float3 specular = prefiltered * ( F0 * ab.x + ab.y ) * ComputeSpecularOcclusion( NdotV, ao, cr );
     // Multiple-scattering energy compensation (Fdez-Aguera): rough metals otherwise lose up to a third.
-    specular *= 1.0 + F0 * ( 1.0 / max( ab.x + ab.y, 0.05 ) - 1.0 );
+    return specular * ( 1.0 + F0 * ( 1.0 / max( ab.x + ab.y, 0.05 ) - 1.0 ) );
+}
+
+// Diffuse energy left after the Fresnel and metal share, as the direct term removes it
+float3 DiffuseKd( float3 albedo, float metallic )
+{
+    float cm = saturate( metallic );
+    return ( 1.0 - lerp( float3( 0.04, 0.04, 0.04 ), albedo, cm ) ) * ( 1.0 - cm );
+}
+
+// Returns the full indirect term (diffuse + specular). `ao` is the combined diffuse occlusion
+// (vertex-light AO * material AO * SSAO); the caller has already folded those together.
+float3 EvaluateSkyIBL( float3 N, float3 V, float3 albedo, float roughness, float metallic, float ao )
+{
+    TextureCube irrTex  = GD_HEAP( SkyIrradianceIndex );
+    float3 diffuse = irrTex.SampleLevel( smp, N, 0 ).rgb * albedo * DiffuseKd( albedo, metallic ) * ao;
+    float3 specular = EvaluateSkySpecular( N, V, albedo, roughness, metallic, ao );
 
     // SkyIblIntensity is NOT the raw user knob — UploadSkyIblConstants premultiplies it with the ambient
     // strength and the radiance normalization, so this one factor is the complete ambient scale.
@@ -656,6 +665,21 @@ float3 ApplyBacklitVegetation( float3 lit, uint backlitClass, float3 albedo, flo
     return thin > 0.5 ? max( lit, transmission ) : lit + transmission;
 }
 
+#include "DDGISample.hlsl"
+
+DdgiVolume DdgiVolumeFromCB()
+{
+    DdgiVolume v;
+    v.origin = DdgiOrigin;
+    v.counts = DdgiCounts;
+    v.spacing = DdgiSpacing;
+    v.irrIndex = DdgiIrradianceIndex - 1u;
+    v.distIndex = DdgiDistanceIndex - 1u;
+    v.irrInvSize = DdgiIrrInvSize;
+    v.distInvSize = DdgiDistInvSize;
+    return v;
+}
+
 // PBR sun lighting (matches DX11 lighting mix and ground/vertex lighting modulation)
 float3 ComputeSunLightingPBR( float3 wpos, float3 N, float3 albedo, float vertLighting, float shadow,
                               float roughness, float metallic, float ao, float ssao, float sunSpecScale = 1.0,
@@ -674,18 +698,36 @@ float3 ComputeSunLightingPBR( float3 wpos, float3 N, float3 albedo, float vertLi
     // and the whole ambient when the sky IBL is off; the IBL's scale arrives premultiplied in SkyIblIntensity
     // (see UploadSkyIblConstants), so it deliberately does not apply AmbientStrength.
     float3 ambientSun = albedo * AmbientStrength * sunLum * shadowAO * ssao;
+    float skyVis = 0.0;
     [branch]
     if ( SkySpecularIndex != 0xFFFFFFFFu )
     {
         // The IBL is open-sky radiance: where the sky is blocked, hand over to the flat (D3D11) ambient instead
         // of letting sky colour into caves and houses. Geometry from the occlusion map, capped by the baked
         // vertex light (NPCs, grass and decals pass vertLighting = 1, so the map is all they have).
-        float skyVis = lerp( 1.0, vertLighting, SkyOccStrength );
+        skyVis = lerp( 1.0, vertLighting, SkyOccStrength );
         float geoVis = SampleSkyVisibility( wpos, N );
         if ( geoVis >= 0.0 ) skyVis = min( skyVis, geoVis );
         [branch]
         if ( skyVis > 0.0 )
             ambientSun = lerp( ambientSun, EvaluateSkyIBL( N, V, albedo, roughness, metallic, shadowAO * ssao ), skyVis );
+    }
+
+    // Probe-volume GI: its traced irradiance replaces the diffuse ambient (sky occlusion included); the sky
+    // cube still supplies the specular. Outside the volume the ambient above stays.
+    [branch]
+    if ( DdgiIrradianceIndex != 0u )
+    {
+        float ddgiWeight;
+        float3 irr = DdgiIrradiance( DdgiVolumeFromCB(), wpos, N, V, smp, ddgiWeight );
+        [branch]
+        if ( ddgiWeight > 0.0 )
+        {
+            float3 indirect = irr * DdgiIntensity * albedo * DiffuseKd( albedo, metallic ) * ( ao * ssao );
+            if ( SkySpecularIndex != 0xFFFFFFFFu && skyVis > 0.0 )
+                indirect += EvaluateSkySpecular( N, V, albedo, roughness, metallic, shadowAO * ssao ) * ( SkyIblIntensity * skyVis );
+            ambientSun = lerp( ambientSun, indirect, ddgiWeight );
+        }
     }
 
     // Direct Sun term. PBR_DirectLighting saturates dot(N,L) and folds it in ONCE itself (see its final

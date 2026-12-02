@@ -3832,6 +3832,39 @@ bool D3D12PipelineState::CreateSsgi() {
         && makePass( "CSBlur", Ssgi.BlurCsBlob.ReleaseAndGetAddressOf(), Ssgi.BlurPSO.ReleaseAndGetAddressOf() );
 }
 
+bool D3D12PipelineState::CreateDdgi() {
+    Rhi::Device* device = m_Device;
+    if ( !device || !device->GetCaps().RayQuery ) return true;   // nothing to build; Ddgi PSOs stay null
+
+    // b0 shadow CB (sun, sky, DDGI block), b1 DdgiCB root constants, t0 the frame's lights; the rest is bindless
+    D3D12RootLayout& rs = Layout( "Ddgi" );
+    rs.AddCBV( 0, D3D12_SHADER_VISIBILITY_ALL );                // 0: b0 ShadowCB
+    rs.AddConstants( 1, 23, D3D12_SHADER_VISIBILITY_ALL );      // 1: b1 DdgiCB
+    rs.AddSRV( 0, D3D12_SHADER_VISIBILITY_ALL );                // 2: t0 lights
+    rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 0, D3D12_SHADER_VISIBILITY_ALL, D3D12_TEXTURE_ADDRESS_MODE_WRAP ) );
+    rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 1, D3D12_SHADER_VISIBILITY_ALL ) );
+    if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )
+        return false;
+    Ddgi.RootSig = rs.RootSig();
+
+    auto makePass = [&]( const char* entry, ID3DBlob** blob, Rhi::PipelineState** pso ) -> bool {
+        if ( !m_Shaders->CompileFromFile( "DDGI.hlsl", entry, Shadermodel_CS, blob ) )
+            return false;
+        rs.ValidateShaders( { { *blob, "DDGI.hlsl", D3D12_SHADER_VISIBILITY_ALL } } );
+        Rhi::ComputePipelineStateDesc desc = {};
+        desc.pRootSignature = Ddgi.RootSig.Get();
+        desc.CS = { ( *blob )->GetBufferPointer(), ( *blob )->GetBufferSize() };
+        if ( FAILED( device->CreateComputePipelineState( &desc, pso ) ) ) {
+            Logging::Wrn( "D3D12: CreateComputePipelineState failed (DDGI {}).", entry );
+            return false;
+        }
+        return true;
+    };
+    return makePass( "CSTrace", Ddgi.TraceCsBlob.ReleaseAndGetAddressOf(), Ddgi.TracePSO.ReleaseAndGetAddressOf() )
+        && makePass( "CSUpdateIrradiance", Ddgi.IrradianceCsBlob.ReleaseAndGetAddressOf(), Ddgi.IrradiancePSO.ReleaseAndGetAddressOf() )
+        && makePass( "CSUpdateDistance", Ddgi.DistanceCsBlob.ReleaseAndGetAddressOf(), Ddgi.DistancePSO.ReleaseAndGetAddressOf() );
+}
+
 bool D3D12PipelineState::CreateMotion() {
     // Motion-vector G-buffer support passes (D3D12Motion.cpp). Non-fatal throughout: the engine guards on each
     // PSO, and losing them costs the fill (leaving sky/grass/water at the clear sentinel) or the debug view,

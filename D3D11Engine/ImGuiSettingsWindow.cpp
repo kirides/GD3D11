@@ -576,6 +576,25 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
         SliderFloatRow( "GI Radius", "##SsgiRadius", &ssgi.Radius, 0.5f, 30.0f, "%.1f m",
             "How far light travels between surfaces. Longer rays find more bounce but cost more." );
         ImGui::EndDisabled();
+
+        if ( Engine::GraphicsEngine->GetDeviceCapabilities().RayQuery ) {
+            auto& ddgi = settings.DdgiSettings;
+            CheckRow( "Ray-Traced GI (DDGI)", &ddgi.Enabled,
+                "A grid of light probes around the camera, ray traced every frame. Replaces the flat\n"
+                "ambient light with bounced sun, sky and torch light, including what is off screen." );
+            ImGui::BeginDisabled( !ddgi.Enabled );
+            constexpr ListItem<int> ddgiQuality[] = {
+                { "Low", 0, "24x8x24 probes, 32 rays each." },
+                { "Medium", 1, "32x10x32 probes, 64 rays each." },
+                { "High", 2, "40x12x40 probes, 96 rays each. Expensive." },
+            };
+            ComboRow( "DDGI Quality", "##DdgiQuality", ddgiQuality, &ddgi.Quality );
+            SliderFloatRow( "DDGI Intensity", "##DdgiIntensity", &ddgi.Intensity, 0.0f, 4.0f, "%.2f",
+                "Scales the probe lighting." );
+            SliderFloatRow( "DDGI Probe Spacing", "##DdgiSpacing", &ddgi.Spacing, 1.0f, 10.0f, "%.1f m",
+                "Distance between probes. Wider spacing covers more of the world in coarser detail." );
+            ImGui::EndDisabled();
+        }
     }
 
     ImGui::SeparatorText( "Reflections" );

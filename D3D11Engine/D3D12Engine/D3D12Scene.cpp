@@ -442,6 +442,7 @@ void D3D12GraphicsEngine::OnLoadWorld()
     m_RainShadowVobs.Reset();
     m_RainShadowViewProjValid = false;   // the occlusion map shows the old world until redrawn
     if ( m_RayTracing ) m_RayTracing->OnLoadWorld();
+    ResetDdgiHistory();
     // Every MeshInfo the arena indexes is about to be freed, so the ranges have to go before the new world's
     // OnAddVob calls refill them. The buffers themselves are kept — see D3D12VobArena::Reset.
     m_VobArena->Reset();
@@ -1765,7 +1766,7 @@ float D3D12GraphicsEngine::RtSceneVobRadius() const {
 	if ( m_RtPointShadowsActive ) radius = std::max( radius, 15000.0f );
 	if ( rs.WaterRayTracing != GothicRendererSettings::WATER_RT_OFF && !FrameWaterSurfacesEmpty() )
 		radius = std::max( radius, D3D12RayTracing::WaterVobRadius( rs.WaterRayTracing ) );
-	return radius;
+	return std::max( radius, DdgiSceneRadius() );
 }
 
 
@@ -3189,6 +3190,8 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	RenderSkyIBL();
 	// Ray-traced sun / point-light shadow mask, from the prepass depth; builds the frame's ray-traced scene.
 	TraceRtShadows();
+	// Ray-traced probe-volume GI; reuses (or builds) the frame's ray-traced scene.
+	RenderDDGI();
 	// SSAO and the RT trace leave the depth readable; the sky and lit passes below write it.
 	TransitionSceneDepth( m_CmdList, D3D12_RESOURCE_STATE_DEPTH_WRITE );
 

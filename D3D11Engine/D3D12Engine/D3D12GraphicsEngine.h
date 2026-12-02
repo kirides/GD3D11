@@ -2097,6 +2097,31 @@ private:
     void RenderSSGI();                  // after RenderSSAO; publishes the SSGI CB block every frame
     void UploadSsgiConstants();
 
+    // ---- Probe-volume GI (D3D12DDGI.cpp, Shaders/D3D12/DDGI.hlsl) ---------------------------------------------
+    // A camera-centred box of probes traced against the ray-traced scene; the lit passes read the atlases
+    // through the shadow CB's DDGI block (kDdgiCbOffset). Atlases ping-pong: [parity][kind].
+    enum EDdgiAtlas { DDGI_IRRADIANCE, DDGI_DISTANCE, DDGI_ATLAS_COUNT };
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_DdgiAtlas[2][DDGI_ATLAS_COUNT];
+    UINT m_DdgiSrvSlots[2][DDGI_ATLAS_COUNT] = { { UINT_MAX, UINT_MAX }, { UINT_MAX, UINT_MAX } };
+    UINT m_DdgiUavSlots[2][DDGI_ATLAS_COUNT] = { { UINT_MAX, UINT_MAX }, { UINT_MAX, UINT_MAX } };
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_DdgiRayBuffer;   // uint2 per ray, rests in UNORDERED_ACCESS
+    UINT m_DdgiRayUavSlot = UINT_MAX;
+    int m_DdgiQuality = -1;             // quality the resources were made for, -1 = none
+    int m_DdgiCounts[3] = {};
+    UINT m_DdgiRays = 0;
+    UINT m_DdgiIrrAtlasSize[2] = {}, m_DdgiDistAtlasSize[2] = {};
+    UINT m_DdgiCurrent = 0;             // parity holding the newest atlases
+    bool m_DdgiHistoryValid = false;
+    int m_DdgiOrigin[3] = {};           // probe-grid min corner of the newest atlases
+    float m_DdgiHistorySpacing = 0.0f;
+    bool m_DdgiPublished = false;       // the lit passes read the atlases this frame
+    bool EnsureDdgiResources( int quality );
+    bool IsDdgiEnabled() const;
+    float DdgiSceneRadius() const;      // VOB reach the probes need from the ray-traced scene, 0 = off
+    void RenderDDGI();                  // after TraceRtShadows; publishes the DDGI CB block every frame
+    void UploadDdgiConstants();
+    void ResetDdgiHistory() { m_DdgiHistoryValid = false; }
+
     // Transparent-pass self-fog + gamma-space add (include/TransparencyFog.hlsl). Permanent heap CBVs over the
     // three blocks of each m_FogCB[i]; the passes get m_TransparencyFrameIndex (UINT_MAX = feature off).
     UINT m_FogHeightfogCbvSlot[kBackBufferMax] = {};
@@ -2280,6 +2305,19 @@ private:
         float ProjB;
         float _pad[2];
     };
+    // Probe-volume GI block, written by UploadDdgiConstants; mirrors the DDGI fields of include/ShadowCB.hlsl
+    static constexpr UINT kDdgiCbOffset = kSsgiCbOffset + sizeof( SsgiCBData );
+    struct DdgiCBData {
+        int   Origin[3];        // probe-grid min corner
+        UINT  IrradianceIndex;  // SRV slot + 1, 0 = off
+        int   Counts[3];
+        UINT  DistanceIndex;    // SRV slot + 1
+        float Spacing;
+        float Intensity;
+        float _pad[2];
+        float IrrInvSize[2];
+        float DistInvSize[2];
+    };
     // World tessellation block (b11 WorldTessCB, root CBV at 256-aligned offset); mirrors Shaders/D3D12/include/WorldTess.hlsl
     static constexpr UINT kWorldTessCbOffset = 768;
     struct WorldTessCBData {
@@ -2302,6 +2340,8 @@ private:
     static constexpr UINT kShadowCbSize = 1024;
     static_assert( kFarFieldCbOffset + sizeof( FarFieldCBData ) <= kWorldTessCbOffset, "FarFieldCBData ends before the tessellation block" );
     static_assert( kSsgiCbOffset + sizeof( SsgiCBData ) <= kWorldTessCbOffset, "SsgiCBData ends before the tessellation block" );
+    static_assert( kDdgiCbOffset == 560 && sizeof( DdgiCBData ) == 64, "DdgiCBData mirrors the DDGI block of ShadowCB.hlsl" );
+    static_assert( kDdgiCbOffset + sizeof( DdgiCBData ) <= kWorldTessCbOffset, "DdgiCBData ends before the tessellation block" );
     static_assert( kWorldTessCbOffset % 256 == 0 && kWorldTessCbOffset + sizeof( WorldTessCBData ) <= kShadowCbSize, "WorldTessCBData ends the shadow CB" );
     /** Every world frame once the camera is final: the camera/factor block (b11) the HS/DS and the lit world PS read. */
     void UploadWorldTessConstants();

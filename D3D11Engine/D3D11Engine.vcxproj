@@ -1443,6 +1443,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="AutomationInput.cpp" />
     <ClCompile Include="D3D12Engine\D3D12GpuTimers.cpp" />
     <ClCompile Include="D3D12Engine\D3D12SSGI.cpp" />
+    <ClCompile Include="D3D12Engine\D3D12DDGI.cpp" />
     <ClCompile Include="D3D12Engine\D3D12Device.cpp" />
     <ClCompile Include="HookedFunctions.cpp" />
     <ClCompile Include="include\meshoptimizer\src\indexgenerator.cpp">

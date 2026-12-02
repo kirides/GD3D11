@@ -12,6 +12,7 @@
 //   [500, 512) UploadRtSunConstants          — RtSunCBData    (kRtSunCbOffset   = 500)
 //   [512, 528) UploadFarFieldConstants       — FarFieldCBData (kFarFieldCbOffset = 512)
 //   [528, 560) UploadSsgiConstants           — SsgiCBData     (kSsgiCbOffset     = 528)
+//   [560, 624) UploadDdgiConstants           — DdgiCBData     (kDdgiCbOffset     = 560)
 // Vegetation.hlsl applies no wetness/SSR and reads no ShadowMap.hlsl helpers for those fields, but must
 // still declare them so its copy of this same 512-byte resource keeps the sky-IBL tail at the right
 // offset — three (four, with Decal) disjoint writers into one layout.
@@ -68,6 +69,11 @@ cbuffer ShadowCB : register(SHADOWCB_REGISTER)
     // --- Screen-space GI (kSsgiCbOffset = 528), UploadSsgiConstants. SsgiIndex = SRV slot + 1, 0 = GI off.
     uint     SsgiIndex;          float SsgiIntensity;   float2 SsgiHalfRes;
     float    SsgiProjA;          float SsgiProjB;       float2 _ssgipad;
+    // --- Probe-volume GI (kDdgiCbOffset = 560), UploadDdgiConstants. Indices = SRV slot + 1, 0 = DDGI off.
+    int3     DdgiOrigin;         uint  DdgiIrradianceIndex;
+    int3     DdgiCounts;         uint  DdgiDistanceIndex;
+    float    DdgiSpacing;        float DdgiIntensity;   float2 _ddgipad;
+    float2   DdgiIrrInvSize;     float2 DdgiDistInvSize;
 };
 
 #endif // D3D12_SHADOWCB_HLSL

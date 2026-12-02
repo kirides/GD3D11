@@ -535,6 +535,14 @@ struct SSGISettings {
     int Quality = 1;          // 0 = low, 1 = medium, 2 = high (rays per pixel and march steps)
 };
 
+// Ray-traced probe-volume GI (DDGI) around the camera; D3D12 with ray queries only.
+struct DDGISettings {
+    bool Enabled = false;
+    float Intensity = 1.0f;   // scales the probe irradiance
+    float Spacing = 4.0f;     // metres between probes (x100 world units)
+    int Quality = 1;          // 0 = low, 1 = medium, 2 = high (probe count and rays per probe)
+};
+
 // Intel XeGTAO. D3D12 ONLY — it is what AOMode::AO_ASSAO selects on that backend (D3D11 keeps its own ASSAO
 // port, which reads AssaoSettings). Mirrors XeGTAO::GTAOSettings field-for-field except that Radius is in
 // GOTHIC WORLD UNITS rather than metres: Intel's default of 0.5 m becomes 50 here, since 1 m == 100 units
@@ -1484,6 +1492,7 @@ struct GothicRendererSettings {
     HBAOSettings HbaoSettings;
     SAOSettings SaoSettings;
     SSGISettings SsgiSettings;
+    DDGISettings DdgiSettings;
     ASSAO_Settings AssaoSettings;
     GTAOSettings GtaoSettings;   // D3D12's AO_ASSAO implementation — see the struct comment
     AOMode AoMode;

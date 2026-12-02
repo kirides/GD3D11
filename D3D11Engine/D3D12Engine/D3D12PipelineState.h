@@ -352,6 +352,12 @@ public:
         Microsoft::WRL::ComPtr<ID3DBlob>            TraceCsBlob, TemporalCsBlob, BlurCsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> TracePSO, TemporalPSO, BlurPSO;
     };
+    // Probe-volume GI (Shaders/D3D12/DDGI.hlsl): ray trace and the two atlas updates; ray-query devices only.
+    struct DdgiPipeline {
+        Microsoft::WRL::ComPtr<Rhi::RootSignature> RootSig;
+        Microsoft::WRL::ComPtr<ID3DBlob>            TraceCsBlob, IrradianceCsBlob, DistanceCsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> TracePSO, IrradiancePSO, DistancePSO;
+    };
 
     struct AOPipeline {
         Microsoft::WRL::ComPtr<Rhi::RootSignature> MainRootSig;
@@ -758,6 +764,7 @@ public:
     bool CreateGtao();        // Intel XeGTAO compute pipelines (AO_ASSAO on D3D12); textures stay in engine
     bool CreateMotion();      // motion-vector fill compute + debug-overlay pipelines; textures stay in engine
     bool CreateSsgi();        // screen-space GI compute pipelines; textures stay in engine
+    bool CreateDdgi();        // probe-volume GI compute pipelines (ray queries); resources stay in engine
     bool CreateTaa();         // Intel TAA resolve compute pipeline; history buffers stay in engine
     bool CreateDoF();         // depth-of-field focus/blur compute + composite graphics; textures stay in engine
     bool CreateSkyIbl();      // sky IBL: analytic radiance + GGX prefilter + irradiance compute pipelines; cubes stay in engine
@@ -838,6 +845,7 @@ public:
     FxPipeline       Fx;            // quad marks + poly strips (Shaders/D3D12/Fx.hlsl)
     AOPipeline       AO;
     SsgiPipeline     Ssgi;
+    DdgiPipeline     Ddgi;
     GtaoPipeline     Gtao;
     MotionPipeline   Motion;
     TaaPipeline      Taa;
