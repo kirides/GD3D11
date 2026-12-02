@@ -92,11 +92,15 @@ bool D3D12GraphicsEngine::CreateMotionResources( INT2 size ) {
         };
 
     const float velocityClear[4] = { kVelocitySentinel, kVelocitySentinel, 0.0f, 0.0f };
-    const float normalClear[4] = { kGBufferNormalSentinel, kGBufferNormalSentinel, 0.0f, 0.0f };
-    // The velocity target additionally needs UAV: FillCameraVelocity writes it from compute.
+    // RG8 SNORM (no Accurate Normals) clamps the -2 sentinel to -1; clear to what it stores, or fast clear is lost.
+    const float normalSentinel = m_Pipelines.NormalFormat == kGBufferNormalFormat ? kGBufferNormalSentinel : -1.0f;
+    const float normalClear[4] = { normalSentinel, normalSentinel, 0.0f, 0.0f };
+    // The velocity target additionally needs UAV: FillCameraVelocity writes it from compute. So do the normals
+    // with the visibility buffer on: D3D12VisNormals writes them instead of the prepass.
     if ( !makeTarget( m_VelocityBuffer, kVelocityFormat, true, velocityClear, L"MotionVectors(RG16F)" ) )
         return false;
-    if ( !makeTarget( m_NormalBuffer, kGBufferNormalFormat, false, normalClear, L"GBufferNormals(RG16F oct)" ) )
+    if ( !makeTarget( m_NormalBuffer, m_Pipelines.NormalFormat, m_Pipelines.VisBuffer, normalClear,
+            m_Pipelines.NormalFormat == kGBufferNormalFormat ? L"GBufferNormals(RG16F oct)" : L"GBufferNormals(RG8 oct)" ) )
         return false;
     const float visClear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     m_VisBuffer.Reset();
@@ -125,7 +129,7 @@ bool D3D12GraphicsEngine::CreateMotionResources( INT2 size ) {
         };
     if ( !ensureSlot( m_VelocitySrvSlot ) || !ensureSlot( m_VelocityUavSlot ) || !ensureSlot( m_NormalSrvSlot ) )
         return false;
-    if ( m_VisBuffer && !ensureSlot( m_VisBufferSrvSlot ) ) return false;
+    if ( m_VisBuffer && ( !ensureSlot( m_VisBufferSrvSlot ) || !ensureSlot( m_NormalUavSlot ) ) ) return false;
 
     D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
     srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -133,7 +137,7 @@ bool D3D12GraphicsEngine::CreateMotionResources( INT2 size ) {
     srv.Texture2D.MipLevels = 1;
     srv.Format = kVelocityFormat;
     device->CreateShaderResourceView( m_VelocityBuffer.Get(), &srv, GetSrvCpuHandle( m_VelocitySrvSlot ) );
-    srv.Format = kGBufferNormalFormat;
+    srv.Format = m_Pipelines.NormalFormat;
     device->CreateShaderResourceView( m_NormalBuffer.Get(), &srv, GetSrvCpuHandle( m_NormalSrvSlot ) );
     if ( m_VisBuffer ) {
         srv.Format = kVisBufferFormat;
@@ -144,6 +148,10 @@ bool D3D12GraphicsEngine::CreateMotionResources( INT2 size ) {
     uav.Format = kVelocityFormat;
     uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
     device->CreateUnorderedAccessView( m_VelocityBuffer.Get(), nullptr, &uav, GetSrvCpuHandle( m_VelocityUavSlot ) );
+    if ( m_VisBuffer ) {
+        uav.Format = m_Pipelines.NormalFormat;
+        device->CreateUnorderedAccessView( m_NormalBuffer.Get(), nullptr, &uav, GetSrvCpuHandle( m_NormalUavSlot ) );
+    }
 
     m_VelocityInPixelState = false;   // freshly created above, born in RENDER_TARGET
     m_MotionResourcesReady = true;
@@ -290,9 +298,13 @@ void D3D12GraphicsEngine::BeginMotionGBuffer() {
     // The sentinel clear is what lets FillCameraVelocity tell "no prepass draw covered this pixel" from a
     // genuine zero velocity (a static pixel under a static camera legitimately has velocity exactly 0).
     const float velocityClear[4] = { kVelocitySentinel, kVelocitySentinel, 0.0f, 0.0f };
-    const float normalClear[4] = { kGBufferNormalSentinel, kGBufferNormalSentinel, 0.0f, 0.0f };
     m_CmdList->ClearRenderTargetView( m_VelocityRtv, velocityClear, 0, nullptr );
-    m_CmdList->ClearRenderTargetView( m_NormalRtv, normalClear, 0, nullptr );
+    // With the visibility buffer the prepass writes IDs instead of normals, and D3D12VisNormals fills every pixel.
+    if ( !m_VisBuffer ) {
+        const float normalSentinel = m_Pipelines.NormalFormat == kGBufferNormalFormat ? kGBufferNormalSentinel : -1.0f;
+        const float normalClear[4] = { normalSentinel, normalSentinel, 0.0f, 0.0f };
+        m_CmdList->ClearRenderTargetView( m_NormalRtv, normalClear, 0, nullptr );
+    }
     if ( m_VisBuffer ) {
         const float visClear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };   // draw key 0 = nothing drawn
         m_CmdList->ClearRenderTargetView( m_VisBufferRtv, visClear, 0, nullptr );
@@ -301,10 +313,11 @@ void D3D12GraphicsEngine::BeginMotionGBuffer() {
     const bool haveDepth = m_DepthBuffer && m_DsvHeap;
     D3D12_CPU_DESCRIPTOR_HANDLE dsv = {};
     if ( haveDepth ) dsv = m_DsvHeap->GetCPUDescriptorHandleForHeapStart();
-    const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[] = { m_VelocityRtv, m_NormalRtv, m_VisBufferRtv };
+    // The second target is the visibility buffer when it is on (SetGBufTargets in D3D12PipelineState.cpp).
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[] = { m_VelocityRtv, m_VisBuffer ? m_VisBufferRtv : m_NormalRtv };
     // FALSE = the handles are not a contiguous heap range (they are, but being explicit costs nothing and
     // survives someone reshuffling the RTV heap later).
-    m_CmdList->OMSetRenderTargets( m_VisBuffer ? 3 : 2, rtvs, FALSE, haveDepth ? &dsv : nullptr );
+    m_CmdList->OMSetRenderTargets( 2, rtvs, FALSE, haveDepth ? &dsv : nullptr );
 }
 
 /** Restores the scene-color render target after the prepass. The G-buffer targets stay in RENDER_TARGET —

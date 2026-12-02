@@ -873,6 +873,8 @@ public:
     bool VertexPullFailed = false;
     // The G-buffer prepass PSOs write the visibility buffer as a third target (RendererSettings.VisibilityBuffer at init).
     bool VisBuffer = false;
+    // The normal target's format (RendererSettings.AccurateNormals at init): RG16F, or RG8 SNORM without it.
+    DXGI_FORMAT NormalFormat = DXGI_FORMAT_R16G16_FLOAT;
     // Latched per frame by the engine; the world-transparency getters below then hand out the pulled twins.
     bool VertexPullActive = false;
     Rhi::PipelineState* WorldTransparencyDepthFill() const {

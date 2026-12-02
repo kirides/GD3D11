@@ -1199,6 +1199,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="D3D12Engine\D3D12Fsr1Late.h" />
     <ClInclude Include="D3D12Engine\D3D12GpuTimers.h" />
     <ClInclude Include="D3D12Engine\D3D12VisPick.h" />
+    <ClInclude Include="D3D12Engine\D3D12VisNormals.h" />
     <ClInclude Include="D3D12Engine\D3D12Device.h" />
     <ClInclude Include="D3D12Engine\D3D12GraphicsEngine.h" />
     <ClInclude Include="D3D12Engine\D3D12EngineCommon.h" />
@@ -1446,6 +1447,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D12Engine\D3D12SSGI.cpp" />
     <ClCompile Include="D3D12Engine\D3D12DDGI.cpp" />
     <ClCompile Include="D3D12Engine\D3D12VisPick.cpp" />
+    <ClCompile Include="D3D12Engine\D3D12VisNormals.cpp" />
     <ClCompile Include="D3D12Engine\D3D12Device.cpp" />
     <ClCompile Include="HookedFunctions.cpp" />
     <ClCompile Include="include\meshoptimizer\src\indexgenerator.cpp">

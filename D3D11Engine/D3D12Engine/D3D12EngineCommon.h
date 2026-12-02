@@ -269,6 +269,9 @@ inline constexpr DXGI_FORMAT kHdrBackBufferFormat = DXGI_FORMAT_R10G10B10A2_UNOR
 // be derived in that algorithm's own pass rather than widened into this shared buffer.
 inline constexpr DXGI_FORMAT kVelocityFormat = DXGI_FORMAT_R16G16_FLOAT;
 inline constexpr DXGI_FORMAT kGBufferNormalFormat = DXGI_FORMAT_R16G16_FLOAT;
+// Without Accurate Normals: half the bytes, about a degree of error. Stores the -2 sentinel clear as -1, which
+// EncodeOctNormal keeps free (include/MotionVectors.hlsl).
+inline constexpr DXGI_FORMAT kGBufferNormalFormatCompact = DXGI_FORMAT_R8G8_SNORM;
 // Visibility buffer, cleared to 0: x = draw key, y = triangle (+ instance << 16 for instanced kinds). See include/VisBuffer.hlsl.
 inline constexpr DXGI_FORMAT kVisBufferFormat = DXGI_FORMAT_R32G32_UINT;
 enum class EVisKind : uint32_t {

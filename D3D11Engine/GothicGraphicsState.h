@@ -1064,6 +1064,7 @@ struct GothicRendererSettings {
         WorldTessellationRange = 4000.0f;
         WorldTessellationStrength = 1.0f;
         VisibilityBuffer = false;
+        AccurateNormals = true;
 #ifdef PUBLIC_RELEASE
         HeightMapShading = false;   // hidden in public builds
         HeightMapPom = false;
@@ -1576,6 +1577,7 @@ struct GothicRendererSettings {
     float WorldTessellationRange;        // world units; smoothing fades out over the last 25%, no tessellation beyond
     float WorldTessellationStrength;     // global roundness scale, 0..1
     bool VisibilityBuffer;               // D3D12/Vulkan: per-pixel draw/triangle IDs from the prepass (editor picking); read at startup
+    bool AccurateNormals;                // D3D12/Vulkan: normal target RG16F (on) or RG8 SNORM (off, iGPU bandwidth); read at startup
     bool HeightMapShading;               // D3D12/Vulkan: per-pixel micro shadows, cavity AO and normals from _HEIGHT.DDS maps
     float HeightMapDepth;                // height-map peak-to-peak range in cm, 0..50; shading and tessellation displacement (0 = off)
     int HeightMapShadowSteps;            // micro-shadow ray steps, 0..32 (0 = no micro shadows)

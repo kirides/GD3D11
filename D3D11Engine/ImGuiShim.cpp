@@ -1205,6 +1205,8 @@ void ImGuiShim::RenderSettingsWindow()
             }
             ImGui::Checkbox( "Visibility buffer (D3D12/Vulkan)", &settings.VisibilityBuffer );
             ImGui::SetItemTooltip( "Per-pixel draw and triangle IDs from the depth prepass; the editor picks objects with them.\nRestart required." );
+            ImGui::Checkbox( "Accurate normals (D3D12/Vulkan)", &settings.AccurateNormals );
+            ImGui::SetItemTooltip( "The normal target XeGTAO and SSGI read: 16-bit (on), or 8-bit (off) for integrated GPUs,\nhalf the bandwidth for about a degree of error. Restart required." );
 #ifndef PUBLIC_RELEASE
             ImGui::Checkbox( "Water tessellation (D3D12/Vulkan)", &settings.WaterTessellation );
             ImGui::SetItemTooltip( "Tessellates water in the DX11 wave mode; the edge presplit needs a world reload." );

@@ -1,5 +1,6 @@
 #include "../pch.h"
 #include "D3D12VisPick.h"
+#include "D3D12VisNormals.h"
 #include "D3D12GraphicsEngine.h"
 #include "D3D12EngineCommon.h"
 #include "D3D12GpuScene.h"
@@ -24,8 +25,6 @@ namespace {
     // Root parameters of the pick signature.
     enum : UINT { kRootConsts, kRootMotion, kRootSrv0, kRootUav = kRootSrv0 + 8 };
 
-    // Bits of VisPick.hlsl's PickCB::Flags.
-    constexpr uint32_t kFlagEarly = 1u, kFlagLate = 2u, kFlagVobs = 4u, kFlagScene = 8u;
 
     // A hit point inside the visual's bbox of one of these instances wins; otherwise the nearest box.
     const zCVob* NearestInstance( const zTBBox3D& localBox, const zCVob* const* vobs, size_t count, const DirectX::XMFLOAT3& p ) {
@@ -167,10 +166,8 @@ void D3D12VisPick::Dispatch() {
     if ( !m_Recording || !E.m_FrameOpen || !E.VisBufferActive() || E.m_VisBufferSrvSlot == UINT_MAX
         || E.m_DepthSrvSlot == UINT_MAX || !E.m_DepthBuffer ) return;
     const D3D12_GPU_VIRTUAL_ADDRESS motionCb = E.GetMotionCbAddress();
-    MeshInfo* wm = Engine::GAPI->GetWrappedWorldMesh();
-    D3D12VertexBuffer* wib = wm && wm->GetMeshIndexBuffer() ? D3D12VertexBuffer::From( wm->GetMeshIndexBuffer() ) : nullptr;
-    Rhi::Resource* worldArgs = E.m_WorldDrawArgs[E.m_FrameIndex].Get();
-    if ( !motionCb || !wib || !wib->GetResource() || !worldArgs ) return;
+    D3D12VisSources src;
+    if ( !motionCb || !src.Gather( E ) ) return;
     if ( !EnsurePipeline() ) { m_Recording = false; return; }
 
     Frame& f = m_Frames[E.m_FrameIndex % m_Frames.size()];
@@ -184,58 +181,23 @@ void D3D12VisPick::Dispatch() {
     for ( GVegetationBox* box : Engine::GAPI->GetVegetationBoxes() ) f.Grass.push_back( box );
     f.SceneGeneration = E.m_GpuScene ? E.m_GpuScene->Generation() : 0u;
 
-    // The command lists the shader may read, each only when this frame drew from it (otherwise it sits in
-    // whatever state its producer left, and the world ring stands in so every root SRV is valid).
-    const D3D12_GPU_VIRTUAL_ADDRESS fallback = worldArgs->GetGPUVirtualAddress();
-    D3D12_GPU_VIRTUAL_ADDRESS srv[8] = { fallback, fallback, fallback, fallback, fallback,
-        wib->GetGpuVirtualAddress(), wib->GetGpuVirtualAddress(), wib->GetGpuVirtualAddress() };
-    uint32_t flags = 0;
-    std::vector<Rhi::ResourceTransition> pre, post;
-    auto readAlso = [&]( Rhi::Resource* r, D3D12_RESOURCE_STATES rest ) {
-        pre.push_back( { r, rest, rest | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE } );
-        post.push_back( { r, rest | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, rest } );
-    };
-    if ( E.m_GpuWorldActive && E.m_GpuWorld ) {
-        const UINT views[2] = { D3D12GpuWorld::kViewMain, D3D12GpuWorld::kViewMainLate };
-        for ( UINT i = 0; i < 2; ++i ) {
-            if ( !E.m_GpuWorld->Drawable( views[i] ) || !E.m_GpuWorld->Args( views[i] ) ) continue;
-            Rhi::Resource* args = E.m_GpuWorld->Args( views[i] );
-            readAlso( args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT );
-            srv[1 + i] = args->GetGPUVirtualAddress();
-            if ( Rhi::Resource* compact = E.m_GpuWorld->CompactIndices( views[i] ) ) {
-                readAlso( compact, D3D12_RESOURCE_STATE_INDEX_BUFFER );
-                srv[6 + i] = compact->GetGPUVirtualAddress();
-            }
-            flags |= i == 0 ? kFlagEarly : kFlagLate;
-        }
-    }
-    if ( E.m_VobDrawArgs[E.m_FrameIndex] && E.m_VobDrawCount > 0 ) {   // UPLOAD ring: GENERIC_READ already reads
-        srv[3] = E.m_VobDrawArgs[E.m_FrameIndex]->GetGPUVirtualAddress();
-        flags |= kFlagVobs;
-    }
-    if ( E.m_GpuSceneActive && E.m_GpuScene && E.m_GpuScene->ArgsDrawable && E.m_GpuScene->Args() ) {
-        readAlso( E.m_GpuScene->Args(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT );
-        srv[4] = E.m_GpuScene->Args()->GetGPUVirtualAddress();
-        flags |= kFlagScene;
-    }
-
     D3D12CmdList& cmd = E.m_CmdList;
     DX_ZONE( cmd.Get(), "Visibility buffer pick" );
     E.TransitionSceneDepth( cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE );
-    if ( !pre.empty() ) cmd->TransitionBarriers( pre.data(), static_cast<UINT>( pre.size() ) );
+    if ( !src.Pre.empty() ) cmd->TransitionBarriers( src.Pre.data(), static_cast<UINT>( src.Pre.size() ) );
 
     const uint32_t consts[8] = { E.m_VisBufferSrvSlot, E.m_DepthSrvSlot, px, py,
-        static_cast<uint32_t>( E.m_Resolution.x ), static_cast<uint32_t>( E.m_Resolution.y ), 0u, flags };
+        static_cast<uint32_t>( E.m_Resolution.x ), static_cast<uint32_t>( E.m_Resolution.y ), 0u, src.Flags };
     cmd->SetPipelineState( m_Pso.Get() );
     cmd->SetComputeRootSignature( m_RootSig.Get() );
     cmd->SetComputeRoot32BitConstants( kRootConsts, 8, consts, 0 );
     cmd->SetComputeRootConstantBufferView( kRootMotion, motionCb );
-    for ( UINT t = 0; t < 8; ++t ) cmd->SetComputeRootShaderResourceView( kRootSrv0 + t, srv[t] );
+    for ( UINT t = 0; t < 8; ++t ) cmd->SetComputeRootShaderResourceView( kRootSrv0 + t, src.Srv[t] );   // t0..t7 of VisTriangle.hlsl
     cmd->SetComputeRootUnorderedAccessView( kRootUav, m_Result->GetGPUVirtualAddress() );
     cmd->Dispatch( 1, 1, 1 );
 
-    post.push_back( { m_Result.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE } );
-    cmd->TransitionBarriers( post.data(), static_cast<UINT>( post.size() ) );
+    src.Post.push_back( { m_Result.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE } );
+    cmd->TransitionBarriers( src.Post.data(), static_cast<UINT>( src.Post.size() ) );
     cmd->CopyBufferRegion( f.Readback.Get(), 0, m_Result.Get(), 0, kResultBytes );
     cmd->TransitionBarrier( m_Result.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
     f.Pending = true;

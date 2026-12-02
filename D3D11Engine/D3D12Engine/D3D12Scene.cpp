@@ -40,6 +40,7 @@
 #include "D3D12GeometryStreams.h"
 #include "D3D12VertexPullSelfTest.h"
 #include "D3D12VisPick.h"
+#include "D3D12VisNormals.h"
 #include "InstancingUtils.h"
 #include "../ThreadPool.h"   // Engine::RenderingThreadPool — MT shadow-cascade cull/record fan-out
 
@@ -3204,6 +3205,8 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		// FillCameraVelocity flips them at the end of the frame.
 		EndMotionGBuffer();
     }
+	// With the visibility buffer the prepass wrote IDs instead of normals; rebuild them before AO and SSGI read them.
+	m_VisNormals->Dispatch();
 	// Get the prepass running while the CPU records the light cull, SSAO and sky IBL.
 	FlushSceneIfGpuCaughtUp();
 	// Forward+ tiled light cull: consume this frame's light buffer + the prepass depth to record which point

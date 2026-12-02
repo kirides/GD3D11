@@ -68,12 +68,13 @@ bool D3D12PipelineState::Init( Rhi::Device* device, D3D12ShaderBackend* shaders 
 static const D3D_SHADER_MACRO kVertexPullDefines[] = { { "VERTEX_PULL", "1" }, { nullptr, nullptr } };
 static const D3D_SHADER_MACRO kVisBufferDefines[] = { { "VISBUFFER", "1" }, { nullptr, nullptr } };
 
-// The prepass G-buffer targets: velocity, normals, and the visibility buffer when it is on.
-static void SetGBufTargets( Rhi::GraphicsPipelineStateDesc& pso, bool visBuffer ) {
-    pso.NumRenderTargets = visBuffer ? 3 : 2;
+// The prepass G-buffer targets: velocity, then the normals, or the visibility buffer when it is on (the normals
+// are then rebuilt from it by D3D12VisNormals).
+static void SetGBufTargets( Rhi::GraphicsPipelineStateDesc& pso, bool visBuffer, DXGI_FORMAT normalFormat ) {
+    pso.NumRenderTargets = 2;
     pso.RTVFormats[0] = kVelocityFormat;
-    pso.RTVFormats[1] = kGBufferNormalFormat;
-    pso.RTVFormats[2] = visBuffer ? kVisBufferFormat : DXGI_FORMAT_UNKNOWN;
+    pso.RTVFormats[1] = visBuffer ? kVisBufferFormat : normalFormat;
+    pso.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
     for ( UINT i = 0; i < 3; ++i )
         pso.BlendState.RenderTarget[i].RenderTargetWriteMask = i < pso.NumRenderTargets ? D3D12_COLOR_WRITE_ENABLE_ALL : 0;
 }
@@ -1074,7 +1075,7 @@ bool D3D12PipelineState::CreateGrassDepthPrepass( const D3D12_INPUT_ELEMENT_DESC
     // G-buffer variant: the two real prepass targets instead.
     pso.VS = { Grass.DepthGBufVsBlob->GetBufferPointer(), Grass.DepthGBufVsBlob->GetBufferSize() };
     pso.PS = { Grass.DepthGBufPsBlob->GetBufferPointer(), Grass.DepthGBufPsBlob->GetBufferSize() };
-    SetGBufTargets( pso, VisBuffer );
+    SetGBufTargets( pso, VisBuffer, NormalFormat );
     if ( FAILED( device->CreateGraphicsPipelineState( &pso, Grass.DepthPrepassGBufPSO.ReleaseAndGetAddressOf() ) ) ) {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (grass G-buffer depth prepass)." );
         return false;
@@ -1383,7 +1384,7 @@ bool D3D12PipelineState::CreateDepthPrepassGBuf() {
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = World.RootSig.Get();
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    SetGBufTargets( pso, VisBuffer );
+    SetGBufTargets( pso, VisBuffer, NormalFormat );
     pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     pso.SampleDesc.Count = 1;
     pso.SampleMask = UINT_MAX;
@@ -2188,7 +2189,7 @@ bool D3D12PipelineState::CreateSkeletal() {
         pso.VS = { Skeletal.DepthPrepassGBufVsBlob->GetBufferPointer(), Skeletal.DepthPrepassGBufVsBlob->GetBufferSize() };
         pso.PS = { Skeletal.DepthPrepassGBufPsBlob->GetBufferPointer(), Skeletal.DepthPrepassGBufPsBlob->GetBufferSize() };
         pso.InputLayout = PosedSkinLayout( true );
-        SetGBufTargets( pso, VisBuffer );
+        SetGBufTargets( pso, VisBuffer, NormalFormat );
         if ( FAILED( device->CreateGraphicsPipelineState( &pso, Skeletal.DepthPrepassGBufPSO.ReleaseAndGetAddressOf() ) ) ) {
             Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (skeletal G-buffer prepass) — NPCs will have no per-vertex motion vectors." );
             Skeletal.DepthPrepassGBufPSO.Reset();

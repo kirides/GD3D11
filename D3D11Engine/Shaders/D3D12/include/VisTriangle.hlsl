@@ -1,0 +1,73 @@
+#ifndef D3D12_VISTRIANGLE_HLSL
+#define D3D12_VISTRIANGLE_HLSL
+//--------------------------------------------------------------------------------------
+// Rebuilding a visibility-buffer pixel's triangle: the command lists and index buffers the prepass drew from,
+// bound as root SRVs by D3D12VisSources (D3D12VisNormals.cpp) in this register order. A list a frame did not
+// draw from is bound to something harmless and its VIS_SRC_* bit is clear; never read it then.
+//--------------------------------------------------------------------------------------
+#include "VisBuffer.hlsl"
+
+static const uint VIS_SRC_EARLY  = 1u;    // t1/t6: D3D12GpuWorld main view, early phase
+static const uint VIS_SRC_LATE   = 2u;    // t2/t7: its late phase
+static const uint VIS_SRC_VOBS   = 4u;    // t3: the CPU-built VOB list
+static const uint VIS_SRC_SCENE  = 8u;    // t4: the GPU scene list
+static const uint VIS_SRC_SKEL   = 16u;   // t8
+static const uint VIS_SRC_ATTACH = 32u;   // t9/t11
+
+ByteAddressBuffer VisWorldArgs   : register( t0 );    // WorldDrawCommand (40 B), CPU-built ring of this frame
+ByteAddressBuffer VisEarlyArgs   : register( t1 );    // WorldDrawCommand, D3D12GpuWorld main view
+ByteAddressBuffer VisLateArgs    : register( t2 );    // WorldDrawCommand, D3D12GpuWorld main view, late phase
+ByteAddressBuffer VisVobArgs     : register( t3 );    // VobDrawCommand (64 B), CPU-built ring of this frame
+ByteAddressBuffer VisSceneArgs   : register( t4 );    // VobDrawCommand, D3D12GpuScene main view
+ByteAddressBuffer VisWorldIb     : register( t5 );    // the wrapped world index buffer (R32)
+ByteAddressBuffer VisEarlyIb     : register( t6 );    // what the early list indexes: a compacted IB, or the world IB
+ByteAddressBuffer VisLateIb      : register( t7 );    // the same for the late list
+ByteAddressBuffer VisSkelArgs    : register( t8 );    // SkeletalDrawCommand (44 B)
+ByteAddressBuffer VisAttachArgs  : register( t9 );    // VobDrawCommand over the attachment arena
+ByteAddressBuffer VisVobInst     : register( t10 );   // the instances the main-view VOB draws bound (compacted when GPU culled)
+ByteAddressBuffer VisAttachInst  : register( t11 );   // the VOB upload ring the attachment draws address
+
+static const uint kVisWorldStride = 40u;   // D3D12GraphicsEngine::WorldDrawCommand
+static const uint kVisVobStride   = 64u;   // D3D12GraphicsEngine::VobDrawCommand
+static const uint kVisSkelStride  = 44u;   // D3D12GraphicsEngine::SkeletalDrawCommand
+static const uint kVisFarRun      = 0x80000000u;   // VobDrawCommand::InstanceBase: the run is walked backward
+
+// A world command's triangle as three absolute vertex indices into the wrapped world VB.
+uint3 VisWorldTriangle( ByteAddressBuffer args, ByteAddressBuffer ib, uint index, uint prim )
+{
+    const uint at = index * kVisWorldStride;
+    const uint startIndex = args.Load( at + 28u );
+    const int baseVertex = asint( args.Load( at + 32u ) );
+    const uint3 v = ib.Load3( ( startIndex + prim * 3u ) * 4u );
+    return uint3( int3( v ) + baseVertex );
+}
+
+uint VisIndex16( ByteAddressBuffer ib, uint i )
+{
+    const uint w = ib.Load( ( i * 2u ) & ~3u );
+    return ( i & 1u ) ? ( w >> 16 ) : ( w & 0xFFFFu );
+}
+
+// A triangle of the R16 arenas (VOB, attachment, skeletal): three absolute vertex indices.
+uint3 VisArenaTriangle( ByteAddressBuffer ib, uint startIndex, int baseVertex, uint prim )
+{
+    const uint first = startIndex + prim * 3u;
+    return uint3( int3( VisIndex16( ib, first ), VisIndex16( ib, first + 1u ), VisIndex16( ib, first + 2u ) ) + baseVertex );
+}
+
+// VobDrawCommand fields: StartIndexLocation, BaseVertexLocation, InstanceBase.
+void VisVobCommand( ByteAddressBuffer args, uint index, out uint startIndex, out int baseVertex, out uint instanceBase )
+{
+    const uint at = index * kVisVobStride;
+    startIndex = args.Load( at + 44u );
+    baseVertex = asint( args.Load( at + 48u ) );
+    instanceBase = args.Load( at + 32u );
+}
+
+// The instance element a VOB command's SV_InstanceID names (VobVertexPull.hlsl's VobInstanceIndex).
+uint VisVobInstance( uint instanceBase, uint iid )
+{
+    return ( instanceBase & kVisFarRun ) ? ( instanceBase & ~kVisFarRun ) - iid : instanceBase + iid;
+}
+
+#endif // D3D12_VISTRIANGLE_HLSL

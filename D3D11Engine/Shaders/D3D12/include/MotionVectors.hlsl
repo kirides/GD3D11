@@ -103,14 +103,19 @@ float2 EncodeOctNormal( float3 n )
     n /= max( 1e-8, abs( n.x ) + abs( n.y ) + abs( n.z ) );
     if ( n.z < 0.0 )
         n.xy = ( 1.0 - abs( n.yx ) ) * select( n.xy >= 0.0, 1.0, -1.0 );
+    // (-1, -1) is the sentinel once an RG8 SNORM target clamps the -2 clear; only a normal within a fraction of
+    // a degree of straight down encodes that close to it, so nudge it off.
+    if ( n.x < -0.99 && n.y < -0.99 ) n.xy = -0.99;
     return n.xy;
 }
 
 // The value the NORMAL target is cleared to (kGBufferNormalSentinel on the CPU side, D3D12Motion.cpp). A real
 // octahedral pair lives in [-1,1], so -2 is unreachable by EncodeOctNormal and unambiguously means "no prepass
 // draw covered this pixel". A plain 0 would NOT do: (0,0) is the legal encoding of the world normal (0,0,1).
+// Without Accurate Normals the target is RG8 SNORM, which stores -2 as -1: EncodeOctNormal keeps (-1, -1) free
+// for it, and every reader tests both channels against -0.995.
 static const float kOctNormalSentinel = -2.0;
-bool IsOctNormalSentinel( float2 e ) { return e.x < -1.5; }
+bool IsOctNormalSentinel( float2 e ) { return e.x < -0.995 && e.y < -0.995; }
 
 // Kept next to the encoder so a consumer (XeGTAO) can decode without pulling in the whole world shader.
 float3 DecodeOctNormalMV( float2 e )
@@ -121,15 +126,17 @@ float3 DecodeOctNormalMV( float2 e )
     return normalize( n );
 }
 
-// The two prepass render-target outputs, so the PS signatures can't drift apart between shaders.
-// VISBUFFER (pipelines built with the visibility buffer on) adds the draw/triangle IDs as a third target.
+// The prepass render-target outputs, so the PS signatures can't drift apart between shaders.
+// VISBUFFER (pipelines built with the visibility buffer on) writes the draw/triangle IDs in place of the normal:
+// VisNormals.hlsl rebuilds the normals from them after the prepass.
 #include "VisBuffer.hlsl"
 struct GBUF_OUT
 {
     float2 velocity : SV_Target0;
-    float2 normal   : SV_Target1;
 #ifdef VISBUFFER
-    uint2  vis      : SV_Target2;
+    uint2  vis      : SV_Target1;
+#else
+    float2 normal   : SV_Target1;
 #endif
 };
 
@@ -137,9 +144,10 @@ GBUF_OUT MakeGBufOut( float4 currClipPos, float4 prevClipPos, float3 worldNormal
 {
     GBUF_OUT o;
     o.velocity = CalculateVelocity( currClipPos, prevClipPos );
-    o.normal   = EncodeOctNormal( normalize( worldNormal ) );
 #ifdef VISBUFFER
     o.vis      = vis;
+#else
+    o.normal   = EncodeOctNormal( normalize( worldNormal ) );
 #endif
     return o;
 }

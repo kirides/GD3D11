@@ -96,7 +96,7 @@ void CSTrace( uint3 tid : SV_DispatchThreadID )
     uint2 fullPixel = FullPixelOf( tid.xy );
     float depth = depthTex.Load( int3( fullPixel, 0 ) );
     float2 enc = normalTex.Load( int3( fullPixel, 0 ) );
-    if ( !( depth > 0.0 ) || enc.x < -1.5 ) { output[tid.xy] = 0.0; return; }   // sky / no prepass normal
+    if ( !( depth > 0.0 ) || ( enc.x < -0.995 && enc.y < -0.995 ) ) { output[tid.xy] = 0.0; return; }   // sky / no prepass normal
 
     float viewZ = ViewDepth( depth );
     if ( ( Flags & 2u ) == 0u ) { output[tid.xy] = float4( 0, 0, 0, viewZ ); return; }
@@ -138,7 +138,7 @@ void CSTrace( uint3 tid : SV_DispatchThreadID )
 
             // Only a surface facing back along the ray sends light to the origin
             float2 hitEnc = normalTex.SampleLevel( SS_PointClamp, suv, 0 );
-            if ( hitEnc.x > -1.5 && dot( DecodeOct( hitEnc ), -dir ) > 0.0 )
+            if ( !( hitEnc.x < -0.995 && hitEnc.y < -0.995 ) && dot( DecodeOct( hitEnc ), -dir ) > 0.0 )
             {
                 float3 hitPos = WorldFromDepth( suv, sceneDepth );
                 float4 prevClip = mul( float4( hitPos, 1.0 ), PrevViewProj );

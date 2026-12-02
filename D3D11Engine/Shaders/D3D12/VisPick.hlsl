@@ -9,6 +9,7 @@
 //--------------------------------------------------------------------------------------
 #define MOTIONCB_REGISTER b1
 #include "include/MotionVectors.hlsl"
+#include "include/VisTriangle.hlsl"
 
 cbuffer PickCB : register( b0 )
 {
@@ -19,35 +20,14 @@ cbuffer PickCB : register( b0 )
     uint Width;
     uint Height;
     uint _pad;
-    uint Flags;              // bit 0: t1/t6 hold the GPU world's early list, bit 1: t2/t7 its late list,
-                             // bit 2: t3 holds the CPU VOB list, bit 3: t4 the GPU scene list
+    uint Flags;          // VIS_SRC_* (include/VisTriangle.hlsl)
 };
 
-ByteAddressBuffer WorldArgs    : register( t0 );   // WorldDrawCommand (40 B), CPU-built ring of this frame
-ByteAddressBuffer GpuEarlyArgs : register( t1 );   // WorldDrawCommand, D3D12GpuWorld main view
-ByteAddressBuffer GpuLateArgs  : register( t2 );   // WorldDrawCommand, D3D12GpuWorld main view, late phase
-ByteAddressBuffer VobArgs      : register( t3 );   // VobDrawCommand (64 B), CPU-built ring of this frame
-ByteAddressBuffer SceneArgs    : register( t4 );   // VobDrawCommand, D3D12GpuScene main view
-ByteAddressBuffer WorldIb      : register( t5 );   // the wrapped world index buffer (R32)
-ByteAddressBuffer EarlyIb      : register( t6 );   // what the early list indexes: a compacted IB, or the world IB
-ByteAddressBuffer LateIb       : register( t7 );   // the same for the late list
-RWByteAddressBuffer Result     : register( u0 );
-
-static const uint kWorldStride = 40u;   // D3D12GraphicsEngine::WorldDrawCommand
-static const uint kVobStride = 64u;     // D3D12GraphicsEngine::VobDrawCommand
-
-uint3 WorldTriangle( ByteAddressBuffer args, ByteAddressBuffer ib, uint index, uint prim )
-{
-    const uint at = index * kWorldStride;
-    const uint startIndex = args.Load( at + 28u );
-    const int baseVertex = asint( args.Load( at + 32u ) );
-    const uint3 v = ib.Load3( ( startIndex + prim * 3u ) * 4u );
-    return uint3( int3( v ) + baseVertex );
-}
+RWByteAddressBuffer Result : register( u0 );
 
 uint4 VobCommand( ByteAddressBuffer args, uint index )
 {
-    const uint at = index * kVobStride;
+    const uint at = index * kVisVobStride;
     return uint4( args.Load( at + 44u ), args.Load( at + 32u ), args.Load( at + 56u ), args.Load( at + 52u ) );
 }
 
@@ -73,15 +53,15 @@ void CSPick()
 
     uint4 extra = uint4( 0, 0, 0, 0 );
     if ( kind == kVisKindWorld )
-        extra.xyz = WorldTriangle( WorldArgs, WorldIb, index, v.y );
-    else if ( kind == kVisKindWorldGpu && ( Flags & 1u ) )
-        extra.xyz = WorldTriangle( GpuEarlyArgs, EarlyIb, index, v.y );
-    else if ( kind == kVisKindWorldGpuLate && ( Flags & 2u ) )
-        extra.xyz = WorldTriangle( GpuLateArgs, LateIb, index, v.y );
-    else if ( kind == kVisKindVob && ( Flags & 4u ) )
-        extra = VobCommand( VobArgs, index );
-    else if ( kind == kVisKindVobScene && ( Flags & 8u ) )
-        extra = VobCommand( SceneArgs, index );
+        extra.xyz = VisWorldTriangle( VisWorldArgs, VisWorldIb, index, v.y );
+    else if ( kind == kVisKindWorldGpu && ( Flags & VIS_SRC_EARLY ) )
+        extra.xyz = VisWorldTriangle( VisEarlyArgs, VisEarlyIb, index, v.y );
+    else if ( kind == kVisKindWorldGpuLate && ( Flags & VIS_SRC_LATE ) )
+        extra.xyz = VisWorldTriangle( VisLateArgs, VisLateIb, index, v.y );
+    else if ( kind == kVisKindVob && ( Flags & VIS_SRC_VOBS ) )
+        extra = VobCommand( VisVobArgs, index );
+    else if ( kind == kVisKindVobScene && ( Flags & VIS_SRC_SCENE ) )
+        extra = VobCommand( VisSceneArgs, index );
 
     Result.Store4( 0, uint4( v.x, v.y, asuint( depth ), kind ) );
     Result.Store4( 16, asuint( position ) );

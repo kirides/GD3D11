@@ -100,7 +100,7 @@ lpfloat3 LoadNormal( int2 pos )
     {
         Texture2D<float2> srcOctNormals = GD_HEAP( g_NormalsIndex );
         float2 e = srcOctNormals.Load( int3( pos, 0 ) ).xy;
-        if ( e.x < -1.5 )                             // clear sentinel: no prepass coverage
+        if ( e.x < -0.995 && e.y < -0.995 )           // clear sentinel (-2, or -1 in RG8 SNORM): no prepass coverage
             return lpfloat3( 0, 0, -1 );              // XeGTAO view space is +Z away from the eye
         float3 n = XeGTAO_DecodeOctNormal( e );
         // World -> view: the same mul() every other pass in this backend uses for a matrix, w = 0 for a
