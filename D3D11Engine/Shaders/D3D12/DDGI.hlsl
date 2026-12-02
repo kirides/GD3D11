@@ -203,7 +203,7 @@ float4 TraceProbeRay( float3 origin, float3 dir, float coneSpread )
     // Gothic's flat ambient is light the scene never models (its interiors are lit by it): hits give it off,
     // less what they reflect of it, so an enclosed room settles at the flat level and bounce adds on top
     float3 sunCol = SrgbToLinear( SunColor );
-    float flat = AmbientStrength * dot( sunCol, float3( 0.3333, 0.3333, 0.3333 ) ) * lerp( 1.0, vertLighting, ShadowAOStrength );
+    float flat = AmbientStrength * dot( sunCol, float3( 0.3333, 0.3333, 0.3333 ) );   // the receiver applies the vertex-light AO
     float reflectance = dot( albedo, float3( 0.2126, 0.7152, 0.0722 ) );
     radiance += ambient + flat * ( 1.0 - reflectance ) + albedo * SrgbToLinear( NightFill ) * worldAO;
     return float4( radiance, hitT );

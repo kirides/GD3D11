@@ -714,7 +714,9 @@ float3 ComputeSunLightingPBR( float3 wpos, float3 N, float3 albedo, float vertLi
     }
 
     // Probe-volume GI: its traced irradiance replaces the diffuse ambient (sky occlusion included); the sky
-    // cube still supplies the specular. Outside the volume the ambient above stays.
+    // cube still supplies the specular. Outside the volume the ambient above stays. Where the probes come out
+    // darker than the old ambient, they may only take kDdgiMaxDarkening of it away: the game's art is lit
+    // for that ambient, so the probes add occlusion and bounce rather than relight it.
     [branch]
     if ( DdgiIrradianceIndex != 0u )
     {
@@ -726,6 +728,12 @@ float3 ComputeSunLightingPBR( float3 wpos, float3 N, float3 albedo, float vertLi
             float3 indirect = irr * DdgiIntensity * albedo * DiffuseKd( albedo, metallic ) * ( shadowAO * ssao );
             if ( SkySpecularIndex != 0xFFFFFFFFu && skyVis > 0.0 )
                 indirect += EvaluateSkySpecular( N, V, albedo, roughness, metallic, shadowAO * ssao ) * ( SkyIblIntensity * skyVis );
+            const float kDdgiMaxDarkening = 0.35;
+            const float3 lumW = float3( 0.2126, 0.7152, 0.0722 );
+            float floorLum = dot( ambientSun, lumW ) * ( 1.0 - kDdgiMaxDarkening );
+            float indirectLum = dot( indirect, lumW );
+            if ( indirectLum < floorLum )
+                indirect = indirectLum > 1e-5 ? indirect * ( floorLum / indirectLum ) : ambientSun * ( 1.0 - kDdgiMaxDarkening );
             ambientSun = lerp( ambientSun, indirect, ddgiWeight );
         }
     }

@@ -571,7 +571,7 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
             { "High", 2, "Four rays per pixel with finer steps. Expensive." },
         };
         ComboRow( "GI Quality", "##SsgiQuality", ssgiQuality, &ssgi.Quality );
-        SliderFloatRow( "GI Intensity", "##SsgiIntensity", &ssgi.Intensity, 0.0f, 4.0f, "%.2f",
+        SliderFloatRow( "GI Intensity", "##SsgiIntensity", &ssgi.Intensity, 0.0f, 8.0f, "%.2f",
             "Scales the bounced light." );
         SliderFloatRow( "GI Radius", "##SsgiRadius", &ssgi.Radius, 0.5f, 30.0f, "%.1f m",
             "How far light travels between surfaces. Longer rays find more bounce but cost more." );

@@ -530,7 +530,7 @@ struct SAOSettings {
 // Screen-space global illumination: one diffuse bounce traced against last frame's lit image.
 struct SSGISettings {
     bool Enabled = false;
-    float Intensity = 1.0f;   // scales the bounced light
+    float Intensity = 3.0f;   // scales the bounced light; 1 is physical, which hardly shows against Gothic's ambient
     float Radius = 6.0f;      // ray length in metres (x100 world units)
     int Quality = 1;          // 0 = low, 1 = medium, 2 = high (rays per pixel and march steps)
 };

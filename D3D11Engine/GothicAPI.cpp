@@ -6609,7 +6609,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
 
         const SSGISettings& dSsgi = ds.SsgiSettings;
         s.SsgiSettings.Enabled = GetPrivateProfileBoolA( "SSGI", "Enabled", dSsgi.Enabled, ini );
-        s.SsgiSettings.Intensity = std::clamp( GetPrivateProfileFloatA( "SSGI", "Intensity", dSsgi.Intensity, ini ), 0.0f, 4.0f );
+        s.SsgiSettings.Intensity = std::clamp( GetPrivateProfileFloatA( "SSGI", "Intensity", dSsgi.Intensity, ini ), 0.0f, 8.0f );
         s.SsgiSettings.Radius = std::clamp( GetPrivateProfileFloatA( "SSGI", "Radius", dSsgi.Radius, ini ), 0.5f, 30.0f );
         s.SsgiSettings.Quality = std::clamp( static_cast<int>( GetPrivateProfileIntA( "SSGI", "Quality", dSsgi.Quality, ini.c_str() ) ), 0, 2 );
         const DDGISettings& dDdgi = ds.DdgiSettings;
