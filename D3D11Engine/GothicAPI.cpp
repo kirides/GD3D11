@@ -1596,6 +1596,7 @@ void GothicAPI::DrawWorldMeshNaive() {
 
     State->FrameParticleInfo.clear();
     State->FrameParticles.clear();
+    State->FrameEffectLights.clear();
     State->FrameMeshInstances.clear();
 
     {
@@ -3504,6 +3505,21 @@ void GothicAPI::DrawParticleFX( zCVob* source, zCParticleFX* fx, ParticleFrameDa
 
         std::vector<ParticleInstanceInfo>& part = State->FrameParticles[texture];
 
+        // A glowing spell effect gives off light in its particles' colour: spells such as Fear carry no light
+        // of their own. Additive emitters of an oCVisualFX only, and none riding an item (a torch has a light).
+        bool effectLight = false;
+#ifndef BUILD_SPACER
+        if ( RendererState.RendererSettings.GiLook.EffectLights && fx->GetEmitter()->GetVisAlphaFunc() == zRND_ALPHA_FUNC_ADD ) {
+            if ( oCVisualFX* visFx = source ? source->As<oCVisualFX>() : nullptr ) {
+                const zCVob* origin = visFx->GetOrigin();
+                effectLight = !origin || !origin->As<oCItem>();
+            }
+        }
+#endif
+        XMVECTOR elColor = XMVectorZero(), elPos = XMVectorZero();
+        XMVECTOR elMin = XMVectorReplicate( FLT_MAX ), elMax = XMVectorReplicate( -FLT_MAX );
+        float elWeight = 0.0f;
+
         // Check for kill
         zTParticle* kill = nullptr;
         zTParticle* p = nullptr;
@@ -3571,6 +3587,17 @@ void GothicAPI::DrawParticleFX( zCVob* source, zCParticleFX* fx, ParticleFrameDa
             ii.color = color;
             ii.velocity = p->Vel;
 
+            if ( effectLight ) {
+                // Weighted by how much glow the particle adds: opacity * area in square metres
+                const float w = color.w * std::max( p->Size.x * p->Size.y, 1.0f ) * 1e-4f;
+                const XMVECTOR pos = XMLoadFloat3( reinterpret_cast<const XMFLOAT3*>( &p->PositionWS ) );
+                elColor = XMVectorAdd( elColor, XMVectorScale( XMVectorSet( color.x, color.y, color.z, 0.0f ), w ) );
+                elPos = XMVectorAdd( elPos, XMVectorScale( pos, w ) );
+                elMin = XMVectorMin( elMin, pos );
+                elMax = XMVectorMax( elMax, pos );
+                elWeight += w;
+            }
+
             if ( fx->GetEmitter()->GetVisAlignment() == 2 ) {
                 if ( zCVob* connectedVob = fx->GetConnectedVob() ) {
                     XMFLOAT4X4* worldMatrix = connectedVob->GetWorldMatrixPtr();
@@ -3580,6 +3607,20 @@ void GothicAPI::DrawParticleFX( zCVob* source, zCParticleFX* fx, ParticleFrameDa
             }
 
             fx->UpdateParticle( p );
+        }
+
+        // The effect's glow as one light at its centre: its mean colour, brighter the more it covers
+        if ( elWeight > 0.005f ) {
+            const XMVECTOR hue = XMVectorScale( elColor, 1.0f / elWeight );
+            const float peak = std::max( { XMVectorGetX( hue ), XMVectorGetY( hue ), XMVectorGetZ( hue ) } );
+            if ( peak > 0.02f ) {
+                EffectLightInfo& el = State->FrameEffectLights.emplace_back();
+                XMStoreFloat3( &el.Position, XMVectorScale( elPos, 1.0f / elWeight ) );
+                const float strength = std::min( 1.5f, 0.4f * std::sqrt( elWeight ) );
+                XMStoreFloat3( &el.Color, XMVectorScale( hue, strength / peak ) );
+                const float halfDiag = 0.5f * XMVectorGetX( XMVector3Length( XMVectorSubtract( elMax, elMin ) ) );
+                el.Radius = std::clamp( halfDiag + 400.0f, 400.0f, 1500.0f );
+            }
         }
     }
 
@@ -6273,6 +6314,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "DDGI", "Quality", to_string_locale_independent( s.DdgiSettings.Quality ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "GI", "Contrast", to_string_locale_independent( s.GiLook.Contrast ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "GI", "Saturation", to_string_locale_independent( s.GiLook.Saturation ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "GI", "EffectLights", to_string_locale_independent( s.GiLook.EffectLights ? TRUE : FALSE ).c_str(), ini.c_str() );
 
     // XeGTAO (D3D12's AO_ASSAO implementation)
     WritePrivateProfileStringA( "GTAO", "QualityLevel", to_string_locale_independent( s.GtaoSettings.QualityLevel ).c_str(), ini.c_str() );
@@ -6621,6 +6663,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.DdgiSettings.Quality = std::clamp( static_cast<int>( GetPrivateProfileIntA( "DDGI", "Quality", dDdgi.Quality, ini.c_str() ) ), 0, 2 );
         s.GiLook.Contrast = std::clamp( GetPrivateProfileFloatA( "GI", "Contrast", ds.GiLook.Contrast, ini ), 0.0f, 1.0f );
         s.GiLook.Saturation = std::clamp( GetPrivateProfileFloatA( "GI", "Saturation", ds.GiLook.Saturation, ini ), 0.0f, 2.0f );
+        s.GiLook.EffectLights = GetPrivateProfileBoolA( "GI", "EffectLights", ds.GiLook.EffectLights, ini );
 
         // XeGTAO (D3D12's AO_ASSAO implementation)
         const GTAOSettings& dGtao = ds.GtaoSettings;
@@ -7020,6 +7063,7 @@ std::map<zCTexture*, ParticleRenderInfo>& GothicAPI::GetFrameParticleInfo() {
 }
 
 std::map<zCTexture*, std::vector<ParticleInstanceInfo>>& GothicAPI::GetFrameParticles() { return State->FrameParticles; }
+std::vector<EffectLightInfo>& GothicAPI::GetFrameEffectLights() { return State->FrameEffectLights; }
 const std::list<GVegetationBox*>& GothicAPI::GetVegetationBoxes() { return State->VegetationBoxes; }
 const gtl::flat_hash_map<zCProgMeshProto*, MeshVisualInfo*>& GothicAPI::GetStaticMeshVisuals() { return State->StaticMeshVisuals; }
 gtl::flat_hash_map<zCVobLight*, VobLightInfo*>& GothicAPI::GetVobLightMap() { return State->VobLightMap; }

@@ -1682,6 +1682,27 @@ void D3D12GraphicsEngine::BuildFrameLightBuffer() {
 	if ( ( s_clampFrame % 1024 ) == 0 )
 		gtl::erase_if( s_clampScale, [&]( const auto& e ) { return s_clampFrame - e.second.lastFrame > 600; } );
 
+	// Glowing spell effects (last frame's particles): after the shadow selection and the clamp, which both walk
+	// s_cands in step with dst. Ray-traced shadows where available; never a cube.
+	const UINT effectCount = lightSettings.GiLook.EffectLights ? static_cast<UINT>( m_EffectLights.size() ) : 0u;
+	for ( UINT ei = 0; ei < effectCount && count < m_LightBufferCapacity; ++ei ) {
+		const EffectLightInfo& e = m_EffectLights[ei];
+		GPULight& L = dst[count];
+		L = {};
+		XMStoreFloat3( &L.PositionView, XMVector3TransformCoord( XMLoadFloat3( &e.Position ), view ) );
+		L.Range = e.Radius;
+		L.Color = XMFLOAT4( e.Color.x, e.Color.y, e.Color.z, lightSettings.PointLightSpecularScale( false ) );
+		L.PositionWorld = e.Position;
+		L.ShadowOrigin = e.Position;
+		L.ShadowRange = e.Radius;
+		L.WetCoatScale = lightSettings.PointLightWetReflectionScale( false );
+		L.RtShadowMask = rtPoints ? static_cast<int>( rtStaticMask ) : 0;
+		L.RtFallbackRange = 1.0f;
+		L.RtGroup = static_cast<int>( count );
+		++count;
+	}
+	m_FrameLightCount = count;
+
 	if ( count ) memcpy( m_LightBufferPtr[frame], dst, static_cast<size_t>( count ) * sizeof( GPULight ) );
 }
 
@@ -1893,7 +1914,9 @@ XRESULT D3D12GraphicsEngine::DrawParticleEffects() {
 	// bucketed by texture) + FrameParticleInfo (blend mode per texture). It also calls back into
 	// DrawFrameParticleMeshes (D3D12Fx.cpp) for the mesh-shaped emitters, which draw right there —
 	// before this pass binds the Particle root signature below, so no state has to be restored.
+	Engine::GAPI->GetFrameEffectLights().clear();
 	Engine::GAPI->DrawParticlesSimple();
+	m_EffectLights = Engine::GAPI->GetFrameEffectLights();
 	if ( particles.empty() ) return XR_SUCCESS;
 
 	// ViewProj — identical derivation to DrawWorldMesh (particle positions are world-space).

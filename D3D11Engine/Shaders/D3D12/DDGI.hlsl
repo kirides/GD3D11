@@ -277,6 +277,19 @@ float3 TexelDirection( uint2 xy, uint interior )
     return DdgiOctDecode( ( ( float2( xy ) - 0.5 ) / float( interior ) ) * 2.0 - 1.0 );
 }
 
+// A moving light (spell, carried torch) reaches the probe: it must follow within frames, not a second.
+// The light list puts moving lights first, flagged by Color.w.
+bool NearMovingLight( float3 probePos )
+{
+    for ( uint i = 0; i < LightCount; ++i )
+    {
+        GPULight L = Lights[i];
+        if ( L.Color.w < 0.5 ) break;
+        if ( distance( L.PositionWorld, probePos ) < L.Range + DdgiSpacing ) return true;
+    }
+    return false;
+}
+
 // Faster adaption where the light changed a lot (a torch lit, the sun came out)
 float BlendFactor( float3 current, float3 previous )
 {
@@ -320,6 +333,7 @@ void CSUpdateIrradiance( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, 
         if ( !ProbeIsNew( probe ) && prev.a > 0.5 && live > 0.5 )
         {
             float blend = BlendFactor( irr, prev.rgb );
+            if ( NearMovingLight( float3( ProbeCoord( probe ) ) * DdgiSpacing ) ) blend = min( blend, 0.6 );
             irr = lerp( irr, prev.rgb, blend );
             sky = lerp( sky, saturate( prev.a - 1.0 ), blend );
         }

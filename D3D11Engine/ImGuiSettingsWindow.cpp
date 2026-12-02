@@ -603,6 +603,9 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
             "Colour of the bounced light. Above 1, torches, spells and coloured walls tint their\n"
             "surroundings more strongly." );
         ImGui::EndDisabled();
+        CheckRow( "Spell Effect Lights", &settings.GiLook.EffectLights,
+            "Glowing spell effects light and tint their surroundings in their own colour, also spells\n"
+            "that carry no light of their own (Fear's red glow). With GI on, the light bounces too." );
     }
 
     ImGui::SeparatorText( "Reflections" );

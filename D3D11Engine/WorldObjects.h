@@ -34,6 +34,13 @@ struct ParticleInstanceInfo {
     float3 velocity;
 };
 
+/** Light given off by one glowing (additive) spell particle effect this frame, see GothicAPI::DrawParticleFX */
+struct EffectLightInfo {
+    DirectX::XMFLOAT3 Position;
+    DirectX::XMFLOAT3 Color;   // linear-ish 0..1.5, as a zCVobLight colour * the renderers' light factor
+    float Radius;
+};
+
 /** Mutable per-particle data, updated every frame by the advance CS/VS. */
 struct RainParticleDynamic {
     float3 position;

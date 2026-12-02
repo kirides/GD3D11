@@ -16,6 +16,7 @@ struct GothicAPIState {
 
     std::map<zCTexture*, std::vector<ParticleInstanceInfo>> FrameParticles;
     std::map<zCTexture*, ParticleRenderInfo> FrameParticleInfo;
+    std::vector<EffectLightInfo> FrameEffectLights;
 
     /** Loaded game sections */
     std::map<int, std::map<int, WorldMeshSectionInfo>> WorldSections;

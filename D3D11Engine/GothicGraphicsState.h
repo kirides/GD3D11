@@ -547,6 +547,7 @@ struct DDGISettings {
 struct GILookSettings {
     float Contrast = 0.35f;   // how much darker than the flat ambient the probes may make a surface, 0..1
     float Saturation = 1.25f; // colour of the bounce: 0 = grey, 1 = as traced, 2 = twice as vivid
+    bool EffectLights = true; // glowing spell particles light their surroundings (D3D12/Vulkan)
 };
 
 // Intel XeGTAO. D3D12 ONLY — it is what AOMode::AO_ASSAO selects on that backend (D3D11 keeps its own ASSAO

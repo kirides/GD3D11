@@ -1034,6 +1034,9 @@ public:
     /** Returns this frame's collected particle instances (populated by DrawParticlesSimple). */
     std::map<zCTexture*, std::vector<ParticleInstanceInfo>>& GetFrameParticles();
 
+    /** This frame's glowing spell effects as lights (populated by DrawParticlesSimple, cleared with the particles) */
+    std::vector<EffectLightInfo>& GetFrameEffectLights();
+
     /** Checks if the normalmaps are there */
     bool CheckNormalmapFilesOld();
 

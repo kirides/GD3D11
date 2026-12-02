@@ -2126,6 +2126,9 @@ private:
     Microsoft::WRL::ComPtr<Rhi::Resource> m_DdgiLightBuffer[kBackBufferMax];   // GPULight[kDdgiMaxLights]
     uint8_t* m_DdgiLightPtr[kBackBufferMax] = {};
     UINT GatherDdgiLights( const DirectX::XMFLOAT3& center, float halfDiagonal );
+    // Glowing spell effects as lights (GothicAPI::GetFrameEffectLights), kept from the particle pass for the
+    // next frame's light buffer and probes: the particles are collected after both are built.
+    std::vector<EffectLightInfo> m_EffectLights;
 
     // Transparent-pass self-fog + gamma-space add (include/TransparencyFog.hlsl). Permanent heap CBVs over the
     // three blocks of each m_FogCB[i]; the passes get m_TransparencyFrameIndex (UINT_MAX = feature off).

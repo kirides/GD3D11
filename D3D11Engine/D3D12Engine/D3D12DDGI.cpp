@@ -205,7 +205,7 @@ UINT D3D12GraphicsEngine::GatherDdgiLights( const XMFLOAT3& center, float halfDi
         m_DdgiLightBuffer[frame]->SetName( L"DdgiLights" );
     }
 
-    struct Pick { zCVobLight* vob; XMFLOAT3 pos; float range; float distSq; bool moving; };
+    struct Pick { uintptr_t id; XMFLOAT3 pos; XMFLOAT3 color; float range; float distSq; bool moving; };
     static std::vector<Pick> s_picks;
     s_picks.clear();
     const bool dropStatic = Engine::GAPI->GetRendererState().RendererSettings.DisableStaticPointlights;
@@ -220,25 +220,35 @@ UINT D3D12GraphicsEngine::GatherDdgiLights( const XMFLOAT3& center, float halfDi
         const float distSq = XMVectorGetX( XMVector3LengthSq( XMVectorSubtract( XMLoadFloat3( &pos ), c ) ) );
         const float reach = halfDiagonal + range;
         if ( distSq > reach * reach ) continue;
-        s_picks.push_back( { info->Vob, pos, range, distSq, !isStatic || info->IsPFXVobLight } );
+        // Colour as last animated: visible lights ran DoAnimation this frame, the rest keep their last frame
+        const DWORD col = info->Vob->GetLightColor();
+        constexpr float lightFactor = 1.2f;   // as BuildFrameLightBuffer
+        const XMFLOAT3 color( ( ( col >> 16 ) & 0xFF ) / 255.0f * lightFactor, ( ( col >> 8 ) & 0xFF ) / 255.0f * lightFactor,
+            ( col & 0xFF ) / 255.0f * lightFactor );
+        s_picks.push_back( { reinterpret_cast<uintptr_t>( info->Vob ), pos, color, range, distSq, !isStatic || info->IsPFXVobLight } );
+    }
+    if ( Engine::GAPI->GetRendererState().RendererSettings.GiLook.EffectLights ) {
+        for ( const EffectLightInfo& e : m_EffectLights ) {
+            const float distSq = XMVectorGetX( XMVector3LengthSq( XMVectorSubtract( XMLoadFloat3( &e.Position ), c ) ) );
+            const float reach = halfDiagonal + e.Radius;
+            if ( distSq > reach * reach ) continue;
+            s_picks.push_back( { reinterpret_cast<uintptr_t>( &e ), e.Position, e.Color, e.Radius, distSq, true } );
+        }
     }
     // Total order so the cap cannot flicker between equally distant lights
     std::sort( s_picks.begin(), s_picks.end(), []( const Pick& a, const Pick& b ) {
         if ( a.moving != b.moving ) return a.moving;
         if ( a.distSq != b.distSq ) return a.distSq < b.distSq;
-        return a.vob < b.vob;
+        return a.id < b.id;
     } );
 
     const UINT count = std::min( static_cast<UINT>( s_picks.size() ), kDdgiMaxLights );
     std::array<GPULight, kDdgiMaxLights> stage = {};
-    constexpr float lightFactor = 1.2f;   // as BuildFrameLightBuffer
     for ( UINT i = 0; i < count; ++i ) {
-        // Colour as last animated: visible lights ran DoAnimation this frame, the rest keep their last frame
-        const DWORD col = s_picks[i].vob->GetLightColor();
         GPULight& L = stage[i];
         L.Range = s_picks[i].range;
-        L.Color = XMFLOAT4( ( ( col >> 16 ) & 0xFF ) / 255.0f * lightFactor, ( ( col >> 8 ) & 0xFF ) / 255.0f * lightFactor,
-            ( col & 0xFF ) / 255.0f * lightFactor, s_picks[i].moving ? 1.0f : 0.0f );
+        // .w flags a moving light: DDGI.hlsl lets the probes around it follow it quickly
+        L.Color = XMFLOAT4( s_picks[i].color.x, s_picks[i].color.y, s_picks[i].color.z, s_picks[i].moving ? 1.0f : 0.0f );
         L.PositionWorld = s_picks[i].pos;
         L.ShadowOrigin = s_picks[i].pos;
         L.ShadowRange = s_picks[i].range;
