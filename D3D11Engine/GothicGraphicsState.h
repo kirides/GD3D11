@@ -1063,6 +1063,7 @@ struct GothicRendererSettings {
         WorldTessellationMaxFactor = 8;
         WorldTessellationRange = 4000.0f;
         WorldTessellationStrength = 1.0f;
+        VisibilityBuffer = false;
 #ifdef PUBLIC_RELEASE
         HeightMapShading = false;   // hidden in public builds
         HeightMapPom = false;
@@ -1574,6 +1575,7 @@ struct GothicRendererSettings {
     int WorldTessellationMaxFactor;      // hull-shader cap, 1..16
     float WorldTessellationRange;        // world units; smoothing fades out over the last 25%, no tessellation beyond
     float WorldTessellationStrength;     // global roundness scale, 0..1
+    bool VisibilityBuffer;               // D3D12/Vulkan: per-pixel draw/triangle IDs from the prepass (editor picking); read at startup
     bool HeightMapShading;               // D3D12/Vulkan: per-pixel micro shadows, cavity AO and normals from _HEIGHT.DDS maps
     float HeightMapDepth;                // height-map peak-to-peak range in cm, 0..50; shading and tessellation displacement (0 = off)
     int HeightMapShadowSteps;            // micro-shadow ray steps, 0..32 (0 = no micro shadows)
@@ -1678,6 +1680,8 @@ struct GothicRendererSettings {
             // D3D12 only: overlays the octahedral normal G-buffer the depth prepass writes (the XeGTAO input).
             // D3D11 has no such buffer — it reconstructs normals from depth — so its renderer ignores this.
             bool DisplayNormals;
+            // D3D12/Vulkan visibility buffer overlay: 0 off, 1 by draw, 2 by triangle, 3 by kind.
+            int DisplayVisBuffer;
         } TAA;
         struct {
             bool LazyCascadeUpdate;

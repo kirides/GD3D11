@@ -9,7 +9,7 @@ cbuffer FrameCB : register(b0) { float4x4 ViewProj; };
 cbuffer GrassCB : register(b1)
 {
     float G_Time;             float G_WindStrength;    float G_HeroAffectStrength; float G_PrevTime;
-    float3 G_PlayerPosWS;     float _gpad1;
+    float3 G_PlayerPosWS;     uint G_DrawKey;   // visibility buffer: kVisKindGrass | the box's index this frame
 };
 #define FOGCB_REGISTER b2
 #include "include/FogCB.hlsl"
@@ -88,9 +88,13 @@ VS_IN FetchGrass( VS_ENTRY_IN e )
     i.iworld = LoadFloat4x4Rows( GrassInstances, e.iid * 64 );
     return i;
 }
+uint GrassInstanceId( VS_ENTRY_IN e ) { return e.iid; }
+#define GRASS_ENTRY_ARGS VS_ENTRY_IN e
 #else
 typedef VS_IN VS_ENTRY_IN;
 VS_IN FetchGrass( VS_ENTRY_IN e ) { return e; }
+#define GRASS_ENTRY_ARGS VS_ENTRY_IN e, uint iid : SV_InstanceID
+#define GrassInstanceId( e ) iid
 #endif
 // `clip` is `precise`: VSMain/VSDepth/VSDepthGBuf independently compute the same `mul(GrassWorldPos(...),
 // ViewProj)`, but nothing guarantees bit-identical FP rounding across separately-compiled entry points -
@@ -224,9 +228,10 @@ struct VS_DEPTH_GBUF_OUT
     float3 wpos     : TEXCOORD1;
     float4 currClip : TEXCOORD2;
     float4 prevClip : TEXCOORD3;
+    nointerpolation uint inst : TEXCOORD4;
 };
 
-VS_DEPTH_GBUF_OUT VSDepthGBuf( VS_ENTRY_IN e )
+VS_DEPTH_GBUF_OUT VSDepthGBuf( GRASS_ENTRY_ARGS )
 {
     const VS_IN i = FetchGrass( e );
     VS_DEPTH_GBUF_OUT o;
@@ -242,10 +247,11 @@ VS_DEPTH_GBUF_OUT VSDepthGBuf( VS_ENTRY_IN e )
     // player — a much smaller error than dropping the wind sway's motion entirely.
     o.currClip = mul( float4( wpos, 1.0 ), UnjitteredViewProj );
     o.prevClip = mul( float4( GrassWorldPos( i, G_PrevTime ), 1.0 ), PrevViewProj );
+    o.inst = GrassInstanceId( e );
     return o;
 }
 
-GBUF_OUT PSDepthClipGBuf( VS_DEPTH_GBUF_OUT i )
+GBUF_OUT PSDepthClipGBuf( VS_DEPTH_GBUF_OUT i, uint prim : SV_PrimitiveID )
 {
     clip( tx.Sample( smp, i.uv ).a * 0.7f - 0.5f );   // identical cutout to PSShadowClip/PSMain
 
@@ -257,5 +263,6 @@ GBUF_OUT PSDepthClipGBuf( VS_DEPTH_GBUF_OUT i )
     float3 Ngeo  = ngLen > 1e-6f ? ngRaw / ngLen : float3( 0, 1, 0 );
     if ( dot( Ngeo, CamPosWS - i.wpos ) < 0.0f ) Ngeo = -Ngeo;
 
-    return MakeGBufOut( i.currClip, i.prevClip, normalize( lerp( Ngeo, float3( 0, 1, 0 ), 0.7f ) ) );
+    return MakeGBufOut( i.currClip, i.prevClip, normalize( lerp( Ngeo, float3( 0, 1, 0 ), 0.7f ) ),
+                        VisPackInstanced( G_DrawKey, prim, i.inst ) );
 }

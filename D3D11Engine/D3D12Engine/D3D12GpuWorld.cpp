@@ -55,7 +55,7 @@ namespace {
     constexpr uint32_t kResolvesPerFrame = 64;
     constexpr uint32_t kRefreshPerFrame = 32;     // unresolved materials re-polled without CacheIn
     constexpr uint32_t kOrmIndexMask = 0x0FFFFFFFu;
-    constexpr UINT kCommandStride = 36;   // WorldDrawCommand, WorldCull.hlsl WORLD_DRAW_COMMAND_STRIDE
+    constexpr UINT kCommandStride = 40;   // WorldDrawCommand, WorldCull.hlsl WORLD_DRAW_COMMAND_STRIDE
     constexpr UINT kCubeCommandStride = 32;   // PointShadowCasterCommand, WorldCull.hlsl CUBE_COMMAND_STRIDE
     static_assert( kCubeCommandStride == D3D12GpuScene::kPointCommandStride, "both build PointShadowCasterCommands" );
 

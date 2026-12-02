@@ -120,14 +120,17 @@ def collect_entries():
                 target = TARGET_ALIASES.get(args[2], args[2].strip('"'))
                 if call == "makeComputePSO":
                     target = "cs_6_6"
-                defines = ()
-                if len(args) > defines_index and args[defines_index] not in ("nullptr", ""):
-                    name = args[defines_index]
-                    if name not in macros:
-                        unresolved.append(f"{os.path.basename(path)}: defines '{name}' for {args[0]} {args[1]}")
-                        continue
-                    defines = tuple(macros[name])
-                entries.add((args[0].strip('"'), args[1].strip('"'), target, defines))
+                expr = args[defines_index] if len(args) > defines_index else ""
+                # `cond ? a : b` (a PSO variant chosen at runtime): compile both branches.
+                tern = re.fullmatch(r"[^?]+\?\s*(\w+)\s*:\s*(\w+)", expr)
+                for name in (tern.groups() if tern else (expr,)):
+                    defines = ()
+                    if name not in ("nullptr", ""):
+                        if name not in macros:
+                            unresolved.append(f"{os.path.basename(path)}: defines '{name}' for {args[0]} {args[1]}")
+                            continue
+                        defines = tuple(macros[name])
+                    entries.add((args[0].strip('"'), args[1].strip('"'), target, defines))
     return sorted(entries), unresolved
 
 

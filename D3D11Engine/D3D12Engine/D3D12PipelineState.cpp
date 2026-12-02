@@ -66,6 +66,17 @@ bool D3D12PipelineState::Init( Rhi::Device* device, D3D12ShaderBackend* shaders 
 
 // [Debug] VertexPulling A/B: the pulled VS variants (Shaders/D3D12/include/WorldVertexPull.hlsl).
 static const D3D_SHADER_MACRO kVertexPullDefines[] = { { "VERTEX_PULL", "1" }, { nullptr, nullptr } };
+static const D3D_SHADER_MACRO kVisBufferDefines[] = { { "VISBUFFER", "1" }, { nullptr, nullptr } };
+
+// The prepass G-buffer targets: velocity, normals, and the visibility buffer when it is on.
+static void SetGBufTargets( Rhi::GraphicsPipelineStateDesc& pso, bool visBuffer ) {
+    pso.NumRenderTargets = visBuffer ? 3 : 2;
+    pso.RTVFormats[0] = kVelocityFormat;
+    pso.RTVFormats[1] = kGBufferNormalFormat;
+    pso.RTVFormats[2] = visBuffer ? kVisBufferFormat : DXGI_FORMAT_UNKNOWN;
+    for ( UINT i = 0; i < 3; ++i )
+        pso.BlendState.RenderTarget[i].RenderTargetWriteMask = i < pso.NumRenderTargets ? D3D12_COLOR_WRITE_ENABLE_ALL : 0;
+}
 
 void D3D12PipelineState::CreatePullTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* pulledVs, Rhi::PipelineState** out, const char* what ) {
     desc.InputLayout = { nullptr, 0 };
@@ -176,7 +187,8 @@ bool D3D12PipelineState::CreateWorld() {
     // the bindless diffuse index; the 4th the normal-perturb strength (World.hlsl's wet-ground path only —
     // Vob.hlsl/Skeletal.hlsl's own MaterialCB declarations just don't read it). The world/VOB VSs read the
     // diffuse index for the material's waves (MaterialWaveOffset).
-    rs.AddPerDrawConstants( 6, 4, D3D12_SHADER_VISIBILITY_ALL );  // 10: b6 MaterialCB
+    // The 5th is the visibility-buffer draw key (DepthPrepass.hlsl / Vob.hlsl MatDrawKey).
+    rs.AddPerDrawConstants( 6, 5, D3D12_SHADER_VISIBILITY_ALL );  // 10: b6 MaterialCB
 
     // 11 = wind sway CB (b4, VS only) — read by Vob.hlsl's VSMain (flags/foliage sway + hero-affects-
     // bushes push); World.hlsl/Skeletal.hlsl don't declare b4 so they simply never read it. Only
@@ -205,7 +217,7 @@ bool D3D12PipelineState::CreateWorld() {
     World.VobPull.Cb = World.PullRootParam;
     World.VobPull.Draw = rs.AddPerDrawConstants( 10, 2, D3D12_SHADER_VISIBILITY_VERTEX );
     World.VobPull.InstSrv = rs.AddSRV( 6, D3D12_SHADER_VISIBILITY_VERTEX );
-    // 17 = b11 WorldTessCB root CBV (HS/DS/VS read it); appended last so no existing index moves. Total 63 of 64 DWORDs.
+    // 17 = b11 WorldTessCB root CBV (HS/DS/VS read it); appended last so no existing index moves. Total 64 of 64 DWORDs.
     World.TessRootParam = rs.AddCBV( 11, D3D12_SHADER_VISIBILITY_ALL, 0, D3D12RootLayout::RootDataStatic );
 
     // s0 diffuse: anisotropic per RendererSettings.AnisotropicFiltering (matches D3D11's main texture sampler).
@@ -802,7 +814,7 @@ bool D3D12PipelineState::CreateGhostSkeletal() {
     rs.AddConstants( 0, 16, D3D12_SHADER_VISIBILITY_VERTEX );  // 0: b0 ViewProj
     // Same skeletal ring + instance row as Skeletal.RootSig's t3/b10 — see there.
     rs.AddSRV( 3, D3D12_SHADER_VISIBILITY_VERTEX );                // 1: t3 SkelData
-    rs.AddConstants( 10, 2, D3D12_SHADER_VISIBILITY_VERTEX );     // 2: b10 SkelDrawCB { SkelInstanceRow, SkelVertexBase }
+    rs.AddConstants( 10, 3, D3D12_SHADER_VISIBILITY_VERTEX );     // 2: b10 SkelDrawCB { SkelInstanceRow, SkelVertexBase, SkelDrawKey }
     // 3: b7 GhostAlpha (Skeletal.hlsl's b0..b6 are all spoken for)
     rs.AddConstants( 7, 1, D3D12_SHADER_VISIBILITY_PIXEL );
     // 4: b6 MaterialCB { normal, ORM, DIFFUSE } — the same bindless material block Skeletal.RootSig uses, so
@@ -1017,7 +1029,7 @@ bool D3D12PipelineState::CreateGrassDepthPrepass( const D3D12_INPUT_ELEMENT_DESC
         return false;
     if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "VSDepthGBuf", Shadermodel_VS, Grass.DepthGBufVsBlob.ReleaseAndGetAddressOf() ) )
         return false;
-    if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "PSDepthClipGBuf", Shadermodel_PS, Grass.DepthGBufPsBlob.ReleaseAndGetAddressOf() ) )
+    if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "PSDepthClipGBuf", Shadermodel_PS, Grass.DepthGBufPsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) )
         return false;
     if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "VSDepth", Shadermodel_VS, Grass.DepthVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines )
         || !m_Shaders->CompileFromFile( "Vegetation.hlsl", "VSDepthGBuf", Shadermodel_VS, Grass.DepthGBufVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
@@ -1062,11 +1074,7 @@ bool D3D12PipelineState::CreateGrassDepthPrepass( const D3D12_INPUT_ELEMENT_DESC
     // G-buffer variant: the two real prepass targets instead.
     pso.VS = { Grass.DepthGBufVsBlob->GetBufferPointer(), Grass.DepthGBufVsBlob->GetBufferSize() };
     pso.PS = { Grass.DepthGBufPsBlob->GetBufferPointer(), Grass.DepthGBufPsBlob->GetBufferSize() };
-    pso.NumRenderTargets = 2;
-    pso.RTVFormats[0] = kVelocityFormat;
-    pso.RTVFormats[1] = kGBufferNormalFormat;
-    pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-    pso.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    SetGBufTargets( pso, VisBuffer );
     if ( FAILED( device->CreateGraphicsPipelineState( &pso, Grass.DepthPrepassGBufPSO.ReleaseAndGetAddressOf() ) ) ) {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (grass G-buffer depth prepass)." );
         return false;
@@ -1360,13 +1368,13 @@ bool D3D12PipelineState::CreateDepthPrepassGBuf() {
 
     if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "VSWorldGBuf", Shadermodel_VS, World.DepthPrepassGBufVsBlob.ReleaseAndGetAddressOf() ) )
         return false;
-    if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "PSClipGBuf", Shadermodel_PS, World.DepthPrepassGBufPsBlob.ReleaseAndGetAddressOf() ) )
+    if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "PSClipGBuf", Shadermodel_PS, World.DepthPrepassGBufPsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) )
         return false;
     if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthGBuf", Shadermodel_VS, World.DepthPrepassVobGBufVsBlob.ReleaseAndGetAddressOf() ) )
         return false;
     if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthAttachGBuf", Shadermodel_VS, World.DepthPrepassVobAttachGBufVsBlob.ReleaseAndGetAddressOf() ) )
         return false;
-    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "PSDepthClipBindlessGBuf", Shadermodel_PS, World.DepthPrepassVobGBufPsBlob.ReleaseAndGetAddressOf() ) )
+    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "PSDepthClipBindlessGBuf", Shadermodel_PS, World.DepthPrepassVobGBufPsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) )
         return false;
 
     // Shared state: identical to the depth-only prepass (reversed-Z GREATER_EQUAL, depth-write on, back-face
@@ -1375,17 +1383,13 @@ bool D3D12PipelineState::CreateDepthPrepassGBuf() {
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = World.RootSig.Get();
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    pso.NumRenderTargets = 2;
-    pso.RTVFormats[0] = kVelocityFormat;
-    pso.RTVFormats[1] = kGBufferNormalFormat;
+    SetGBufTargets( pso, VisBuffer );
     pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     pso.SampleDesc.Count = 1;
     pso.SampleMask = UINT_MAX;
     pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     pso.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
     pso.RasterizerState.DepthClipEnable = TRUE;
-    pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-    pso.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     pso.DepthStencilState.DepthEnable = TRUE;
     pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
     pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
@@ -2045,7 +2049,7 @@ bool D3D12PipelineState::CreateSkeletal() {
     // Volatile: the ring keeps receiving records (ghosts, inventory) after a pass binds it.
     rs.AddSRV( 3, D3D12_SHADER_VISIBILITY_VERTEX );                    // 1: t3 SkelData
     // Per-draw, like b6: the skeletal ExecuteIndirect writes both, which keeps it DGC-able on Vulkan.
-    rs.AddPerDrawConstants( 10, 2, D3D12_SHADER_VISIBILITY_VERTEX );  // 2: b10 SkelDrawCB { SkelInstanceRow, SkelVertexBase }
+    rs.AddPerDrawConstants( 10, 3, D3D12_SHADER_VISIBILITY_VERTEX );  // 2: b10 SkelDrawCB { SkelInstanceRow, SkelVertexBase, SkelDrawKey }
     // 3: b3 fog — FogConstants (8 DWORDs); VS: CamPosWS; PS: color/near/far
     rs.AddConstants( 3, 8, D3D12_SHADER_VISIBILITY_ALL );
     // Forward+ point lights (mirrors World.RootSig params 3/4/5, here at 4..6 — see BindFrameLights). All
@@ -2176,7 +2180,7 @@ bool D3D12PipelineState::CreateSkeletal() {
     // on failure DrawSkeletalDepthPrepass falls back to the depth-only PSO above and NPCs simply contribute no
     // per-vertex motion (they still get camera velocity from FillCameraVelocity). Never fails the whole pipeline.
     if ( m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSDepthGBuf", Shadermodel_VS, Skeletal.DepthPrepassGBufVsBlob.ReleaseAndGetAddressOf() )
-        && m_Shaders->CompileFromFile( "Skeletal.hlsl", "PSDepthClipGBuf", Shadermodel_PS, Skeletal.DepthPrepassGBufPsBlob.ReleaseAndGetAddressOf() ) ) {
+        && m_Shaders->CompileFromFile( "Skeletal.hlsl", "PSDepthClipGBuf", Shadermodel_PS, Skeletal.DepthPrepassGBufPsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) ) {
         rs.ValidateShaders( {
             { Skeletal.DepthPrepassGBufVsBlob.Get(), "Skeletal.hlsl:VSDepthGBuf",     D3D12_SHADER_VISIBILITY_VERTEX },
             { Skeletal.DepthPrepassGBufPsBlob.Get(), "Skeletal.hlsl:PSDepthClipGBuf", D3D12_SHADER_VISIBILITY_PIXEL  },
@@ -2184,11 +2188,7 @@ bool D3D12PipelineState::CreateSkeletal() {
         pso.VS = { Skeletal.DepthPrepassGBufVsBlob->GetBufferPointer(), Skeletal.DepthPrepassGBufVsBlob->GetBufferSize() };
         pso.PS = { Skeletal.DepthPrepassGBufPsBlob->GetBufferPointer(), Skeletal.DepthPrepassGBufPsBlob->GetBufferSize() };
         pso.InputLayout = PosedSkinLayout( true );
-        pso.NumRenderTargets = 2;
-        pso.RTVFormats[0] = kVelocityFormat;
-        pso.RTVFormats[1] = kGBufferNormalFormat;
-        pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-        pso.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        SetGBufTargets( pso, VisBuffer );
         if ( FAILED( device->CreateGraphicsPipelineState( &pso, Skeletal.DepthPrepassGBufPSO.ReleaseAndGetAddressOf() ) ) ) {
             Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (skeletal G-buffer prepass) — NPCs will have no per-vertex motion vectors." );
             Skeletal.DepthPrepassGBufPSO.Reset();

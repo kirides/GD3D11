@@ -1203,6 +1203,8 @@ void ImGuiShim::RenderSettingsWindow()
                     shadersToReload |= ShaderCategory::Water;
                 }
             }
+            ImGui::Checkbox( "Visibility buffer (D3D12/Vulkan)", &settings.VisibilityBuffer );
+            ImGui::SetItemTooltip( "Per-pixel draw and triangle IDs from the depth prepass; the editor picks objects with them.\nRestart required." );
 #ifndef PUBLIC_RELEASE
             ImGui::Checkbox( "Water tessellation (D3D12/Vulkan)", &settings.WaterTessellation );
             ImGui::SetItemTooltip( "Tessellates water in the DX11 wave mode; the edge presplit needs a world reload." );
@@ -2279,6 +2281,12 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
                 ImGui::SetItemTooltip("Overlays the octahedral normal G-buffer written by the D3D12 depth prepass\n"
                                       "(the future XeGTAO input). Takes precedence over Display Velocity.\n"
                                       "D3D11 has no such buffer and ignores this.");
+                {
+                    static const char* visModes[] = { "Off", "By draw", "By triangle", "By kind" };
+                    ImGui::Combo("Display Visibility Buffer", &settings.DebugSettings.TAA.DisplayVisBuffer, visModes, IM_ARRAYSIZE(visModes));
+                    ImGui::SetItemTooltip("D3D12/Vulkan with the visibility buffer on: colours each pixel by the draw, triangle or\n"
+                                          "kind (world, VOB, NPC, attachment, grass) the depth prepass wrote there.");
+                }
                 ImGui::EndTabItem();
             }
 

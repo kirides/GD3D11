@@ -2706,7 +2706,9 @@ void D3D12GraphicsEngine::DrawVegetationDepthPrepass() {
 	const D3D12_RECT     sc = { 0, 0, m_Resolution.x, m_Resolution.y };
 
 	bool bound = false;
-	for ( GVegetationBox* box : vegetationBoxes ) {
+	UINT boxIndex = 0;
+	for ( auto it = vegetationBoxes.begin(); it != vegetationBoxes.end(); ++it, ++boxIndex ) {
+		GVegetationBox* box = *it;
 		if ( !box || box->GetSpotCount() == 0 ) continue;
 
 		XMFLOAT3 bbMin, bbMax;
@@ -2742,6 +2744,11 @@ void D3D12GraphicsEngine::DrawVegetationDepthPrepass() {
 			if ( d12 && d12->HasSRV() ) grassSrv = d12->GetSrvGpuHandle();
 		}
 		m_CmdList->SetGraphicsRootDescriptorTable( 1, grassSrv );
+		if ( gbuf ) {
+			// GrassCB's last DWORD: the visibility-buffer key, the box's index in GetVegetationBoxes() this frame.
+			const UINT key = VisDrawKey( EVisKind::Grass, boxIndex );
+			m_CmdList->SetGraphicsRoot32BitConstants( 3, 1, &key, 7 );
+		}
 
 		const UINT numIndices = mesh->GetNumIndices();
 		const UINT numInstances = static_cast<UINT>( box->GetSpotCount() );
@@ -3616,11 +3623,11 @@ bool D3D12GraphicsEngine::CreateWorldIndirectSignature() {
     args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
     args[0].Constant.RootParameterIndex = 10;                 // b6 MaterialCB (world root sig)
     args[0].Constant.DestOffsetIn32BitValues = 0;
-    args[0].Constant.Num32BitValuesToSet = 4;                 // normal, orm, diffuse, normal-perturb strength
+    args[0].Constant.Num32BitValuesToSet = 5;                 // normal, orm, diffuse, normal-perturb strength, draw key
     args[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
 
     D3D12_COMMAND_SIGNATURE_DESC sigDesc = {};
-    sigDesc.ByteStride = sizeof( WorldDrawCommand );          // 36 B; MUST match the struct + shader layout
+    sigDesc.ByteStride = sizeof( WorldDrawCommand );          // 40 B; MUST match the struct + shader layout
     sigDesc.NumArgumentDescs = _countof( args );
     sigDesc.pArgumentDescs = args;
     // A command that sets root constants must carry the root signature its param index refers to.
@@ -4039,7 +4046,7 @@ void D3D12GraphicsEngine::BuildWorldDrawCommands() {
             c.Draw.BaseVertexLocation = 0;
             c.Draw.StartInstanceLocation = 0;
             if ( alphaTested ) { alphaCmds.push_back( c ); }
-            else               { cmds[count++] = c; opaqueCmds.push_back( c ); }
+            else               { c.DrawKey = VisDrawKey( EVisKind::World, count ); cmds[count++] = c; opaqueCmds.push_back( c ); }
             m_WorldDrawnIndices += static_cast<unsigned int>( mesh->Indices.size() );
         }
     }
@@ -4047,6 +4054,7 @@ void D3D12GraphicsEngine::BuildWorldDrawCommands() {
     // shader and [opaque, total) with the clipping one.
     m_WorldOpaqueDrawCount = count;
     if ( !alphaCmds.empty() ) {
+        for ( size_t i = 0; i < alphaCmds.size(); ++i ) alphaCmds[i].DrawKey = VisDrawKey( EVisKind::World, count + static_cast<UINT>( i ) );
         std::memcpy( cmds + count, alphaCmds.data(), alphaCmds.size() * sizeof( WorldDrawCommand ) );
         count += static_cast<UINT>( alphaCmds.size() );
     }
@@ -4059,6 +4067,11 @@ void D3D12GraphicsEngine::BuildWorldDrawCommands() {
     m_WorldDepthMergedCount = ( count < kMaxWorldDrawCommands )
         ? CoalesceWorldDepthCommands( opaqueCmds, cmds + count, kMaxWorldDrawCommands - count )
         : 0;
+    // A merged run's SV_PrimitiveID counts from the run's start, so its key names the run itself: the
+    // visibility-buffer reader takes cmds[key].StartIndexLocation + 3 * prim, which is the same world-IB triangle
+    // either way, and that triangle finds its mesh.
+    for ( UINT i = 0; i < m_WorldDepthMergedCount; ++i )
+        cmds[count + i].DrawKey = VisDrawKey( EVisKind::World, count + i );
 
     // Not sorted here: the transparency queue orders them against every other blended drawable.
 }
@@ -4068,9 +4081,9 @@ void D3D12GraphicsEngine::BuildWorldDrawCommands() {
 bool D3D12GraphicsEngine::CreateVobIndirectSignature() {
     D3D12_INDIRECT_ARGUMENT_DESC args[4] = {};
     args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
-    args[0].Constant.RootParameterIndex = 10;                 // b6 MaterialCB { normal, orm, diffuse }
+    args[0].Constant.RootParameterIndex = 10;                 // b6 MaterialCB { normal, orm, diffuse, alpha, draw key }
     args[0].Constant.DestOffsetIn32BitValues = 0;
-    args[0].Constant.Num32BitValuesToSet = 3;
+    args[0].Constant.Num32BitValuesToSet = 5;
     args[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
     args[1].Constant.RootParameterIndex = 11;                 // b4 WindCB: overwrite only minHeight/maxHeight (@4,5)
     args[1].Constant.DestOffsetIn32BitValues = 4;
@@ -4082,7 +4095,7 @@ bool D3D12GraphicsEngine::CreateVobIndirectSignature() {
     args[3].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
 
     D3D12_COMMAND_SIGNATURE_DESC sigDesc = {};
-    sigDesc.ByteStride = sizeof( VobDrawCommand );            // 56 B; MUST match the struct + arg layout
+    sigDesc.ByteStride = sizeof( VobDrawCommand );            // 64 B; MUST match the struct + arg layout
     sigDesc.NumArgumentDescs = _countof( args );
     sigDesc.pArgumentDescs = args;
     // Commands set root constants (b6/b4), so the signature must carry the root signature those param indices refer to.
@@ -4109,12 +4122,14 @@ bool D3D12GraphicsEngine::CreateVobIndirect() {
 
     // The trailing 8 bytes (VisualIndex + LodBucket) sit PAST the arguments the GPU reads; ByteStride only has
     // to cover them, so they are ours (VobCull.hlsl's CSPatchArgs reads both out of the buffer it patches).
-    static_assert( sizeof( VobDrawCommand ) == 56, "VobDrawCommand must match the command signature arg layout (56 B stride)" );
+    static_assert( sizeof( VobDrawCommand ) == 64, "VobDrawCommand must match the command signature arg layout (64 B stride)" );
     static_assert( offsetof( VobDrawCommand, MatNormalIndex ) == 0, "b6 consts lead the VOB command" );
-    static_assert( offsetof( VobDrawCommand, WindMinHeight ) == 12, "b4[4..5] follows b6" );
-    static_assert( offsetof( VobDrawCommand, VertexBase ) == 20 && offsetof( VobDrawCommand, InstanceBase ) == 24, "b10 follows b4 (VobCull.hlsl AppendSceneCommand)" );
-    static_assert( offsetof( VobDrawCommand, Draw ) == 28, "VobDrawCommand draw args must be last of the indirect arguments" );
-    static_assert( offsetof( VobDrawCommand, VisualIndex ) == 48 && offsetof( VobDrawCommand, LodBucket ) == 52, "VisualIndex must follow the indirect arguments" );
+    static_assert( offsetof( VobDrawCommand, DrawKey ) == 16, "b6[4] is the draw key (VobCull.hlsl AppendSceneCommand)" );
+    static_assert( offsetof( VobDrawCommand, WindMinHeight ) == 20, "b4[4..5] follows b6" );
+    static_assert( offsetof( VobDrawCommand, VertexBase ) == 28 && offsetof( VobDrawCommand, InstanceBase ) == 32, "b10 follows b4 (VobCull.hlsl AppendSceneCommand)" );
+    static_assert( offsetof( VobDrawCommand, Draw ) == 36, "VobDrawCommand draw args must be last of the indirect arguments" );
+    static_assert( offsetof( VobDrawCommand, VisualIndex ) == 56 && offsetof( VobDrawCommand, LodBucket ) == 60, "VisualIndex must follow the indirect arguments" );
+    static_assert( sizeof( VobDrawCommand ) == 64, "VobCull.hlsl VOB_DRAW_COMMAND_STRIDE" );
 
     if ( !CreateVobIndirectSignature() ) return false;
 
@@ -4347,6 +4362,7 @@ UINT D3D12GraphicsEngine::BuildVobDrawCommands( const std::vector<FrameVobUpload
     auto finish = [&]() -> UINT {
         if ( outOpaqueCount ) *outOpaqueCount = count;
         if ( !alphaCmds.empty() ) {
+            for ( size_t i = 0; i < alphaCmds.size(); ++i ) alphaCmds[i].DrawKey = VisDrawKey( EVisKind::Vob, count + static_cast<UINT>( i ) );
             std::memcpy( cmds + count, alphaCmds.data(), alphaCmds.size() * sizeof( VobDrawCommand ) );
             count += static_cast<UINT>( alphaCmds.size() );
         }
@@ -4570,7 +4586,7 @@ UINT D3D12GraphicsEngine::BuildVobDrawCommands( const std::vector<FrameVobUpload
             VobDrawCommand n = s.Cmd;
             if ( cpuLodSplit ) n.Draw.InstanceCount = cpuNearCount;
             if ( s.AlphaTested ) alphaCmds.push_back( n );
-            else                 cmds[count++] = n;
+            else                 { n.DrawKey = VisDrawKey( EVisKind::Vob, count ); cmds[count++] = n; }
             if ( resolveMaps )
                 m_VobDrawnTriangles += ( s.Cmd.Draw.IndexCountPerInstance / 3 ) * up.numInstances;
 
@@ -4595,6 +4611,7 @@ UINT D3D12GraphicsEngine::BuildVobDrawCommands( const std::vector<FrameVobUpload
                     f.Draw.InstanceCount = 0;
                     f.InstanceBase = kVobFarRunBit | ( up.instanceBase + up.numInstances - 1u );
                 }
+                f.DrawKey = VisDrawKey( EVisKind::Vob, count );
                 cmds[count++] = f;   // not counted in m_VobDrawnTriangles: the near command already
             }                        // counted every instance, keeping that stat a pre-cull upper bound
         }
@@ -4621,9 +4638,9 @@ UINT D3D12GraphicsEngine::BuildVobDrawCommands( const std::vector<FrameVobUpload
 bool D3D12GraphicsEngine::CreateSkeletalIndirectSignature() {
     D3D12_INDIRECT_ARGUMENT_DESC args[3] = {};
     args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
-    args[0].Constant.RootParameterIndex = 2;                   // b10 SkelDrawCB { SkelInstanceRow, SkelVertexBase }
+    args[0].Constant.RootParameterIndex = 2;                   // b10 SkelDrawCB { SkelInstanceRow, SkelVertexBase, SkelDrawKey }
     args[0].Constant.DestOffsetIn32BitValues = 0;
-    args[0].Constant.Num32BitValuesToSet = 2;
+    args[0].Constant.Num32BitValuesToSet = 3;
     args[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
     args[1].Constant.RootParameterIndex = 11;                  // b6 MaterialCB { normal, orm, diffuse }
     args[1].Constant.DestOffsetIn32BitValues = 0;
@@ -4651,12 +4668,13 @@ bool D3D12GraphicsEngine::CreateSkeletalIndirect() {
 
     // Root constants and a draw, nothing else: the mesh comes from the arena (Base/StartIndex), the instance
     // and bones from the skeletal ring row. On Vulkan both constants are push constants, so DGC can run it.
-    static_assert( sizeof( SkeletalDrawCommand ) == 40, "SkeletalDrawCommand must match the command signature arg layout (40 B stride)" );
+    static_assert( sizeof( SkeletalDrawCommand ) == 44, "SkeletalDrawCommand must match the command signature arg layout (44 B stride)" );
     // D3D12 requires the arguments in increasing root-parameter order: b10 (param 2) before b6 (param 11).
     static_assert( offsetof( SkeletalDrawCommand, InstanceRow ) == 0, "SkeletalDrawCommand b10 must lead" );
     static_assert( offsetof( SkeletalDrawCommand, VertexBase ) == 4, "SkeletalDrawCommand b10.y must follow b10.x" );
-    static_assert( offsetof( SkeletalDrawCommand, MatNormalIndex ) == 8, "SkeletalDrawCommand b6 consts must follow b10" );
-    static_assert( offsetof( SkeletalDrawCommand, Draw ) == 20, "SkeletalDrawCommand draw args must be last" );
+    static_assert( offsetof( SkeletalDrawCommand, DrawKey ) == 8, "SkeletalDrawCommand b10.z (draw key) must follow b10.y" );
+    static_assert( offsetof( SkeletalDrawCommand, MatNormalIndex ) == 12, "SkeletalDrawCommand b6 consts must follow b10" );
+    static_assert( offsetof( SkeletalDrawCommand, Draw ) == 24, "SkeletalDrawCommand draw args must be last" );
 
     if ( !CreateSkeletalIndirectSignature() ) return false;
 
@@ -4770,7 +4788,7 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
                 c.Draw.BaseVertexLocation    = static_cast<INT>( sub.Posed );   // arena indices, posed vertices
                 c.Draw.StartInstanceLocation = 0;
                 if ( alphaTested ) alphaSkelCmds.push_back( c );
-                else               cmds[count++] = c;
+                else               { c.DrawKey = VisDrawKey( EVisKind::Skeletal, count ); cmds[count++] = c; }
                 m_SkeletalDrawnTriangles += range->IndexCount / 3;
             }
             if ( count + alphaSkelCmds.size() >= kMaxSkeletalDrawCommands ) break;
@@ -4778,6 +4796,7 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
         // Alpha-tested run appended behind the opaque one — see m_WorldOpaqueDrawCount.
         m_SkeletalOpaqueDrawCount = count;
         if ( !alphaSkelCmds.empty() ) {
+            for ( size_t i = 0; i < alphaSkelCmds.size(); ++i ) alphaSkelCmds[i].DrawKey = VisDrawKey( EVisKind::Skeletal, count + static_cast<UINT>( i ) );
             std::memcpy( cmds + count, alphaSkelCmds.data(), alphaSkelCmds.size() * sizeof( SkeletalDrawCommand ) );
             count += static_cast<UINT>( alphaSkelCmds.size() );
         }
@@ -4914,10 +4933,11 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
             c.VisualIndex = 0xFFFFFFFFu;   // never GPU-culled: "leave the CPU's instance count alone"
             c.LodBucket   = kLodBucketNear;   // attachments never split; VisualIndex already skips them
             if ( b.alphaTested ) alphaAttachCmds.push_back( c );
-            else                 cmds[count++] = c;
+            else                 { c.DrawKey = VisDrawKey( EVisKind::Attach, count ); cmds[count++] = c; }
         }
         m_AttachOpaqueDrawCount = count;
         if ( !alphaAttachCmds.empty() ) {
+            for ( size_t i = 0; i < alphaAttachCmds.size(); ++i ) alphaAttachCmds[i].DrawKey = VisDrawKey( EVisKind::Attach, count + static_cast<UINT>( i ) );
             std::memcpy( cmds + count, alphaAttachCmds.data(), alphaAttachCmds.size() * sizeof( VobDrawCommand ) );
             count += static_cast<UINT>( alphaAttachCmds.size() );
         }

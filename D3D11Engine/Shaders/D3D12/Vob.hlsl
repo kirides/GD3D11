@@ -30,7 +30,7 @@ SamplerComparisonState  shadowCmp : register(s2);
 // whole instanced-VOB pass (color/depth/shadow) submits as one ExecuteIndirect. The classic t0-table PS
 // (PSMain/PSDepthClip/PSShadowClip, used by node attachments) simply never reads the 3rd field.
 // Vob's 4th b6 constant: material color alpha, read only by PSAlphaBlendBindless.
-#define MATERIALCB_EXTRA_FIELDS float MatAlpha;
+#define MATERIALCB_EXTRA_FIELDS float MatAlpha; uint MatDrawKey;
 #include "include/MaterialCB.hlsl"
 #include "include/MaterialFx.hlsl"
 #undef MATERIALCB_EXTRA_FIELDS
@@ -422,6 +422,7 @@ struct VS_GBUF_IN
     row_major float3x4 iworld : INSTANCE_WORLD_MATRIX;
     row_major float3x4 iprev  : INSTANCE_PREV_WORLD_MATRIX;   // VobInstanceInfo::prevWorld (@64)
     float2   iwind     : INSTANCE_WINDFLUENCE;
+    uint     iid       : SV_InstanceID;
 };
 struct VS_GBUF_OUT
 {
@@ -430,6 +431,7 @@ struct VS_GBUF_OUT
     float3 wnrm     : TEXCOORD1;
     float4 currClip : TEXCOORD2;
     float4 prevClip : TEXCOORD3;
+    nointerpolation uint inst : TEXCOORD4;   // instance within the draw, for the visibility buffer
 };
 
 #ifdef VERTEX_PULL
@@ -441,6 +443,7 @@ VS_GBUF_IN FetchVobGBufVertex( VS_GBUF_ENTRY_IN e )
     VS_GBUF_IN i;
     i.pos = v.pos; i.nrm = v.nrm; i.uv = v.uv;
     i.iworld = inst.world; i.iprev = inst.prevWorld; i.iwind = inst.wind;
+    i.iid = e.iid;
     return i;
 }
 #else
@@ -469,6 +472,7 @@ VS_GBUF_OUT VSDepthGBuf( VS_GBUF_ENTRY_IN e )
     float3 prevWorldPos = mul( i.iprev, float4( prevLocalPos, 1.0 ) );
     prevWorldPos += MaterialWaveOffset( prevWorldPos, MatDiffuseIndex, true );
     o.prevClip = mul( float4( prevWorldPos, 1.0 ), PrevViewProj );
+    o.inst = i.iid;
     return o;
 }
 
@@ -485,13 +489,14 @@ VS_GBUF_OUT VSDepthAttachGBuf( VS_GBUF_ENTRY_IN e )
     // Attachments (weapons/heads/held items) ride the bone they hang off, so their prevWorld is a genuinely
     // different matrix each frame — this is what gives a swung sword real motion vectors.
     o.prevClip = mul( float4( mul( i.iprev, float4( localPos, 1.0 ) ), 1.0 ), PrevViewProj );
+    o.inst = i.iid;
     return o;
 }
 
-GBUF_OUT PSDepthClipBindlessGBuf( VS_GBUF_OUT i )
+GBUF_OUT PSDepthClipBindlessGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
 {
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
     clip( difTex.Sample( smp, i.uv ).a - 0.5 );
-    return MakeGBufOut( i.currClip, i.prevClip, i.wnrm );
+    return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPackInstanced( MatDrawKey, prim, i.inst ) );
 }

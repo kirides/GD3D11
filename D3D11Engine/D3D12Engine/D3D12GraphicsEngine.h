@@ -465,7 +465,7 @@ private:
     // The per-frame GrassCB (b1). Built ONCE per frame and pushed identically by the prepass, the CSM caster
     // and the lit pass — every grass VS derives its swayed world position from these, so a pass that saw a
     // different G_Time would place the blade somewhere else and z-fight against the prepass' own depth.
-    struct GrassCBData { float Time; float WindStrength; float HeroAffectStrength; float PrevTime; XMFLOAT3 PlayerPosWS; float _pad1; };
+    struct GrassCBData { float Time; float WindStrength; float HeroAffectStrength; float PrevTime; XMFLOAT3 PlayerPosWS; float _pad1; };   // _pad1 = Vegetation.hlsl's G_DrawKey, set per box by the prepass
     GrassCBData MakeGrassConstants() const;
 
     // Binds every frame-constant root argument of World.RootSig (b0 ViewProj, b1 fog, the Forward+ light
@@ -861,12 +861,13 @@ private:
     // b6 { normal, orm, diffuse } bindless indices (root consts @ param 10) + DrawIndexedArguments. This removes
     // the thousands of per-draw SetGraphicsRootDescriptorTable + DrawIndexedInstanced calls (the ~70%-of-pass CPU
     // cost) and the duplicate BSP walk. The UPLOAD arg ring stays in GENERIC_READ (which includes INDIRECT_ARGUMENT).
-    struct WorldDrawCommand {                       // 9 DWORDs = 36 bytes; MUST match the command signature layout
+    struct WorldDrawCommand {                       // 10 DWORDs = 40 bytes; MUST match the command signature layout
         uint32_t MatNormalIndex;
         uint32_t MatOrmIndex;
         uint32_t MatDiffuseIndex;
         float    MatNormalStrength;                 // 1.0 for a real normalmap; DEFAULT_NOISE_NORMALMAP_STRENGTH (0.10)
                                                       // when MatNormalIndex is the rain-distortion fallback (see BuildWorldDrawCommands)
+        uint32_t DrawKey;                           // b6[4] visibility-buffer draw key (VisDrawKey), 0 outside the main view
         D3D12_DRAW_INDEXED_ARGUMENTS Draw;          // IndexCountPerInstance, InstanceCount, Start*, BaseVertex, StartInstance
     };
     static constexpr UINT kMaxWorldDrawCommands = 16384;
@@ -963,27 +964,29 @@ private:
     void CullGpuWorldMain();
     void CullGpuWorldLate();   // two-phase: the main view's clusters not drawn early, against the Hi-Z of the early depth
 
-    struct VobDrawCommand {                          // 56 bytes; all members 4-byte, no GPUVA alignment to keep
+    struct VobDrawCommand {                          // 64 bytes; all members 4-byte, no GPUVA alignment to keep
         uint32_t MatNormalIndex;                     // @0  b6.x  (0xFFFFFFFF = no normal map)
         uint32_t MatOrmIndex;                        // @4  b6.y  (default ORM slot when no _FX)
         uint32_t MatDiffuseIndex;                    // @8  b6.z  bindless diffuse (alpha clip + albedo)
-        float    WindMinHeight;                      // @12 b4[4] per-visual bbox.min.y
-        float    WindMaxHeight;                      // @16 b4[5] per-visual bbox.max.y
+        float    MatAlpha = 1.0f;                    // @12 b6.w  Vob.hlsl's MatAlpha (read by the blended PS only)
+        uint32_t DrawKey;                            // @16 b6[4] visibility-buffer draw key (VisDrawKey)
+        float    WindMinHeight;                      // @20 b4[4] per-visual bbox.min.y
+        float    WindMaxHeight;                      // @24 b4[5] per-visual bbox.max.y
         // The pulled VS adds these to SV_VertexID / SV_InstanceID, which exclude the draw's bases (root param 15, b10).
         // VertexBase mirrors Draw.BaseVertexLocation. InstanceBase mirrors Draw.StartInstanceLocation, except that a
         // GPU-culled far run sets kVobFarRunBit and names the LAST element of its visual's block (CSPatchArgs packs the
         // far survivors backward from there, and rewriting root arguments on the GPU would escape the Vulkan CPU replay).
-        uint32_t VertexBase;                         // @20 b10.x
-        uint32_t InstanceBase;                       // @24 b10.y
-        D3D12_DRAW_INDEXED_ARGUMENTS Draw;           // @28 (20 bytes) — ends the indirect arguments at @48
+        uint32_t VertexBase;                         // @28 b10.x
+        uint32_t InstanceBase;                       // @32 b10.y
+        D3D12_DRAW_INDEXED_ARGUMENTS Draw;           // @36 (20 bytes) — ends the indirect arguments at @56
         // --- Past the end of the command signature's arguments. ExecuteIndirect reads the args packed from
         // offset 0 and only requires ByteStride to COVER them, so trailing fields are free per-command payload
         // for our own compute passes. VisualIndex tells CSPatchArgs which per-visual surviving-instance count
         // to write into Draw.InstanceCount; 0xFFFFFFFF = "leave the CPU's count alone" (not GPU-culled).
-        uint32_t VisualIndex;                        // @48
+        uint32_t VisualIndex;                        // @56
         // Which of the visual's two compacted instance runs this command draws; CSPatchArgs picks the
         // matching count + StartInstanceLocation from it.
-        uint32_t LodBucket;                          // @52
+        uint32_t LodBucket;                          // @60
     };
     static constexpr uint32_t kVobFarRunBit = 0x80000000u;   // VobVertexPull.hlsl kVobFarRun
     // Instance buffers a VS reads through a root SRV (the pulled VOB draws) after a GPU write: the IA read states plus NON_PIXEL_SHADER_RESOURCE.
@@ -996,7 +999,7 @@ private:
     // bump would multiply across 3 cascades x kBackBufferCount rings and cost real 32-bit address space.
     static constexpr UINT kMaxVobDrawCommands       = 16384;  // main view: visuals x materials x sub-meshes
     static constexpr UINT kMaxShadowVobDrawCommands = 8192;   // per shadow cascade; overflow logs + drops
-    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_VobIndirectCmdSig;        // b6(3) + b4[4..5](2) + b10(2) + DrawIndexed
+    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_VobIndirectCmdSig;        // b6(5) + b4[4..5](2) + b10(2) + DrawIndexed
     // Every static VOB sub-mesh in one DEFAULT-heap VB/IB pair — see D3D12VobArena.h. Filled from OnAddVob
     // (which fires per vob during world load, so the world is resident before the first frame) and flushed
     // once per frame at the top of UploadFrameVobInstances.
@@ -1135,20 +1138,21 @@ private:
     // (Base/StartIndex in the draw) and per-vob data in the skeletal ring (t3, located by SkelInstanceRow) or
     // the VOB instance ring (StartInstanceLocation). That keeps both signatures DGC-able on Vulkan.
     // Argument order follows the root parameter order (D3D12 requires it increasing): b10 is param 2, b6 param 11.
-    struct SkeletalDrawCommand {                     // 40 bytes
+    struct SkeletalDrawCommand {                     // 44 bytes
         uint32_t InstanceRow;                        // @0  b10.x SkeletalInstanceGPU row in the skeletal ring
         uint32_t VertexBase;                         // @4  b10.y first posed vertex (== Draw.BaseVertexLocation); the pulled VS adds it to SV_VertexID
-        uint32_t MatNormalIndex;                     // @8  b6.x  (0xFFFFFFFF = no normal map)
-        uint32_t MatOrmIndex;                        // @12 b6.y  (default ORM slot when no _FX)
-        uint32_t MatDiffuseIndex;                    // @16 b6.z  bindless diffuse (alpha clip + albedo)
-        D3D12_DRAW_INDEXED_ARGUMENTS Draw;           // @20 (20 bytes)
+        uint32_t DrawKey;                            // @8  b10.z visibility-buffer draw key (VisDrawKey)
+        uint32_t MatNormalIndex;                     // @12 b6.x  (0xFFFFFFFF = no normal map)
+        uint32_t MatOrmIndex;                        // @16 b6.y  (default ORM slot when no _FX)
+        uint32_t MatDiffuseIndex;                    // @20 b6.z  bindless diffuse (alpha clip + albedo)
+        D3D12_DRAW_INDEXED_ARGUMENTS Draw;           // @24 (20 bytes)
     };
     // Both are per-frame-in-flight UPLOAD rings, so keep the caps tight — the 32-bit address space is the
     // binding constraint, not the command count. A crowd of NPCs is ~100 vobs x a handful of materials x
     // sub-meshes; overflow logs once and drops the tail (same contract as the VOB/world rings).
     static constexpr UINT kMaxSkeletalDrawCommands = 4096;   // base skinned meshes (visual x material x sub-mesh)
     static constexpr UINT kMaxAttachDrawCommands   = 4096;   // node attachments (weapons/heads/held items)
-    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_SkeletalIndirectCmdSig;  // b10(2) + b6(3) + DrawIndexed
+    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_SkeletalIndirectCmdSig;  // b10(3) + b6(3) + DrawIndexed
     Microsoft::WRL::ComPtr<Rhi::Resource> m_SkeletalDrawArgs[kBackBufferMax];
     uint8_t* m_SkeletalDrawArgsPtr[kBackBufferMax] = {};
     UINT m_SkeletalDrawCount = 0;                    // commands built this frame (prepass + color share them)
@@ -1682,6 +1686,11 @@ private:
     UINT m_VelocitySrvSlot = UINT_MAX;    // SRV for the debug overlay + future TAA/FSR3 consumers
     UINT m_VelocityUavSlot = UINT_MAX;    // UAV the FillCameraVelocity compute pass writes through (bindless)
     UINT m_NormalSrvSlot = UINT_MAX;      // SRV for the debug overlay + future XeGTAO
+    // Visibility buffer (kVisBufferFormat), the prepass' third target while m_Pipelines.VisBuffer; rests like m_NormalBuffer.
+    Microsoft::WRL::ComPtr<Rhi::Resource>      m_VisBuffer;
+    D3D12_CPU_DESCRIPTOR_HANDLE m_VisBufferRtv = {};  // RTV heap slot kBackBufferMax+11
+    UINT m_VisBufferSrvSlot = UINT_MAX;
+    bool VisBufferActive() const { return m_VisBuffer && MotionGBufferActive(); }
     bool m_MotionResourcesReady = false;  // false disables the whole feature (prepass falls back to depth-only)
     bool m_VelocityInPixelState = false;  // tracks RT vs shader-read rest state
     // The combined shader-read state m_VelocityBuffer rests in once FillCameraVelocity has run — the debug

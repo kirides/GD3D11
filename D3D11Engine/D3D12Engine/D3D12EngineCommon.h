@@ -269,6 +269,17 @@ inline constexpr DXGI_FORMAT kHdrBackBufferFormat = DXGI_FORMAT_R10G10B10A2_UNOR
 // be derived in that algorithm's own pass rather than widened into this shared buffer.
 inline constexpr DXGI_FORMAT kVelocityFormat = DXGI_FORMAT_R16G16_FLOAT;
 inline constexpr DXGI_FORMAT kGBufferNormalFormat = DXGI_FORMAT_R16G16_FLOAT;
+// Visibility buffer, cleared to 0: x = draw key, y = triangle (+ instance << 16 for instanced kinds). See include/VisBuffer.hlsl.
+inline constexpr DXGI_FORMAT kVisBufferFormat = DXGI_FORMAT_R32G32_UINT;
+enum class EVisKind : uint32_t {
+    None = 0, World = 1, WorldGpu = 2, Vob = 3, VobScene = 4, Skeletal = 5, Attach = 6, Grass = 7, WorldGpuLate = 8,
+};
+inline constexpr uint32_t kVisDrawBits = 28;
+inline constexpr uint32_t kVisDrawMask = ( 1u << kVisDrawBits ) - 1u;
+/** The draw key a command carries: its kind and its index in that kind's command list. */
+inline constexpr uint32_t VisDrawKey( EVisKind kind, uint32_t index ) {
+    return ( static_cast<uint32_t>( kind ) << kVisDrawBits ) | ( index & kVisDrawMask );
+}
 // FSR 2/3 reactive mask (render res): 0 = trust history, 1 = take the current frame. Written by the rain draw.
 inline constexpr DXGI_FORMAT kFsrReactiveFormat = DXGI_FORMAT_R8_UNORM;
 

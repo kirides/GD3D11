@@ -490,7 +490,7 @@ RWByteAddressBuffer             SceneArgCount : register( u1 );   // [0] opaque,
 // Cube commands only: { count, visual indices } of the casters left out because their texture is not resident.
 RWByteAddressBuffer             BakeReport    : register( u2 );
 
-#define VOB_DRAW_COMMAND_STRIDE 56u   // D3D12GraphicsEngine::VobDrawCommand
+#define VOB_DRAW_COMMAND_STRIDE 64u   // D3D12GraphicsEngine::VobDrawCommand
 
 [numthreads(1, 1, 1)]
 void CSClearCounts()
@@ -505,12 +505,14 @@ void AppendSceneCommand( SceneTemplate t, uint indexCount, uint startIndex, uint
     SceneArgCount.InterlockedAdd( alpha ? 4u : 0u, 1u, slot );
     if ( slot >= ( alpha ? AlphaCapacity : OpaqueCapacity ) ) return;   // the draw clamps the count to capacity
 
-    const uint at = ( ( alpha ? OpaqueCapacity : 0u ) + slot ) * VOB_DRAW_COMMAND_STRIDE;
-    // b6 x3, b4[4..5], { VertexBase, InstanceBase } (the pulled VS), then the draw; a far run is final here, so no far bit.
-    SceneArgs.Store4( at,      uint4( t.MatNormalIndex, t.MatOrmIndex, t.MatDiffuseIndex, asuint( t.WindMinHeight ) ) );
-    SceneArgs.Store4( at + 16, uint4( asuint( t.WindMaxHeight ), asuint( t.BaseVertex ), start, indexCount ) );
-    SceneArgs.Store4( at + 32, uint4( count, startIndex, asuint( t.BaseVertex ), start ) );
-    SceneArgs.Store2( at + 48, uint2( t.VisualIndex, lodBucket ) );
+    const uint index = ( alpha ? OpaqueCapacity : 0u ) + slot;
+    const uint at = index * VOB_DRAW_COMMAND_STRIDE;
+    // b6 x5 (alpha 1, the visibility-buffer draw key kVisKindVobScene), b4[4..5], { VertexBase, InstanceBase } (the
+    // pulled VS), then the draw; a far run is final here, so no far bit.
+    SceneArgs.Store4( at,      uint4( t.MatNormalIndex, t.MatOrmIndex, t.MatDiffuseIndex, asuint( 1.0 ) ) );
+    SceneArgs.Store4( at + 16, uint4( ( 4u << 28 ) | index, asuint( t.WindMinHeight ), asuint( t.WindMaxHeight ), asuint( t.BaseVertex ) ) );
+    SceneArgs.Store4( at + 32, uint4( start, indexCount, count, startIndex ) );
+    SceneArgs.Store4( at + 48, uint4( asuint( t.BaseVertex ), start, t.VisualIndex, lodBucket ) );
 }
 
 [numthreads(64, 1, 1)]

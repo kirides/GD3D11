@@ -110,7 +110,7 @@ ByteAddressBuffer               WorldIndices : register( t5 );   // the wrapped 
 ByteAddressBuffer               WorldVertices: register( t6 );   // the world VB, ExVertexStructGPU (position at 0)
 RWByteAddressBuffer             CompactIndices : register( u4 ); // VIEW_COMPACT: this view's index buffer
 
-#define WORLD_DRAW_COMMAND_STRIDE 36u
+#define WORLD_DRAW_COMMAND_STRIDE 40u
 #define CUBE_COMMAND_STRIDE 32u       // D3D12PointShadows' PointShadowCasterCommand: b1 diffuse, { VertexBase, InstanceBase } (unused here), DrawIndexed
 #define WORLDCULL_GROUP_SIZE 64
 #define MAX_CLUSTER_WORDS 64        // 2048 clusters per mesh; the rest join the last run unculled
@@ -184,10 +184,14 @@ void EmitCommand( WorldMaterial mat, uint startIndex, uint indexCount )
             strength = WetNormalStrength;
         }
     }
-    const uint at = ( ( alpha ? OpaqueCapacity : 0u ) + slot ) * WORLD_DRAW_COMMAND_STRIDE;
+    const uint index = ( alpha ? OpaqueCapacity : 0u ) + slot;
+    const uint at = index * WORLD_DRAW_COMMAND_STRIDE;
+    // b6 x5 (the 5th the visibility-buffer draw key, kVisKindWorldGpu), then the draw.
     Args.Store4( at,      uint4( normal, orm, mat.Diffuse, asuint( strength ) ) );
-    Args.Store4( at + 16, uint4( indexCount, 1u, startIndex, 0u ) );
-    Args.Store( at + 32, 0u );
+    const uint visKind = ( ViewFlags & VIEW_LATE ) ? 8u : 2u;   // kVisKindWorldGpuLate / kVisKindWorldGpu
+    Args.Store( at + 16,  ( ViewFlags & VIEW_MAIN ) ? ( ( visKind << 28 ) | index ) : 0u );
+    Args.Store4( at + 20, uint4( indexCount, 1u, startIndex, 0u ) );
+    Args.Store( at + 36, 0u );
 }
 
 void ReportMissing( uint materialIndex )

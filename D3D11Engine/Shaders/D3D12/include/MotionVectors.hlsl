@@ -122,17 +122,25 @@ float3 DecodeOctNormalMV( float2 e )
 }
 
 // The two prepass render-target outputs, so the PS signatures can't drift apart between shaders.
+// VISBUFFER (pipelines built with the visibility buffer on) adds the draw/triangle IDs as a third target.
+#include "VisBuffer.hlsl"
 struct GBUF_OUT
 {
     float2 velocity : SV_Target0;
     float2 normal   : SV_Target1;
+#ifdef VISBUFFER
+    uint2  vis      : SV_Target2;
+#endif
 };
 
-GBUF_OUT MakeGBufOut( float4 currClipPos, float4 prevClipPos, float3 worldNormal )
+GBUF_OUT MakeGBufOut( float4 currClipPos, float4 prevClipPos, float3 worldNormal, uint2 vis )
 {
     GBUF_OUT o;
     o.velocity = CalculateVelocity( currClipPos, prevClipPos );
     o.normal   = EncodeOctNormal( normalize( worldNormal ) );
+#ifdef VISBUFFER
+    o.vis      = vis;
+#endif
     return o;
 }
 

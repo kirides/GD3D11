@@ -15,7 +15,8 @@
 #endif
 StructuredBuffer<float4> SkelData : register(SKELDATA_REGISTER);
 // SkelVertexBase: the draw's first vertex in the pulled stream (SV_VertexID excludes BaseVertexLocation); unused by the IA variants.
-cbuffer SkelDrawCB : register(SKELDRAWCB_REGISTER) { uint SkelInstanceRow; uint SkelVertexBase; };
+// SkelDrawKey: the visibility-buffer draw key, read only by the G-buffer prepass VS.
+cbuffer SkelDrawCB : register(SKELDRAWCB_REGISTER) { uint SkelInstanceRow; uint SkelVertexBase; uint SkelDrawKey; };
 
 struct SkeletalInstance
 {

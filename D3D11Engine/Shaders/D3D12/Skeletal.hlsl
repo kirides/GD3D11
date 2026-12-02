@@ -264,6 +264,7 @@ struct VS_GBUF_OUT
     float3 wnrm     : TEXCOORD1;
     float4 currClip : TEXCOORD2;
     float4 prevClip : TEXCOORD3;
+    nointerpolation uint drawKey : TEXCOORD4;
 };
 
 VS_GBUF_OUT VSDepthGBuf( VS_POSED_ENTRY_IN e )
@@ -275,12 +276,13 @@ VS_GBUF_OUT VSDepthGBuf( VS_POSED_ENTRY_IN e )
     o.wnrm     = DecodeOctNormalMV( i.nrm );
     o.currClip = mul( float4( i.pos, 1.0 ), UnjitteredViewProj );
     o.prevClip = mul( float4( i.prevPos, 1.0 ), PrevViewProj );
+    o.drawKey  = SkelDrawKey;
     return o;
 }
 
-GBUF_OUT PSDepthClipGBuf( VS_GBUF_OUT i )
+GBUF_OUT PSDepthClipGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
 {
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     clip( SampleSkelDiffuse( i.uv ).a - 0.5 );   // identical cutout to PSDepthClip
-    return MakeGBufOut( i.currClip, i.prevClip, i.wnrm );
+    return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPack( i.drawKey, prim ) );
 }

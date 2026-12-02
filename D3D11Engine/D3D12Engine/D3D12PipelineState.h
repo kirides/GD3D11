@@ -871,6 +871,8 @@ public:
     WorldTransparencyPipeline WorldTransparency;  // alpha-blended world surfaces (Shaders/D3D12/World.hlsl VSTransparent/PSTransparent)
     // [Debug] VertexPulling A/B: set when any pulled twin failed to build; the frame latch then stays on IA.
     bool VertexPullFailed = false;
+    // The G-buffer prepass PSOs write the visibility buffer as a third target (RendererSettings.VisibilityBuffer at init).
+    bool VisBuffer = false;
     // Latched per frame by the engine; the world-transparency getters below then hand out the pulled twins.
     bool VertexPullActive = false;
     Rhi::PipelineState* WorldTransparencyDepthFill() const {

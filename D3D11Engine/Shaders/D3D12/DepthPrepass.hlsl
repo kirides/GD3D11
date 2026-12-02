@@ -4,7 +4,7 @@ SamplerState smp : register(s0);
 // b6 material indices (ExecuteIndirect, P2.11): the world depth prepass (PSClip) samples its diffuse bindless so
 // it can be driven by ExecuteIndirect like the color pass. Only MatDiffuseIndex (DWORD 2) is read here; the
 // normal/ORM slots share the layout with the world color shader's MaterialCB so ONE command signature drives both.
-cbuffer MaterialCB : register(b6) { uint _matN; uint _matO; uint MatDiffuseIndex; };
+cbuffer MaterialCB : register(b6) { uint _matN; uint _matO; uint MatDiffuseIndex; float _matStrength; uint MatDrawKey; };
 #include "include/MaterialFx.hlsl"
 #include "include/MotionVectors.hlsl"
 #include "include/WorldTessCB.hlsl"
@@ -183,15 +183,12 @@ VS_GBUF_OUT DSWorldGBuf( WorldTessPatch t, float3 bary : SV_DomainLocation, cons
 }
 #endif
 
-GBUF_OUT PSClipGBuf( VS_GBUF_OUT i )
+GBUF_OUT PSClipGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
 {
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     const float2 uvGx = ddx( i.uv ), uvGy = ddy( i.uv );
     i.uv = PomResolve( MaterialHeightSlot( MatDiffuseIndex ), i.uv, i.wpos, i.wnrm, i.wtan, i.pom );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
     clip( difTex.SampleGrad( smp, i.uv, uvGx, uvGy ).a - 0.5 );   // identical cutout to PSClip — same depth, same coverage
-    GBUF_OUT o;
-    o.velocity = CalculateVelocity( i.currClip, i.prevClip );
-    o.normal   = EncodeOctNormal( normalize( i.wnrm ) );
-    return o;
+    return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPack( MatDrawKey, prim ) );
 }

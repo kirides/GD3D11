@@ -21,7 +21,7 @@
 cbuffer MotionDebugCB : register( b0 )
 {
     uint  SrcIndex;        // SRV heap slot: the velocity target, or the normal target
-    uint  Mode;            // 0 = velocity, 1 = normals
+    uint  Mode;            // 0 = velocity, 1 = normals, 2/3/4 = visibility buffer by draw / triangle / kind
     float Amplification;   // velocity mode only; D3D11's VelocityDebugConstantBuffer uses 100
     float _pad;
 };
@@ -46,8 +46,34 @@ float3 DecodeOct( float2 e )
     return normalize( n );
 }
 
+// Visibility buffer: a stable colour per draw, per triangle, or per kind; black where nothing was drawn.
+float3 HashColor( uint x )
+{
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return float3( x & 0xFFu, ( x >> 8 ) & 0xFFu, ( x >> 16 ) & 0xFFu ) / 255.0 * 0.8 + 0.2;
+}
+
+float4 VisColor( float2 uv )
+{
+    Texture2D<uint2> vis = GD_HEAP( SrcIndex );
+    uint w, h;
+    vis.GetDimensions( w, h );
+    const uint2 v = vis.Load( int3( min( uint2( uv * float2( w, h ) ), uint2( w - 1, h - 1 ) ), 0 ) );
+    if ( v.x == 0u ) return float4( 0, 0, 0, 1 );
+    const uint kind = v.x >> 28;
+    if ( Mode == 4u )
+    {
+        static const float3 kKindColors[9] = { float3( 0, 0, 0 ), float3( 0.2, 0.8, 0.2 ), float3( 0.2, 0.6, 1.0 ),
+            float3( 1.0, 0.6, 0.1 ), float3( 1.0, 0.85, 0.2 ), float3( 0.9, 0.2, 0.2 ), float3( 0.8, 0.3, 0.9 ),
+            float3( 0.5, 1.0, 0.5 ), float3( 0.1, 0.9, 0.9 ) };
+        return float4( kKindColors[min( kind, 8u )], 1 );
+    }
+    return float4( HashColor( Mode == 2u ? v.x : v.x * 0x9E3779B9u + v.y ), 1 );
+}
+
 float4 PSMain( VS_OUT i ) : SV_TARGET
 {
+    if ( Mode >= 2u ) return VisColor( i.uv );
     // Both targets are RG16F, so one declaration serves each mode.
     Texture2D<float2> src = GD_HEAP( SrcIndex );
     float2 v = src.SampleLevel( smpPointClamp, i.uv, 0 );
