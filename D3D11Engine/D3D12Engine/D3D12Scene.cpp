@@ -3180,6 +3180,8 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// bindlessly via m_ActiveAOMaskSrvSlot. XeGTAO additionally takes its normals from the prepass' normal G-buffer.
 	// No-op (mask stays white) when AoMode == AO_NONE or resources are unavailable.
 	RenderSSAO();
+	// Screen-space GI from the same prepass depth/normals and last frame's opaque scene; the lit passes add it.
+	RenderSSGI();
 	// Sky image-based lighting: rebuilds the indirect-light cubes (specular chain + irradiance) when Gothic's
 	// sky state has moved, and publishes their bindless indices into the shadow CB the lit passes bind. Must
 	// run after D3D12ShadowMap::Prepare (it reads its sun direction) and before the lit passes below. No-op on an unchanged

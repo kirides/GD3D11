@@ -6263,6 +6263,11 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "SAO", "NumSamples", to_string_locale_independent( s.SaoSettings.NumSamples ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "SAO", "BlurSharpness", to_string_locale_independent( s.SaoSettings.BlurSharpness ).c_str(), ini.c_str() );
 
+    WritePrivateProfileStringA( "SSGI", "Enabled", to_string_locale_independent( s.SsgiSettings.Enabled ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "SSGI", "Intensity", to_string_locale_independent( s.SsgiSettings.Intensity ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "SSGI", "Radius", to_string_locale_independent( s.SsgiSettings.Radius ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "SSGI", "Quality", to_string_locale_independent( s.SsgiSettings.Quality ).c_str(), ini.c_str() );
+
     // XeGTAO (D3D12's AO_ASSAO implementation)
     WritePrivateProfileStringA( "GTAO", "QualityLevel", to_string_locale_independent( s.GtaoSettings.QualityLevel ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "GTAO", "DenoisePasses", to_string_locale_independent( s.GtaoSettings.DenoisePasses ).c_str(), ini.c_str() );
@@ -6597,6 +6602,12 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.SaoSettings.Intensity = GetPrivateProfileFloatA( "SAO", "Intensity", defaultSAOSettings.Intensity, ini );
         s.SaoSettings.NumSamples = GetPrivateProfileIntA( "SAO", "NumSamples", defaultSAOSettings.NumSamples, ini.c_str() );
         s.SaoSettings.BlurSharpness = GetPrivateProfileFloatA( "SAO", "BlurSharpness", defaultSAOSettings.BlurSharpness, ini );
+
+        const SSGISettings& dSsgi = ds.SsgiSettings;
+        s.SsgiSettings.Enabled = GetPrivateProfileBoolA( "SSGI", "Enabled", dSsgi.Enabled, ini );
+        s.SsgiSettings.Intensity = std::clamp( GetPrivateProfileFloatA( "SSGI", "Intensity", dSsgi.Intensity, ini ), 0.0f, 4.0f );
+        s.SsgiSettings.Radius = std::clamp( GetPrivateProfileFloatA( "SSGI", "Radius", dSsgi.Radius, ini ), 0.5f, 30.0f );
+        s.SsgiSettings.Quality = std::clamp( static_cast<int>( GetPrivateProfileIntA( "SSGI", "Quality", dSsgi.Quality, ini.c_str() ) ), 0, 2 );
 
         // XeGTAO (D3D12's AO_ASSAO implementation)
         const GTAOSettings& dGtao = ds.GtaoSettings;

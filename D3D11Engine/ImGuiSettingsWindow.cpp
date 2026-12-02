@@ -557,6 +557,27 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
             [] { ReloadD3D11Shaders( ShaderCategory::Other ); } );
     }
 
+    if ( IsD3D12() ) {
+        ImGui::SeparatorText( "Global Illumination" );
+
+        auto& ssgi = settings.SsgiSettings;
+        CheckRow( "Screen-Space GI", &ssgi.Enabled,
+            "Light bounces off lit surfaces onto their surroundings: sunlit ground brightens nearby walls,\n"
+            "torches tint the cave around them. Only what is on screen can bounce light." );
+        ImGui::BeginDisabled( !ssgi.Enabled );
+        constexpr ListItem<int> ssgiQuality[] = {
+            { "Low", 0, "One ray per pixel. Noisier while moving." },
+            { "Medium", 1, "Two rays per pixel." },
+            { "High", 2, "Four rays per pixel with finer steps. Expensive." },
+        };
+        ComboRow( "GI Quality", "##SsgiQuality", ssgiQuality, &ssgi.Quality );
+        SliderFloatRow( "GI Intensity", "##SsgiIntensity", &ssgi.Intensity, 0.0f, 4.0f, "%.2f",
+            "Scales the bounced light." );
+        SliderFloatRow( "GI Radius", "##SsgiRadius", &ssgi.Radius, 0.5f, 30.0f, "%.1f m",
+            "How far light travels between surfaces. Longer rays find more bounce but cost more." );
+        ImGui::EndDisabled();
+    }
+
     ImGui::SeparatorText( "Reflections" );
 
     constexpr ListItem<GothicRendererSettings::E_WaterSSRQuality> waterSsr[] = {

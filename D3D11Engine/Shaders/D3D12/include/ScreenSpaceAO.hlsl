@@ -24,3 +24,29 @@ float SampleScreenSpaceAO( float2 svPos )
     Texture2D aoTex = GD_HEAP( AoMaskIndex );
     return aoTex.SampleLevel( smpAoClamp, svPos * AoInvRes, 0 ).r;
 }
+
+// Screen-space GI (D3D12SSGI.cpp): the half-res bounce light at this pixel, upsampled across the four nearest
+// texels weighted by how well their depth matches. Returns incoming radiance; the caller multiplies by albedo.
+float3 SampleScreenSpaceGI( float3 svPos )
+{
+    [branch] if ( SsgiIndex == 0u ) return 0.0;
+    Texture2D<float4> giTex = GD_HEAP( SsgiIndex - 1u );
+    float viewZ = SsgiProjB / ( svPos.z - SsgiProjA );
+    float2 texel = ( svPos.xy - 0.5 ) * 0.5;
+    int2 base = int2( floor( texel ) );
+    float2 f = frac( texel );
+    float3 sum = 0.0;
+    float weightSum = 0.0;
+    [unroll]
+    for ( int k = 0; k < 4; ++k )
+    {
+        int2 o = int2( k & 1, k >> 1 );
+        int2 c = clamp( base + o, int2( 0, 0 ), int2( SsgiHalfRes ) - 1 );
+        float4 g = giTex.Load( int3( c, 0 ) );
+        float bilinear = ( o.x ? f.x : 1.0 - f.x ) * ( o.y ? f.y : 1.0 - f.y ) + 1e-3;
+        float depthW = g.a > 0.0 ? saturate( 1.0 - abs( g.a - viewZ ) / ( viewZ * 0.05 + 5.0 ) ) : 0.0;
+        sum += g.rgb * ( bilinear * depthW );
+        weightSum += bilinear * depthW;
+    }
+    return weightSum > 1e-3 ? sum / weightSum * SsgiIntensity : 0.0;
+}

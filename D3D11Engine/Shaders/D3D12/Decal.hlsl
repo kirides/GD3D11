@@ -125,6 +125,7 @@ float3 ShadeDecal( float3 albedo, float3 wpos, float3 nrm, float3 svpos, uint2 r
     // AO terms it feeds inside ComputeSunLightingPBR (lerp(1, vertLighting, strength) == 1).
     float3 rgb = ComputeSunLightingPBR( wpos, N, albedo, 1.0, shadow,
                                         kDecalRoughness, kDecalMetallic, kDecalAO, ssao );
+    rgb += albedo * ( ( 1.0 - kDecalMetallic ) * kDecalAO * ssao ) * SampleScreenSpaceGI( svpos );   // screen-space GI bounce
     rgb += AccumTiledPointLights( svpos, wpos, N, albedo, kDecalRoughness, kDecalMetallic, rtMask );
     return rgb;
 }

@@ -233,6 +233,7 @@ bool D3D12GraphicsEngine::MotionGBufferNeeded() const {
     if ( IsTaaEnabled() ) return true;
     if ( IsTemporalFsrEnabled() ) return true;   // FSR 2/3 reproject through the same velocity target TAA does
     if ( IsGtaoEnabled() ) return true;   // wants the real normals over its depth-derived fallback
+    if ( Engine::GAPI->GetRendererState().RendererSettings.SsgiSettings.Enabled ) return true;   // SSGI traces against the normals
     const auto& taa = Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.TAA;
     return taa.DisplayVelocity || taa.DisplayNormals;
 }

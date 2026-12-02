@@ -346,6 +346,13 @@ public:
     // share one root-sig SHAPE (b0 32-bit consts, one SRV descriptor table, one UAV descriptor table) but differ
     // in table width (main: 1 SRV; blur: 2 SRVs), so each gets its own root signature. Resolution-dependent
     // textures (m_AOMask/m_AOBlurTemp) and their heap slots stay in the engine, like the bloom pyramid.
+    // Screen-space GI (Shaders/D3D12/SSGI.hlsl): trace, temporal and blur compute PSOs over one bindless root sig.
+    struct SsgiPipeline {
+        Microsoft::WRL::ComPtr<Rhi::RootSignature> RootSig;
+        Microsoft::WRL::ComPtr<ID3DBlob>            TraceCsBlob, TemporalCsBlob, BlurCsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> TracePSO, TemporalPSO, BlurPSO;
+    };
+
     struct AOPipeline {
         Microsoft::WRL::ComPtr<Rhi::RootSignature> MainRootSig;
         Microsoft::WRL::ComPtr<ID3DBlob>            MainCsBlob;
@@ -750,6 +757,7 @@ public:
     bool CreateAO();          // simple SSAO: main estimate + separable blur compute pipelines; textures stay in engine
     bool CreateGtao();        // Intel XeGTAO compute pipelines (AO_ASSAO on D3D12); textures stay in engine
     bool CreateMotion();      // motion-vector fill compute + debug-overlay pipelines; textures stay in engine
+    bool CreateSsgi();        // screen-space GI compute pipelines; textures stay in engine
     bool CreateTaa();         // Intel TAA resolve compute pipeline; history buffers stay in engine
     bool CreateDoF();         // depth-of-field focus/blur compute + composite graphics; textures stay in engine
     bool CreateSkyIbl();      // sky IBL: analytic radiance + GGX prefilter + irradiance compute pipelines; cubes stay in engine
@@ -829,6 +837,7 @@ public:
     UnderwaterPipeline Underwater;  // underwater screen effect (Shaders/D3D12/Underwater.hlsl)
     FxPipeline       Fx;            // quad marks + poly strips (Shaders/D3D12/Fx.hlsl)
     AOPipeline       AO;
+    SsgiPipeline     Ssgi;
     GtaoPipeline     Gtao;
     MotionPipeline   Motion;
     TaaPipeline      Taa;

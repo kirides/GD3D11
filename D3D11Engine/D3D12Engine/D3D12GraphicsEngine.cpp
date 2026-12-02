@@ -471,6 +471,10 @@ bool D3D12GraphicsEngine::InitScene() {
         Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the XeGTAO pipeline "
             "(AO mode 'ASSAO' will fall back to the simple SSAO)." );
     }
+    // Screen-space GI. Non-fatal: IsSsgiEnabled() reports false and the lit passes keep their plain ambient.
+    if ( !m_Pipelines.CreateSsgi() ) {
+        Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the SSGI pipeline (screen-space GI will be unavailable)." );
+    }
     // Motion-vector G-buffer support (camera-velocity fill + debug overlay). Non-fatal: nothing consumes the
     // velocity/normal targets yet (TAA consumes velocity; FSR3 is still to come, and XeGTAO deliberately derives
     // its own normals from the depth snapshot instead), so a failure here costs TAA, never the frame. CreateMotionConstantBuffers must succeed too — without
@@ -2050,6 +2054,7 @@ bool D3D12GraphicsEngine::CreateRenderResolutionTargets( INT2 renderSize ) {
     CreateMotionResources( renderSize ); // motion-vector + normal G-buffer; prepass falls back to depth-only
     CreateTaaResources( renderSize );    // also drops the history, which any resolution change invalidates
     CreateSsrHistoryResources( renderSize ); // opaque-SSR previous-frame color+depth; see D3D12Ssr.cpp
+    CreateSsgiResources( renderSize );       // screen-space GI; see D3D12SSGI.cpp
     m_TransparencyBackdropAttempted = false;   // lazy, like DoF: only re-size if it exists
     if ( m_TransparencyBackdrop ) CreateTransparencyBackdrop( renderSize );
     // DoF textures are built lazily (~20 MB of VA, off by default), so only re-size them if they exist.

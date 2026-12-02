@@ -2078,6 +2078,25 @@ private:
     // This frame's opaque scene copy for the transparent passes, or 0xFFFFFFFF (logged once) if not captured.
     UINT GetOpaqueSceneSrvIndex();
 
+    // ---- Screen-space GI (D3D12SSGI.cpp, Shaders/D3D12/SSGI.hlsl) -------------------------------------------
+    // Half-res one-bounce diffuse GI traced against the prepass depth/normals, lit by m_SsrPrevColor. The lit
+    // passes read m_SsgiOutput through the shadow CB's SSGI block (kSsgiCbOffset).
+    enum ESsgiTexture { SSGI_TRACE, SSGI_HISTORY0, SSGI_HISTORY1, SSGI_OUTPUT, SSGI_TEXTURE_COUNT };
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_SsgiTextures[SSGI_TEXTURE_COUNT];
+    UINT m_SsgiSrvSlots[SSGI_TEXTURE_COUNT] = { UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX };
+    UINT m_SsgiUavSlots[SSGI_TEXTURE_COUNT] = { UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX };
+    INT2 m_SsgiSize = INT2( 0, 0 );
+    bool m_SsgiResourcesReady = false;
+    bool m_SsgiHistoryValid = false;
+    UINT m_SsgiHistoryIndex = 0;        // which history texture this frame writes
+    UINT m_SsgiFrame = 0;               // counts RenderSSGI calls; drives the ray rotation
+    UINT m_SsgiLastRenderedFrame = 0;   // m_SsgiFrame of the last traced frame, to drop stale history
+    UINT m_ActiveSsgiSrvSlot = UINT_MAX;   // what the lit passes read this frame (UINT_MAX = GI off)
+    bool CreateSsgiResources( INT2 renderSize );
+    bool IsSsgiEnabled() const;
+    void RenderSSGI();                  // after RenderSSAO; publishes the SSGI CB block every frame
+    void UploadSsgiConstants();
+
     // Transparent-pass self-fog + gamma-space add (include/TransparencyFog.hlsl). Permanent heap CBVs over the
     // three blocks of each m_FogCB[i]; the passes get m_TransparencyFrameIndex (UINT_MAX = feature off).
     UINT m_FogHeightfogCbvSlot[kBackBufferMax] = {};
@@ -2250,6 +2269,17 @@ private:
         UINT  Enabled;
         float _pad;
     };
+    // Screen-space GI block, written by UploadSsgiConstants; mirrors the SSGI fields of include/ShadowCB.hlsl
+    static constexpr UINT kSsgiCbOffset = kFarFieldCbOffset + sizeof( FarFieldCBData );
+    struct SsgiCBData {
+        UINT  Index;       // half-res GI SRV slot + 1, 0 = off
+        float Intensity;
+        float HalfResX;
+        float HalfResY;
+        float ProjA;       // view depth = ProjB / ( device depth - ProjA ), for the depth-aware upsample
+        float ProjB;
+        float _pad[2];
+    };
     // World tessellation block (b11 WorldTessCB, root CBV at 256-aligned offset); mirrors Shaders/D3D12/include/WorldTess.hlsl
     static constexpr UINT kWorldTessCbOffset = 768;
     struct WorldTessCBData {
@@ -2271,6 +2301,7 @@ private:
     static_assert( sizeof( WorldTessCBData ) == 64, "WorldTessCBData mirrors WorldTessCB" );
     static constexpr UINT kShadowCbSize = 1024;
     static_assert( kFarFieldCbOffset + sizeof( FarFieldCBData ) <= kWorldTessCbOffset, "FarFieldCBData ends before the tessellation block" );
+    static_assert( kSsgiCbOffset + sizeof( SsgiCBData ) <= kWorldTessCbOffset, "SsgiCBData ends before the tessellation block" );
     static_assert( kWorldTessCbOffset % 256 == 0 && kWorldTessCbOffset + sizeof( WorldTessCBData ) <= kShadowCbSize, "WorldTessCBData ends the shadow CB" );
     /** Every world frame once the camera is final: the camera/factor block (b11) the HS/DS and the lit world PS read. */
     void UploadWorldTessConstants();

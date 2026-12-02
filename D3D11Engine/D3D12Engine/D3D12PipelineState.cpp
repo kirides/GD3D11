@@ -3800,6 +3800,38 @@ bool D3D12PipelineState::CreateGtao() {
     return true;
 }
 
+bool D3D12PipelineState::CreateSsgi() {
+    // b0 MotionCB (camera matrices) + b1 SsgiCB root constants; every texture is bindless.
+    Rhi::Device* device = m_Device;
+    if ( !device ) return false;
+
+    D3D12RootLayout& rs = Layout( "Ssgi" );
+    rs.AddCBV( 0, D3D12_SHADER_VISIBILITY_ALL, 0, D3D12RootLayout::RootDataStatic );   // 0: b0 MotionCB
+    rs.AddConstants( 1, 19, D3D12_SHADER_VISIBILITY_ALL );                              // 1: b1 SsgiCB
+    rs.AddStaticSampler( D3D12RootLayout::SamplerPoint( 0, D3D12_SHADER_VISIBILITY_ALL ) );
+    rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 1, D3D12_SHADER_VISIBILITY_ALL ) );
+    if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )
+        return false;
+    Ssgi.RootSig = rs.RootSig();
+
+    auto makePass = [&]( const char* entry, ID3DBlob** blob, Rhi::PipelineState** pso ) -> bool {
+        if ( !m_Shaders->CompileFromFile( "SSGI.hlsl", entry, Shadermodel_CS, blob ) )
+            return false;
+        rs.ValidateShaders( { { *blob, "SSGI.hlsl", D3D12_SHADER_VISIBILITY_ALL } } );
+        Rhi::ComputePipelineStateDesc desc = {};
+        desc.pRootSignature = Ssgi.RootSig.Get();
+        desc.CS = { ( *blob )->GetBufferPointer(), ( *blob )->GetBufferSize() };
+        if ( FAILED( device->CreateComputePipelineState( &desc, pso ) ) ) {
+            Logging::Wrn( "D3D12: CreateComputePipelineState failed (SSGI {}).", entry );
+            return false;
+        }
+        return true;
+    };
+    return makePass( "CSTrace", Ssgi.TraceCsBlob.ReleaseAndGetAddressOf(), Ssgi.TracePSO.ReleaseAndGetAddressOf() )
+        && makePass( "CSTemporal", Ssgi.TemporalCsBlob.ReleaseAndGetAddressOf(), Ssgi.TemporalPSO.ReleaseAndGetAddressOf() )
+        && makePass( "CSBlur", Ssgi.BlurCsBlob.ReleaseAndGetAddressOf(), Ssgi.BlurPSO.ReleaseAndGetAddressOf() );
+}
+
 bool D3D12PipelineState::CreateMotion() {
     // Motion-vector G-buffer support passes (D3D12Motion.cpp). Non-fatal throughout: the engine guards on each
     // PSO, and losing them costs the fill (leaving sky/grass/water at the clear sentinel) or the debug view,

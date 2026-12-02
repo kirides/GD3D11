@@ -527,6 +527,14 @@ struct SAOSettings {
     float BlurSharpness;
 };
 
+// Screen-space global illumination: one diffuse bounce traced against last frame's lit image.
+struct SSGISettings {
+    bool Enabled = false;
+    float Intensity = 1.0f;   // scales the bounced light
+    float Radius = 6.0f;      // ray length in metres (x100 world units)
+    int Quality = 1;          // 0 = low, 1 = medium, 2 = high (rays per pixel and march steps)
+};
+
 // Intel XeGTAO. D3D12 ONLY — it is what AOMode::AO_ASSAO selects on that backend (D3D11 keeps its own ASSAO
 // port, which reads AssaoSettings). Mirrors XeGTAO::GTAOSettings field-for-field except that Radius is in
 // GOTHIC WORLD UNITS rather than metres: Intel's default of 0.5 m becomes 50 here, since 1 m == 100 units
@@ -1475,6 +1483,7 @@ struct GothicRendererSettings {
 
     HBAOSettings HbaoSettings;
     SAOSettings SaoSettings;
+    SSGISettings SsgiSettings;
     ASSAO_Settings AssaoSettings;
     GTAOSettings GtaoSettings;   // D3D12's AO_ASSAO implementation — see the struct comment
     AOMode AoMode;
