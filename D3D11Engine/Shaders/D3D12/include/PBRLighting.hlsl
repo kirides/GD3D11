@@ -723,7 +723,7 @@ float3 ComputeSunLightingPBR( float3 wpos, float3 N, float3 albedo, float vertLi
         [branch]
         if ( ddgiWeight > 0.0 )
         {
-            float3 indirect = irr * DdgiIntensity * albedo * DiffuseKd( albedo, metallic ) * ( ao * ssao );
+            float3 indirect = irr * DdgiIntensity * albedo * DiffuseKd( albedo, metallic ) * ( shadowAO * ssao );
             if ( SkySpecularIndex != 0xFFFFFFFFu && skyVis > 0.0 )
                 indirect += EvaluateSkySpecular( N, V, albedo, roughness, metallic, shadowAO * ssao ) * ( SkyIblIntensity * skyVis );
             ambientSun = lerp( ambientSun, indirect, ddgiWeight );
