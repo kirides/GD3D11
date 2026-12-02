@@ -480,6 +480,7 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
             cmdList.SetGraphicsRootConstantBufferView( 0, m_FogCBGpu[m_FrameIndex] );                            // b0 height fog
             cmdList.SetGraphicsRootConstantBufferView( 1, m_FogCBGpu[m_FrameIndex] + kFogAtmosphereCbOffset );   // b1 atmosphere
             cmdList.SetGraphicsRoot32BitConstants( 2, 4, &consts, 0 );
+            cmdList.SetGraphicsRootConstantBufferView( 3, m_ShadowCBGpu[m_FrameIndex] );                         // b3 DDGI block
             cmdList.DrawInstanced( 3, 1, 0, 0 );
 
             // The depth stays readable for the low-cloud composite; the scene color stays bound as the RTV.

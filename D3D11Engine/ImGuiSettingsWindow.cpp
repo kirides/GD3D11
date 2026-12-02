@@ -596,6 +596,9 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
             SliderFloatRow( "GI Contrast", "##GiContrast", &settings.GiLook.Contrast, 0.0f, 1.0f, "%.2f",
                 "How much darker than the game's flat ambient light the probes may make a corner.\n"
                 "Low keeps the original look, high gives deep, moody shadows indoors." );
+            SliderFloatRow( "Fog Glow", "##GiFogGlow", &settings.GiLook.FogGlow, 0.0f, 3.0f, "%.2f",
+                "Fog and mist pick up the light around them from the probes: a haze glows orange\n"
+                "around torches and in a spell's colour. 0 leaves the fog as it was." );
             ImGui::EndDisabled();
         }
         ImGui::BeginDisabled( !ssgi.Enabled && !settings.DdgiSettings.Enabled );

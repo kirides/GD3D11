@@ -15,7 +15,7 @@ struct DdgiVolume
     int3   origin;      // probe-grid coordinate of the box's min corner
     int3   counts;
     float  spacing;
-    uint   irrIndex;    // RGBA16F atlas: rgb = mean incoming radiance (irradiance / pi), a = 1 for a live probe
+    uint   irrIndex;    // RGBA16F atlas: rgb = mean incoming radiance (irradiance / pi), a = 0 dead, else 1 + sky share
     uint   distIndex;   // RG16F atlas: mean and mean squared hit distance
     float2 irrInvSize;
     float2 distInvSize;
@@ -122,5 +122,50 @@ float3 DdgiIrradiance( DdgiVolume vol, float3 wpos, float3 N, float3 V, SamplerS
     float4 unused;
     return DdgiSample( vol, wpos, N, V, N, false, smpLinear, weight, unused );
 }
+
+// Light fog picks up along the ray from camPos to wpos: the probes' radiance toward the camera less its open
+// sky share, which the fog colour already stands for, and less `floorLevel`, the flat ambient every surface
+// gives off, so only torches, spells and real bounce make the haze glow. Averaged over three points of the
+// part of the ray that lies in the box.
+float3 DdgiFogLight( DdgiVolume vol, float3 camPos, float3 wpos, float floorLevel, SamplerState smpLinear )
+{
+    float3 toP = wpos - camPos;
+    float len = length( toP );
+    [branch] if ( len < 1.0 ) return 0.0;
+    float3 dir = toP / len;
+    float reach = min( len, vol.spacing * float( min( vol.counts.x, vol.counts.z ) ) * 0.5 );
+    float3 sum = 0.0;
+    [unroll]
+    for ( uint i = 0; i < 3u; ++i )
+    {
+        float3 p = camPos + dir * ( reach * ( float( i ) + 0.5 ) / 3.0 );
+        float w;
+        float4 towardCam;
+        float3 irr = DdgiSample( vol, p, -dir, -dir, -dir, true, smpLinear, w, towardCam );
+        sum += max( irr - floorLevel, 0.0 ) * ( ( 1.0 - towardCam.a ) * w );
+    }
+    return sum / 3.0;
+}
+
+#ifdef D3D12_SHADOWCB_HLSL
+// The flat ambient the probe hits give off (DDGI.hlsl TraceProbeRay), the base level of every probe
+float DdgiFlatAmbient()
+{
+    return AmbientStrength * dot( pow( saturate( SunColor ), 2.2 ), float3( 0.3333, 0.3333, 0.3333 ) );
+}
+
+DdgiVolume DdgiVolumeFromCB()
+{
+    DdgiVolume v;
+    v.origin = DdgiOrigin;
+    v.counts = DdgiCounts;
+    v.spacing = DdgiSpacing;
+    v.irrIndex = DdgiIrradianceIndex - 1u;
+    v.distIndex = DdgiDistanceIndex - 1u;
+    v.irrInvSize = DdgiIrrInvSize;
+    v.distInvSize = DdgiDistInvSize;
+    return v;
+}
+#endif
 
 #endif // D3D12_DDGI_SAMPLE_HLSL

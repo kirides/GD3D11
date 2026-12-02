@@ -138,7 +138,7 @@ float4 PSMainLit( VS_OUT i ) : SV_TARGET   // opaque / alpha-test cutout, fully 
     float3 rgb = ShadeDecal( SrgbToLinear( t.rgb ), i.wpos, i.wnrm, i.clip.xyz, LoadRtShadowMask( i.clip.xy ) );
     // Distance fog, like every other opaque surface (D3D11 draws this pass with PS_World_NoMV, which fogs).
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
-    return float4( lerp( rgb, SrgbToLinear( FogColor ), f ), 1.0 );
+    return float4( lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f ), 1.0 );
 }
 
 float4 PSMainBlend( VS_OUT i ) : SV_TARGET // transparent — the PSO blend state picks add/alpha/modulate

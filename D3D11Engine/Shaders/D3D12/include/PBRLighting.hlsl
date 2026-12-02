@@ -668,17 +668,11 @@ float3 ApplyBacklitVegetation( float3 lit, uint backlitClass, float3 albedo, flo
 
 #include "DDGISample.hlsl"
 
-DdgiVolume DdgiVolumeFromCB()
+// Distance fog's colour plus the probes' local light along the view ray (Fog Glow); f is the fog amount
+float3 FogProbeLight( float3 wpos, float3 camPos, float f )
 {
-    DdgiVolume v;
-    v.origin = DdgiOrigin;
-    v.counts = DdgiCounts;
-    v.spacing = DdgiSpacing;
-    v.irrIndex = DdgiIrradianceIndex - 1u;
-    v.distIndex = DdgiDistanceIndex - 1u;
-    v.irrInvSize = DdgiIrrInvSize;
-    v.distInvSize = DdgiDistInvSize;
-    return v;
+    [branch] if ( f <= 0.003 || DdgiIrradianceIndex == 0u || GiFogGlow <= 0.0 ) return 0.0;
+    return DdgiFogLight( DdgiVolumeFromCB(), camPos, wpos, DdgiFlatAmbient(), smp ) * ( DdgiIntensity * GiFogGlow );
 }
 
 // PBR sun lighting (matches DX11 lighting mix and ground/vertex lighting modulation)

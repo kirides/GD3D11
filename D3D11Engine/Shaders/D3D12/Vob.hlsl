@@ -202,7 +202,7 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
     }
     rgb *= 1.0f + step( 1.5f, i.focus );   // focus highlight
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
-    return float4( lerp( rgb, SrgbToLinear( FogColor ), f ), 1.0 );
+    return float4( lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f ), 1.0 );
 }
 
 // Same per-instance wind fields as VS_IN (see ApplyVobWind) — the depth prepass must sway identically to VSMain,
@@ -342,7 +342,7 @@ float4 PSMainBindless( VS_OUT i ) : SV_TARGET
     rgb = ApplyEnvMap( rgb, N, V, fx, i.col.g, smp );
     rgb *= 1.0f + step( 1.5f, i.focus );   // focus highlight
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
-    return float4( lerp( rgb, SrgbToLinear( FogColor ), f ), 1.0 );
+    return float4( lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f ), 1.0 );
 }
 
 // --- BLENDED instanced VOBs (cobwebs, hanging cloth, magic sheets) ---

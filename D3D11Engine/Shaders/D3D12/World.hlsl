@@ -287,7 +287,7 @@ float4 ShadeWorld( VS_OUT i, uniform bool alphaTest )
     }
     // Linear distance fog toward the (linearized) atmosphere color — keeps the HDR buffer consistently linear.
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
-    rgb = lerp( rgb, SrgbToLinear( FogColor ), f );
+    rgb = lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f );
     return float4( rgb, t.a );
 }
 

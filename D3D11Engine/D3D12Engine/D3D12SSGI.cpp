@@ -114,6 +114,7 @@ void D3D12GraphicsEngine::UploadSsgiConstants() {
     cb.ProjA = projM._33;
     cb.ProjB = projM._43;
     cb.Saturation = Engine::GAPI->GetRendererState().RendererSettings.GiLook.Saturation;
+    cb.FogGlow = Engine::GAPI->GetRendererState().RendererSettings.GiLook.FogGlow;
     memcpy( m_ShadowCBMapped[m_FrameIndex] + kSsgiCbOffset, &cb, sizeof( cb ) );
 }
 

@@ -15,6 +15,10 @@
 // the two real constant buffers (b0 height fog, b1 atmosphere) are root CBVs.
 
 #include "include/AtmosphericScattering.hlsl"    // declares cbuffer Atmosphere : register(b1)
+#include "include/ForwardPlusTypes.hlsl"           // NUM_CSM_CASCADES for ShadowCB
+#define SHADOWCB_REGISTER b3                       // only its DDGI block: fog lit by the probes
+#include "include/ShadowCB.hlsl"
+#include "include/DDGISample.hlsl"
 
 //--------------------------------------------------------------------------------------
 // Constant buffers
@@ -157,6 +161,16 @@ float4 PSComposite( VS_OUT i ) : SV_TARGET
         float4 fog = ComputeHeightFog( i.uv );
         rgb = fog.rgb * fog.a;   // premultiplied — see the file header
         alpha = fog.a;
+        // Fog Glow: the haze picks up the probes' local light (torches, spells, bounce). Added light, so the
+        // scene behind is not dimmed; a thin floor of haze keeps it visible where Gothic's fog is near zero.
+        [branch] if ( DdgiIrradianceIndex != 0u && GiFogGlow > 0.0 )
+        {
+            Texture2D depthTex = GD_HEAP( HFC_DepthIndex );
+            float3 vpos = VSPositionFromDepth( depthTex.SampleLevel( SS_PointClamp, i.uv, 0 ).r, i.uv );
+            float3 wpos = mul( float4( vpos, 1 ), HF_InvView ).xyz;
+            float haze = max( fog.a, 0.06 );
+            rgb += DdgiFogLight( DdgiVolumeFromCB(), HF_CameraPosition, wpos, DdgiFlatAmbient(), SS_LinearClamp ) * ( DdgiIntensity * GiFogGlow * haze );
+        }
     }
 
     if ( HFC_Flags & FOGFLAG_GODRAYS )

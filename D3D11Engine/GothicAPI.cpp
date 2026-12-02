@@ -6315,6 +6315,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "GI", "Contrast", to_string_locale_independent( s.GiLook.Contrast ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "GI", "Saturation", to_string_locale_independent( s.GiLook.Saturation ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "GI", "EffectLights", to_string_locale_independent( s.GiLook.EffectLights ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "GI", "FogGlow", to_string_locale_independent( s.GiLook.FogGlow ).c_str(), ini.c_str() );
 
     // XeGTAO (D3D12's AO_ASSAO implementation)
     WritePrivateProfileStringA( "GTAO", "QualityLevel", to_string_locale_independent( s.GtaoSettings.QualityLevel ).c_str(), ini.c_str() );
@@ -6664,6 +6665,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.GiLook.Contrast = std::clamp( GetPrivateProfileFloatA( "GI", "Contrast", ds.GiLook.Contrast, ini ), 0.0f, 1.0f );
         s.GiLook.Saturation = std::clamp( GetPrivateProfileFloatA( "GI", "Saturation", ds.GiLook.Saturation, ini ), 0.0f, 2.0f );
         s.GiLook.EffectLights = GetPrivateProfileBoolA( "GI", "EffectLights", ds.GiLook.EffectLights, ini );
+        s.GiLook.FogGlow = std::clamp( GetPrivateProfileFloatA( "GI", "FogGlow", ds.GiLook.FogGlow, ini ), 0.0f, 3.0f );
 
         // XeGTAO (D3D12's AO_ASSAO implementation)
         const GTAOSettings& dGtao = ds.GtaoSettings;

@@ -2312,7 +2312,7 @@ private:
         float ProjA;       // view depth = ProjB / ( device depth - ProjA ), for the depth-aware upsample
         float ProjB;
         float Saturation;  // GILookSettings
-        float _pad;
+        float FogGlow;     // GILookSettings, read with the DDGI block (fog lit by the probes)
     };
     // Probe-volume GI block, written by UploadDdgiConstants; mirrors the DDGI fields of include/ShadowCB.hlsl
     static constexpr UINT kDdgiCbOffset = kSsgiCbOffset + sizeof( SsgiCBData );

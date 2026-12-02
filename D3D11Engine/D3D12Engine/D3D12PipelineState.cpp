@@ -4256,6 +4256,7 @@ bool D3D12PipelineState::CreateFog() {
     compositeRs.AddCBV( 1, D3D12_SHADER_VISIBILITY_PIXEL, 0, D3D12RootLayout::RootDataStatic );   // 1: b1 Atmosphere (AtmosphereConstantBuffer)
     // 2: b2 FogCompositeCB { depthIdx, godRaysIdx, flags, pad }
     compositeRs.AddConstants( 2, 4, D3D12_SHADER_VISIBILITY_PIXEL );
+    compositeRs.AddCBV( 3, D3D12_SHADER_VISIBILITY_PIXEL, 0, D3D12RootLayout::RootDataStatic );   // 3: b3 shadow CB (its DDGI block)
     // s0: god-ray upscale (quarter -> full res); s1: depth (1:1, never filtered).
     D3D12_STATIC_SAMPLER_DESC upscaleSampler = D3D12RootLayout::SamplerLinear( 0, D3D12_SHADER_VISIBILITY_PIXEL );
     upscaleSampler.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
