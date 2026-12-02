@@ -593,8 +593,16 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
                 "Scales the probe lighting." );
             SliderFloatRow( "DDGI Probe Spacing", "##DdgiSpacing", &ddgi.Spacing, 1.0f, 10.0f, "%.1f m",
                 "Distance between probes. Wider spacing covers more of the world in coarser detail." );
+            SliderFloatRow( "GI Contrast", "##GiContrast", &settings.GiLook.Contrast, 0.0f, 1.0f, "%.2f",
+                "How much darker than the game's flat ambient light the probes may make a corner.\n"
+                "Low keeps the original look, high gives deep, moody shadows indoors." );
             ImGui::EndDisabled();
         }
+        ImGui::BeginDisabled( !ssgi.Enabled && !settings.DdgiSettings.Enabled );
+        SliderFloatRow( "GI Saturation", "##GiSaturation", &settings.GiLook.Saturation, 0.0f, 2.0f, "%.2f",
+            "Colour of the bounced light. Above 1, torches, spells and coloured walls tint their\n"
+            "surroundings more strongly." );
+        ImGui::EndDisabled();
     }
 
     ImGui::SeparatorText( "Reflections" );

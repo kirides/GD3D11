@@ -543,6 +543,12 @@ struct DDGISettings {
     int Quality = 1;          // 0 = low, 1 = medium, 2 = high (probe count and rays per probe)
 };
 
+// The look of the bounced light, shared by SSGI and DDGI
+struct GILookSettings {
+    float Contrast = 0.35f;   // how much darker than the flat ambient the probes may make a surface, 0..1
+    float Saturation = 1.25f; // colour of the bounce: 0 = grey, 1 = as traced, 2 = twice as vivid
+};
+
 // Intel XeGTAO. D3D12 ONLY — it is what AOMode::AO_ASSAO selects on that backend (D3D11 keeps its own ASSAO
 // port, which reads AssaoSettings). Mirrors XeGTAO::GTAOSettings field-for-field except that Radius is in
 // GOTHIC WORLD UNITS rather than metres: Intel's default of 0.5 m becomes 50 here, since 1 m == 100 units
@@ -1493,6 +1499,7 @@ struct GothicRendererSettings {
     SAOSettings SaoSettings;
     SSGISettings SsgiSettings;
     DDGISettings DdgiSettings;
+    GILookSettings GiLook;
     ASSAO_Settings AssaoSettings;
     GTAOSettings GtaoSettings;   // D3D12's AO_ASSAO implementation — see the struct comment
     AOMode AoMode;

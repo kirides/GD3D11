@@ -6271,6 +6271,8 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "DDGI", "Intensity", to_string_locale_independent( s.DdgiSettings.Intensity ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "DDGI", "Spacing", to_string_locale_independent( s.DdgiSettings.Spacing ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "DDGI", "Quality", to_string_locale_independent( s.DdgiSettings.Quality ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "GI", "Contrast", to_string_locale_independent( s.GiLook.Contrast ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "GI", "Saturation", to_string_locale_independent( s.GiLook.Saturation ).c_str(), ini.c_str() );
 
     // XeGTAO (D3D12's AO_ASSAO implementation)
     WritePrivateProfileStringA( "GTAO", "QualityLevel", to_string_locale_independent( s.GtaoSettings.QualityLevel ).c_str(), ini.c_str() );
@@ -6617,6 +6619,8 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.DdgiSettings.Intensity = std::clamp( GetPrivateProfileFloatA( "DDGI", "Intensity", dDdgi.Intensity, ini ), 0.0f, 4.0f );
         s.DdgiSettings.Spacing = std::clamp( GetPrivateProfileFloatA( "DDGI", "Spacing", dDdgi.Spacing, ini ), 1.0f, 10.0f );
         s.DdgiSettings.Quality = std::clamp( static_cast<int>( GetPrivateProfileIntA( "DDGI", "Quality", dDdgi.Quality, ini.c_str() ) ), 0, 2 );
+        s.GiLook.Contrast = std::clamp( GetPrivateProfileFloatA( "GI", "Contrast", ds.GiLook.Contrast, ini ), 0.0f, 1.0f );
+        s.GiLook.Saturation = std::clamp( GetPrivateProfileFloatA( "GI", "Saturation", ds.GiLook.Saturation, ini ), 0.0f, 2.0f );
 
         // XeGTAO (D3D12's AO_ASSAO implementation)
         const GTAOSettings& dGtao = ds.GtaoSettings;

@@ -113,6 +113,7 @@ void D3D12GraphicsEngine::UploadSsgiConstants() {
     const XMFLOAT4X4& projM = Engine::GAPI->GetProjectionMatrix();
     cb.ProjA = projM._33;
     cb.ProjB = projM._43;
+    cb.Saturation = Engine::GAPI->GetRendererState().RendererSettings.GiLook.Saturation;
     memcpy( m_ShadowCBMapped[m_FrameIndex] + kSsgiCbOffset, &cb, sizeof( cb ) );
 }
 

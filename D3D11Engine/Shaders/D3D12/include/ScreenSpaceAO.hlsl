@@ -48,5 +48,8 @@ float3 SampleScreenSpaceGI( float3 svPos )
         sum += g.rgb * ( bilinear * depthW );
         weightSum += bilinear * depthW;
     }
-    return weightSum > 1e-3 ? sum / weightSum * SsgiIntensity : 0.0;
+    if ( weightSum <= 1e-3 ) return 0.0;
+    float3 gi = sum / weightSum * SsgiIntensity;
+    float lum = dot( gi, float3( 0.2126, 0.7152, 0.0722 ) );
+    return max( lum + ( gi - lum ) * SsgiSaturation, 0.0 );   // GI Saturation
 }

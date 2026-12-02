@@ -2308,7 +2308,8 @@ private:
         float HalfResY;
         float ProjA;       // view depth = ProjB / ( device depth - ProjA ), for the depth-aware upsample
         float ProjB;
-        float _pad[2];
+        float Saturation;  // GILookSettings
+        float _pad;
     };
     // Probe-volume GI block, written by UploadDdgiConstants; mirrors the DDGI fields of include/ShadowCB.hlsl
     static constexpr UINT kDdgiCbOffset = kSsgiCbOffset + sizeof( SsgiCBData );
@@ -2319,7 +2320,8 @@ private:
         UINT  DistanceIndex;    // SRV slot + 1
         float Spacing;
         float Intensity;
-        float _pad[2];
+        float MaxDarkening;     // GILookSettings::Contrast
+        float Saturation;
         float IrrInvSize[2];
         float DistInvSize[2];
     };

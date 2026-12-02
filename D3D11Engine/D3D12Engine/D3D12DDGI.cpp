@@ -172,6 +172,9 @@ void D3D12GraphicsEngine::UploadDdgiConstants() {
         cb.DistanceIndex = m_DdgiSrvSlots[m_DdgiCurrent][DDGI_DISTANCE] + 1;
         cb.Spacing = DdgiSpacingOf( s );
         cb.Intensity = s.Intensity;
+        const GILookSettings& look = Engine::GAPI->GetRendererState().RendererSettings.GiLook;
+        cb.MaxDarkening = look.Contrast;
+        cb.Saturation = look.Saturation;
         cb.IrrInvSize[0] = 1.0f / static_cast<float>( m_DdgiIrrAtlasSize[0] );
         cb.IrrInvSize[1] = 1.0f / static_cast<float>( m_DdgiIrrAtlasSize[1] );
         cb.DistInvSize[0] = 1.0f / static_cast<float>( m_DdgiDistAtlasSize[0] );

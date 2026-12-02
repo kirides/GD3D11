@@ -68,11 +68,11 @@ cbuffer ShadowCB : register(SHADOWCB_REGISTER)
     float    FarFieldNear;       float FarFieldInvFade; uint FarFieldEnabled;   float _ffpad;
     // --- Screen-space GI (kSsgiCbOffset = 528), UploadSsgiConstants. SsgiIndex = SRV slot + 1, 0 = GI off.
     uint     SsgiIndex;          float SsgiIntensity;   float2 SsgiHalfRes;
-    float    SsgiProjA;          float SsgiProjB;       float2 _ssgipad;
+    float    SsgiProjA;          float SsgiProjB;       float SsgiSaturation;  float _ssgipad;
     // --- Probe-volume GI (kDdgiCbOffset = 560), UploadDdgiConstants. Indices = SRV slot + 1, 0 = DDGI off.
     int3     DdgiOrigin;         uint  DdgiIrradianceIndex;
     int3     DdgiCounts;         uint  DdgiDistanceIndex;
-    float    DdgiSpacing;        float DdgiIntensity;   float2 _ddgipad;
+    float    DdgiSpacing;        float DdgiIntensity;   float DdgiMaxDarkening; float DdgiSaturation;
     float2   DdgiIrrInvSize;     float2 DdgiDistInvSize;
 };
 
