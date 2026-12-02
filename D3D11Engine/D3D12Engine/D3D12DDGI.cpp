@@ -13,6 +13,8 @@
 #include "D3D12RayTracing.h"
 #include "../Engine.h"
 #include "../GothicAPI.h"
+#include "../WorldObjects.h"
+#include "../zCVobLight.h"
 #include <random>
 
 using Microsoft::WRL::ComPtr;
@@ -23,7 +25,7 @@ namespace {
     constexpr DXGI_FORMAT kDdgiAtlasFormat[] = { DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16_FLOAT };
     constexpr UINT kDdgiTile[] = { 8, 16 };   // DDGISample.hlsl's kDdgiIrrTile / kDdgiDistTile
     constexpr float kDdgiMaxRayDistance = 6000.0f;
-    constexpr UINT kDdgiMaxLights = 16;       // nearest point lights a hit is lit by
+    constexpr UINT kDdgiMaxLights = 64;       // lights a hit may be lit by (DDGI.hlsl shadows the first kDdgiMaxShadowedLights in reach)
     constexpr UINT kDdgiMaxRays = 128;        // DDGI.hlsl's kDdgiMaxRays
 
     struct DdgiQuality { int Counts[3]; UINT Rays; float Hysteresis; };
@@ -178,6 +180,70 @@ void D3D12GraphicsEngine::UploadDdgiConstants() {
     memcpy( m_ShadowCBMapped[m_FrameIndex] + kDdgiCbOffset, &cb, sizeof( cb ) );
 }
 
+UINT D3D12GraphicsEngine::GatherDdgiLights( const XMFLOAT3& center, float halfDiagonal ) {
+    const UINT frame = m_FrameIndex;
+    if ( !m_DdgiLightBuffer[frame] ) {
+        D3D12_RESOURCE_DESC bd = {};
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        bd.Width = static_cast<UINT64>( kDdgiMaxLights ) * sizeof( GPULight );
+        bd.Height = 1;
+        bd.DepthOrArraySize = 1;
+        bd.MipLevels = 1;
+        bd.Format = DXGI_FORMAT_UNKNOWN;
+        bd.SampleDesc.Count = 1;
+        bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        D3D12_RANGE noRead = { 0, 0 };
+        if ( FAILED( CreateGpuReadRing( bd, m_DdgiLightBuffer[frame] ) )
+            || FAILED( m_DdgiLightBuffer[frame]->Map( 0, &noRead, reinterpret_cast<void**>( &m_DdgiLightPtr[frame] ) ) ) ) {
+            m_DdgiLightBuffer[frame].Reset();
+            m_DdgiLightPtr[frame] = nullptr;
+            return 0;
+        }
+        m_DdgiLightBuffer[frame]->SetName( L"DdgiLights" );
+    }
+
+    struct Pick { zCVobLight* vob; XMFLOAT3 pos; float range; float distSq; bool moving; };
+    static std::vector<Pick> s_picks;
+    s_picks.clear();
+    const bool dropStatic = Engine::GAPI->GetRendererState().RendererSettings.DisableStaticPointlights;
+    const XMVECTOR c = XMLoadFloat3( &center );
+    for ( const auto& [vob, info] : Engine::GAPI->GetVobLightMap() ) {
+        if ( !info || !info->Vob || !info->Vob->IsEnabled() ) continue;
+        const bool isStatic = info->Vob->IsStatic();
+        if ( isStatic && dropStatic ) continue;
+        const float range = info->Vob->GetLightRange();
+        if ( range <= 0.0f ) continue;
+        const XMFLOAT3 pos = info->Vob->GetPositionWorld();
+        const float distSq = XMVectorGetX( XMVector3LengthSq( XMVectorSubtract( XMLoadFloat3( &pos ), c ) ) );
+        const float reach = halfDiagonal + range;
+        if ( distSq > reach * reach ) continue;
+        s_picks.push_back( { info->Vob, pos, range, distSq, !isStatic || info->IsPFXVobLight } );
+    }
+    // Total order so the cap cannot flicker between equally distant lights
+    std::sort( s_picks.begin(), s_picks.end(), []( const Pick& a, const Pick& b ) {
+        if ( a.moving != b.moving ) return a.moving;
+        if ( a.distSq != b.distSq ) return a.distSq < b.distSq;
+        return a.vob < b.vob;
+    } );
+
+    const UINT count = std::min( static_cast<UINT>( s_picks.size() ), kDdgiMaxLights );
+    std::array<GPULight, kDdgiMaxLights> stage = {};
+    constexpr float lightFactor = 1.2f;   // as BuildFrameLightBuffer
+    for ( UINT i = 0; i < count; ++i ) {
+        // Colour as last animated: visible lights ran DoAnimation this frame, the rest keep their last frame
+        const DWORD col = s_picks[i].vob->GetLightColor();
+        GPULight& L = stage[i];
+        L.Range = s_picks[i].range;
+        L.Color = XMFLOAT4( ( ( col >> 16 ) & 0xFF ) / 255.0f * lightFactor, ( ( col >> 8 ) & 0xFF ) / 255.0f * lightFactor,
+            ( col & 0xFF ) / 255.0f * lightFactor, s_picks[i].moving ? 1.0f : 0.0f );
+        L.PositionWorld = s_picks[i].pos;
+        L.ShadowOrigin = s_picks[i].pos;
+        L.ShadowRange = s_picks[i].range;
+    }
+    if ( count ) memcpy( m_DdgiLightPtr[frame], stage.data(), count * sizeof( GPULight ) );
+    return count;
+}
+
 void D3D12GraphicsEngine::RenderDDGI() {
     // Runs every world frame so the CB block is always current; off publishes zero indices.
     m_DdgiPublished = false;
@@ -211,7 +277,8 @@ void D3D12GraphicsEngine::RenderDDGI() {
             rc.SceneBase = sceneBase;
             rc.IrradiancePrev = m_DdgiSrvSlots[read][DDGI_IRRADIANCE];
             rc.DistancePrev = m_DdgiSrvSlots[read][DDGI_DISTANCE];
-            rc.LightCount = std::min( m_FrameLightCount, kDdgiMaxLights );
+            const float halfExtent = 0.5f * spacing * static_cast<float>( std::max( { m_DdgiCounts[0], m_DdgiCounts[1], m_DdgiCounts[2] } ) );
+            rc.LightCount = GatherDdgiLights( cam, halfExtent * 1.733f + kDdgiMaxRayDistance * 0.25f );
             rc.RaysPerProbe = std::min( m_DdgiRays, kDdgiMaxRays );
             for ( int i = 0; i < 3; ++i ) rc.PrevOrigin[i] = history ? m_DdgiOrigin[i] : origin[i];
             rc.Flags = history ? 2u : 1u;
@@ -242,7 +309,9 @@ void D3D12GraphicsEngine::RenderDDGI() {
             m_CmdList->SetComputeRootSignature( m_Pipelines.Ddgi.RootSig.Get() );
             m_CmdList->SetComputeRootConstantBufferView( 0, m_ShadowCBGpu[m_FrameIndex] );
             m_CmdList->SetComputeRoot32BitConstants( 1, sizeof( rc ) / 4, &rc, 0 );
-            m_CmdList->SetComputeRootShaderResourceView( 2, m_LightBuffer[m_FrameIndex]->GetGPUVirtualAddress() );
+            // A bound root SRV must be valid even with no lights; the frame's light buffer stands in
+            m_CmdList->SetComputeRootShaderResourceView( 2, rc.LightCount
+                ? m_DdgiLightBuffer[m_FrameIndex]->GetGPUVirtualAddress() : m_LightBuffer[m_FrameIndex]->GetGPUVirtualAddress() );
 
             m_CmdList->SetPipelineState( m_Pipelines.Ddgi.TracePSO.Get() );
             m_CmdList->Dispatch( ( rc.RaysPerProbe + 31 ) / 32, probes, 1 );

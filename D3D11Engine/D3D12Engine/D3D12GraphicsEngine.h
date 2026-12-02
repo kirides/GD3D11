@@ -2121,6 +2121,11 @@ private:
     void RenderDDGI();                  // after TraceRtShadows; publishes the DDGI CB block every frame
     void UploadDdgiConstants();
     void ResetDdgiHistory() { m_DdgiHistoryValid = false; }
+    // The probes' own light list: every registered light that reaches the box, not just the visible ones, so a
+    // torch behind the camera keeps bouncing. Moving lights (spells, carried torches) first, then nearest.
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_DdgiLightBuffer[kBackBufferMax];   // GPULight[kDdgiMaxLights]
+    uint8_t* m_DdgiLightPtr[kBackBufferMax] = {};
+    UINT GatherDdgiLights( const DirectX::XMFLOAT3& center, float halfDiagonal );
 
     // Transparent-pass self-fog + gamma-space add (include/TransparencyFog.hlsl). Permanent heap CBVs over the
     // three blocks of each m_FogCB[i]; the passes get m_TransparencyFrameIndex (UINT_MAX = feature off).

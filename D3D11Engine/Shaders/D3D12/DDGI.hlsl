@@ -15,7 +15,7 @@ cbuffer DdgiCB : register( b1 )
     uint   SceneBase;        // D3D12RayTracing::PixelScene
     uint   IrradiancePrev;   // last frame's atlases (SRV)
     uint   DistancePrev;
-    uint   LightCount;       // nearest point lights to light hits with
+    uint   LightCount;       // lights reaching the box, moving ones (spells, torches) first
     uint   RaysPerProbe;
     int3   PrevOrigin;       // last frame's box; probes outside it start over
     uint   Flags;            // bit 0: no history at all, bit 1: last frame's atlases may light hits
@@ -40,6 +40,7 @@ static const uint  kDdgiMaxRays = 128u;
 static const uint  kDdgiTraceMask = 0x03u;     // world + static VOBs: NPCs would flicker through the probes
 static const float kDdgiMissDistance = 10000.0;
 static const float kDdgiLightNearClip = 15.0;  // as RtShadows.hlsl: the lamp around a light must not block it
+static const uint  kDdgiMaxShadowedLights = 12u;  // per hit; the rest in reach are skipped, the list is priority ordered
 
 float3 SrgbToLinear( float3 c ) { return select( c <= 0.04045, c / 12.92, pow( ( c + 0.055 ) / 1.055, 2.4 ) ); }
 
@@ -173,9 +174,10 @@ float4 TraceProbeRay( float3 origin, float3 dir, float coneSpread )
     [branch] if ( NdotL > 0.0 && SunIntensity > 0.0 )
         light += SrgbToLinear( SunColor ) * ( SunIntensity * NdotL * worldAO * Visibility( shadowOrigin, SunDirWS, 60000.0, true ) );
 
-    // The light buffer is sorted nearest first; falloff as PBRLighting's ApplyTiledLight
+    // Falloff as PBRLighting's ApplyTiledLight; each light in reach costs a shadow ray
+    uint traced = 0u;
     [loop]
-    for ( uint i = 0; i < LightCount; ++i )
+    for ( uint i = 0; i < LightCount && traced < kDdgiMaxShadowedLights; ++i )
     {
         GPULight L = Lights[i];
         float3 toLight = L.PositionWorld - wpos;
@@ -187,6 +189,7 @@ float4 TraceProbeRay( float3 origin, float3 dir, float coneSpread )
         float nd = saturate( 1.0 - dist / L.Range );
         float falloff = nd * ( nd * 0.2 + 0.8 );
         float vis = Visibility( shadowOrigin, l, max( dist - kDdgiLightNearClip, 1.0 ), false );
+        ++traced;
         light += L.Color.rgb * ( falloff * nl * vis );
     }
 
