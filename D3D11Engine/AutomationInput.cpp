@@ -14,6 +14,7 @@
 #include "zCCamera.h"
 #include "zCWorld.h"
 #include "zSTRING.h"
+#include "zCParser.h"
 
 namespace AutomationInput {
     namespace {
@@ -303,6 +304,25 @@ namespace AutomationInput {
             if ( cmd == "park" ) {
                 SetParked( player, arg != "off" && arg != "0" );
                 return "OK";
+            }
+            if ( cmd == "script" ) {
+#ifdef zCParserSupported
+                // Runs a parameterless Daedalus function with SELF, OTHER and HERO set to the player, e.g. to
+                // trigger a spell effect a test wants on screen. zCParser::symtab.table at +0x18, and an
+                // instance symbol keeps its object in zCPar_Symbol::offset at +0x1C (as Ikarus' MEM_AssignInst).
+                zCParser* parser = zCParser::GetParser();
+                const int fn = parser ? parser->GetIndex( zSTRING( arg.c_str() ) ) : -1;
+                if ( fn < 0 ) return "ERR no such script function: " + arg;
+                char** symbols = *reinterpret_cast<char***>( reinterpret_cast<char*>( parser ) + 0x18 );
+                for ( const char* inst : { "SELF", "OTHER", "HERO" } ) {
+                    const int id = parser->GetIndex( zSTRING( inst ) );
+                    if ( id >= 0 && symbols[id] ) *reinterpret_cast<void**>( symbols[id] + 0x1C ) = player;
+                }
+                parser->CallFunc( fn );
+                return "OK";
+#else
+                return "ERR no script calls on this build";
+#endif
             }
             if ( cmd == "pos" ) {
                 const XMFLOAT3 p = player->GetPositionWorld();
