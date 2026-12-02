@@ -47,9 +47,13 @@ float2 DdgiTileTexel( int3 s, int3 counts, float2 oct, uint interior, uint tile 
 
 // Mean incoming radiance at wpos around N (albedo * it = the diffuse bounce); V points back to the viewer.
 // weight is 0 outside the box and when no probe sees the point, and fades in over the outer probe layer.
-float3 DdgiIrradiance( DdgiVolume vol, float3 wpos, float3 N, float3 V, SamplerState smpLinear, out float weight )
+// With wantR, also the probes' blurred radiance toward R (rgb) and the share of it that is open sky (a).
+// Irradiance alpha: 0 = probe inside geometry, else 1 + the cosine-weighted sky share around the texel.
+float3 DdgiSample( DdgiVolume vol, float3 wpos, float3 N, float3 V, float3 R, bool wantR, SamplerState smpLinear,
+    out float weight, out float4 towardR )
 {
     weight = 0.0;
+    towardR = float4( 0.0, 0.0, 0.0, 1.0 );
     float3 biased = wpos + ( N * 0.2 + V * 0.3 ) * vol.spacing;   // off the surface, so walls don't self-shadow
     float3 rel = biased / vol.spacing - float3( vol.origin );
     float3 edge = min( rel, float3( vol.counts - 1 ) - rel );
@@ -61,6 +65,8 @@ float3 DdgiIrradiance( DdgiVolume vol, float3 wpos, float3 N, float3 V, SamplerS
     int3 base = clamp( int3( floor( rel ) ), int3( 0, 0, 0 ), vol.counts - 2 );
     float3 alpha = saturate( rel - float3( base ) );
     float2 irrOct = DdgiOctEncode( N );
+    float2 rOct = DdgiOctEncode( R );
+    float4 sumR = 0.0;
     float3 sum = 0.0;
     float weightSum = 0.0;
 
@@ -99,10 +105,22 @@ float3 DdgiIrradiance( DdgiVolume vol, float3 wpos, float3 N, float3 V, SamplerS
         w *= saturate( irr.a );   // 0 = probe inside geometry
         sum += irr.rgb * w;
         weightSum += w;
+        if ( wantR )
+        {
+            float4 r = irrTex.SampleLevel( smpLinear, DdgiTileTexel( s, vol.counts, rOct, kDdgiIrrInterior, kDdgiIrrTile ) * vol.irrInvSize, 0 );
+            sumR += float4( r.rgb, saturate( r.a - 1.0 ) ) * w;
+        }
     }
     [branch] if ( weightSum <= 1e-9 ) return 0.0;
     weight = volWeight;
+    if ( wantR ) towardR = sumR / weightSum;
     return sum / weightSum;
+}
+
+float3 DdgiIrradiance( DdgiVolume vol, float3 wpos, float3 N, float3 V, SamplerState smpLinear, out float weight )
+{
+    float4 unused;
+    return DdgiSample( vol, wpos, N, V, N, false, smpLinear, weight, unused );
 }
 
 #endif // D3D12_DDGI_SAMPLE_HLSL

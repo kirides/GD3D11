@@ -418,24 +418,25 @@ float ComputeSpecularOcclusion( float NdotV, float ao, float roughness )
 }
 
 // Indirect specular of the sky cube alone, before SkyIblIntensity (EvaluateSkyIBL's specular half).
+// Split-sum weight of the environment radiance a surface reflects toward V (prefiltered radiance * it)
+float3 SpecularEnvWeight( float3 N, float3 V, float3 albedo, float roughness, float metallic, float ao )
+{
+    float  NdotV = saturate( dot( N, V ) );
+    float  cr = saturate( roughness );
+    float3 F0 = lerp( float3( 0.04, 0.04, 0.04 ), albedo, saturate( metallic ) );
+    float2 ab = EnvBRDFApprox( NdotV, cr );
+    // Multiple-scattering energy compensation (Fdez-Aguera): rough metals otherwise lose up to a third.
+    return ( F0 * ab.x + ab.y ) * ComputeSpecularOcclusion( NdotV, ao, cr ) * ( 1.0 + F0 * ( 1.0 / max( ab.x + ab.y, 0.05 ) - 1.0 ) );
+}
+
 float3 EvaluateSkySpecular( float3 N, float3 V, float3 albedo, float roughness, float metallic, float ao )
 {
     TextureCube specTex = GD_HEAP( SkySpecularIndex );
-
-    float  NdotV = saturate( dot( N, V ) );
-    float3 R = reflect( -V, N );
-    float  cm = saturate( metallic );
-    float  cr = saturate( roughness );
-    float3 F0 = lerp( float3( 0.04, 0.04, 0.04 ), albedo, cm );
-
-    // Specular: split-sum. Perceptual roughness maps to mip via sqrt so the sharp end of the chain gets the
-    // resolution it needs (a linear map spends too many mips on the mirror-like range nothing in Gothic uses).
-    float  mip = sqrt( cr ) * ( SkySpecularMips - 1.0 );
-    float3 prefiltered = specTex.SampleLevel( smp, R, mip ).rgb;
-    float2 ab = EnvBRDFApprox( NdotV, cr );
-    float3 specular = prefiltered * ( F0 * ab.x + ab.y ) * ComputeSpecularOcclusion( NdotV, ao, cr );
-    // Multiple-scattering energy compensation (Fdez-Aguera): rough metals otherwise lose up to a third.
-    return specular * ( 1.0 + F0 * ( 1.0 / max( ab.x + ab.y, 0.05 ) - 1.0 ) );
+    // Perceptual roughness maps to mip via sqrt so the sharp end of the chain gets the resolution it needs
+    // (a linear map spends too many mips on the mirror-like range nothing in Gothic uses).
+    float  mip = sqrt( saturate( roughness ) ) * ( SkySpecularMips - 1.0 );
+    float3 prefiltered = specTex.SampleLevel( smp, reflect( -V, N ), mip ).rgb;
+    return prefiltered * SpecularEnvWeight( N, V, albedo, roughness, metallic, ao );
 }
 
 // Diffuse energy left after the Fresnel and metal share, as the direct term removes it
@@ -717,20 +718,26 @@ float3 ComputeSunLightingPBR( float3 wpos, float3 N, float3 albedo, float vertLi
     // cube still supplies the specular. Outside the volume the ambient above stays. Where the probes come out
     // darker than the old ambient, they may only take DdgiMaxDarkening (GI Contrast) of it away: the game's
     // art is lit for that ambient, so the probes add occlusion and bounce rather than relight it.
+    // Reflections: the probes know how much open sky lies toward R, so the sky only shows where it can be
+    // seen; elsewhere the surface reflects the probe-lit surroundings (a torchlit room, not a blue sky).
     [branch]
     if ( DdgiIrradianceIndex != 0u )
     {
         float ddgiWeight;
-        float3 irr = DdgiIrradiance( DdgiVolumeFromCB(), wpos, N, V, smp, ddgiWeight );
+        float4 towardR;
+        float3 irr = DdgiSample( DdgiVolumeFromCB(), wpos, N, V, reflect( -V, N ), true, smp, ddgiWeight, towardR );
         [branch]
         if ( ddgiWeight > 0.0 )
         {
             const float3 lumW = float3( 0.2126, 0.7152, 0.0722 );
             float irrLum = dot( irr, lumW );
             irr = max( irrLum + ( irr - irrLum ) * DdgiSaturation, 0.0 );   // GI Saturation
+            float rLum = dot( towardR.rgb, lumW );
+            float3 roomR = max( rLum + ( towardR.rgb - rLum ) * DdgiSaturation, 0.0 ) * DdgiIntensity;
             float3 indirect = irr * DdgiIntensity * albedo * DiffuseKd( albedo, metallic ) * ( shadowAO * ssao );
-            if ( SkySpecularIndex != 0xFFFFFFFFu && skyVis > 0.0 )
-                indirect += EvaluateSkySpecular( N, V, albedo, roughness, metallic, shadowAO * ssao ) * ( SkyIblIntensity * skyVis );
+            indirect += roomR * SpecularEnvWeight( N, V, albedo, roughness, metallic, shadowAO * ssao ) * ( 1.0 - towardR.a );
+            if ( SkySpecularIndex != 0xFFFFFFFFu && towardR.a > 0.0 )
+                indirect += EvaluateSkySpecular( N, V, albedo, roughness, metallic, shadowAO * ssao ) * ( SkyIblIntensity * towardR.a );
             float floorLum = dot( ambientSun, lumW ) * ( 1.0 - DdgiMaxDarkening );
             float indirectLum = dot( indirect, lumW );
             if ( indirectLum < floorLum )

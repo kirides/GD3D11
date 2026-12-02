@@ -298,6 +298,7 @@ void CSUpdateIrradiance( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, 
     {
         float3 texelDir = TexelDirection( xy, kDdgiIrrInterior );
         float3 sum = 0.0;
+        float sky = 0.0;
         float weightSum = 0.0;
         uint backfaces = 0u;
         for ( uint r = 0; r < RaysPerProbe; ++r )
@@ -306,17 +307,23 @@ void CSUpdateIrradiance( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, 
             if ( ray.a < 0.0 ) { ++backfaces; continue; }
             float w = saturate( dot( texelDir, gsDir[r] ) );
             sum += ray.rgb * w;
+            sky += ray.a >= kDdgiMissDistance * 0.5 ? w : 0.0;
             weightSum += w;
         }
         // A probe whose rays mostly meet back faces is buried in a wall or under the ground
         float live = backfaces * 4u < RaysPerProbe ? 1.0 : 0.0;
         float3 irr = weightSum > 1e-4 ? sum / weightSum : 0.0;
+        sky = weightSum > 1e-4 ? sky / weightSum : 0.0;
 
         Texture2D<float4> prevTex = GD_HEAP( IrradiancePrev );
         float4 prev = prevTex.Load( int3( texel, 0 ) );
         if ( !ProbeIsNew( probe ) && prev.a > 0.5 && live > 0.5 )
-            irr = lerp( irr, prev.rgb, BlendFactor( irr, prev.rgb ) );
-        gsTexel[xy.y * kDdgiIrrTile + xy.x] = float4( irr, live );
+        {
+            float blend = BlendFactor( irr, prev.rgb );
+            irr = lerp( irr, prev.rgb, blend );
+            sky = lerp( sky, saturate( prev.a - 1.0 ), blend );
+        }
+        gsTexel[xy.y * kDdgiIrrTile + xy.x] = float4( irr, live > 0.5 ? 1.0 + sky : 0.0 );
     }
     GroupMemoryBarrierWithGroupSync();
 
