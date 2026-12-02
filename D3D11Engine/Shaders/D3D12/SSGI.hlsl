@@ -24,6 +24,10 @@ cbuffer SsgiCB : register( b1 )
     uint  FrameIndex;
     uint  Flags;           // bit 0: history valid, bit 1: last frame's color is valid
     float BlurStep;        // blur tap spacing, half-res pixels
+    float3 FogColor;       // the lit passes' linear distance fog (World.hlsl), sRGB
+    float FogNear;
+    float3 FogCamPos;
+    float FogFar;
 };
 
 SamplerState SS_PointClamp  : register( s0 );
@@ -32,6 +36,18 @@ SamplerState SS_LinearClamp : register( s1 );
 static const float kSsgiPi = 3.14159265;
 
 float ViewDepth( float deviceDepth ) { return ProjB / ( deviceDepth - ProjA ); }
+
+float3 SrgbToLinear( float3 c ) { return select( c <= 0.04045, c / 12.92, pow( ( c + 0.055 ) / 1.055, 2.4 ) ); }
+
+// The source holds the scene after the lit passes' distance fog; bounce the colour from before it, so distant
+// walls give back their own hue instead of the fog's grey. Mostly-fogged hits keep the fog: too little is left.
+float3 RemoveDistanceFog( float3 c, float3 wpos )
+{
+    float f = saturate( ( distance( wpos, FogCamPos ) - FogNear ) / max( 1.0, FogFar - FogNear ) );
+    [branch] if ( f <= 0.0 ) return c;
+    float3 clean = max( ( c - SrgbToLinear( FogColor ) * f ) / max( 1.0 - f, 0.1 ), 0.0 );
+    return lerp( clean, c, smoothstep( 0.6, 0.9, f ) );
+}
 
 float3 DecodeOct( float2 e )
 {
@@ -129,7 +145,7 @@ void CSTrace( uint3 tid : SV_DispatchThreadID )
                 float2 puv = prevClip.w > 0.0 ? MvClipToUV( prevClip ) : float2( -1, -1 );
                 if ( InsideUV( puv ) )
                 {
-                    float3 l = prevColor.SampleLevel( SS_LinearClamp, puv, 0 ).rgb;
+                    float3 l = RemoveDistanceFog( prevColor.SampleLevel( SS_LinearClamp, puv, 0 ).rgb, hitPos );
                     // Small bright spots (flames, glints) would sparkle at this ray count
                     float lum = dot( l, float3( 0.2126, 0.7152, 0.0722 ) );
                     radiance += l * ( min( lum, 4.0 ) / max( lum, 1e-4 ) );

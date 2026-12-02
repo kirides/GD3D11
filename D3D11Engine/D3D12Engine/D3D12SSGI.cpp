@@ -40,8 +40,9 @@ namespace {
         float ProjA, ProjB, Radius, Thickness;
         UINT RayCount, StepCount, FrameIndex, Flags;
         float BlurStep;
+        FogConstants Fog;   // the lit passes' linear distance fog, which the trace takes back out
     };
-    static_assert( sizeof( SsgiRootConstants ) == 19 * 4, "SsgiRootConstants must match SsgiCB in SSGI.hlsl" );
+    static_assert( sizeof( SsgiRootConstants ) == 27 * 4, "SsgiRootConstants must match SsgiCB in SSGI.hlsl" );
 }
 
 bool D3D12GraphicsEngine::CreateSsgiResources( INT2 renderSize ) {
@@ -151,6 +152,7 @@ void D3D12GraphicsEngine::RenderSSGI() {
         rc.FrameIndex = m_SsgiFrame;
         rc.Flags = ( historyValid ? 1u : 0u ) | ( sourceValid ? 2u : 0u );
         rc.BlurStep = 1.0f;
+        rc.Fog = MakeSceneFogConstants();   // pushed past any view distance while the height fog runs instead
 
         const UINT gx = ( static_cast<UINT>( m_SsgiSize.x ) + 7 ) / 8;
         const UINT gy = ( static_cast<UINT>( m_SsgiSize.y ) + 7 ) / 8;
@@ -165,7 +167,7 @@ void D3D12GraphicsEngine::RenderSSGI() {
         // Trace -> TRACE
         rc.OutputIndex = m_SsgiUavSlots[SSGI_TRACE];
         m_CmdList->SetPipelineState( m_Pipelines.Ssgi.TracePSO.Get() );
-        m_CmdList->SetComputeRoot32BitConstants( 1, 19, &rc, 0 );
+        m_CmdList->SetComputeRoot32BitConstants( 1, sizeof( rc ) / 4, &rc, 0 );
         m_CmdList->Dispatch( gx, gy, 1 );
 
         // Temporal: TRACE + previous history -> this frame's history
@@ -177,7 +179,7 @@ void D3D12GraphicsEngine::RenderSSGI() {
         rc.HistoryIndex = m_SsgiSrvSlots[readHistory];
         rc.OutputIndex = m_SsgiUavSlots[writeHistory];
         m_CmdList->SetPipelineState( m_Pipelines.Ssgi.TemporalPSO.Get() );
-        m_CmdList->SetComputeRoot32BitConstants( 1, 19, &rc, 0 );
+        m_CmdList->SetComputeRoot32BitConstants( 1, sizeof( rc ) / 4, &rc, 0 );
         m_CmdList->Dispatch( gx, gy, 1 );
 
         // Blur: this frame's history -> OUTPUT
@@ -189,7 +191,7 @@ void D3D12GraphicsEngine::RenderSSGI() {
         rc.InputIndex = m_SsgiSrvSlots[writeHistory];
         rc.OutputIndex = m_SsgiUavSlots[SSGI_OUTPUT];
         m_CmdList->SetPipelineState( m_Pipelines.Ssgi.BlurPSO.Get() );
-        m_CmdList->SetComputeRoot32BitConstants( 1, 19, &rc, 0 );
+        m_CmdList->SetComputeRoot32BitConstants( 1, sizeof( rc ) / 4, &rc, 0 );
         m_CmdList->Dispatch( gx, gy, 1 );
 
         m_CmdList->TransitionBarriers( {
