@@ -476,9 +476,15 @@ void D3D12GraphicsEngine::UploadWetnessConstants() {
     cb.RainTime      = Engine::GAPI->GetTimeSeconds();   // same clock D3D11 feeds AC_Time (GSky.cpp)
     cb.RainShadowMapSize = static_cast<float>( kRainShadowMapSize );
     cb.WetLightReflections = std::max( 0.0f, Engine::GAPI->GetRendererState().RendererSettings.RainWetLightReflections );
-    // What AmbientStrength * sunLum is in an indoor world (D3D12ShadowMap::Prepare: unhalved ShadowStrength, white
-    // sun): the flat ambient a covered spot of an outdoor world takes, whatever the clock says.
-    cb.IndoorAmbientStrength = Engine::GAPI->GetRendererState().RendererSettings.ShadowStrength;
+    // The flat ambient a covered spot of an outdoor world takes, whatever the clock says: the night level
+    // (D3D12ShadowMap::Prepare halves ShadowStrength after dusk and the moon tint becomes SunColor), so a roof or a
+    // canal reads as dark as the open street at midnight and does not light up with the day. The unhalved, white-sun
+    // indoor-world value made covered spots brighter than the moonlit street around them.
+    {
+        const XMFLOAT3 tint = MoonLightInfo{}.Tint;
+        const float tintLum = ( powf( tint.x, 2.2f ) + powf( tint.y, 2.2f ) + powf( tint.z, 2.2f ) ) / 3.0f;
+        cb.IndoorAmbientStrength = Engine::GAPI->GetRendererState().RendererSettings.ShadowStrength * 0.5f * tintLum;
+    }
 
     // 0xFFFFFFFF on either index disables the effect in the shader. The rain map needs both its resources
     // AND a computed camera; the distortion texture is an optional asset (distortion2.dds).
