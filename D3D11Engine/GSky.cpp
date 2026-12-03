@@ -776,7 +776,8 @@ namespace {
     float Luma( const XMFLOAT3& c ) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; }
     XMFLOAT3 Scaled( const XMFLOAT3& c, float s ) { return XMFLOAT3( c.x * s, c.y * s, c.z * s ); }
     XMFLOAT3 MaxNormalized( const XMFLOAT3& c ) { return Scaled( c, 1.0f / std::max( { c.x, c.y, c.z, 1e-4f } ) ); }
-    XMFLOAT3 LumaNormalized( const XMFLOAT3& c ) { return Scaled( c, 1.0f / std::max( Luma( c ), 1e-4f ) ); }
+    float Mean( const XMFLOAT3& c ) { return ( c.x + c.y + c.z ) * ( 1.0f / 3.0f ); }
+    XMFLOAT3 MeanNormalized( const XMFLOAT3& c ) { return Scaled( c, 1.0f / std::max( Mean( c ), 1e-4f ) ); }
     XMFLOAT3 ToSrgb3( const XMFLOAT3& c ) { return XMFLOAT3( ToSrgb( c.x ), ToSrgb( c.y ), ToSrgb( c.z ) ); }
 
     /** Linear RGB of a blackbody at kelvin, relative to 6500 K (= white), brightest channel 1. */
@@ -856,12 +857,17 @@ void GSky::UpdateTimeOfDayGrade() {
     // afterglow stays with SunGlow below.
     const float golden = Smoothstep( 0.45f, 0.05f, h ) * Smoothstep( -0.035f, 0.005f, h );
     const float blue = Smoothstep( 0.0f, -0.05f, h );
-    const XMFLOAT3 goldHue = LumaNormalized( ToSrgb3( KelvinLinear( kelvin - 500.0f ) ) );
-    const XMFLOAT3 blueHue = LumaNormalized( XMFLOAT3( 0.50f, 0.68f, 1.0f ) );
+    // Hues are matched by channel mean, not luma: the haze is a veil over the scene, and a luma match turned
+    // the bright lavender haze into a much darker brown one. The golden hue is also kept creamy (30% white);
+    // the saturated colour belongs to the sun-side glow.
+    const XMFLOAT3 warm = ToSrgb3( KelvinLinear( kelvin - 500.0f ) );
+    const XMFLOAT3 goldHue = MeanNormalized( XMFLOAT3( std::lerp( warm.x, 1.0f, 0.3f ), std::lerp( warm.y, 1.0f, 0.3f ),
+        std::lerp( warm.z, 1.0f, 0.3f ) ) );
+    const XMFLOAT3 blueHue = MeanNormalized( XMFLOAT3( 0.50f, 0.68f, 1.0f ) );
     const float wGold = 0.65f * golden, wBlue = 0.55f * blue;
     if ( wGold + wBlue > 0.0f ) {
         const float t = wBlue / ( wGold + wBlue );
-        g.FogChroma = LumaNormalized( XMFLOAT3( std::lerp( goldHue.x, blueHue.x, t ), std::lerp( goldHue.y, blueHue.y, t ),
+        g.FogChroma = MeanNormalized( XMFLOAT3( std::lerp( goldHue.x, blueHue.x, t ), std::lerp( goldHue.y, blueHue.y, t ),
             std::lerp( goldHue.z, blueHue.z, t ) ) );
         g.FogWeight = std::min( 0.85f, s * std::max( wGold, wBlue ) );
     }
@@ -876,7 +882,7 @@ void GSky::UpdateTimeOfDayGrade() {
 XMFLOAT3 GSky::GetGradedFogColorMod( const XMFLOAT3& fogColorMod ) const {
     const XMFLOAT3 w = GetWeatherFogColorMod( fogColorMod );
     if ( !ToDGrade.Active || ToDGrade.FogWeight <= 0.0f ) return w;
-    const float lum = Luma( w );
+    const float lum = Mean( w );   // FogChroma has a channel mean of 1
     const float k = ToDGrade.FogWeight;
     return XMFLOAT3( Saturate( std::lerp( w.x, ToDGrade.FogChroma.x * lum, k ) ),
         Saturate( std::lerp( w.y, ToDGrade.FogChroma.y * lum, k ) ),

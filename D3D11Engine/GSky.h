@@ -67,7 +67,7 @@ struct WeatherDebugInfo {
 struct TimeOfDayGrade {
     XMFLOAT3 SunTint = { 1.0f, 1.0f, 1.0f };   // LINEAR multiplier on the sun's colour, max channel 1
     float SunIntensityScale = 1.0f;             // partly makes up the brightness a warm tint takes away
-    XMFLOAT3 FogChroma = { 1.0f, 1.0f, 1.0f };  // gamma-space hue the haze moves toward, luminance 1
+    XMFLOAT3 FogChroma = { 1.0f, 1.0f, 1.0f };  // gamma-space hue the haze moves toward, channel mean 1
     float FogWeight = 0.0f;                     // 0 = haze keeps the world's FogColorMod hue
     XMFLOAT3 SunGlow = { 0.0f, 0.0f, 0.0f };    // gamma-space haze glow around a low sun (premultiplied)
     float Kelvin = 6500.0f;                     // sun colour temperature before the strength blend (debug)
