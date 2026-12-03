@@ -1,5 +1,5 @@
 #include "../pch.h"
-#include "D3D12VisNormals.h"
+#include "D3D12VisGBuffer.h"
 #include "D3D12GraphicsEngine.h"
 #include "D3D12EngineCommon.h"
 #include "D3D12GeometryStreams.h"
@@ -14,9 +14,13 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
-    // Root parameters of the normals signature.
-    enum : UINT { kRootConsts, kRootMotion, kRootSrv0 };
-    constexpr UINT kConstCount = 16;   // VisNormals.hlsl VisNormalsCB
+    // Root parameters of the G-buffer signature.
+    enum : UINT { kRootConsts, kRootMotion, kRootWind, kRootSrv0 };
+    constexpr UINT kConstCount = 16;   // VisGBuffer.hlsl VisGBufferCB
+    constexpr UINT kWindCount = sizeof( VS_ExConstantBuffer_Wind ) / 4;   // VisGBuffer.hlsl WindCB
+    static_assert( kWindCount == 12, "VisGBuffer.hlsl WindCB is VS_ExConstantBuffer_Wind" );
+    // VisGBufferCB::Flags above the VIS_SRC_* bits: what this dispatch writes.
+    constexpr uint32_t kWriteNormals = 1u << 8, kWriteVelocity = 1u << 9;
 }
 
 bool D3D12VisSources::Gather( D3D12GraphicsEngine& E ) {
@@ -77,43 +81,49 @@ bool D3D12VisSources::Gather( D3D12GraphicsEngine& E ) {
     return true;
 }
 
-bool D3D12VisNormals::EnsurePipeline() {
+bool D3D12VisGBuffer::EnsurePipeline() {
     if ( m_Pso ) return true;
     if ( m_PipelineFailed ) return false;
     m_PipelineFailed = true;   // until everything below succeeded
 
     Rhi::Device* device = E.GetRhi();
     D3D12RootLayout layout;
-    layout.Reset( "VisNormals" );
-    layout.AddConstants( 0, kConstCount, D3D12_SHADER_VISIBILITY_ALL );   // b0 VisNormalsCB
+    layout.Reset( "VisGBuffer" );
+    layout.AddConstants( 0, kConstCount, D3D12_SHADER_VISIBILITY_ALL );   // b0 VisGBufferCB
     layout.AddCBV( 1, D3D12_SHADER_VISIBILITY_ALL );                       // b1 MotionCB
+    layout.AddConstants( 4, kWindCount, D3D12_SHADER_VISIBILITY_ALL );     // b4 WindCB
     for ( UINT t = 0; t < D3D12VisSources::kCount; ++t ) layout.AddSRV( t, D3D12_SHADER_VISIBILITY_ALL );   // t0..t11
     if ( !layout.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) ) {
-        Logging::Wrn( "D3D12 visibility-buffer normals: root signature failed; XeGTAO and SSGI lose their normals." );
+        Logging::Wrn( "D3D12 visibility-buffer G-buffer: root signature failed; no normals, and moving objects get the camera's velocity." );
         return false;
     }
     ComPtr<ID3DBlob> cs;
-    if ( !E.m_ShaderBackend.CompileFromFile( "VisNormals.hlsl", "CSVisNormals", "cs_6_6", cs.GetAddressOf() ) ) {
-        Logging::Wrn( "D3D12 visibility-buffer normals: VisNormals.hlsl failed to compile; XeGTAO and SSGI lose their normals." );
+    if ( !E.m_ShaderBackend.CompileFromFile( "VisGBuffer.hlsl", "CSVisGBuffer", "cs_6_6", cs.GetAddressOf() ) ) {
+        Logging::Wrn( "D3D12 visibility-buffer G-buffer: VisGBuffer.hlsl failed to compile; no normals, and moving objects get the camera's velocity." );
         return false;
     }
-    layout.ValidateShaders( { { cs.Get(), "VisNormals.hlsl:CSVisNormals", D3D12_SHADER_VISIBILITY_ALL } } );
+    layout.ValidateShaders( { { cs.Get(), "VisGBuffer.hlsl:CSVisGBuffer", D3D12_SHADER_VISIBILITY_ALL } } );
     Rhi::ComputePipelineStateDesc desc = {};
     desc.pRootSignature = layout.Get();
     desc.CS = { cs->GetBufferPointer(), cs->GetBufferSize() };
-    if ( FAILED( device->CreateComputePipelineState( &desc, m_Pso.ReleaseAndGetAddressOf() ) ) ) return false;
+    if ( FAILED( device->CreateComputePipelineState( &desc, m_Pso.ReleaseAndGetAddressOf() ) ) ) {
+        Logging::Wrn( "D3D12 visibility-buffer G-buffer: pipeline creation failed; no normals, and moving objects get the camera's velocity." );
+        return false;
+    }
     m_RootSig = layout.RootSig();
     m_PipelineFailed = false;
     return true;
 }
 
-void D3D12VisNormals::Dispatch() {
+void D3D12VisGBuffer::Dispatch() {
     if ( !E.m_FrameOpen || !E.VisBufferActive() || !E.m_NormalBuffer || E.m_NormalUavSlot == UINT_MAX
+        || !E.m_VelocityBuffer || E.m_VelocityUavSlot == UINT_MAX
         || E.m_VisBufferSrvSlot == UINT_MAX || E.m_DepthSrvSlot == UINT_MAX || !E.m_DepthBuffer ) return;
-    // Only for a frame something reads the normals in: XeGTAO at full resolution, SSGI, the normals debug view.
+    // The velocity on every frame (the prepass wrote none); the normals only for a frame something reads them in:
+    // XeGTAO at full resolution, SSGI, the normals debug view.
     const auto& rs = Engine::GAPI->GetRendererState().RendererSettings;
     const bool gtao = E.IsGtaoEnabled() && rs.AoResolution != AoResolutionScale::Half;
-    if ( !gtao && !E.IsSsgiEnabled() && !rs.DebugSettings.TAA.DisplayNormals ) return;
+    const bool normals = gtao || E.IsSsgiEnabled() || rs.DebugSettings.TAA.DisplayNormals;
     const D3D12_GPU_VIRTUAL_ADDRESS motionCb = E.GetMotionCbAddress();
     if ( !motionCb || !E.m_GeometryStreams ) return;
     using S = D3D12GeometryStreams::Stream;
@@ -123,31 +133,39 @@ void D3D12VisNormals::Dispatch() {
     if ( !src.Gather( E ) || !EnsurePipeline() ) return;
 
     D3D12CmdList& cmd = E.m_CmdList;
-    DX_ZONE( cmd.Get(), "Visibility buffer normals" );
-    TracyD3D12ZoneCGX( cmd.Get(), "Visibility buffer normals" );
-    const D3D12GpuTimerScope timer( E.m_GpuTimers.get(), cmd, "normals" );
+    DX_ZONE( cmd.Get(), "Visibility buffer G-buffer" );
+    TracyD3D12ZoneCGX( cmd.Get(), "Visibility buffer G-buffer" );
+    const D3D12GpuTimerScope timer( E.m_GpuTimers.get(), cmd, "visgbuffer" );
 
     // The DSV must be unbound before the depth leaves DEPTH_WRITE (see FillCameraVelocity).
     cmd->OMSetRenderTargets( 0, nullptr, FALSE, nullptr );
     E.TransitionSceneDepth( cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE );
-    src.Pre.push_back( { E.m_NormalBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS } );
+    src.Pre.push_back( { E.m_VelocityBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS } );
+    if ( normals )
+        src.Pre.push_back( { E.m_NormalBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS } );
     cmd->TransitionBarriers( src.Pre.data(), static_cast<UINT>( src.Pre.size() ) );
 
+    const uint32_t flags = src.Flags | kWriteVelocity | ( normals ? kWriteNormals : 0u );
     const uint32_t consts[kConstCount] = {
         E.m_VisBufferSrvSlot, E.m_DepthSrvSlot, E.m_NormalUavSlot,
-        static_cast<uint32_t>( E.m_Resolution.x ), static_cast<uint32_t>( E.m_Resolution.y ), src.Flags,
+        static_cast<uint32_t>( E.m_Resolution.x ), static_cast<uint32_t>( E.m_Resolution.y ), flags,
         gs.Slot( S::WorldVB ), gs.Slot( S::VobVB ), gs.Slot( S::VobIB ), gs.Slot( S::AttachVB ), gs.Slot( S::AttachIB ),
-        gs.Slot( S::SkelIB ), gs.Slot( S::SkinnedPosUv ), gs.Slot( S::SkinnedNrmPrev ), E.VobInstanceStride(), 0u,
+        gs.Slot( S::SkelIB ), gs.Slot( S::SkinnedPosUv ), gs.Slot( S::SkinnedNrmPrev ), E.VobInstanceStride(),
+        E.m_VelocityUavSlot,
     };
     cmd->SetPipelineState( m_Pso.Get() );
     cmd->SetComputeRootSignature( m_RootSig.Get() );
     cmd->SetComputeRoot32BitConstants( kRootConsts, kConstCount, consts, 0 );
     cmd->SetComputeRootConstantBufferView( kRootMotion, motionCb );
+    // The frame's wind clocks, direction and player position; the per-visual heights come from each command.
+    cmd->SetComputeRoot32BitConstants( kRootWind, kWindCount, &E.m_WindBuffer, 0 );
     for ( UINT t = 0; t < D3D12VisSources::kCount; ++t ) cmd->SetComputeRootShaderResourceView( kRootSrv0 + t, src.Srv[t] );
     cmd->Dispatch( ( E.m_Resolution.x + 7 ) / 8, ( E.m_Resolution.y + 7 ) / 8, 1 );
 
-    // Back where XeGTAO, SSGI and FillCameraVelocity expect the normals between prepass and frame end.
-    src.Post.push_back( { E.m_NormalBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET } );
+    // Back where XeGTAO, SSGI and FillCameraVelocity expect them between prepass and frame end.
+    src.Post.push_back( { E.m_VelocityBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET } );
+    if ( normals )
+        src.Post.push_back( { E.m_NormalBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET } );
     cmd->TransitionBarriers( src.Post.data(), static_cast<UINT>( src.Post.size() ) );
     E.BindSceneColorTarget();
 }

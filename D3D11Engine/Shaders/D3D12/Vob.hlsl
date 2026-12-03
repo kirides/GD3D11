@@ -13,6 +13,7 @@ cbuffer WindCB : register(b4)
 #include "include/ForwardPlusTypes.hlsl"
 #include "include/LightCB.hlsl"
 #include "include/Wind.hlsl"
+#include "include/VobWind.hlsl"
 
 // Forward+ tiled point lights (root-descriptor SRVs + per-tile grid)
 StructuredBuffer<GPULight>  Lights        : register(t1);
@@ -57,57 +58,29 @@ SamplerState smpAoClamp : register(s1);
 // the color pass draws in front of where the (unswayed) prepass depth said it should be.
 // The instance matrices are row_major float3x4 inputs: element k is row k in both DXIL and SPIR-V (DXC's SPIR-V
 // ignores column_major on stage inputs), applied as mul(M, float4(p,1)).
+VobWindParams VobWindFromCB()
+{
+    VobWindParams w;
+    w.Dir = WindDir;
+    w.PlayerPos = WindPlayerPos;
+    w.MinHeight = WindMinHeight;
+    w.MaxHeight = WindMaxHeight;
+    return w;
+}
+
 float3 ApplyVobWindEx( float3 pos, float2 iwind, float3x4 iworld, float time, bool smooth )
 {
-    float3 localPos = pos;
-
-    // "Hero moves the bushes": push away from the player, height-masked + distance-falloff. Always evaluated at
-    // the CURRENT player position even when `time` is WindPrevGlobalTime (no previous-frame player position is
-    // tracked) — see VSDepthGBuf for why that's an acceptable, much smaller error than dropping tree sway motion.
-    if ( iwind.y > 0 )
-        localPos += ApplyHeroInfluenceEx( WindPlayerPos, localPos, WindMinHeight, WindMaxHeight, iworld, smooth );
-
-    // Tree/flag/leaf sway.
-    if ( iwind.x > 0 )
-    {
-        float heightRange = max( WindMaxHeight - WindMinHeight, 0.001 );
-        float heightNorm  = saturate( ( pos.y - WindMinHeight ) / heightRange );
-        localPos += ApplyTreeWindEx( pos, normalize( WindDir ), heightNorm, time, iworld, WindMaxHeight, iwind.x, smooth );
-    }
-
-    return localPos;
+    return VobWindDisplaceEx( pos, iwind, iworld, time, smooth, VobWindFromCB() );
 }
 
 float3 ApplyVobWind( float3 pos, float2 iwind, float3x4 iworld, float time )
 {
-    return ApplyVobWindEx( pos, iwind, iworld, time, false );
+    return VobWindDisplaceEx( pos, iwind, iworld, time, false, VobWindFromCB() );
 }
 
-// Object-space normal of the swayed surface: finite differences of the displacement field along an orthonormal
-// tangent pair (no neighbour vertices needed). Probes use the smooth field (no per-vertex noise terms), eps in
-// object units (~cm): <= 1/4 of the narrowest smooth feature (hero mask, 0.02 * bbox height) yet far above fp32 noise.
-static const float kWindNormalEps = 0.25f;
 float3 ApplyVobWindNormal( float3 pos, float3 nrm, float2 iwind, float3x4 iworld, float time )
 {
-    if ( iwind.x <= 0 && iwind.y <= 0 )
-        return nrm;
-    if ( dot( nrm, nrm ) < 1e-8 )
-        return nrm;
-    // Duff et al. branchless orthonormal basis
-    const float sgn = nrm.z >= 0 ? 1.0 : -1.0;
-    const float a = -1.0 / ( sgn + nrm.z );
-    const float b = nrm.x * nrm.y * a;
-    const float3 T = float3( 1.0 + sgn * nrm.x * nrm.x * a, sgn * b, -sgn * nrm.x );
-    const float3 B = float3( b, sgn + nrm.y * nrm.y * a, -nrm.y );
-    const float3 d0 = ApplyVobWindEx( pos, iwind, iworld, time, true );
-    const float3 dT = ApplyVobWindEx( pos + kWindNormalEps * T, iwind, iworld, time, true ) - ( pos + kWindNormalEps * T ) - ( d0 - pos );
-    const float3 dB = ApplyVobWindEx( pos + kWindNormalEps * B, iwind, iworld, time, true ) - ( pos + kWindNormalEps * B ) - ( d0 - pos );
-    float3 n = cross( T + dT * ( 1.0 / kWindNormalEps ), B + dB * ( 1.0 / kWindNormalEps ) );
-    const float l2 = dot( n, n );
-    if ( l2 < 1e-12 )
-        return nrm;
-    n *= rsqrt( l2 );
-    return dot( n, nrm ) < 0 ? -n : n;
+    return VobWindNormal( pos, nrm, iwind, iworld, time, VobWindFromCB() );
 }
 
 struct VS_IN
@@ -461,6 +434,9 @@ VS_GBUF_OUT VSDepthGBuf( VS_GBUF_ENTRY_IN e )
     o.clip = mul( float4( worldPos, 1.0 ), ViewProj );
     o.uv   = i.uv;
     o.wnrm = mul( (float3x3)i.iworld, ApplyVobWindNormal( i.pos, i.nrm, i.iwind, i.iworld, WindGlobalTime ) );
+#ifdef GBUF_NO_VELOCITY
+    o.currClip = 0.0; o.prevClip = 0.0;
+#else
     o.currClip = mul( float4( worldPos, 1.0 ), UnjitteredViewProj );
     // Re-evaluate the sway at last frame's wind phase (WindPrevGlobalTime) rather than reusing this frame's
     // swayed `localPos` — for a static instance (iprevworld == iworld) that reuse made the entire sway term
@@ -472,6 +448,7 @@ VS_GBUF_OUT VSDepthGBuf( VS_GBUF_ENTRY_IN e )
     float3 prevWorldPos = mul( i.iprev, float4( prevLocalPos, 1.0 ) );
     prevWorldPos += MaterialWaveOffset( prevWorldPos, MatDiffuseIndex, true );
     o.prevClip = mul( float4( prevWorldPos, 1.0 ), PrevViewProj );
+#endif
     o.inst = i.iid;
     return o;
 }
@@ -485,10 +462,14 @@ VS_GBUF_OUT VSDepthAttachGBuf( VS_GBUF_ENTRY_IN e )
     o.clip = mul( float4( worldPos, 1.0 ), ViewProj );
     o.uv   = i.uv;
     o.wnrm = mul( (float3x3)i.iworld, i.nrm );
+#ifdef GBUF_NO_VELOCITY
+    o.currClip = 0.0; o.prevClip = 0.0;
+#else
     o.currClip = mul( float4( worldPos, 1.0 ), UnjitteredViewProj );
     // Attachments (weapons/heads/held items) ride the bone they hang off, so their prevWorld is a genuinely
     // different matrix each frame — this is what gives a swung sword real motion vectors.
     o.prevClip = mul( float4( mul( i.iprev, float4( localPos, 1.0 ) ), 1.0 ), PrevViewProj );
+#endif
     o.inst = i.iid;
     return o;
 }

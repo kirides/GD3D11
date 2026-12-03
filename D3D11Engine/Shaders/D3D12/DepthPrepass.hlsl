@@ -129,12 +129,16 @@ VS_GBUF_OUT VSWorldGBuf( VS_GBUF_ENTRY_IN e )
     const VS_GBUF_IN i = FetchWorldGBufVertex( e );
     VS_GBUF_OUT o;
     const float3 wpos = i.pos + MaterialWaveOffset( i.pos, MatDiffuseIndex, false );
-    const float3 prevPos = i.pos + MaterialWaveOffset( i.pos, MatDiffuseIndex, true );   // only waves move
     o.clip     = mul( float4( wpos, 1.0 ), ViewProj );
     o.uv       = i.uv;
     o.wnrm     = DecodeOctNormalMV( i.nrm );
+#ifdef GBUF_NO_VELOCITY
+    o.currClip = 0.0; o.prevClip = 0.0;
+#else
+    const float3 prevPos = i.pos + MaterialWaveOffset( i.pos, MatDiffuseIndex, true );   // only waves move
     o.currClip = mul( float4( wpos, 1.0 ), UnjitteredViewProj );
     o.prevClip = mul( float4( prevPos, 1.0 ), PrevViewProj );
+#endif
     o.wpos     = wpos;
 #ifdef VERTEX_PULL
     o.wtan     = DecodeTangent( LoadWorldRaw( e.vid ).tan );
@@ -169,13 +173,17 @@ VS_GBUF_OUT DSWorldGBuf( WorldTessPatch t, float3 bary : SV_DomainLocation, cons
 {
     const float3 rest = WorldTessPosition( p, t, bary );
     const float3 wpos = rest + MaterialWaveOffset( rest, p[0].mat, false );
-    const float3 prevPos = rest + MaterialWaveOffset( rest, p[0].mat, true );
     VS_GBUF_OUT o;
     o.clip     = mul( float4( wpos, 1.0 ), ViewProj );
     o.uv       = p[0].uv * bary.x + p[1].uv * bary.y + p[2].uv * bary.z;
     o.wnrm     = WorldTessInterpNormal( p, bary );
+#ifdef GBUF_NO_VELOCITY
+    o.currClip = 0.0; o.prevClip = 0.0;
+#else
+    const float3 prevPos = rest + MaterialWaveOffset( rest, p[0].mat, true );
     o.currClip = mul( float4( wpos, 1.0 ), UnjitteredViewProj );
     o.prevClip = mul( float4( prevPos, 1.0 ), PrevViewProj );
+#endif
     o.wpos     = wpos;
     o.wtan     = WorldTessInterpTangent( p, bary );
     o.pom      = WorldTessInterpPom( p, bary );

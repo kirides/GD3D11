@@ -55,7 +55,7 @@ class D3D12RayTracing;
 class D3D12GeometryStreams;
 class D3D12VertexPullSelfTest;
 class D3D12VisPick;
-class D3D12VisNormals;
+class D3D12VisGBuffer;
 struct D3D12VisSources;
 class D3D12HeapCheck;
 class D3D12GpuTimers;
@@ -85,7 +85,7 @@ class D3D12GraphicsEngine : public BaseGraphicsEngine {
     friend class D3D12GeometryStreams;
     friend class D3D12VertexPullSelfTest;
     friend class D3D12VisPick;
-    friend class D3D12VisNormals;
+    friend class D3D12VisGBuffer;
     friend struct D3D12VisSources;
 
 public:
@@ -1027,7 +1027,7 @@ private:
     std::unique_ptr<D3D12RayTracing> m_RayTracing;
     std::unique_ptr<D3D12GeometryStreams> m_GeometryStreams;       // bindless raw SRVs of every vertex resource
     std::unique_ptr<D3D12VertexPullSelfTest> m_VertexPullSelfTest; // one-shot SV_VertexID/InstanceID base check
-    std::unique_ptr<D3D12VisNormals> m_VisNormals;   // normals from the visibility buffer (D3D12VisNormals.cpp)
+    std::unique_ptr<D3D12VisGBuffer> m_VisGBuffer;   // normals and velocity from the visibility buffer (D3D12VisGBuffer.cpp)
     std::unique_ptr<D3D12VisPick> m_VisPick;   // editor picking from the visibility buffer (D3D12VisPick.cpp)
     // [Debug] VertexPulling A/B: latched once per frame in OnStartWorldRendering (after the stream table refresh); every
     // world and VOB pass of the frame reads these, so prepass and lit pass always agree and the two never mix.
@@ -1689,7 +1689,7 @@ private:
     //                      with no prepass coverage has no meaningful normal, so it keeps the kGBufferNormalSentinel
     //                      clear and AO treats it as "no geometry" rather than integrating against an invented
     //                      orientation. With the visibility buffer on, the prepass writes the IDs in its place and
-    //                      D3D12VisNormals rebuilds it right after the prepass.
+    //                      D3D12VisGBuffer rebuilds it right after the prepass.
     Microsoft::WRL::ComPtr<Rhi::Resource>      m_VelocityBuffer;
     Microsoft::WRL::ComPtr<Rhi::Resource>      m_NormalBuffer;
     D3D12_CPU_DESCRIPTOR_HANDLE m_VelocityRtv = {};   // RTV heap slot kBackBufferMax+4
@@ -1701,7 +1701,7 @@ private:
     Microsoft::WRL::ComPtr<Rhi::Resource>      m_VisBuffer;
     D3D12_CPU_DESCRIPTOR_HANDLE m_VisBufferRtv = {};  // RTV heap slot kBackBufferMax+11
     UINT m_VisBufferSrvSlot = UINT_MAX;
-    UINT m_NormalUavSlot = UINT_MAX;   // with the visibility buffer: D3D12VisNormals writes m_NormalBuffer through it
+    UINT m_NormalUavSlot = UINT_MAX;   // with the visibility buffer: D3D12VisGBuffer writes m_NormalBuffer through it
     bool VisBufferActive() const { return m_VisBuffer && MotionGBufferActive(); }
     bool m_MotionResourcesReady = false;  // false disables the whole feature (prepass falls back to depth-only)
     bool m_VelocityInPixelState = false;  // tracks RT vs shader-read rest state

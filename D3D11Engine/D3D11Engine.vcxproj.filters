@@ -921,7 +921,7 @@
     <ClInclude Include="D3D12Engine\D3D12VisPick.h">
       <Filter>Engine\D3D12</Filter>
     </ClInclude>
-    <ClInclude Include="D3D12Engine\D3D12VisNormals.h">
+    <ClInclude Include="D3D12Engine\D3D12VisGBuffer.h">
       <Filter>Engine\D3D12</Filter>
     </ClInclude>
     <ClInclude Include="D3D12Engine\D3D12Device.h">
@@ -1326,7 +1326,7 @@
     <ClCompile Include="D3D12Engine\D3D12VisPick.cpp">
       <Filter>Engine\D3D12</Filter>
     </ClCompile>
-    <ClCompile Include="D3D12Engine\D3D12VisNormals.cpp">
+    <ClCompile Include="D3D12Engine\D3D12VisGBuffer.cpp">
       <Filter>Engine\D3D12</Filter>
     </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12Device.cpp">

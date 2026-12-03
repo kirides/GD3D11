@@ -96,7 +96,7 @@ bool D3D12GraphicsEngine::CreateMotionResources( INT2 size ) {
     const float normalSentinel = m_Pipelines.NormalFormat == kGBufferNormalFormat ? kGBufferNormalSentinel : -1.0f;
     const float normalClear[4] = { normalSentinel, normalSentinel, 0.0f, 0.0f };
     // The velocity target additionally needs UAV: FillCameraVelocity writes it from compute. So do the normals
-    // with the visibility buffer on: D3D12VisNormals writes them instead of the prepass.
+    // with the visibility buffer on: D3D12VisGBuffer writes them instead of the prepass.
     if ( !makeTarget( m_VelocityBuffer, kVelocityFormat, true, velocityClear, L"MotionVectors(RG16F)" ) )
         return false;
     if ( !makeTarget( m_NormalBuffer, m_Pipelines.NormalFormat, m_Pipelines.VisBuffer, normalClear,
@@ -299,7 +299,7 @@ void D3D12GraphicsEngine::BeginMotionGBuffer() {
     // genuine zero velocity (a static pixel under a static camera legitimately has velocity exactly 0).
     const float velocityClear[4] = { kVelocitySentinel, kVelocitySentinel, 0.0f, 0.0f };
     m_CmdList->ClearRenderTargetView( m_VelocityRtv, velocityClear, 0, nullptr );
-    // With the visibility buffer the prepass writes IDs instead of normals, and D3D12VisNormals fills every pixel.
+    // With the visibility buffer the prepass writes IDs instead of normals, and D3D12VisGBuffer fills every pixel.
     if ( !m_VisBuffer ) {
         const float normalSentinel = m_Pipelines.NormalFormat == kGBufferNormalFormat ? kGBufferNormalSentinel : -1.0f;
         const float normalClear[4] = { normalSentinel, normalSentinel, 0.0f, 0.0f };

@@ -1,6 +1,6 @@
 #include "../pch.h"
 #include "D3D12VisPick.h"
-#include "D3D12VisNormals.h"
+#include "D3D12VisGBuffer.h"
 #include "D3D12GraphicsEngine.h"
 #include "D3D12EngineCommon.h"
 #include "D3D12GpuScene.h"

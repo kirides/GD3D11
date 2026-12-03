@@ -67,16 +67,25 @@ bool D3D12PipelineState::Init( Rhi::Device* device, D3D12ShaderBackend* shaders 
 // [Debug] VertexPulling A/B: the pulled VS variants (Shaders/D3D12/include/WorldVertexPull.hlsl).
 static const D3D_SHADER_MACRO kVertexPullDefines[] = { { "VERTEX_PULL", "1" }, { nullptr, nullptr } };
 static const D3D_SHADER_MACRO kVisBufferDefines[] = { { "VISBUFFER", "1" }, { nullptr, nullptr } };
+// The G-buffer prepass vertex shaders (and the world tessellation DS) take VISBUFFER too: then they skip last frame's
+// position, since D3D12VisGBuffer writes the velocity of what moved.
+static const D3D_SHADER_MACRO kVisBufferPullDefines[] = { { "VISBUFFER", "1" }, { "VERTEX_PULL", "1" }, { nullptr, nullptr } };
+// Grass is the one prepass draw the visibility buffer can't rebuild the motion of: it keeps writing its velocity.
+static const D3D_SHADER_MACRO kVisBufferVelocityDefines[] = { { "VISBUFFER", "1" }, { "VISBUFFER_VELOCITY", "1" }, { nullptr, nullptr } };
 
 // The prepass G-buffer targets: velocity, then the normals, or the visibility buffer when it is on (the normals
-// are then rebuilt from it by D3D12VisNormals).
-static void SetGBufTargets( Rhi::GraphicsPipelineStateDesc& pso, bool visBuffer, DXGI_FORMAT normalFormat ) {
+// are then rebuilt from it by D3D12VisGBuffer). With the visibility buffer only grass writes the velocity; the
+// others keep it bound with its writes masked off, and D3D12VisGBuffer writes it for whatever moved.
+static void SetGBufTargets( Rhi::GraphicsPipelineStateDesc& pso, bool visBuffer, DXGI_FORMAT normalFormat, bool velocity = false ) {
     pso.NumRenderTargets = 2;
     pso.RTVFormats[0] = kVelocityFormat;
     pso.RTVFormats[1] = visBuffer ? kVisBufferFormat : normalFormat;
     pso.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
     for ( UINT i = 0; i < 3; ++i )
         pso.BlendState.RenderTarget[i].RenderTargetWriteMask = i < pso.NumRenderTargets ? D3D12_COLOR_WRITE_ENABLE_ALL : 0;
+    // Without IndependentBlendEnable every target takes RenderTarget[0]'s state, write mask included.
+    pso.BlendState.IndependentBlendEnable = visBuffer && !velocity;
+    if ( visBuffer && !velocity ) pso.BlendState.RenderTarget[0].RenderTargetWriteMask = 0;
 }
 
 void D3D12PipelineState::CreatePullTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* pulledVs, Rhi::PipelineState** out, const char* what ) {
@@ -1030,7 +1039,7 @@ bool D3D12PipelineState::CreateGrassDepthPrepass( const D3D12_INPUT_ELEMENT_DESC
         return false;
     if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "VSDepthGBuf", Shadermodel_VS, Grass.DepthGBufVsBlob.ReleaseAndGetAddressOf() ) )
         return false;
-    if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "PSDepthClipGBuf", Shadermodel_PS, Grass.DepthGBufPsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) )
+    if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "PSDepthClipGBuf", Shadermodel_PS, Grass.DepthGBufPsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferVelocityDefines : nullptr ) )
         return false;
     if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "VSDepth", Shadermodel_VS, Grass.DepthVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines )
         || !m_Shaders->CompileFromFile( "Vegetation.hlsl", "VSDepthGBuf", Shadermodel_VS, Grass.DepthGBufVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
@@ -1075,7 +1084,7 @@ bool D3D12PipelineState::CreateGrassDepthPrepass( const D3D12_INPUT_ELEMENT_DESC
     // G-buffer variant: the two real prepass targets instead.
     pso.VS = { Grass.DepthGBufVsBlob->GetBufferPointer(), Grass.DepthGBufVsBlob->GetBufferSize() };
     pso.PS = { Grass.DepthGBufPsBlob->GetBufferPointer(), Grass.DepthGBufPsBlob->GetBufferSize() };
-    SetGBufTargets( pso, VisBuffer, NormalFormat );
+    SetGBufTargets( pso, VisBuffer, NormalFormat, true );
     if ( FAILED( device->CreateGraphicsPipelineState( &pso, Grass.DepthPrepassGBufPSO.ReleaseAndGetAddressOf() ) ) ) {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (grass G-buffer depth prepass)." );
         return false;
@@ -1367,13 +1376,13 @@ bool D3D12PipelineState::CreateDepthPrepassGBuf() {
     Rhi::Device* device = m_Device;
     if ( !World.RootSig ) return false;
 
-    if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "VSWorldGBuf", Shadermodel_VS, World.DepthPrepassGBufVsBlob.ReleaseAndGetAddressOf() ) )
+    if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "VSWorldGBuf", Shadermodel_VS, World.DepthPrepassGBufVsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) )
         return false;
     if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "PSClipGBuf", Shadermodel_PS, World.DepthPrepassGBufPsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) )
         return false;
-    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthGBuf", Shadermodel_VS, World.DepthPrepassVobGBufVsBlob.ReleaseAndGetAddressOf() ) )
+    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthGBuf", Shadermodel_VS, World.DepthPrepassVobGBufVsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) )
         return false;
-    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthAttachGBuf", Shadermodel_VS, World.DepthPrepassVobAttachGBufVsBlob.ReleaseAndGetAddressOf() ) )
+    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthAttachGBuf", Shadermodel_VS, World.DepthPrepassVobAttachGBufVsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) )
         return false;
     if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "PSDepthClipBindlessGBuf", Shadermodel_PS, World.DepthPrepassVobGBufPsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) )
         return false;
@@ -1410,14 +1419,14 @@ bool D3D12PipelineState::CreateDepthPrepassGBuf() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (world G-buffer prepass)." );
         return false;
     }
-    if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "VSWorldGBuf", Shadermodel_VS, World.DepthPrepassGBufVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
+    if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "VSWorldGBuf", Shadermodel_VS, World.DepthPrepassGBufVsBlobPull.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferPullDefines : kVertexPullDefines ) )
         VertexPullFailed = true;
     CreatePullTwin( pso, World.DepthPrepassGBufVsBlobPull.Get(), World.DepthPrepassGBufPSOPull.ReleaseAndGetAddressOf(), "world G-buffer prepass" );
 
     // World tessellation G-buffer prepass (non-fatal): DSWorldGBuf + PSClipGBuf.
     World.TessGBufDsBlob.Reset();
     if ( !World.TessFailed && World.TessVsBlob && World.TessHsBlob ) {
-        if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "DSWorldGBuf", Shadermodel_DS, World.TessGBufDsBlob.ReleaseAndGetAddressOf(), kVertexPullDefines ) ) {
+        if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "DSWorldGBuf", Shadermodel_DS, World.TessGBufDsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferPullDefines : kVertexPullDefines ) ) {
             FailWorldTess( "DepthPrepass.hlsl DSWorldGBuf" );
         } else {
             GetLayout( "World" )->ValidateShaders( { { World.TessGBufDsBlob.Get(), "DepthPrepass.hlsl:DSWorldGBuf", D3D12_SHADER_VISIBILITY_DOMAIN } } );
@@ -1449,14 +1458,14 @@ bool D3D12PipelineState::CreateDepthPrepassGBuf() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (VOB G-buffer prepass)." );
         return false;
     }
-    if ( VobPullCompiled( m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthGBuf", Shadermodel_VS, World.DepthPrepassVobGBufVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ), World.DepthPrepassVobGBufVsBlobPull, "Vob.hlsl:VSDepthGBuf[pull]" ) )
+    if ( VobPullCompiled( m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthGBuf", Shadermodel_VS, World.DepthPrepassVobGBufVsBlobPull.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferPullDefines : kVertexPullDefines ), World.DepthPrepassVobGBufVsBlobPull, "Vob.hlsl:VSDepthGBuf[pull]" ) )
         CreatePullTwin( pso, World.DepthPrepassVobGBufVsBlobPull.Get(), World.DepthPrepassVobGBufPSOPull.ReleaseAndGetAddressOf(), "VOB G-buffer prepass" );
     pso.VS = { World.DepthPrepassVobAttachGBufVsBlob->GetBufferPointer(), World.DepthPrepassVobAttachGBufVsBlob->GetBufferSize() };
     if ( FAILED( device->CreateGraphicsPipelineState( &pso, World.DepthPrepassVobAttachGBufPSO.ReleaseAndGetAddressOf() ) ) ) {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (VOB attachment G-buffer prepass)." );
         return false;
     }
-    if ( VobPullCompiled( m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthAttachGBuf", Shadermodel_VS, World.DepthPrepassVobAttachGBufVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ), World.DepthPrepassVobAttachGBufVsBlobPull, "Vob.hlsl:VSDepthAttachGBuf[pull]" ) )
+    if ( VobPullCompiled( m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthAttachGBuf", Shadermodel_VS, World.DepthPrepassVobAttachGBufVsBlobPull.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferPullDefines : kVertexPullDefines ), World.DepthPrepassVobAttachGBufVsBlobPull, "Vob.hlsl:VSDepthAttachGBuf[pull]" ) )
         CreatePullTwin( pso, World.DepthPrepassVobAttachGBufVsBlobPull.Get(), World.DepthPrepassVobAttachGBufPSOPull.ReleaseAndGetAddressOf(), "VOB attachment G-buffer prepass" );
     return true;
 }
@@ -2180,7 +2189,7 @@ bool D3D12PipelineState::CreateSkeletal() {
     // posed from SkinVertices.hlsl, in the second stream). Optional —
     // on failure DrawSkeletalDepthPrepass falls back to the depth-only PSO above and NPCs simply contribute no
     // per-vertex motion (they still get camera velocity from FillCameraVelocity). Never fails the whole pipeline.
-    if ( m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSDepthGBuf", Shadermodel_VS, Skeletal.DepthPrepassGBufVsBlob.ReleaseAndGetAddressOf() )
+    if ( m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSDepthGBuf", Shadermodel_VS, Skeletal.DepthPrepassGBufVsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr )
         && m_Shaders->CompileFromFile( "Skeletal.hlsl", "PSDepthClipGBuf", Shadermodel_PS, Skeletal.DepthPrepassGBufPsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) ) {
         rs.ValidateShaders( {
             { Skeletal.DepthPrepassGBufVsBlob.Get(), "Skeletal.hlsl:VSDepthGBuf",     D3D12_SHADER_VISIBILITY_VERTEX },
@@ -2193,7 +2202,7 @@ bool D3D12PipelineState::CreateSkeletal() {
         if ( FAILED( device->CreateGraphicsPipelineState( &pso, Skeletal.DepthPrepassGBufPSO.ReleaseAndGetAddressOf() ) ) ) {
             Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (skeletal G-buffer prepass) — NPCs will have no per-vertex motion vectors." );
             Skeletal.DepthPrepassGBufPSO.Reset();
-        } else if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSDepthGBuf", Shadermodel_VS, Skeletal.DepthPrepassGBufVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) ) {
+        } else if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSDepthGBuf", Shadermodel_VS, Skeletal.DepthPrepassGBufVsBlobPull.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferPullDefines : kVertexPullDefines ) ) {
             VertexPullFailed = true;
         } else {
             rs.ValidateShaders( { { Skeletal.DepthPrepassGBufVsBlobPull.Get(), "Skeletal.hlsl:VSDepthGBuf[pull]", D3D12_SHADER_VISIBILITY_VERTEX } } );

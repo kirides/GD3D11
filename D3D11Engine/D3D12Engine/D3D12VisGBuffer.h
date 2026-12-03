@@ -21,14 +21,16 @@ struct D3D12VisSources {
     bool Gather( D3D12GraphicsEngine& E );
 };
 
-/** With the visibility buffer on, the depth prepass no longer writes normals: this compute pass rebuilds the
-    interpolated vertex normal of every pixel's triangle into m_NormalBuffer (Shaders/D3D12/VisNormals.hlsl),
-    right after the prepass and only on frames something reads them (XeGTAO, SSGI, the normals debug view). */
-class D3D12VisNormals {
+/** With the visibility buffer on, the depth prepass writes neither normals nor (but for grass) velocity: this
+    compute pass rebuilds them from every pixel's triangle (Shaders/D3D12/VisGBuffer.hlsl), right after the
+    prepass. The normals into m_NormalBuffer, on frames something reads them (XeGTAO, SSGI, the normals debug
+    view); the velocity into m_VelocityBuffer, only for pixels whose triangle moved on its own. The rest keep the
+    sentinel for FillCameraVelocity. */
+class D3D12VisGBuffer {
 public:
-    explicit D3D12VisNormals( D3D12GraphicsEngine& engine ) : E( engine ) {}
+    explicit D3D12VisGBuffer( D3D12GraphicsEngine& engine ) : E( engine ) {}
 
-    /** After EndMotionGBuffer. Leaves the normal target in RENDER_TARGET, where its readers expect it. */
+    /** After EndMotionGBuffer. Leaves both targets in RENDER_TARGET, where their readers expect them. */
     void Dispatch();
 
 private:

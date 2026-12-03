@@ -1,3 +1,5 @@
+#ifndef D3D12_WIND_HLSL
+#define D3D12_WIND_HLSL
 // Local-space wind sway ported verbatim (math-for-math) from the D3D11 SHD_WIND/SHD_INFLUENCE blocks in
 // Shaders/VS_ExInstancedObj.hlsl. Pure functions taking explicit parameters (no globals) so any D3D12 shader
 // can reuse them without having to declare an identical constant buffer — the caller owns its own WindCB.
@@ -119,3 +121,5 @@ float3 ApplyHeroInfluence( float3 playerPosWS, float3 vertexLocalPos, float minH
 {
     return ApplyHeroInfluenceEx( playerPosWS, vertexLocalPos, minHeightValue, maxHeightValue, instWorldMatrix, false );
 }
+
+#endif // D3D12_WIND_HLSL

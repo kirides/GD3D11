@@ -2,7 +2,7 @@
 #define D3D12_VISTRIANGLE_HLSL
 //--------------------------------------------------------------------------------------
 // Rebuilding a visibility-buffer pixel's triangle: the command lists and index buffers the prepass drew from,
-// bound as root SRVs by D3D12VisSources (D3D12VisNormals.cpp) in this register order. A list a frame did not
+// bound as root SRVs by D3D12VisSources (D3D12VisGBuffer.cpp) in this register order. A list a frame did not
 // draw from is bound to something harmless and its VIS_SRC_* bit is clear; never read it then.
 //--------------------------------------------------------------------------------------
 #include "VisBuffer.hlsl"
@@ -40,6 +40,18 @@ uint3 VisWorldTriangle( ByteAddressBuffer args, ByteAddressBuffer ib, uint index
     const int baseVertex = asint( args.Load( at + 32u ) );
     const uint3 v = ib.Load3( ( startIndex + prim * 3u ) * 4u );
     return uint3( int3( v ) + baseVertex );
+}
+
+// The packed diffuse index (MaterialFx.hlsl) of a world or VOB command: both keep it at @8.
+uint VisCommandMaterial( ByteAddressBuffer args, uint index, uint stride )
+{
+    return args.Load( index * stride + 8u );
+}
+
+// VobDrawCommand::WindMinHeight / WindMaxHeight: the visual's sway bounds, b4[4..5] of its draw.
+float2 VisVobWindHeights( ByteAddressBuffer args, uint index )
+{
+    return asfloat( args.Load2( index * kVisVobStride + 20u ) );
 }
 
 uint VisIndex16( ByteAddressBuffer ib, uint i )

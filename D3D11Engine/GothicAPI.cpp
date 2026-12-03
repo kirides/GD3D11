@@ -6574,9 +6574,10 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.WorldTessellationStrength = std::clamp( GetPrivateProfileFloatA( "Display", "WorldTessellationStrength", ds.WorldTessellationStrength, ini ), 0.0f, 1.0f );
         s.VisibilityBuffer = GetPrivateProfileBoolA( "Display", "VisibilityBuffer", ds.VisibilityBuffer, ini );
         s.AccurateNormals = GetPrivateProfileBoolA( "Display", "AccurateNormals", ds.AccurateNormals, ini );
-        // Debug view only, read but never saved: lets an automated run pick it without the menu.
+        // Debug views only, read but never saved: lets an automated run pick them without the menu.
         s.DebugSettings.TAA.DisplayVisBuffer = std::clamp<INT>( GetPrivateProfileIntA( "Debug", "DisplayVisBuffer", 0, ini.c_str() ), 0, 3 );
         s.DebugSettings.TAA.DisplayNormals = GetPrivateProfileBoolA( "Debug", "DisplayNormals", false, ini );
+        s.DebugSettings.TAA.DisplayVelocity = GetPrivateProfileBoolA( "Debug", "DisplayVelocity", false, ini );
 #ifdef PUBLIC_RELEASE
         // Hidden in public builds; a stale ini must not switch it on
         s.WaterTessellation = false;

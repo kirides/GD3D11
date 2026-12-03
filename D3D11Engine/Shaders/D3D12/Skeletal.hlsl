@@ -274,8 +274,12 @@ VS_GBUF_OUT VSDepthGBuf( VS_POSED_ENTRY_IN e )
     o.clip     = mul( float4( i.pos, 1.0 ), ViewProj );
     o.uv       = i.uv;
     o.wnrm     = DecodeOctNormalMV( i.nrm );
+#ifdef GBUF_NO_VELOCITY
+    o.currClip = 0.0; o.prevClip = 0.0;
+#else
     o.currClip = mul( float4( i.pos, 1.0 ), UnjitteredViewProj );
     o.prevClip = mul( float4( i.prevPos, 1.0 ), PrevViewProj );
+#endif
     o.drawKey  = SkelDrawKey;
     return o;
 }

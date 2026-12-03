@@ -128,11 +128,19 @@ float3 DecodeOctNormalMV( float2 e )
 
 // The prepass render-target outputs, so the PS signatures can't drift apart between shaders.
 // VISBUFFER (pipelines built with the visibility buffer on) writes the draw/triangle IDs in place of the normal:
-// VisNormals.hlsl rebuilds the normals from them after the prepass.
+// VisGBuffer.hlsl rebuilds the normals from them after the prepass, and the velocity of whatever moved on its own.
+// So those prepass shaders write no velocity at all (GBUF_NO_VELOCITY: their PSO masks RT0 off, and the vertex
+// shaders skip last frame's position); only grass, which the visibility buffer cannot rebuild, keeps writing it
+// (VISBUFFER_VELOCITY).
 #include "VisBuffer.hlsl"
+#if defined( VISBUFFER ) && !defined( VISBUFFER_VELOCITY )
+#define GBUF_NO_VELOCITY 1
+#endif
 struct GBUF_OUT
 {
+#ifndef GBUF_NO_VELOCITY
     float2 velocity : SV_Target0;
+#endif
 #ifdef VISBUFFER
     uint2  vis      : SV_Target1;
 #else
@@ -143,7 +151,9 @@ struct GBUF_OUT
 GBUF_OUT MakeGBufOut( float4 currClipPos, float4 prevClipPos, float3 worldNormal, uint2 vis )
 {
     GBUF_OUT o;
+#ifndef GBUF_NO_VELOCITY
     o.velocity = CalculateVelocity( currClipPos, prevClipPos );
+#endif
 #ifdef VISBUFFER
     o.vis      = vis;
 #else
