@@ -286,3 +286,4 @@ vcpkg_installed
 /tools/dxc_x86/*.obj
 
 tools/auto_out/
+tools/__pycache__
