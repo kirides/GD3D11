@@ -190,10 +190,6 @@ struct GothicMemoryLocations {
         static const unsigned int LoadSavegame = 0x006C67D0;  // void __thiscall (int slot, int loadGlobals)
     };
 
-    struct oCInformationManager {
-        static const unsigned int GetInformationManager = 0x0065F790;  // static oCInformationManager& __cdecl ()
-    };
-
     struct oCNPC {
         static const unsigned int Offset_focus_vob = 0x9ac;
         static const unsigned int BeamTo = 0x00736EE0; // int __thiscall (const zSTRING& waypoint/freepoint/vob name)

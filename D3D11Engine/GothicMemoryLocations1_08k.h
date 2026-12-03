@@ -647,10 +647,6 @@ struct GothicMemoryLocations {
         static const unsigned int LoadSavegame = 0x0063C2A0;  // void __thiscall (int slot, int loadGlobals)
     };
 
-    struct oCInformationManager {
-        static const unsigned int GetInformationManager = 0x0072ABD0;  // static oCInformationManager& __cdecl ()
-    };
-
     struct zCViewDraw {
         static const unsigned int GetScreen = 0x00753A60;
         static const unsigned int SetVirtualSize = 0x00755410;
