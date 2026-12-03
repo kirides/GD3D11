@@ -1131,7 +1131,7 @@ struct GothicRendererSettings {
         HDRToneMap = ACESFittedTonemap;
         ThreadedShadowCulling = true;
         
-        ShadowStrength = 0.20f;
+        ShadowStrength = 0.10f;
         
         EnableBloom = true;
     }
