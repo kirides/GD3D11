@@ -822,7 +822,9 @@ void EditorLinePrimitive::SetSolidShader( PShaderID SolidShaderID ) {
 /** Renders a vertexbuffer with the given pixel shader (resolved+applied through the engine) */
 void EditorLinePrimitive::RenderVertexBuffer( const std::unique_ptr<GfxVertexBuffer>& VB, UINT NumVertices, PShaderID psID, D3D11_PRIMITIVE_TOPOLOGY Topology, int Pass ) {
     if ( Engine::GraphicsEngine->GetBackendAPI() != EGraphicsEngineBackend::D3D11 ) {
-        // TODO: Not implemented: d3d12-parity
+        // D3D12/Vulkan: through the engine's line renderer, from the CPU copy of the vertices.
+        if ( VB == PrimVB ) AddToLineRenderer( Vertices, NumVertices, psID, Topology );
+        else if ( VB == SolidPrimVB ) AddToLineRenderer( SolidVertices, NumVertices, psID, Topology );
         return;
     }
 
@@ -855,6 +857,45 @@ void EditorLinePrimitive::RenderVertexBuffer( const std::unique_ptr<GfxVertexBuf
     D3D11PipelineStateCache::SetPrimitiveTopology( engine->GetContext().Get(), Topology );
 
     engine->GetContext()->Draw( NumVertices, 0 );
+}
+
+void EditorLinePrimitive::AddToLineRenderer( const LineVertex* verts, UINT count, PShaderID psID, D3D11_PRIMITIVE_TOPOLOGY topology ) {
+    BaseLineRenderer* lines = Engine::GraphicsEngine->GetLineRenderer();
+    if ( !lines || !verts || count == 0 ) return;
+
+    // The same world matrix IntersectPrimitive hit-tests with; PS_LinesSel paints everything yellow.
+    const XMMATRIX world = XMLoadFloat4x4( &WorldMatrix );
+    const bool selected = psID == PShaderID::PS_LinesSel;
+    auto at = [&]( UINT i ) {
+        LineVertex v = verts[i];
+        const XMVECTOR p = XMVector3TransformCoord( XMVectorSet( v.Position.x, v.Position.y, v.Position.z, 1.0f ), world );
+        XMStoreFloat3( reinterpret_cast<XMFLOAT3*>( &v.Position ), p );
+        if ( selected ) v.Color = float4( 1, 1, 0, 1 );
+        return v;
+    };
+
+    switch ( topology ) {
+    case D3D11_PRIMITIVE_TOPOLOGY_LINELIST:
+        for ( UINT i = 0; i + 1 < count; i += 2 ) lines->AddLineOverlay( at( i ), at( i + 1 ) );
+        break;
+    case D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP:
+        for ( UINT i = 0; i + 1 < count; ++i ) lines->AddLineOverlay( at( i ), at( i + 1 ) );
+        break;
+    case D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST:
+    case D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP: {
+        // Solid parts (the arrow cones) as their edges: the line renderer draws no triangles.
+        const bool strip = topology == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
+        for ( UINT i = 0; i + 2 < count; i += strip ? 1 : 3 ) {
+            const LineVertex a = at( i ), b = at( i + 1 ), c = at( i + 2 );
+            lines->AddLineOverlay( a, b );
+            lines->AddLineOverlay( b, c );
+            lines->AddLineOverlay( c, a );
+        }
+        break;
+    }
+    default:
+        break;
+    }
 }
 
 HRESULT EditorLinePrimitive::RenderPrimitive( int Pass ) {

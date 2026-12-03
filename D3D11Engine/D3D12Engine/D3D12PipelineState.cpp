@@ -4738,6 +4738,15 @@ bool D3D12PipelineState::CreateLines() {
         return false;
     }
 
+    // Overlay variant: world-space vertices over the scene, no depth target, for the editor's gizmos (an NPC's or
+    // MOB's origin sits inside its body, where a depth-tested gizmo would vanish).
+    pso.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    pso.DepthStencilState.DepthEnable = FALSE;
+    if ( FAILED( device->CreateGraphicsPipelineState( &pso, Lines.OverlayPSO.ReleaseAndGetAddressOf() ) ) ) {
+        Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (overlay lines)." );
+        return false;
+    }
+
     // Screen-space variant: pre-transformed xyzrhw vertices, no depth target at all (D3D11 doesn't bind one
     // for VS_Lines_XYZRHW either — these are 2D overlays from zCRndD3D's hooked DrawLine/DrawLineZ).
     pso.VS = { Lines.ScreenVsBlob->GetBufferPointer(), Lines.ScreenVsBlob->GetBufferSize() };

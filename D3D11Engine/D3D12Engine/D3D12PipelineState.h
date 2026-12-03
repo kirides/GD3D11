@@ -640,6 +640,7 @@ public:
         Microsoft::WRL::ComPtr<ID3DBlob>            PsBlob;        // PSMain   (pass-through vertex color)
         Microsoft::WRL::ComPtr<Rhi::PipelineState> WorldPSO;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> ScreenPSO;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> OverlayPSO;   // world space, depth off (editor gizmos)
     };
 
     // Alpha-blended world-mesh surfaces (ice, glass, magic barriers) peeled out of the opaque world pass —

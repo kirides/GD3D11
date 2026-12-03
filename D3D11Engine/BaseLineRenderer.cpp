@@ -39,8 +39,13 @@ XRESULT BaseLineRenderer::AddLineScreenSpace( const LineVertex& v1, const LineVe
 }
 
 /** Clears the line cache */
+XRESULT BaseLineRenderer::AddLineOverlay( const LineVertex& v1, const LineVertex& v2 ) {
+    return AddLine( v1, v2 );
+}
+
 XRESULT BaseLineRenderer::ClearCache() {
     LineCache.clear();
+    OverlayLineCache.clear();
     ScreenSpaceLineCache.clear();
     CacheOverflowLogged = false;
     return XR_SUCCESS;

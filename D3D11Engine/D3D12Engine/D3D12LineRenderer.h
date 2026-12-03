@@ -16,4 +16,5 @@ public:
     /** Draws + clears the cached lines. */
     XRESULT Flush() override;
     XRESULT FlushScreenSpace() override;
+    XRESULT AddLineOverlay( const LineVertex& v1, const LineVertex& v2 ) override;
 };

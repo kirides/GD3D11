@@ -34,6 +34,9 @@ public:
     /** Adds a line to the list */
     virtual XRESULT AddLine( const LineVertex& v1, const LineVertex& v2 );
     virtual XRESULT AddLineScreenSpace( const LineVertex& v1, const LineVertex& v2 );
+    /** A world-space line drawn over everything, not depth-tested: editor gizmos. Backends without an overlay
+        list draw it like AddLine. */
+    virtual XRESULT AddLineOverlay( const LineVertex& v1, const LineVertex& v2 );
 
     /** Flushes the cached lines */
     virtual XRESULT Flush() = 0;
@@ -74,6 +77,7 @@ protected:
     /** Line cache, shared storage for backends to Flush()/FlushScreenSpace() from */
     std::vector<LineVertex> LineCache;
     std::vector<LineVertex> ScreenSpaceLineCache;
+    std::vector<LineVertex> OverlayLineCache;   // only backends that override AddLineOverlay fill it
     bool CacheOverflowLogged = false;
 };
 

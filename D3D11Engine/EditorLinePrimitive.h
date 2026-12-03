@@ -109,6 +109,8 @@ private:
 
     /** Renders a vertexbuffer with the given pixel shader (looked up via the engine interface) */
     void RenderVertexBuffer( const std::unique_ptr<GfxVertexBuffer>& VB, UINT NumVertices, PShaderID psID, D3D11_PRIMITIVE_TOPOLOGY Topology, int Pass = -1 );
+    /** RenderVertexBuffer on D3D12/Vulkan: the vertices, in world space, as lines of the engine's line renderer. */
+    void AddToLineRenderer( const LineVertex* verts, UINT count, PShaderID psID, D3D11_PRIMITIVE_TOPOLOGY topology );
 
     /** The bunch of vertices we have */
     LineVertex* Vertices;

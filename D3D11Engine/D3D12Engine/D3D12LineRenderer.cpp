@@ -19,18 +19,30 @@ namespace {
     // The active backend, or nullptr if it isn't ours. Gothic can swap engines (D3D12 init failure falls
     // back to D3D11), and this object is reachable through BaseGraphicsEngine::GetLineRenderer either way.
     D3D12GraphicsEngine* ActiveD3D12Engine() {
-        if ( !Engine::GraphicsEngine || Engine::GraphicsEngine->GetBackendAPI() != EGraphicsEngineBackend::D3D12 )
+        // Vulkan runs this same engine; checking for D3D12 alone dropped every line there.
+        if ( !Engine::GraphicsEngine || Engine::GraphicsEngine->GetBackendAPI() == EGraphicsEngineBackend::D3D11 )
             return nullptr;
         return static_cast<D3D12GraphicsEngine*>( Engine::GraphicsEngine );
     }
 }
 
 
+XRESULT D3D12LineRenderer::AddLineOverlay( const LineVertex& v1, const LineVertex& v2 ) {
+    if ( OverlayLineCache.size() + 2 > kMaxCachedVertices ) return XR_FAILED;
+    OverlayLineCache.push_back( v1 );
+    OverlayLineCache.push_back( v2 );
+    return XR_SUCCESS;
+}
+
 XRESULT D3D12LineRenderer::Flush() {
+    D3D12GraphicsEngine* engine = ActiveD3D12Engine();
     if ( !LineCache.empty() ) {
-        if ( D3D12GraphicsEngine* engine = ActiveD3D12Engine() )
-            engine->DrawLines( LineCache, false );
+        if ( engine ) engine->DrawLines( LineCache, false );
         LineCache.clear();
+    }
+    if ( !OverlayLineCache.empty() ) {
+        if ( engine ) engine->DrawLines( OverlayLineCache, false, true );
+        OverlayLineCache.clear();
     }
     CacheOverflowLogged = false;
     return XR_SUCCESS;
@@ -75,11 +87,13 @@ bool D3D12GraphicsEngine::CreateLineVertexBuffers() {
 }
 
 
-void D3D12GraphicsEngine::DrawLines( const std::vector<LineVertex>& lines, bool screenSpace ) {
+void D3D12GraphicsEngine::DrawLines( const std::vector<LineVertex>& lines, bool screenSpace, bool overlay ) {
     if ( !m_SwapChainReady || !m_FrameOpen || lines.empty() ) return;
     if ( !m_Pipelines.Lines.RootSig || !m_LineVertexBuffer[m_FrameIndex] ) return;
 
-    Rhi::PipelineState* pso = screenSpace ? m_Pipelines.Lines.ScreenPSO.Get() : m_Pipelines.Lines.WorldPSO.Get();
+    Rhi::PipelineState* pso = screenSpace ? m_Pipelines.Lines.ScreenPSO.Get()
+                            : overlay     ? m_Pipelines.Lines.OverlayPSO.Get()
+                                          : m_Pipelines.Lines.WorldPSO.Get();
     if ( !pso ) return;
 
     DX_ZONE( m_CmdList.Get(), "Draw debug lines" );
@@ -104,7 +118,7 @@ void D3D12GraphicsEngine::DrawLines( const std::vector<LineVertex>& lines, bool 
     // the equally-sized scene depth, which the world-space lines test against. The screen-space list is a 2D
     // overlay whose PSO is DSVFormat UNKNOWN, so it takes the colour-only binding.
     BindSceneColorTarget();
-    if ( screenSpace ) {
+    if ( screenSpace || overlay ) {
         m_CmdList->OMSetRenderTargets( 1, &m_SceneColorRtv, FALSE, nullptr );
     }
 

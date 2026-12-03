@@ -185,7 +185,8 @@ public:
         the line renderer reaches the engine through Engine::GraphicsEngine, not an owning back-pointer.
         screenSpace=false -> world-space, ViewProj-transformed, depth-tested against the finished scene;
         screenSpace=true  -> pre-transformed xyzrhw 2D overlay, no depth. */
-    void DrawLines( const std::vector<struct LineVertex>& lines, bool screenSpace );
+    /** overlay: world space, but drawn over the scene without a depth test (editor gizmos). */
+    void DrawLines( const std::vector<struct LineVertex>& lines, bool screenSpace, bool overlay = false );
     const std::string& GetGraphicsDeviceName() override { return m_DeviceCapabilities.DeviceDescription; }
 
     bool GetHdrOutputInfo( float& maxNits, float& minNits, float& maxFullFrameNits ) const override {
