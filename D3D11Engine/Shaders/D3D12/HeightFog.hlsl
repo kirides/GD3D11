@@ -104,7 +104,7 @@ float ComputeVolumetricFog( float3 cameraToWorldPos, float3 posOriginal )
     return exp( -HF_GlobalDensity * w * fogInt );
 }
 
-// How open to the sky the fogged surface is, from the rain/sky occlusion map in ShadowCB (the same map
+// How open to the sky a point is, from the rain/sky occlusion map in ShadowCB (the same map
 // PBRLighting.hlsl's SampleSkyVisibility reads; no comparison sampler here, so the compare is done by hand).
 // 1 = open sky or no map, 0 = under a roof. A centre tap and a ring up a ~39 deg cone, like the lit passes.
 float FogSkyVisibility( float3 wpos )
@@ -163,7 +163,10 @@ float4 ComputeHeightFog( float2 texcoord )
 
     // Haze under a roof is not lit by the sky, so it must not follow the clock: covered pixels take the night
     // look (dim, blue-grey) at any hour. Fog Glow below still adds the probes' local light (torches) to it.
-    float skyVis = FogSkyVisibility( posOriginal );
+    // Taken at the camera, not per fogged pixel: the map is coarse and holds only back faces, so a per-pixel
+    // test on rock faces and foliage came out as hard stair-stepped blocks of night colour. The haze between
+    // the eye and a surface is what is fogged, and it is roofed or open with the viewer.
+    float skyVis = FogSkyVisibility( HF_CameraPosition );
     color = lerp( nightFogColor, color, skyVis );
     darknessFactor = lerp( 2.5f, darknessFactor, skyVis );
 
