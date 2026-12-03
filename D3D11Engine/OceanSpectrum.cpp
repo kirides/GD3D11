@@ -1,4 +1,7 @@
+#include "pch.h"
 #include "OceanSpectrum.h"
+#include "Engine.h"
+#include "GothicAPI.h"
 
 #include <algorithm>
 #include <cmath>
@@ -301,10 +304,12 @@ void Surface::Refresh( int simulation, float seaState, float windAngleDeg, float
         m_SwellHeight = std::clamp( 0.7f * MeasureSignificantHeight() * UnitsPerMetre, 22.0f, 180.0f );
     }
 
-    // One clock for the CPU waves and every backend simulation
-    const auto now = std::chrono::steady_clock::now();
-    const float dt = m_HaveLast ? std::clamp( std::chrono::duration<float>( now - m_Last ).count(), 0.0f, 0.1f ) : 0.0f;
-    m_Last = now;
+    // One clock for the CPU waves and every backend simulation: the game's zCTimer, so the sea stands still while the
+    // game is paused (menu, loading) and follows its time scale. Advances once per timer tick however often this runs.
+    float dt = 0.0f;
+    const float gameMs = Engine::GAPI->GetTotalTime();
+    if ( m_HaveLast && gameMs > m_LastGameMs ) dt = std::clamp( Engine::GAPI->GetFrameTimeSec(), 0.0f, 0.1f );
+    m_LastGameMs = gameMs;
     m_HaveLast = true;
     m_Seconds += dt;
     m_Wrapped = static_cast<float>( std::fmod( m_Seconds, static_cast<double>( RepeatTime ) ) );

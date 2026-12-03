@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cstdint>
 #include <vector>
 
@@ -76,7 +75,7 @@ public:
     const SeaState& Sea() const { return m_Sea; }
     const SpectrumParams& Params() const { return m_Params; }
     const Cascades& GetCascades() const { return m_Cascades; }
-    double Seconds() const { return m_Seconds; }            // monotonic, independent of game pause
+    double Seconds() const { return m_Seconds; }            // game time (zCTimer): stops while paused, follows the time scale
     float WrappedSeconds() const { return m_Wrapped; }      // modulo RepeatTime, what the shaders use
 
     /** Rotation of the whole sea (radians), so the wind direction can drift without rebuilding the spectrum. */
@@ -112,7 +111,7 @@ private:
     float m_WeatherSea = 0.0f;
     float m_SwellHeight = 22.0f;
     float m_Wrapped = 0.0f;
-    std::chrono::steady_clock::time_point m_Last{};
+    float m_LastGameMs = 0.0f;   // zCTimer total time (ms) at the last Refresh
     bool m_HaveLast = false;
 };
 
