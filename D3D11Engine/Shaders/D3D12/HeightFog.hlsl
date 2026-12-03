@@ -132,7 +132,7 @@ float FogSkyVisibility( float3 wpos )
         float tapZ = clip.z - ( bias + radius * cone ) * zPerWorld;
         ring += tapZ <= occMap.SampleLevel( SS_PointClamp, tapUv, 0 ).r ? 1.0 : 0.0;
     }
-    return lerp( center, ring / 8.0, 0.6 );
+    return center * lerp( 1.0, ring / 8.0, 0.6 );   // the ring only takes sky away, as in SampleSkyVisibility
 }
 
 float4 ComputeHeightFog( float2 texcoord )

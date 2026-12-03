@@ -473,6 +473,9 @@ float3 EvaluateSkyIBL( float3 N, float3 V, float3 albedo, float roughness, float
 // Reads the top-down rain occlusion map (RainViewProj/RainShadowIndex; its casters are back faces, so ceilings
 // and roof undersides, never the ground itself). A centre tap plus 8 directions marched outward along a ~39 deg
 // cone, so a room's walls count through the ceiling around them. 1 = open sky, 0 = enclosed, -1 = no map.
+// The ring only takes sky away: a covered centre stays covered. Beyond a tunnel's or canal's own ceiling the map
+// holds nothing (the ground above faces up and is never a caster), so ring taps there read as open sky and used
+// to let 60% of the sky into every underground passage.
 static const float SKYVIS_BIAS = 30.0;   // world units an occluder must clear the receiver by
 static const float SKYVIS_CONE = 0.8;    // cone rise per unit of lateral distance
 static const float2 kSkyVisDirs[8] = {
@@ -524,7 +527,7 @@ float SampleSkyVisibility( float3 wpos, float3 N )
         ring += open;
     }
     ring *= float( SKYVIS_DIR_STEP ) / 8.0;
-    return lerp( center, ring, 0.6 );
+    return center * lerp( 1.0, ring, 0.6 );
 }
 
 // Tangent-space normal-map support (ported from feat/pbr Toolbox.h). Both conventions below are the D3D11
