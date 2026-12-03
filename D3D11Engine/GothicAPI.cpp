@@ -2131,20 +2131,19 @@ void GothicAPI::OnVisualDeleted( zCVisual* visual ) {
         State->PolyStripVisuals.erase( reinterpret_cast<zCPolyStrip*>(visual) );
     }
 
+    std::vector<zCVob*> orphanedVobs;
+
     // Check every extension
     for (auto& ext : extv) {
         // Delete according to the type
         if ( ext == ".3DS" ) {
             // Clear the visual from all vobs (TODO: This may be slow!)
             for ( auto it = State->VobMap.begin(); it != State->VobMap.end();) {
-                if ( !it->second->VisualInfo ) { // This happens sometimes, so get rid of it
-                    delete it->second;
-                    it = State->VobMap.erase( it );
-                    continue;
-                }
-
-                if ( it->second->VisualInfo->Visual == static_cast<zCProgMeshProto*>(visual) ) {
+                // Its vob is drawn with nothing now: unlink it (below) rather than keep a VobInfo whose VisualInfo
+                // every list walker would have to check.
+                if ( it->second && it->second->VisualInfo && it->second->VisualInfo->Visual == static_cast<zCProgMeshProto*>(visual) ) {
                     it->second->VisualInfo = nullptr;
+                    orphanedVobs.push_back( it->first );
                 }
                 ++it;
             }
@@ -2159,14 +2158,11 @@ void GothicAPI::OnVisualDeleted( zCVisual* visual ) {
             if ( vit != State->StaticMeshVisuals.end() ) {
                 // Clear the visual from all vobs (TODO: This may be slow!)
                 for ( auto it = State->VobMap.begin(); it != State->VobMap.end();) {
-                    if ( !it->second->VisualInfo ) { // This happens sometimes, so get rid of it
-                        delete it->second;
-                        it = State->VobMap.erase( it );
-                        continue;
-                    }
-
-                    if ( it->second->VisualInfo->Visual == pm ) {
+                    // Its vob is drawn with nothing now: unlink it (below) rather than keep a VobInfo whose VisualInfo
+                    // every list walker would have to check.
+                    if ( it->second && it->second->VisualInfo && it->second->VisualInfo->Visual == pm ) {
                         it->second->VisualInfo = nullptr;
+                        orphanedVobs.push_back( it->first );
                     }
                     ++it;
                 }
@@ -2255,6 +2251,21 @@ void GothicAPI::OnVisualDeleted( zCVisual* visual ) {
 
         State->VobsByVisual[visual].clear();
         State->VobsByVisual.erase( visual );
+    }
+
+    // Vobs whose VobInfo drew this visual. The old code freed such a VobInfo on the next visual deletion but left it
+    // in its section, its BSP leaves and the lights' caster caches, which then walked into freed memory. The vob
+    // itself may be gone already (that is often why its visual is), so only its address is used. The clear above
+    // may have removed some of them already.
+    for ( zCVob* vob : orphanedVobs ) {
+        auto vmit = State->VobMap.find( vob );
+        if ( vmit == State->VobMap.end() ) continue;
+        const VobInfo* vi = vmit->second;
+        // Filed under the vob's own visual, which for a morph mesh is not the deleted one.
+        for ( auto& [key, vobs] : State->VobsByVisual ) std::erase( vobs, vi );
+        State->RegisteredVobs.erase( vob );
+        Engine::GraphicsEngine->OnVobRemovedFromWorld( vob );
+        UnlinkVob( vob );
     }
 }
 /** Draws a MeshInfo */
@@ -2378,8 +2389,15 @@ void GothicAPI::OnRemovedVob( zCVob* vob, zCWorld* world, bool tearDownLight ) {
             return; // *should* be already deleted from the inventory here. But watch out for dem leaks, dragons be here!
     }
 
-    VobInfo* vi = State->VobMap[vob];
-    SkeletalVobInfo* svi = State->SkeletalVobMap[vob];
+    UnlinkVob( vob );
+}
+
+void GothicAPI::UnlinkVob( zCVob* vob ) {
+    // find, not operator[]: that would leave a null entry behind for every vob it never knew.
+    auto vmit = State->VobMap.find( vob );
+    auto smit = State->SkeletalVobMap.find( vob );
+    VobInfo* vi = vmit != State->VobMap.end() ? vmit->second : nullptr;
+    SkeletalVobInfo* svi = smit != State->SkeletalVobMap.end() ? smit->second : nullptr;
 
     // Tell all dynamic lights that we removed a vob they could have cached. This is about other
     // lights' shadow-caster caches referencing vi/svi, not about `vob` itself being a light, so it

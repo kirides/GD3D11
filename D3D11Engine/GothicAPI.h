@@ -440,6 +440,10 @@ public:
         lights out of rendering, not on the VobLightInfo being torn down and recreated every toggle. */
     void OnRemovedVob( zCVob* vob, zCWorld* world, bool tearDownLight = true );
 
+    /** OnRemovedVob's second half: drops the vob's VobInfo/SkeletalVobInfo from every list that holds it and
+        frees them. Only compares the vob's address, so it is safe for a vob that may already be gone. */
+    void UnlinkVob( zCVob* vob );
+
     /** Called on a SetVisual-Call of a vob */
     void OnSetVisual( zCVob* vob );
 
