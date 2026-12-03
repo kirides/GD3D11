@@ -846,6 +846,8 @@ bool VulkanDevice::Init() {
         f.depthBiasClamp = sup.depthBiasClamp;
         f.fillModeNonSolid = sup.fillModeNonSolid;
         f.tessellationShader = sup.tessellationShader;
+        // SV_PrimitiveID in a pixel shader (the visibility buffer, picking) declares the Geometry capability.
+        f.geometryShader = sup.geometryShader;
         f.shaderInt16 = sup.shaderInt16;
         m_Caps.FragmentStoresAndAtomics = sup.fragmentStoresAndAtomics;
         m_Caps.VertexStoresAndAtomics = sup.vertexPipelineStoresAndAtomics;

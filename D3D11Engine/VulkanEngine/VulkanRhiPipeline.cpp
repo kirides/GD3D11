@@ -366,9 +366,9 @@ namespace VulkanRhi {
         if ( CheckResult( vkCreateDescriptorSetLayout( Vk(), &lci, nullptr, &rs->m_PushLayout ), "vkCreateDescriptorSetLayout (push)" ) )
             return E_FAIL;
 
-        // Per-draw constants get a push-constant range each, packed in parameter order; they keep their uniform
+        // Per-draw constants are packed into the push constants in parameter order; they keep their uniform
         // binding for shader stages the SPIR-V rewrite can't lower (VulkanSpirvPatch.h).
-        std::vector<VkPushConstantRange> pushRanges;
+        std::vector<VkPushConstantRange> blocks;
         uint32_t pushBytes = 0;
         for ( uint32_t i = 0; i < rs->m_Params.size() && i < 32; ++i ) {
             RootSignatureImpl::Param& p = rs->m_Params[i];
@@ -384,9 +384,30 @@ namespace VulkanRhi {
             // An ALL block of a vertex-input (graphics) signature only reaches VS and PS here, which keeps it DGC-able
             if ( p.PushStages == VK_SHADER_STAGE_ALL && ( desc.Flags & D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT ) )
                 p.PushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-            pushRanges.push_back( { p.PushStages, pushBytes, bytes } );
+            blocks.push_back( { p.PushStages, pushBytes, bytes } );
             pushBytes += bytes;
             rs->m_PushConstantParams |= 1u << i;
+        }
+        // Vulkan allows each stage in one range only: give every stage one range from its first block to the end
+        // of its last, and merge stages whose ranges match. A push then names every stage whose range covers it.
+        std::vector<VkPushConstantRange> pushRanges;
+        for ( uint32_t bit = 1; bit & VK_SHADER_STAGE_ALL; bit <<= 1 ) {
+            uint32_t begin = UINT32_MAX, end = 0;
+            for ( const VkPushConstantRange& b : blocks ) {
+                if ( !( b.stageFlags & bit ) ) continue;
+                begin = std::min( begin, b.offset );
+                end = std::max( end, b.offset + b.size );
+            }
+            if ( begin >= end ) continue;
+            auto same = std::find_if( pushRanges.begin(), pushRanges.end(),
+                [&]( const VkPushConstantRange& r ) { return r.offset == begin && r.size == end - begin; } );
+            if ( same != pushRanges.end() ) same->stageFlags |= bit;
+            else pushRanges.push_back( { bit, begin, end - begin } );
+        }
+        for ( RootSignatureImpl::Param& p : rs->m_Params ) {
+            if ( p.PushOffset == RootSignatureImpl::kNoPush ) continue;
+            for ( const VkPushConstantRange& r : pushRanges )
+                if ( r.offset < p.PushOffset + p.ConstDwords * 4 && p.PushOffset < r.offset + r.size ) p.PushCmdStages |= r.stageFlags;
         }
 
         const VkDescriptorSetLayout sets[] = { rs->m_PushLayout, m_BindlessLayout };
@@ -751,8 +772,8 @@ namespace VulkanRhi {
                     const UINT param = a.Constant.RootParameterIndex;
                     if ( param >= rs->m_Params.size() || rs->m_Params[param].PushOffset == RootSignatureImpl::kNoPush ) return VK_NULL_HANDLE;
                     const RootSignatureImpl::Param& p = rs->m_Params[param];
-                    if ( p.PushStages & ~device->VkCaps().DgcShaderStages ) return VK_NULL_HANDLE;   // e.g. an ALL-visible block
-                    pushes[i].updateRange = { p.PushStages, p.PushOffset + a.Constant.DestOffsetIn32BitValues * 4,
+                    if ( p.PushCmdStages & ~device->VkCaps().DgcShaderStages ) return VK_NULL_HANDLE;   // e.g. an ALL-visible block
+                    pushes[i].updateRange = { p.PushCmdStages, p.PushOffset + a.Constant.DestOffsetIn32BitValues * 4,
                         a.Constant.Num32BitValuesToSet * 4 };
                     t.type = VK_INDIRECT_COMMANDS_TOKEN_TYPE_PUSH_CONSTANT_EXT;
                     t.data.pPushConstant = &pushes[i];

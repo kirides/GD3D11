@@ -561,7 +561,7 @@ namespace VulkanRhi {
             switch ( p.Kind ) {
             case D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS: {
                 if ( p.PushOffset != RootSignatureImpl::kNoPush ) {
-                    vkCmdPushConstants( m_Cmd, rs->m_Layout, p.PushStages, p.PushOffset, p.ConstDwords * 4, &b.Consts[p.ConstOffset] );
+                    vkCmdPushConstants( m_Cmd, rs->m_Layout, p.PushCmdStages, p.PushOffset, p.ConstDwords * 4, &b.Consts[p.ConstOffset] );
                     ++m_Stats.PushConstants;
                     if ( !( b.Pso->m_UboFallback & ( 1u << i ) ) ) break;
                 }
@@ -714,7 +714,9 @@ namespace VulkanRhi {
         if ( m_ScissorDirty ) { vkCmdSetScissor( m_Cmd, 0, 1, &m_Scissor ); m_ScissorDirty = false; }
         if ( m_TopologyDirty ) { vkCmdSetPrimitiveTopology( m_Cmd, TopologyOf( m_Topology ) ); m_TopologyDirty = false; }
 
-        if ( m_VbDirtyMask ) {
+        // A pipeline without vertex bindings has no dynamic stride, and setting strides under it is invalid
+        // (VUID-vkCmdDraw-None-08608); the buffers stay dirty for the next pipeline that reads them.
+        if ( m_VbDirtyMask && ( !pso || pso->m_DynamicStride ) ) {
             for ( uint32_t slot = 0; slot < kMaxVertexBuffers; ++slot ) {
                 if ( !( m_VbDirtyMask & ( 1u << slot ) ) ) continue;
                 VkDeviceSize offset = 0;
