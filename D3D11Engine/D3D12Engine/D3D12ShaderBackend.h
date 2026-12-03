@@ -74,6 +74,38 @@ public:
     // "File.hlsl:Entry" for a GD_SHADER_ID a heap-check report carries.
     static std::string ShaderNameForId( uint32_t id );
 
+    // ---- Background precompilation ---------------------------------------------------------------------
+    // Every CompileFromFile that succeeds is recorded (file, entry, target, caller defines) in a manifest that is
+    // kept in system\GD3D11\cache\ (union over runs; entries whose source file is gone are pruned). StartPrecompile
+    // replays the manifest on worker threads, which only fills the on-disk cache above: the engine's own (serial)
+    // pipeline creation then finds every shader already compiled. The settings-driven shader permutations are
+    // replayed under `settingsKey`, so a settings change or a hot-reload can compile its new permutations in the
+    // background while the old shaders keep rendering, and only swap (cache hits only) once everything is ready.
+    struct PrecompileStatus {
+        bool Active = false;        // workers are running
+        uint32_t Total = 0;         // shaders in this batch
+        uint32_t Done = 0;          // finished (reused from the cache, or compiled)
+        uint32_t Compiled = 0;      // of those, how many needed a real DXC compile
+        uint32_t ElapsedMs = 0;
+        const char* Reason = "";
+    };
+
+    // Starts the workers and returns true, or returns false when there is nothing to do (no manifest yet, or a
+    // batch is already running). `background` lowers the thread priority and leaves cores free for the game.
+    // Main thread only: it reads the shader sources (VDFS is not thread-safe) before the workers start.
+    bool StartPrecompile( const char* reason, bool background, uint32_t settingsKey );
+    // Blocks until the running batch (if any) is finished.
+    static void WaitForPrecompile();
+    // Stops the running batch and joins its threads; engine teardown calls this.
+    static void CancelPrecompile();
+    static PrecompileStatus GetPrecompileStatus();
+    // Writes the manifest if it gained entries since it was last written (best effort).
+    static void SaveManifest();
+
 private:
+    bool CompileImpl( const std::string& fileName, const char* entryPoint, const char* target, ID3DBlob** ppCode,
+                      const D3D_SHADER_MACRO* defines, bool* outCompiled );
+    static void PrecompileWorker( ShaderIL il, bool background );
+
     ShaderIL m_IL = ShaderIL::DXIL;
 };

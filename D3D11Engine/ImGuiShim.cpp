@@ -362,6 +362,31 @@ ImGuiShim::~ImGuiShim()
     }
 }
 
+/** Non-interactive progress bar for the background shader compile (D3D12/Vulkan startup/reload precompile). It
+    stays hidden for the first moments, so a batch that is all cache hits never flashes. Does not make the ImGui
+    layer "active": no input is captured. */
+static void RenderShaderCompileProgress()
+{
+    const D3D12ShaderBackend::PrecompileStatus st = D3D12ShaderBackend::GetPrecompileStatus();
+    if ( !st.Active || st.Total == 0 || st.ElapsedMs < 300 ) return;
+
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos( ImVec2( vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y - ImGui::GetFontSize() * 3.0f ),
+        ImGuiCond_Always, ImVec2( 0.5f, 1.0f ) );
+    ImGui::SetNextWindowBgAlpha( 0.75f );
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize
+        | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav
+        | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
+    if ( ImGui::Begin( "##ShaderCompileProgress", nullptr, flags ) ) {
+        ImGui::TextUnformatted( "Compiling shaders..." );
+        char label[48];
+        snprintf( label, sizeof( label ), "%u / %u", st.Done, st.Total );
+        ImGui::ProgressBar( static_cast<float>( st.Done ) / static_cast<float>( st.Total ),
+            ImVec2( ImGui::GetFontSize() * 20.0f, 0.0f ), label );
+    }
+    ImGui::End();
+}
+
 void ImGuiShim::BuildFrameUI()
 {
     // Use the backbuffer resolution here, not GetResolution() - the latter is the (possibly
@@ -408,6 +433,7 @@ void ImGuiShim::BuildFrameUI()
     }
 
     RenderPointLightShadowDebugWindow();
+    RenderShaderCompileProgress();
 
     if ( memcmp( &oldSettings, &Engine::GAPI->GetRendererState().RendererSettings, sizeof( GothicRendererSettings ) ) != 0 ) {
         if ( oldSettings.GraphicsPreset == Engine::GAPI->GetRendererState().RendererSettings.GraphicsPreset ) {

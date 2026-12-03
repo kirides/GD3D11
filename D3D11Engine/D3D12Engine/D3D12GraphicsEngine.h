@@ -601,6 +601,9 @@ private:
     // the GPU or m_Pipelines directly, so calling it any number of times in a frame (a spammed ImGui button,
     // several settings toggles) is always safe and collapses to exactly one recompile pass.
     ShaderCategory m_PendingShaderReload = ShaderCategory::None;
+    // True while the worker threads compile ahead of a pending reload (ApplyPendingShaderReload waits for them
+    // without blocking the frame).
+    bool m_ReloadPrecompiling = false;
     // Runs the coalesced request, if any: called once per frame from OnBeginFrame, at the same checkpoint
     // TriggerResize()'s pending resize is applied — after the previous frame's command list is
     // Closed+Executed+Presented (nothing is mid-recording) and before this frame's allocator Reset, so it is

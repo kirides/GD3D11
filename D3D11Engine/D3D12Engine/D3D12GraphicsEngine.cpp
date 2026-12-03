@@ -112,6 +112,7 @@ void D3D12GraphicsEngine::OnMeshInfoDestroyed( MeshInfo* mesh ) {
 void D3D12GraphicsEngine::OnSkeletalMeshInfoDestroyed( SkeletalMeshInfo* mesh ) { m_SkelArena->Forget( mesh->ArenaSlot ); }
 
 D3D12GraphicsEngine::~D3D12GraphicsEngine() {
+    D3D12ShaderBackend::CancelPrecompile();   // join the shader workers before anything they could touch goes away
     // Pooled/transient render targets queue their releases, and both containers outlive the cleanup queue.
     m_TexturePool.Clear();
     m_AliasArena.Clear();
@@ -222,6 +223,12 @@ XRESULT D3D12GraphicsEngine::Init() {
         Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the render-graph aliasing arena." );
     }
     m_ShaderBackend.SetTarget( caps.Shaders );
+    // Compile everything a previous run used on all cores before the serial pipeline creation below asks for it
+    // one shader at a time (a no-op until a run has recorded the manifest).
+    if ( m_ShaderBackend.StartPrecompile( "startup", false,
+        D3D12ShaderBackend::SettingsKey( Engine::GAPI->GetRendererState().RendererSettings ) ) ) {
+        D3D12ShaderBackend::WaitForPrecompile();
+    }
     if ( !m_Pipelines.Init( m_Rhi.Get(), &m_ShaderBackend ) ) {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to init the pipeline-state module." );
         return XR_FAILED;
@@ -282,6 +289,7 @@ XRESULT D3D12GraphicsEngine::Init() {
         CreateDisplayOnlyPipelines();
     }
     D3D12ShaderBackend::LogAndResetCacheStats( "startup" );
+    D3D12ShaderBackend::SaveManifest();
     Logging::Inf( "D3D12GraphicsEngine initialized (device + 2D + world + VOB + skeletal + water + particle + decal + HDR tonemap pipelines up). Swapchain is created once the game window is set." );
     return XR_SUCCESS;
 }
@@ -3683,6 +3691,18 @@ XRESULT D3D12GraphicsEngine::ReloadShaders( ShaderCategory categories ) {
 
 void D3D12GraphicsEngine::ApplyPendingShaderReload() {
     if ( m_PendingShaderReload == ShaderCategory::None ) return;
+
+    // Compile what the reload needs (edited sources, the permutation of changed settings) on worker threads first,
+    // with the old shaders still rendering and a progress bar up; the GPU-idle swap below then only loads from the
+    // cache. Nothing to precompile (no manifest yet, or a shader that is not in it): the swap compiles inline.
+    if ( m_ReloadPrecompiling ) {
+        if ( D3D12ShaderBackend::GetPrecompileStatus().Active ) return;   // next frame
+        m_ReloadPrecompiling = false;
+    } else if ( m_ShaderBackend.StartPrecompile( "reload", true,
+        D3D12ShaderBackend::SettingsKey( Engine::GAPI->GetRendererState().RendererSettings ) ) ) {
+        m_ReloadPrecompiling = true;
+        return;
+    }
     // Clear immediately: whatever we're about to do covers everything requested up to this point, and any
     // request that arrives *during* the reload (there can't be one — this runs synchronously on the same
     // thread ImGui/the settings code calls ReloadShaders from, before the next frame even opens) must not
@@ -3728,6 +3748,7 @@ void D3D12GraphicsEngine::ApplyPendingShaderReload() {
     }
     RebuildRootSignatureDependents();
     D3D12ShaderBackend::LogAndResetCacheStats( "reload" );
+    D3D12ShaderBackend::SaveManifest();
     Logging::Inf( "D3D12: shaders reloaded." );
 }
 

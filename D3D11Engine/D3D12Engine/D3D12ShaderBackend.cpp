@@ -21,7 +21,11 @@
 #include "../RHI/GpuDebug.h"
 #include "../RHI/ShaderNames.h"
 #include <mutex>
+#include <thread>
+#include <system_error>
+#include <chrono>
 #include <unordered_map>
+#include <unordered_set>
 
 using Microsoft::WRL::ComPtr;
 
@@ -123,8 +127,8 @@ namespace {
     constexpr uint32_t kSpirvCacheArgsRevision = 2;
     constexpr uint32_t kDxilCacheFormatVersion = 1;
 
-    int g_CacheHits = 0;
-    int g_CacheMisses = 0;
+    std::atomic<int> g_CacheHits{ 0 };   // atomic: the precompile workers count too
+    std::atomic<int> g_CacheMisses{ 0 };
 
     // GD_SHADER_ID -> "File.hlsl:Entry", for the heap-check reports.
     bool g_HeapCheck = false;
@@ -484,7 +488,34 @@ namespace {
     }
 }
 
+namespace {
+    // While a precompile batch runs, the main thread has already read every source it needs (the manifest's shader
+    // files and, textually, their #includes) into this overlay, so the workers never touch VDFS. A name the overlay
+    // lacks falls through to a real load, serialized by g_SourceIoMutex. The overlay only lives for one batch, so a
+    // shader edited between batches is always re-read.
+    std::mutex g_OverlayMutex;
+    std::unordered_map<std::string, std::string> g_Overlay;
+    std::atomic<bool> g_OverlayActive{ false };
+    std::mutex g_SourceIoMutex;
+
+    bool LoadShaderSourceImpl( const std::string& fileName, std::string& outSource, bool warnIfMissing );
+}
+
 bool D3D12ShaderBackend::LoadShaderSource( const std::string& fileName, std::string& outSource ) {
+    if ( g_OverlayActive.load( std::memory_order_acquire ) ) {
+        std::lock_guard<std::mutex> lock( g_OverlayMutex );
+        const auto it = g_Overlay.find( fileName );
+        if ( it != g_Overlay.end() ) {
+            outSource = it->second;
+            return true;
+        }
+    }
+    return LoadShaderSourceImpl( fileName, outSource, true );
+}
+
+namespace {
+bool LoadShaderSourceImpl( const std::string& fileName, std::string& outSource, bool warnIfMissing ) {
+    std::lock_guard<std::mutex> ioLock( g_SourceIoMutex );
     const std::string rel = std::string( kShaderDirRel ) + fileName;
 
     zFILE_VDFS::Ptr vdfsFile = zFILE_VDFS::Create( rel.c_str() );
@@ -506,9 +537,11 @@ bool D3D12ShaderBackend::LoadShaderSource( const std::string& fileName, std::str
         return !outSource.empty();
     }
 
-    Logging::Wrn( "D3D12ShaderBackend: shader source not found (VDFS + '{}'): {}", full, fileName );
+    if ( warnIfMissing )
+        Logging::Wrn( "D3D12ShaderBackend: shader source not found (VDFS + '{}'): {}", full, fileName );
     return false;
 }
+}   // namespace
 
 namespace {
     std::atomic<uint32_t> g_CompiledSettingsKey{ ~0u };
@@ -516,6 +549,11 @@ namespace {
     constexpr uint32_t kKeyTuning = 1u << 0, kKeyRtShadows = 1u << 1, kKeyOpaqueSsr = 1u << 2, kKeyWetness = 1u << 3;
 
     std::atomic<bool> g_WetSeen{ false };   // see ObserveWeather
+
+    // Set on the precompile workers: they compile the permutation of `t_PrecompileKey` (the settings a pending
+    // reload is going to use) and must not claim it as "the key the live shaders were compiled with".
+    thread_local bool t_Precompiling = false;
+    thread_local uint32_t t_PrecompileKey = 0;
 
     // The pixel shaders that include include/PBRLighting.hlsl; only they read the tuning macros.
     bool IsLitShaderFile( const std::string& fileName ) {
@@ -558,9 +596,10 @@ void D3D12ShaderBackend::AppendGlobalMacros( std::vector<D3D_SHADER_MACRO>& list
     list.push_back( { "NORMAL_MAP_MODE", sNums[std::clamp<int>( s.AllowNormalmaps, 1, 2 )] } );
     // Integrated GPUs: the lit shaders pick the cheaper permutations (PBRLighting.hlsl).
     if ( !IsLitShaderFile( fileName ) || !target || target[0] != 'p' ) return;   // ps_*
-    list.push_back( { "IGPU_TUNING", s.DebugSettings.FeatureSet.IntegratedGpuTuning ? "1" : "0" } );
-    const uint32_t key = SettingsKey( s );
-    g_CompiledSettingsKey = key;
+    // The tuning bit of the key is exactly IntegratedGpuTuning (SettingsKey returns 0 without it).
+    const uint32_t key = t_Precompiling ? t_PrecompileKey : SettingsKey( s );
+    if ( !t_Precompiling ) g_CompiledSettingsKey = key;
+    list.push_back( { "IGPU_TUNING", ( key & kKeyTuning ) ? "1" : "0" } );
     if ( key & kKeyTuning ) {
         // Features that are switched off compile out of the lit shaders (they would only cost registers).
         list.push_back( { "FEAT_RT_SHADOWS", ( key & kKeyRtShadows ) ? "1" : "0" } );
@@ -597,8 +636,139 @@ bool D3D12ShaderBackend::IsDxil( ID3DBlob* code ) {
     return fourCC == kDxbc;
 }
 
+namespace {
+    // The shaders one run compiled, as replayable jobs; see D3D12ShaderBackend::StartPrecompile.
+    struct ShaderDefine {
+        std::string Name, Value;
+        bool HasValue = true;
+    };
+    struct ShaderJob {
+        std::string File, Entry, Target;
+        std::vector<ShaderDefine> Defines;   // the caller's own defines (the global macros are re-derived on replay)
+    };
+
+    constexpr size_t kMaxManifestEntries = 8192;
+    constexpr char kDefineSep = '\x1f';
+
+    std::mutex g_ManifestMutex;
+    std::vector<ShaderJob> g_Manifest;
+    std::unordered_set<std::string> g_ManifestIds;
+    bool g_ManifestLoaded = false;
+    bool g_ManifestDirty = false;
+    ShaderIL g_ManifestIL = ShaderIL::DXIL;
+
+    bool HasSeparator( const std::string& v ) {
+        return v.find_first_of( "\t\r\n\x1f" ) != std::string::npos;
+    }
+
+    std::string JobLine( const ShaderJob& j ) {
+        std::string line = j.File + '\t' + j.Entry + '\t' + j.Target + '\t';
+        bool first = true;
+        for ( const ShaderDefine& d : j.Defines ) {
+            if ( !first ) line += kDefineSep;
+            first = false;
+            line += d.Name;
+            if ( d.HasValue ) { line += '='; line += d.Value; }
+        }
+        return line;
+    }
+
+    bool ParseJobLine( const std::string& line, ShaderJob& out ) {
+        std::vector<std::string> f;
+        size_t pos = 0;
+        for ( int i = 0; i < 3; ++i ) {
+            const size_t tab = line.find( '\t', pos );
+            if ( tab == std::string::npos ) return false;
+            f.push_back( line.substr( pos, tab - pos ) );
+            pos = tab + 1;
+        }
+        f.push_back( line.substr( pos ) );
+        if ( f[0].empty() || f[1].empty() || f[2].empty() ) return false;
+        out = ShaderJob{};
+        out.File = f[0]; out.Entry = f[1]; out.Target = f[2];
+        size_t p = 0;
+        while ( p < f[3].size() ) {
+            size_t e = f[3].find( kDefineSep, p );
+            if ( e == std::string::npos ) e = f[3].size();
+            const std::string item = f[3].substr( p, e - p );
+            p = e + 1;
+            if ( item.empty() ) continue;
+            ShaderDefine d;
+            const size_t eq = item.find( '=' );
+            if ( eq == std::string::npos ) { d.Name = item; d.HasValue = false; }
+            else { d.Name = item.substr( 0, eq ); d.Value = item.substr( eq + 1 ); }
+            out.Defines.push_back( std::move( d ) );
+        }
+        return true;
+    }
+
+    std::string ManifestPath( ShaderIL il ) {
+        return Engine::GAPI->GetStartDirectory()
+            + ( il == ShaderIL::SPIRV ? R"(\system\GD3D11\cache\vulkan_shader_manifest.txt)" : R"(\system\GD3D11\cache\d3d12_shader_manifest.txt)" );
+    }
+
+    // g_ManifestMutex held. `dirty`: a freshly compiled shader (as opposed to one read from disk) marks the file stale.
+    void AddJobLocked( ShaderJob&& job, bool dirty ) {
+        if ( g_Manifest.size() >= kMaxManifestEntries ) return;
+        if ( !g_ManifestIds.insert( JobLine( job ) ).second ) return;
+        g_Manifest.push_back( std::move( job ) );
+        if ( dirty ) g_ManifestDirty = true;
+    }
+
+    // Reads the manifest of this run's IL once: the one this machine wrote, and the optional one shipped next to
+    // the shaders (Shaders\D3D12\ShaderManifest.txt, same format), which covers a first run.
+    void EnsureManifestLoaded( ShaderIL il ) {
+        std::lock_guard<std::mutex> lock( g_ManifestMutex );
+        if ( g_ManifestLoaded ) return;
+        g_ManifestLoaded = true;
+        g_ManifestIL = il;
+        auto ingest = [&]( const std::string& text ) {
+            size_t p = 0;
+            while ( p < text.size() ) {
+                size_t e = text.find( '\n', p );
+                if ( e == std::string::npos ) e = text.size();
+                std::string line = text.substr( p, e - p );
+                p = e + 1;
+                if ( !line.empty() && line.back() == '\r' ) line.pop_back();
+                ShaderJob job;
+                if ( ParseJobLine( line, job ) ) AddJobLocked( std::move( job ), false );
+            }
+        };
+        {
+            std::ifstream in( ManifestPath( il ), std::ios::binary );
+            if ( in ) ingest( std::string( std::istreambuf_iterator<char>( in ), std::istreambuf_iterator<char>() ) );
+        }
+        std::string shipped;
+        if ( LoadShaderSourceImpl( "ShaderManifest.txt", shipped, false ) ) ingest( shipped );
+    }
+
+    void RecordCompile( ShaderIL il, const std::string& file, const char* entry, const char* target, const D3D_SHADER_MACRO* defines ) {
+        ShaderJob job;
+        job.File = file; job.Entry = entry ? entry : "main"; job.Target = target ? target : "";
+        if ( job.Target.empty() || HasSeparator( job.File ) || HasSeparator( job.Entry ) || HasSeparator( job.Target ) ) return;
+        if ( defines ) {
+            for ( const D3D_SHADER_MACRO* m = defines; m->Name != nullptr; ++m ) {
+                ShaderDefine d;
+                d.Name = m->Name;
+                d.HasValue = m->Definition != nullptr;
+                if ( d.HasValue ) d.Value = m->Definition;
+                if ( HasSeparator( d.Name ) || HasSeparator( d.Value ) || d.Name.find( '=' ) != std::string::npos ) return;
+                job.Defines.push_back( std::move( d ) );
+            }
+        }
+        EnsureManifestLoaded( il );   // before the first insert, so the file we later write is a superset of it
+        std::lock_guard<std::mutex> lock( g_ManifestMutex );
+        AddJobLocked( std::move( job ), true );
+    }
+}
+
 bool D3D12ShaderBackend::CompileFromFile( const std::string& fileName, const char* entryPoint,
     const char* target, ID3DBlob** ppCode, const D3D_SHADER_MACRO* defines ) {
+    return CompileImpl( fileName, entryPoint, target, ppCode, defines, nullptr );
+}
+
+bool D3D12ShaderBackend::CompileImpl( const std::string& fileName, const char* entryPoint,
+    const char* target, ID3DBlob** ppCode, const D3D_SHADER_MACRO* defines, bool* outCompiled ) {
     const ShaderIL il = m_IL;
     std::string source;
     if ( !LoadShaderSource( fileName, source ) )
@@ -607,6 +777,7 @@ bool D3D12ShaderBackend::CompileFromFile( const std::string& fileName, const cha
     source.insert( 0, "#include \"include/HeapCheck.hlsl\"\n#line 1\n" );
     const std::string shaderName = fileName + ":" + ( entryPoint ? entryPoint : "main" );
 
+    const D3D_SHADER_MACRO* const callerDefines = defines;
     // Every D3D12 shader is compiled with the backend-wide configuration macros appended after the
     // caller's own defines, so per-pass call sites don't each have to remember to pass them.
     std::vector<D3D_SHADER_MACRO> macros;
@@ -637,7 +808,9 @@ bool D3D12ShaderBackend::CompileFromFile( const std::string& fileName, const cha
         if ( !CompileSource( source.data(), source.size(), fileName.c_str(), macros.data(), entryPoint, target, ppCode, &deps, il ) )
             return false;
         StoreCachedBlob( store, cacheKey, deps, *ppCode );
+        if ( outCompiled ) *outCompiled = true;
     }
+    if ( !t_Precompiling ) RecordCompile( il, fileName, entryPoint, target, callerDefines );
     ShaderNames::Register( ( *ppCode )->GetBufferPointer(), ( *ppCode )->GetBufferSize(), shaderName );
     if ( dumpSpirv ) DumpSpirv( shaderName, *ppCode );
     return true;
@@ -692,10 +865,232 @@ bool D3D12ShaderBackend::IsSpirvCodegenAvailable( std::string* outReason ) {
 }
 
 void D3D12ShaderBackend::LogAndResetCacheStats( const char* context ) {
-    if ( g_CacheHits == 0 && g_CacheMisses == 0 ) return;
+    if ( g_CacheHits.load() == 0 && g_CacheMisses.load() == 0 ) return;
+    const int hits = g_CacheHits.exchange( 0 ), misses = g_CacheMisses.exchange( 0 );
     Logging::Inf( "D3D12 shader cache ({}): {} reused from disk, {} compiled.{}", context ? context : "",
-        g_CacheHits, g_CacheMisses,
-        g_CacheHits == 0 ? " (first run for these shaders, or dxcompiler.dll changed)" : "" );
-    g_CacheHits = 0;
-    g_CacheMisses = 0;
+        hits, misses,
+        hits == 0 ? " (first run for these shaders, or dxcompiler.dll changed)" : "" );
+}
+
+// ---- Background precompilation ---------------------------------------------------------------------------
+
+namespace {
+    struct PrecompileBatch {
+        std::vector<ShaderJob> Jobs;                  // immutable while Active
+        std::atomic<uint32_t> Next{ 0 };
+        std::atomic<uint32_t> Total{ 0 }, Done{ 0 }, Compiled{ 0 };
+        std::atomic<uint32_t> WorkersLeft{ 0 };
+        std::atomic<bool> Active{ false };
+        std::atomic<bool> Cancel{ false };
+        std::atomic<const char*> Reason{ "" };
+        std::atomic<int64_t> StartMs{ 0 };
+        uint32_t SettingsKey = 0;
+        ShaderIL IL = ShaderIL::DXIL;
+        std::vector<std::thread> Threads;             // touched by the main thread only
+    };
+    PrecompileBatch g_Batch;
+
+    int64_t NowMs() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>( std::chrono::steady_clock::now().time_since_epoch() ).count();
+    }
+
+    void JoinBatchThreads() {
+        for ( std::thread& t : g_Batch.Threads ) if ( t.joinable() ) t.join();
+        g_Batch.Threads.clear();
+    }
+
+    // Reads `name` (and, textually, what it #includes) into `out`. A candidate that does not exist is skipped
+    // silently: an #include inside a comment must not produce a warning.
+    void PrimeSource( const std::string& name, std::unordered_map<std::string, std::string>& out, int depth ) {
+        if ( depth > 8 || out.count( name ) ) return;
+        std::string src;
+        if ( !LoadShaderSourceImpl( name, src, false ) ) return;
+        const std::string dir = [&] {
+            const size_t slash = name.find_last_of( "/\\" );
+            return slash == std::string::npos ? std::string() : name.substr( 0, slash + 1 );
+        }();
+        auto it = out.emplace( name, std::move( src ) ).first;
+        const std::string& text = it->second;
+        size_t p = 0;
+        while ( ( p = text.find( "#include", p ) ) != std::string::npos ) {
+            p += 8;
+            while ( p < text.size() && ( text[p] == ' ' || text[p] == '\t' ) ) ++p;
+            if ( p >= text.size() || ( text[p] != '"' && text[p] != '<' ) ) continue;
+            const char close = text[p] == '"' ? '"' : '>';
+            const size_t e = text.find( close, p + 1 );
+            if ( e == std::string::npos ) break;
+            std::string inc = text.substr( p + 1, e - p - 1 );
+            p = e + 1;
+            while ( inc.rfind( "./", 0 ) == 0 || inc.rfind( ".\\", 0 ) == 0 ) inc.erase( 0, 2 );
+            if ( inc.empty() ) continue;
+            // `beside` is built before recursing, while `inc` is still untouched.
+            const std::string beside = dir + inc;
+            PrimeSource( inc, out, depth + 1 );
+            if ( !dir.empty() ) PrimeSource( beside, out, depth + 1 );
+        }
+    }
+
+    void FinishBatch() {
+        {
+            std::lock_guard<std::mutex> lock( g_OverlayMutex );
+            g_OverlayActive.store( false, std::memory_order_release );
+            g_Overlay.clear();
+        }
+        const uint32_t done = g_Batch.Done.load(), total = g_Batch.Total.load();
+        Logging::Inf( "D3D12 shader precompile ({}): {}/{} shaders ready, {} compiled, {} ms.{}", g_Batch.Reason.load(),
+            done, total, g_Batch.Compiled.load(), static_cast<long long>( NowMs() - g_Batch.StartMs.load() ),
+            g_Batch.Cancel.load() ? " (cancelled)" : "" );
+        g_Batch.Active.store( false, std::memory_order_release );
+    }
+}
+
+void D3D12ShaderBackend::PrecompileWorker( ShaderIL il, bool background ) {
+    if ( background ) SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL );
+    t_Precompiling = true;
+    t_PrecompileKey = g_Batch.SettingsKey;
+    D3D12ShaderBackend backend;
+    backend.SetTarget( il );
+
+    for ( ;; ) {
+        if ( g_Batch.Cancel.load( std::memory_order_relaxed ) ) break;
+        const uint32_t i = g_Batch.Next.fetch_add( 1 );
+        if ( i >= g_Batch.Jobs.size() ) break;
+        const ShaderJob& job = g_Batch.Jobs[i];
+
+        std::vector<D3D_SHADER_MACRO> macros;
+        macros.reserve( job.Defines.size() + 1 );
+        for ( const ShaderDefine& d : job.Defines )
+            macros.push_back( { d.Name.c_str(), d.HasValue ? d.Value.c_str() : nullptr } );
+        macros.push_back( { nullptr, nullptr } );
+
+        ComPtr<ID3DBlob> code;
+        bool compiled = false;
+        // Failures are logged by the compile itself (and the engine's own compile reports the same error later).
+        backend.CompileImpl( job.File, job.Entry.c_str(), job.Target.c_str(), code.GetAddressOf(), macros.data(), &compiled );
+        if ( compiled ) g_Batch.Compiled.fetch_add( 1 );
+        g_Batch.Done.fetch_add( 1 );
+    }
+    if ( g_Batch.WorkersLeft.fetch_sub( 1 ) == 1 ) FinishBatch();
+}
+
+bool D3D12ShaderBackend::StartPrecompile( const char* reason, bool background, uint32_t settingsKey ) {
+    if ( g_Batch.Active.load() ) return false;
+    JoinBatchThreads();   // a finished batch's threads
+
+    EnsureManifestLoaded( m_IL );
+    std::vector<ShaderJob> jobs;
+    {
+        std::lock_guard<std::mutex> lock( g_ManifestMutex );
+        jobs = g_Manifest;
+    }
+    if ( jobs.empty() ) return false;
+
+    // Read every source on this thread (see g_Overlay), dropping the jobs whose shader file no longer exists.
+    std::unordered_map<std::string, std::string> sources;
+    PrimeSource( "include/HeapCheck.hlsl", sources, 0 );
+    size_t dropped = 0;
+    jobs.erase( std::remove_if( jobs.begin(), jobs.end(), [&]( const ShaderJob& j ) {
+        PrimeSource( j.File, sources, 0 );
+        const bool gone = sources.count( j.File ) == 0;
+        dropped += gone ? 1 : 0;
+        return gone;
+    } ), jobs.end() );
+    if ( dropped ) {
+        std::lock_guard<std::mutex> lock( g_ManifestMutex );
+        g_Manifest.erase( std::remove_if( g_Manifest.begin(), g_Manifest.end(), [&]( const ShaderJob& j ) {
+            return sources.count( j.File ) == 0;
+        } ), g_Manifest.end() );
+        g_ManifestIds.clear();
+        for ( const ShaderJob& j : g_Manifest ) g_ManifestIds.insert( JobLine( j ) );
+        g_ManifestDirty = true;
+        Logging::Inf( "D3D12 shader precompile: dropped {} manifest entries whose shader file is gone.", dropped );
+    }
+    if ( jobs.empty() ) return false;
+
+    {
+        std::lock_guard<std::mutex> lock( g_OverlayMutex );
+        g_Overlay = std::move( sources );
+        g_OverlayActive.store( true, std::memory_order_release );
+    }
+
+    const unsigned hw = std::max( 1u, std::thread::hardware_concurrency() );
+    const unsigned wanted = background ? std::clamp( hw / 2u, 1u, 4u ) : std::clamp( hw > 1u ? hw - 1u : 1u, 1u, 12u );
+    const unsigned count = std::min<unsigned>( wanted, static_cast<unsigned>( jobs.size() ) );
+
+    g_Batch.Jobs = std::move( jobs );
+    g_Batch.Next = 0;
+    g_Batch.Total = static_cast<uint32_t>( g_Batch.Jobs.size() );
+    g_Batch.Done = 0;
+    g_Batch.Compiled = 0;
+    g_Batch.Cancel = false;
+    g_Batch.Reason = reason ? reason : "";
+    g_Batch.StartMs = NowMs();
+    g_Batch.SettingsKey = settingsKey;
+    g_Batch.IL = m_IL;
+    g_Batch.WorkersLeft = count;
+    g_Batch.Active.store( true, std::memory_order_release );
+
+    const ShaderIL il = m_IL;
+    try {
+        for ( unsigned i = 0; i < count; ++i )
+            g_Batch.Threads.emplace_back( [il, background] { PrecompileWorker( il, background ); } );
+    } catch ( const std::system_error& ) {
+        // Out of threads: whatever started finishes the batch; with none, give up and let the engine compile inline.
+        if ( g_Batch.Threads.empty() ) {
+            g_Batch.Active.store( false, std::memory_order_release );
+            std::lock_guard<std::mutex> lock( g_OverlayMutex );
+            g_OverlayActive.store( false, std::memory_order_release );
+            g_Overlay.clear();
+            return false;
+        }
+        g_Batch.WorkersLeft.fetch_sub( count - static_cast<unsigned>( g_Batch.Threads.size() ) );
+    }
+    Logging::Inf( "D3D12 shader precompile ({}): {} shaders on {} threads.", g_Batch.Reason.load(), g_Batch.Total.load(), g_Batch.Threads.size() );
+    return true;
+}
+
+void D3D12ShaderBackend::WaitForPrecompile() {
+    while ( g_Batch.Active.load( std::memory_order_acquire ) ) std::this_thread::sleep_for( std::chrono::milliseconds( 2 ) );
+    JoinBatchThreads();
+}
+
+void D3D12ShaderBackend::CancelPrecompile() {
+    g_Batch.Cancel.store( true );
+    WaitForPrecompile();
+}
+
+D3D12ShaderBackend::PrecompileStatus D3D12ShaderBackend::GetPrecompileStatus() {
+    PrecompileStatus st;
+    st.Active = g_Batch.Active.load( std::memory_order_acquire );
+    if ( !st.Active ) return st;
+    st.Total = g_Batch.Total.load();
+    st.Done = g_Batch.Done.load();
+    st.Compiled = g_Batch.Compiled.load();
+    st.Reason = g_Batch.Reason.load();
+    st.ElapsedMs = static_cast<uint32_t>( std::max<int64_t>( 0, NowMs() - g_Batch.StartMs.load() ) );
+    return st;
+}
+
+void D3D12ShaderBackend::SaveManifest() {
+    std::string text;
+    ShaderIL il;
+    {
+        std::lock_guard<std::mutex> lock( g_ManifestMutex );
+        if ( !g_ManifestLoaded || !g_ManifestDirty ) return;
+        il = g_ManifestIL;
+        for ( const ShaderJob& j : g_Manifest ) { text += JobLine( j ); text += '\n'; }
+        g_ManifestDirty = false;
+    }
+    const std::string path = ManifestPath( il ), tmp = path + ".tmp";
+    {
+        std::ofstream out( tmp, std::ios::binary | std::ios::trunc );
+        if ( !out ) { std::lock_guard<std::mutex> lock( g_ManifestMutex ); g_ManifestDirty = true; return; }
+        out.write( text.data(), static_cast<std::streamsize>( text.size() ) );
+        if ( !out ) { std::lock_guard<std::mutex> lock( g_ManifestMutex ); g_ManifestDirty = true; return; }
+    }
+    if ( !MoveFileExA( tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING ) ) {
+        DeleteFileA( tmp.c_str() );
+        std::lock_guard<std::mutex> lock( g_ManifestMutex );
+        g_ManifestDirty = true;
+    }
 }
