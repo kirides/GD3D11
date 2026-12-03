@@ -101,7 +101,12 @@ namespace Logging {
             GetLocalTime( &t );
             out = std::format_to( out, "[{:02}:{:02}:{:02}.{:03}] {} {:<5} | ",
                 t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, LevelTag( level ), GetCurrentThreadId() );
-            out = std::vformat_to( out, fmt, args );
+            try {
+                out = std::vformat_to( out, fmt, args );
+            } catch ( ... ) {
+                // A bad format string / argument mismatch must not throw out of a log call.
+                out = std::format_to( out, "<log format error> {}", fmt );
+            }
             if ( level >= Level::Warn ) {
                 out = std::format_to( out, "  ({}:{})", FileName( where.file_name() ), where.line() );
             }
@@ -167,8 +172,11 @@ namespace Logging {
         /** Producer-side fallback so Log.txt still grows when the worker isn't flushing. Never blocks:
             if someone else is writing the file, the queue is being drained anyway. */
         void FlushIfStale( State& state ) {
-            uint64_t now = GetTickCount64();
-            if ( now - state.LastFlushTick.load( std::memory_order_relaxed ) < StaleFlushMs ) return;
+            // Read the last flush tick before sampling "now": the worker may publish a newer tick in between,
+            // and now - lastFlush would then underflow and report a stalled worker that isn't.
+            const uint64_t lastFlush = state.LastFlushTick.load( std::memory_order_relaxed );
+            const uint64_t now = GetTickCount64();
+            if ( now < lastFlush || now - lastFlush < StaleFlushMs ) return;
 
             std::unique_lock fileLock( state.FileMutex, std::try_to_lock );
             if ( !fileLock.owns_lock() ) return;
@@ -211,7 +219,12 @@ namespace Logging {
             so this stays safe under the loader lock - the worker just idles until DllMain returns. */
         void EnsureWorker( State& state ) {
             static std::once_flag once;
-            std::call_once( once, [&state] { std::thread( WorkerMain, std::ref( state ) ).detach(); } );
+            try {
+                std::call_once( once, [&state] { std::thread( WorkerMain, std::ref( state ) ).detach(); } );
+            } catch ( ... ) {
+                // Thread creation failed (std::system_error). Logging must never take the game down:
+                // producers drain the queue themselves via FlushIfStale, and call_once retries next record.
+            }
         }
 
     } // namespace
@@ -247,7 +260,12 @@ namespace Logging {
             Write( level, where, fmt, args );
             Flush(); // the box blocks, so the worker gets the record onto disk meanwhile
 
-            std::string message = std::vformat( fmt, args );
+            std::string message;
+            try {
+                message = std::vformat( fmt, args );
+            } catch ( ... ) {
+                message.assign( fmt ); // format_error / bad_alloc: show the raw format string rather than crash
+            }
             const char* title = "GD3D11: Info!";
             UINT icon = MB_ICONASTERISK;
             if ( level == Level::Warn ) { title = "GD3D11: Warning!"; icon = MB_ICONEXCLAMATION; }

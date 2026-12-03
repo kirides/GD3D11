@@ -4048,15 +4048,29 @@ GInventory* GothicAPI::GetInventory() {
     return Inventory.get();
 }
 
+namespace {
+    /** The session world's outdoor sky controller, or nullptr when there is no game/world yet or the
+        world has none (indoor levels, loading screens). */
+    zCSkyController_Outdoor* GetSessionOutdoorSky() {
+        oCGame* game = oCGame::GetGame();
+        zCWorld* world = game ? game->_zCSession_world : nullptr;
+        return world ? world->GetSkyControllerOutdoor() : nullptr;
+    }
+}
+
 /** Returns the far Z */
 float GothicAPI::GetFarZ() {
-    zCSkyController_Outdoor* sc = oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor();
-    return sc->GetFarZ();
+    if ( zCSkyController_Outdoor* sc = GetSessionOutdoorSky() )
+        return sc->GetFarZ();
+
+    // No outdoor sky: callers divide by this (fog density), so never hand out 0.
+    const float farPlane = RendererState.RendererInfo.FarPlane;
+    return farPlane > 0.0f ? farPlane : 15000.0f;
 }
 
 /** Returns the fog-color */
 XMVECTOR GothicAPI::GetFogColor() {
-    zCSkyController_Outdoor* sc = oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor();
+    zCSkyController_Outdoor* sc = GetSessionOutdoorSky();
 
     XMVECTOR FogColorMod = XMLoadFloat3( &RendererState.RendererSettings.FogColorMod );
 
@@ -4121,7 +4135,7 @@ bool GothicAPI::IsInSavingLoadingState() {
 
 /** Returns true if the game is overwriting the fog color with a fog-zone */
 float GothicAPI::GetFogOverride() {
-    zCSkyController_Outdoor* sc = oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor();
+    zCSkyController_Outdoor* sc = GetSessionOutdoorSky();
 
     // Catch invalid controller
     if ( !sc )
@@ -7139,7 +7153,7 @@ void GothicAPI::CollectPolygonsInAABB( const zTBBox3D& bbox, zCPolygon**& polyLi
     CollectPolygonsInAABBRec( &State->BspLeafVobLists[LoadedWorldInfo->BspTree->GetRootNode()], bbox, list );
 
     // Give out data to calling function
-    polyList = &list[0];
+    polyList = list.empty() ? nullptr : list.data();
     numFound = list.size();
 }
 
