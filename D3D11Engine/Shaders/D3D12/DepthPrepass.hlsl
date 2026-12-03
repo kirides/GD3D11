@@ -69,10 +69,10 @@ VS_OUT VSWorldCaster( VS_ENTRY_IN e ) { return WorldDepthVS( e, false ); }
 float4 PSClip( VS_OUT i ) : SV_TARGET
 {
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
-    const float2 uvGx = ddx( i.uv ), uvGy = ddy( i.uv );   // of the original uv: POM shifts it per pixel
-    i.uv = PomResolve( MaterialHeightSlot( MatDiffuseIndex ), i.uv, i.wpos, i.wnrm, i.wtan, i.pom );   // same call as World.hlsl ShadeWorld
+    const SurfGrad g = SurfGradFromQuad( i.uv, i.wpos );   // of the original uv: POM shifts it per pixel
+    i.uv = PomResolve( MaterialHeightSlot( MatDiffuseIndex ), i.uv, g, i.wpos, i.wnrm, i.wtan, i.pom );   // same call as World.hlsl ShadeWorld
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );   // bindless diffuse (ExecuteIndirect, P2.11)
-    float4 t = difTex.SampleGrad( smp, i.uv, uvGx, uvGy );
+    float4 t = difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy );
     clip( t.a - 0.5 );          // same cutout as the opaque world PS so gaps don't lay down depth
     return float4( 0, 0, 0, 1 );   // discarded: the PSO's color write mask is 0 (depth-only pass)
 }
@@ -194,9 +194,9 @@ VS_GBUF_OUT DSWorldGBuf( WorldTessPatch t, float3 bary : SV_DomainLocation, cons
 GBUF_OUT PSClipGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
 {
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
-    const float2 uvGx = ddx( i.uv ), uvGy = ddy( i.uv );
-    i.uv = PomResolve( MaterialHeightSlot( MatDiffuseIndex ), i.uv, i.wpos, i.wnrm, i.wtan, i.pom );
+    const SurfGrad g = SurfGradFromQuad( i.uv, i.wpos );
+    i.uv = PomResolve( MaterialHeightSlot( MatDiffuseIndex ), i.uv, g, i.wpos, i.wnrm, i.wtan, i.pom );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
-    clip( difTex.SampleGrad( smp, i.uv, uvGx, uvGy ).a - 0.5 );   // identical cutout to PSClip — same depth, same coverage
+    clip( difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy ).a - 0.5 );   // identical cutout to PSClip — same depth, same coverage
     return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPack( MatDrawKey, prim ) );
 }

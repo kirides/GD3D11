@@ -41,6 +41,11 @@ float4 SampleSkelDiffuse( float2 uv )
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
     return difTex.Sample( smp, uv );
 }
+float4 SampleSkelDiffuse( float2 uv, SurfGrad g )
+{
+    Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
+    return difTex.SampleGrad( smp, uv, g.uvDx, g.uvDy );
+}
 TextureCubeArray        PointShadowCubes : register(t5);   // point-light shadow cubes (P2.10d), R16 linear depth
 // Simple-SSAO mask (bindless, set once per frame — see D3D12GraphicsEngine::RenderSSAO/m_ActiveAOMaskSrvSlot).
 // b8, not b7: b7 is GhostCB below, read only by the separate GhostSkeletal root sig/PSO (PSGhost), not PSMain.
@@ -123,21 +128,23 @@ VS_OUT VSMain( VS_POSED_ENTRY_IN e )
     return o;
 }
 
-float4 PSMain( VS_OUT i ) : SV_TARGET
+// The skinned-mesh shading. i.uv comes in before the material scroll; g holds the screen gradients of the scrolled
+// uv and of i.wpos. No implicit derivatives in here: the visibility-buffer resolve calls it with analytic ones.
+float4 ShadeSkeletal( VS_OUT i, SurfGrad g )
 {
     const MaterialFxEntry fx = LoadMaterialFx( MatDiffuseIndex );
     i.uv += fx.Scroll;
-    float4 t = SampleSkelDiffuse( i.uv );
+    float4 t = SampleSkelDiffuse( i.uv, g );
     clip( t.a - 0.5 );
     float3 N = normalize( i.wnrm );
     float3 geomN = N;
     if ( MatNormalIndex != 0xffffffff )
     {
         Texture2D nrmTex = GD_HEAP( MatNormalIndex );
-        N = PerturbNormal( N, i.wpos, nrmTex, i.uv, smp );
+        N = PerturbNormal( N, g, nrmTex, i.uv, smp );
     }
-    float3 orm = SampleOrm( MatOrmIndex, i.uv );   // AO/Roughness/Metallic, decoded per the material's FxMap layout
-    float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, fx, smp ) );
+    float3 orm = SampleOrm( MatOrmIndex, i.uv, g );   // AO/Roughness/Metallic, decoded per the material's FxMap layout
+    float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, g, fx, smp ) );
     albedo = DelightDiffuse( albedo );
     float vertLighting = i.col.g;               // ModelColor green (white=1 for NPCs → no baked AO reduction)
     uint2 rtMask = LoadRtShadowMask( i.clip.xy );
@@ -160,10 +167,17 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
         float3 ssrFresnel = PBR_FresnelSchlick( saturate( dot( N, V ) ), ssrF0 );
         rgb += ssrColor * ssrConfidence * ssrFresnel;
     }
-    rgb = ApplyEnvMap( rgb, N, V, fx, i.col.g, smp );
+    float3 rDx, rDy;
+    ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
+    rgb = ApplyEnvMap( rgb, N, V, rDx, rDy, fx, i.col.g, smp );
     rgb *= 1.0f + step( 1.5f, i.col.a );   // focus highlight
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
     return float4( lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f ), 1.0 );
+}
+
+float4 PSMain( VS_OUT i ) : SV_TARGET
+{
+    return ShadeSkeletal( i, SurfGradFromQuad( i.uv + LoadMaterialFx( MatDiffuseIndex ).Scroll, i.wpos ) );
 }
 
 // --- Depth-prepass variant (P2.9b-4b: adds skinned NPC/monster meshes to the Forward+ opaque depth prepass) ---

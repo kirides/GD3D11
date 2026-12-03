@@ -1,5 +1,6 @@
 #ifndef D3D12_HEIGHTSHADING_HLSL
 #define D3D12_HEIGHTSHADING_HLSL
+#include "SurfaceGrad.hlsl"
 // Height-map shading for the world PSs: silhouette POM (PomResolve, prepass + lit), normal from height (no normal map), cavity AO, sun micro shadows.
 // Needs WorldTessCB, `smp` and GD_HEAP. Height is the R channel in [0,1], depth = HeightDepth world units, 0.5 = the rest surface.
 // The surface frame is the interpolated MikkTSpace tangent + the mesh's uvDensity; screen derivatives (Mikkelsen surface gradient) are the fallback.
@@ -11,16 +12,15 @@ static const float kHeightSoftness = 4.0;       // micro-shadow penumbra: height
 static const float kHeightMaxSlope = 4.0;       // clamp on the height-field slope
 static const float kHeightRayUvMax = 0.2;       // longest micro-shadow march in UV
 
-// World-space gradients of u and v plus an orthonormal tangent T / bitangent B. Needs derivatives: call in draw-uniform control flow.
+// World-space gradients of u and v plus an orthonormal tangent T / bitangent B, from the surface's screen gradients.
 struct HeightFrame
 {
     float3 gU, gV, T, B;
     bool   ok;
 };
 
-HeightFrame HeightMakeFrame( float3 wpos, float3 N, float4 wtan, float density, float2 gx, float2 gy )
+HeightFrame HeightMakeFrame( float3 dp1, float3 dp2, float3 N, float4 wtan, float density, float2 gx, float2 gy )
 {
-    const float3 dp1 = ddx( wpos ), dp2 = ddy( wpos );
     const float3 R1 = cross( dp2, N ), R2 = cross( N, dp1 );
     const float det = dot( dp1, R1 );
     const float s = sign( det ) / max( abs( det ), 1e-12 );
@@ -53,17 +53,17 @@ struct HeightCtx
     float3 N;          // interpolated geometric normal
 };
 
-// uv is the (POM) uv to shade at; gx/gy are the screen gradients of the ORIGINAL uv.
-// Everything that needs screen derivatives happens here, in a draw-uniform branch, before any per-pixel one
-HeightCtx HeightBegin( uint slot, float2 uv, float2 gx, float2 gy, float3 wpos, float3 N, float4 wtan, float density, float dist )
+// uv is the (POM) uv to shade at; g holds the screen gradients of the ORIGINAL uv and of the position.
+HeightCtx HeightBegin( uint slot, float2 uv, SurfGrad g, float3 N, float4 wtan, float density, float dist )
 {
+    const float2 gx = g.uvDx, gy = g.uvDy;
     HeightCtx c = (HeightCtx)0;
     c.slot = slot;
     [branch]
     if ( HeightShading > 0.0 && HeightDepth > 0.0 && slot != 0xFFFFFFFFu )
     {
         const Texture2D<float4> tex = GD_HEAP( slot );
-        const HeightFrame f = HeightMakeFrame( wpos, N, wtan, density, gx, gy );
+        const HeightFrame f = HeightMakeFrame( g.posDx, g.posDy, N, wtan, density, gx, gy );
         c.gU = f.gU; c.gV = f.gV;
         c.N = N;
         uint tw, th;
@@ -139,17 +139,18 @@ float PomDelta( Texture2D<float4> tex, float2 uv0, float2 gx, float2 gy, float2 
 }
 
 // Offset uv of the height-field hit along the view ray; discards where a silhouette cuts the surface. Prepass and lit pass call
-// it with identical inputs, so they discard identically. Call in draw-uniform control flow (it takes derivatives).
-float2 PomResolve( uint slot, float2 uv, float3 wpos, float3 wnrm, float4 wtan, float4 pom )
+// it with identical inputs, so they discard identically. g = the screen gradients of the original uv and of wpos; every
+// march sample uses them.
+float2 PomResolve( uint slot, float2 uv, SurfGrad g, float3 wpos, float3 wnrm, float4 wtan, float4 pom )
 {
-    const float2 gx = ddx( uv ), gy = ddy( uv );   // of the original uv, before any per-pixel branch; every march sample uses them
+    const float2 gx = g.uvDx, gy = g.uvDy;
     // precise: the prepass and the lit PS are separate programs and must take bit-identical discard decisions
     precise float2 result = uv;
     [branch]
     if ( ( (uint)PomFlags & 1u ) != 0u && HeightShading > 0.0 && HeightDepth > 0.0 && slot != 0xFFFFFFFFu )
     {
         const float3 N = normalize( wnrm );
-        const HeightFrame f = HeightMakeFrame( wpos, N, wtan, pom.x, gx, gy );
+        const HeightFrame f = HeightMakeFrame( g.posDx, g.posDy, N, wtan, pom.x, gx, gy );
         const float3 toCam = TessCamPos - wpos;
         const float dist = length( toCam );
         float w = saturate( ( HeightRange - dist ) / max( 0.25 * HeightRange, 1.0 ) ) * pom.y;

@@ -1,4 +1,5 @@
 #pragma once
+#include "SurfaceGrad.hlsl"
 
 // IGPU_TUNING (global macro from D3D12ShaderBackend::AppendGlobalMacros): 1 on GPUs that share system memory,
 // where registers and bandwidth, not ALU, limit the lit shaders. Defaults the cheaper permutations below.
@@ -293,10 +294,10 @@ static const uint ORM_FORMAT_SHIFT = 30;
 //   0 = ORM       (_ORM.DDS, or the 1x1 default when the material has no FxMap): r=AO g=Roughness b=Metallic
 //   1 = AoRoughness (_OR.DDS): r=AO g=Roughness, Metallic defaults to 0
 //   2 = Roughness   (_R.DDS):  r=Roughness only, AO defaults to 1, Metallic to 0
-float3 SampleOrm( uint packedOrmIndex, float2 uv )
+float3 SampleOrm( uint packedOrmIndex, float2 uv, SurfGrad g )
 {
     Texture2D ormTex = GD_HEAP( packedOrmIndex & ORM_INDEX_MASK );
-    float4 s = ormTex.Sample( smp, uv );
+    float4 s = ormTex.SampleGrad( smp, uv, g.uvDx, g.uvDy );
     uint fmt = packedOrmIndex >> ORM_FORMAT_SHIFT;
     if ( fmt == 1 ) return float3( s.r, s.g, 0.0 );
     if ( fmt == 2 ) return float3( 1.0, s.r, 0.0 );
@@ -533,14 +534,13 @@ float SampleSkyVisibility( float3 wpos, float3 N )
 #define NORMAL_MAP_RESTORE_Z 1
 #endif
 
-// `p` = the surface position the derivatives are taken of. Byte-for-byte the same function as Toolbox.h's
-// cotangent_frame, and it MUST be called the same way: D3D11 passes -position (see PerturbNormal below).
+// dp1/dp2 = the screen gradients of the surface position, duv1/duv2 those of the uv. Byte-for-byte the same
+// function as Toolbox.h's cotangent_frame (which takes ddx/ddy itself), and it MUST be called the same way:
+// D3D11 passes -position, so the position gradients come in negated (see PerturbNormal below).
 // The handedness comparison is the calibrated convention bias of this pipeline, not a free choice — if
 // normal-mapped specular looks mirrored, flip it in BOTH files at once so the backends never drift apart.
-float3x3 CotangentFrame( float3 N, float3 p, float2 uv )
+float3x3 CotangentFrame( float3 N, float3 dp1, float3 dp2, float2 duv1, float2 duv2 )
 {
-    float3 dp1 = ddx( p ), dp2 = ddy( p );
-    float2 duv1 = ddx( uv ), duv2 = ddy( uv );
     float3 dp2perp = cross( dp2, N ), dp1perp = cross( N, dp1 );
     float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
     float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
@@ -553,18 +553,23 @@ float3x3 CotangentFrame( float3 N, float3 p, float2 uv )
 // (e.g. the wet-ground distortion fallback in World.hlsl) flattens the perturb toward the base normal N.
 // Mirrors Toolbox.h's perturb_normal_restore_z / perturb_normal_rgb (strength == normalmapDepth there).
 //
-// `p` is the WORLD position here, where D3D11's equivalent parameter (confusingly named `V`) is the VIEW
-// position — PS_Diffuse.hlsl passes Input.vViewPosition, not a view *direction*. The space difference is
-// harmless: p_world = R*p_view + camPos, so ddx/ddy differ only by the camera rotation R, N is rotated by
+// The gradients are of the WORLD position here, where D3D11's equivalent parameter (confusingly named `V`) is
+// the VIEW position — PS_Diffuse.hlsl passes Input.vViewPosition, not a view *direction*. The space difference
+// is harmless: p_world = R*p_view + camPos, so ddx/ddy differ only by the camera rotation R, N is rotated by
 // the same R, and cross products commute with a proper rotation — the frame just comes out world-space,
 // which is what the callers want. The SIGN is not harmless: D3D11 calls cotangent_frame( N, -V ), and
 // negating p negates dp1/dp2 and therefore BOTH T and B, which is a 180-degree spin of the tangent frame
 // about N (equivalent to negating nrm.xy). NORMAL_MAP_MODE flips only y and the handedness factor flips
-// only T, so no combination of those two can stand in for this — pass -p, exactly like D3D11 does.
-float3 PerturbNormal( float3 N, float3 p, Texture2D nrmTex, float2 uv, SamplerState samp, float strength = 1.0 )
+// only T, so no combination of those two can stand in for this — negate them, exactly like D3D11 does.
+float3x3 CotangentFrame( float3 N, SurfGrad g )
+{
+    return CotangentFrame( N, -g.posDx, -g.posDy, g.uvDx, g.uvDy );
+}
+
+float3 PerturbNormal( float3 N, SurfGrad g, Texture2D nrmTex, float2 uv, SamplerState samp, float strength = 1.0 )
 {
 #if NORMAL_MAP_RESTORE_Z == 1
-    float2 nxy = nrmTex.Sample( samp, uv ).xy * 2.0 - 1.0;
+    float2 nxy = nrmTex.SampleGrad( samp, uv, g.uvDx, g.uvDy ).xy * 2.0 - 1.0;
   #if NORMAL_MAP_MODE == 2
     nxy.y = -nxy.y;   // flip G channel for DirectX-convention normal maps
   #endif
@@ -572,14 +577,14 @@ float3 PerturbNormal( float3 N, float3 p, Texture2D nrmTex, float2 uv, SamplerSt
     float  nz  = sqrt( saturate( 1.0 - dot( nxy, nxy ) ) );   // reconstruct Z (BC5/BC1)
     float3 nrm = normalize( float3( nxy, nz ) );
 #else
-    float3 nrm = nrmTex.Sample( samp, uv ).xyz * 2.0 - 1.0;
+    float3 nrm = nrmTex.SampleGrad( samp, uv, g.uvDx, g.uvDy ).xyz * 2.0 - 1.0;
   #if NORMAL_MAP_MODE == 2
     nrm.y = -nrm.y;
   #endif
     nrm.xy *= strength;
     nrm = normalize( nrm );
 #endif
-    return normalize( mul( nrm, CotangentFrame( N, -p, uv ) ) );
+    return normalize( mul( nrm, CotangentFrame( N, g ) ) );
 }
 
 // Builds a TBN from a precomputed (MikkTSpace) vertex tangent. tangent.w is the bitangent handedness sign.
@@ -597,14 +602,14 @@ float3x3 TangentFrameExplicit( float3 N, float3 T, float sign )
 // derivative CotangentFrame when the tangent is absent/degenerate (e.g. quad marks, VOBs, skeletals — none
 // of which carry a packed tangent) — mirrors Toolbox.h's tangent-taking perturb_normal overload exactly,
 // including its dot(T,T) < 0.25 threshold for "no real tangent here".
-float3 PerturbNormal( float3 N, float3 p, float4 vertexTangent, Texture2D nrmTex, float2 uv, SamplerState samp, float strength = 1.0 )
+float3 PerturbNormal( float3 N, SurfGrad g, float4 vertexTangent, Texture2D nrmTex, float2 uv, SamplerState samp, float strength = 1.0 )
 {
-    // The tangent test is per pixel, so the derivative frame is built outside it: ddx/ddy in a branch
-    // that splits a quad read inactive lanes and give garbage normals (dark dots along the threshold).
-    float3x3 derivFrame = CotangentFrame( N, -p, uv );
+    // The gradients come in from the caller (taken before any per-pixel branch: ddx/ddy in a branch that
+    // splits a quad read inactive lanes and give garbage normals, dark dots along the threshold).
+    float3x3 derivFrame = CotangentFrame( N, g );
 
 #if NORMAL_MAP_RESTORE_Z == 1
-    float2 nxy = nrmTex.Sample( samp, uv ).xy * 2.0 - 1.0;
+    float2 nxy = nrmTex.SampleGrad( samp, uv, g.uvDx, g.uvDy ).xy * 2.0 - 1.0;
   #if NORMAL_MAP_MODE == 2
     nxy.y = -nxy.y;
   #endif
@@ -612,7 +617,7 @@ float3 PerturbNormal( float3 N, float3 p, float4 vertexTangent, Texture2D nrmTex
     float  nz  = sqrt( saturate( 1.0 - dot( nxy, nxy ) ) );
     float3 nrm = normalize( float3( nxy, nz ) );
 #else
-    float3 nrm = nrmTex.Sample( samp, uv ).xyz * 2.0 - 1.0;
+    float3 nrm = nrmTex.SampleGrad( samp, uv, g.uvDx, g.uvDy ).xyz * 2.0 - 1.0;
   #if NORMAL_MAP_MODE == 2
     nrm.y = -nrm.y;
   #endif

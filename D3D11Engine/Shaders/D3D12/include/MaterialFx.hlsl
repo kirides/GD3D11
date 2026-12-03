@@ -4,6 +4,7 @@
 #define D3D12_MATERIALFX_HLSL
 
 #include "../../include/WaterVertexWaves.hlsl"
+#include "SurfaceGrad.hlsl"
 
 static const uint kMaterialFxTableSlot = 65535;
 static const uint kMaterialFxSlotShift = 16;
@@ -68,20 +69,22 @@ float2 TexAniUv( float2 uv, uint packedDiffuse )
 }
 
 /** ZenGin's MUL2 detail stage, folded into the gamma-space albedo (exact for diffuse light). */
-float3 ApplyDetailTexture( float3 albedoGamma, float2 uv, MaterialFxEntry fx, SamplerState s )
+float3 ApplyDetailTexture( float3 albedoGamma, float2 uv, SurfGrad g, MaterialFxEntry fx, SamplerState s )
 {
     [branch]
     if ( fx.DetailScale > 0.0 )
     {
         Texture2D detail = GD_HEAP( fx.DetailSlot );
-        albedoGamma = saturate( albedoGamma * 2.0 * detail.Sample( s, uv * fx.DetailScale ).rgb );
+        const SurfGrad dg = SurfGradScaleUv( g, fx.DetailScale );
+        albedoGamma = saturate( albedoGamma * 2.0 * detail.SampleGrad( s, uv * fx.DetailScale, dg.uvDx, dg.uvDy ).rgb );
     }
     return albedoGamma;
 }
 
 /** ZenGin's env overlay stage on the lit linear color: blended (additive for water) with alpha strength * sky-fog
-    luma * the object's light, like zCProgMeshProto. Samples the reflection cube by the world reflection vector. */
-float3 ApplyEnvMap( float3 rgb, float3 N, float3 V, MaterialFxEntry fx, float objectLight, SamplerState s )
+    luma * the object's light, like zCProgMeshProto. Samples the reflection cube by the world reflection vector
+    R = reflect( -V, N ), whose screen gradients come in as rDx/rDy. */
+float3 ApplyEnvMap( float3 rgb, float3 N, float3 V, float3 rDx, float3 rDy, MaterialFxEntry fx, float objectLight, SamplerState s )
 {
     [branch]
     if ( fx.EnvStrength != 0.0 )
@@ -92,7 +95,7 @@ float3 ApplyEnvMap( float3 rgb, float3 N, float3 V, MaterialFxEntry fx, float ob
         if ( frame.EnvCubeSlot != 0xFFFFFFFFu )
         {
             TextureCube cube = GD_HEAP( frame.EnvCubeSlot );
-            const float3 c = cube.Sample( s, reflect( -V, N ) ).rgb;
+            const float3 c = cube.SampleGrad( s, reflect( -V, N ), rDx, rDy ).rgb;
             const float3 env = select( c <= 0.04045, c / 12.92, pow( ( c + 0.055 ) / 1.055, 2.4 ) );
             const float alpha = saturate( abs( fx.EnvStrength ) * frame.EnvGlobal * objectLight );
             rgb = fx.EnvStrength < 0.0 ? rgb + env * alpha : lerp( rgb, env, alpha );

@@ -138,17 +138,18 @@ VS_OUT VSMain( VS_ENTRY_IN e )
 
 float4 PSMain( VS_OUT i ) : SV_TARGET
 {
-    float4 t = tx.Sample( smp, i.uv );
+    const SurfGrad g = SurfGradFromQuad( i.uv, i.wpos );
+    float4 t = tx.SampleGrad( smp, i.uv, g.uvDx, g.uvDy );
     clip( t.a - 0.5 );
     float3 N = normalize( i.wnrm );
     float3 geomN = N;
     if ( MatNormalIndex != 0xffffffff )
     {
         Texture2D nrmTex = GD_HEAP( MatNormalIndex );
-        N = PerturbNormal( N, i.wpos, nrmTex, i.uv, smp );
+        N = PerturbNormal( N, g, nrmTex, i.uv, smp );
     }
     N = BendFoliageNormal( N, BacklitClassOf( MatOrmIndex ), tx, smp );
-    float3 orm = SampleOrm( MatOrmIndex, i.uv );
+    float3 orm = SampleOrm( MatOrmIndex, i.uv, g );
     float3 albedo = SrgbToLinear( t.rgb );
     albedo = DelightDiffuse( albedo );
     float vertLighting = i.col.g;
@@ -268,23 +269,31 @@ VS_DEPTH_OUT VSDepthAttach( VS_ENTRY_IN e )
 // (b6 MatDiffuseIndex) instead of the t0 descriptor table — ExecuteIndirect can set root constants but not
 // descriptor tables, so the whole instanced-VOB pass (each visual/material/mesh a command) collapses into a
 // single indirect submit. Only the instanced-VOB PSOs use these; node-attachment PSOs keep the t0 variants.
-float4 PSMainBindless( VS_OUT i ) : SV_TARGET
+// The forward pixel shaders' gradients: of the scrolled uv, as ShadeVob samples it.
+SurfGrad VobQuadGrad( VS_OUT i )
+{
+    return SurfGradFromQuad( i.uv + LoadMaterialFx( MatDiffuseIndex ).Scroll, i.wpos );
+}
+
+// The opaque instanced-VOB shading. i.uv comes in before the material scroll; g holds the screen gradients of the
+// scrolled uv and of i.wpos. No implicit derivatives in here: the visibility-buffer resolve calls it with analytic ones.
+float4 ShadeVob( VS_OUT i, SurfGrad g )
 {
     const MaterialFxEntry fx = LoadMaterialFx( MatDiffuseIndex );
     i.uv += fx.Scroll;
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
-    float4 t = difTex.Sample( smp, i.uv );
+    float4 t = difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy );
     clip( t.a - 0.5 );
     float3 N = normalize( i.wnrm );
     float3 geomN = N;
     if ( MatNormalIndex != 0xffffffff )
     {
         Texture2D nrmTex = GD_HEAP( MatNormalIndex );
-        N = PerturbNormal( N, i.wpos, nrmTex, i.uv, smp );
+        N = PerturbNormal( N, g, nrmTex, i.uv, smp );
     }
     N = BendFoliageNormal( N, BacklitClassOf( MatOrmIndex ), difTex, smp );
-    float3 orm = SampleOrm( MatOrmIndex, i.uv );
-    float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, fx, smp ) );
+    float3 orm = SampleOrm( MatOrmIndex, i.uv, g );
+    float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, g, fx, smp ) );
     albedo = DelightDiffuse( albedo );
     float vertLighting = i.col.g;
     uint2 rtMask = LoadRtShadowMask( i.clip.xy );
@@ -312,10 +321,17 @@ float4 PSMainBindless( VS_OUT i ) : SV_TARGET
         float3 ssrFresnel = PBR_FresnelSchlick( saturate( dot( N, V ) ), ssrF0 );
         rgb += ssrColor * ssrConfidence * ssrFresnel;
     }
-    rgb = ApplyEnvMap( rgb, N, V, fx, i.col.g, smp );
+    float3 rDx, rDy;
+    ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
+    rgb = ApplyEnvMap( rgb, N, V, rDx, rDy, fx, i.col.g, smp );
     rgb *= 1.0f + step( 1.5f, i.focus );   // focus highlight
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
     return float4( lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f ), 1.0 );
+}
+
+float4 PSMainBindless( VS_OUT i ) : SV_TARGET
+{
+    return ShadeVob( i, VobQuadGrad( i ) );
 }
 
 // --- BLENDED instanced VOBs (cobwebs, hanging cloth, magic sheets) ---
@@ -338,23 +354,26 @@ float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
 {
     const MaterialFxEntry fx = LoadMaterialFx( MatDiffuseIndex );
     i.uv += fx.Scroll;
+    const SurfGrad g = SurfGradFromQuad( i.uv, i.wpos );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
-    float4 t = difTex.Sample( smp, i.uv );
+    float4 t = difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy );
     float3 N = normalize( i.wnrm );
     float3 geomN = N;
     if ( MatNormalIndex != 0xffffffff )
     {
         Texture2D nrmTex = GD_HEAP( MatNormalIndex );
-        N = PerturbNormal( N, i.wpos, nrmTex, i.uv, smp );
+        N = PerturbNormal( N, g, nrmTex, i.uv, smp );
     }
-    float3 orm = SampleOrm( MatOrmIndex, i.uv );
-    float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, fx, smp ) );
+    float3 orm = SampleOrm( MatOrmIndex, i.uv, g );
+    float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, g, fx, smp ) );
     albedo = DelightDiffuse( albedo );
     float shadow = ComputeSunShadowTraced( i.wpos, geomN, i.col.g );
     float ssao = SampleScreenSpaceAO( i.clip.xy );
     float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, i.col.g, shadow, orm.g, orm.b, orm.r, ssao );
     rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b );
-    rgb = ApplyEnvMap( rgb, N, normalize( CamPosWS - i.wpos ), fx, i.col.g, smp );
+    float3 rDx, rDy;
+    ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
+    rgb = ApplyEnvMap( rgb, N, normalize( CamPosWS - i.wpos ), rDx, rDy, fx, i.col.g, smp );
     // ZenGin blend alpha = material color alpha x texture alpha; i.col is ground light, not an alpha.
     float a = t.a * MatAlpha;
     const uint frameIndex = ( TransparencyFrameAdd & 0x7FFFFFFFu ) - 1u;   // 0 wraps to 0xFFFFFFFF = none

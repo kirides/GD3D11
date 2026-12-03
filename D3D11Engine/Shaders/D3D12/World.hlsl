@@ -226,28 +226,30 @@ VS_OUT_QUADMARK VSQuadMark( VS_IN_QUADMARK i )
     return r;
 }
 
-// Lit color in .rgb, the diffuse texture's alpha in .a
-float4 ShadeWorld( VS_OUT i, uniform bool alphaTest )
+// Lit color in .rgb, the diffuse texture's alpha in .a. i.uv comes in before the material scroll; g holds the screen
+// gradients of the scrolled uv and of i.wpos (the scroll is a constant offset, so the uv gradients are the same).
+// No implicit derivatives in here: the visibility-buffer resolve calls it with analytic gradients.
+float4 ShadeWorld( VS_OUT i, SurfGrad g, uniform bool alphaTest )
 {
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
-    const float2 uvGx = ddx( i.uv ), uvGy = ddy( i.uv );   // of the original uv: POM shifts it per pixel
     const uint heightSlot = MaterialHeightSlot( MatDiffuseIndex );
     float3 N = normalize( i.wnrm );
     float3 geomN = N;
-    if ( alphaTest ) i.uv = PomResolve( heightSlot, i.uv, i.wpos, geomN, i.wtan, i.pom );   // same call as the prepass PSClip; height materials run here
+    if ( alphaTest ) i.uv = PomResolve( heightSlot, i.uv, g, i.wpos, geomN, i.wtan, i.pom );   // same call as the prepass PSClip; height materials run here
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );   // bindless diffuse (ExecuteIndirect, P2.11)
-    float4 t = difTex.SampleGrad( smp, i.uv, uvGx, uvGy );
+    // Every fetch uses the gradients of the original uv: POM shifts it per pixel.
+    float4 t = difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy );
     if ( alphaTest ) clip( t.a - 0.5 );       // fixed alpha-test cutout (opaque textures have a==1 -> kept)
-    const HeightCtx hc = HeightBegin( heightSlot, i.uv, uvGx, uvGy, i.wpos, geomN, i.wtan, i.pom.x, i.fogDist );   // derivatives before any branch
+    const HeightCtx hc = HeightBegin( heightSlot, i.uv, g, geomN, i.wtan, i.pom.x, i.fogDist );
     if ( MatNormalIndex != 0xffffffff )       // bindless normal map (BC5/BC1, Z reconstructed) if this material has one
     {
         Texture2D nrmTex = GD_HEAP( MatNormalIndex );
-        N = PerturbNormal( N, i.wpos, i.wtan, nrmTex, i.uv, smp, MatNormalStrength );
+        N = PerturbNormal( N, g, i.wtan, nrmTex, i.uv, smp, MatNormalStrength );
     }
     else if ( hc.fade > 0.0 )
         N = HeightNormal( hc, i.uv, N );      // no normal map: the height field supplies the bumps
     N = BendFoliageNormal( N, BacklitClassOf( MatOrmIndex ), difTex, smp );
-    float3 orm = SampleOrm( MatOrmIndex, i.uv );   // AO/Roughness/Metallic, decoded per the material's FxMap layout
+    float3 orm = SampleOrm( MatOrmIndex, i.uv, g );   // AO/Roughness/Metallic, decoded per the material's FxMap layout
     if ( hc.fade > 0.0 ) orm.r *= HeightCavity( hc, i.uv );
     float3 albedo = SrgbToLinear( t.rgb );    // linearize for PBR (all HDR-buffer values are linear now)
     albedo = DelightDiffuse( albedo );
@@ -291,22 +293,28 @@ float4 ShadeWorld( VS_OUT i, uniform bool alphaTest )
     return float4( rgb, t.a );
 }
 
+// The forward pixel shaders' gradients: of the scrolled uv, as ShadeWorld samples it.
+SurfGrad WorldQuadGrad( VS_OUT i )
+{
+    return SurfGradFromQuad( TexAniUv( i.uv, MatDiffuseIndex ), i.wpos );
+}
+
 float4 PSMain( VS_OUT i ) : SV_TARGET
 {
-    return float4( ShadeWorld( i, true ).rgb, 1.0 );
+    return float4( ShadeWorld( i, WorldQuadGrad( i ), true ).rgb, 1.0 );
 }
 
 // Opaque world materials after the depth prepass: depth EQUAL already rejects everything hidden, so no clip.
 [earlydepthstencil]
 float4 PSMainOpaque( VS_OUT i ) : SV_TARGET
 {
-    return float4( ShadeWorld( i, false ).rgb, 1.0 );
+    return float4( ShadeWorld( i, WorldQuadGrad( i ), false ).rgb, 1.0 );
 }
 
 // Lit quad marks: the texture's alpha drives the blend, faded by the mark's vertex alpha like D3D11
 float4 PSQuadMark( VS_OUT_QUADMARK i ) : SV_TARGET
 {
-    const float4 c = ShadeWorld( i.v, true );
+    const float4 c = ShadeWorld( i.v, WorldQuadGrad( i.v ), true );
     return float4( c.rgb, c.a * i.fade );
 }
 
