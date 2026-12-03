@@ -187,16 +187,25 @@ XRESULT D3D12VertexBuffer::Init( void* initData, unsigned int sizeInBytes, EBind
     }
     else {
         // --- Static path: Dedicated VRAM (DEFAULT Heap), single copy (never updated post-Init) ---
-        D3D12MA::ALLOCATION_DESC allocDesc = {};
-        allocDesc.HeapType = D3D12_HEAP_TYPE_DEFAULT;
-
-        if ( FAILED( device->CreateResource( allocDesc.HeapType, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, m_Copies[0].Resource.ReleaseAndGetAddressOf() ) ) ) {
+        // Integrated GPUs: CPU-writable GPU memory filled in place instead (CreateStaticBuffer). Not for the UAV
+        // target: the morph fold writes it on the GPU every frame, so it keeps the DEFAULT heap.
+        bool direct = false;
+        HRESULT hr;
+        if ( m_UavCapable ) {
+            hr = device->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &bd, D3D12_RESOURCE_STATE_COMMON, nullptr, m_Copies[0].Resource.ReleaseAndGetAddressOf() );
+        } else {
+            hr = Engine12()->CreateStaticBuffer( bd, m_Copies[0].Resource, direct );
+        }
+        if ( FAILED( hr ) ) {
             return XR_FAILED;
         }
 
-        // Upload initial data to VRAM via copy queue
+        // Upload initial data: a memcpy on UMA, else to VRAM via copy queue
         if ( initData ) {
-            if ( !Engine12()->UploadBufferData( m_Copies[0].Resource.Get(), initData, sizeInBytes ) ) {
+            const bool ok = direct
+                ? Engine12()->WriteBufferDirect( m_Copies[0].Resource.Get(), 0, initData, sizeInBytes )
+                : Engine12()->UploadBufferData( m_Copies[0].Resource.Get(), initData, sizeInBytes );
+            if ( !ok ) {
                 return XR_FAILED;
             }
         }

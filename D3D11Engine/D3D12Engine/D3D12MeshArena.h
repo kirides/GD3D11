@@ -104,6 +104,9 @@ private:
 
     Microsoft::WRL::ComPtr<Rhi::Resource> m_VertexBuffer;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_IndexBuffer;
+    // CPU-writable (GPU_UPLOAD on an integrated GPU): Upload memcpys instead of recording a copy.
+    bool m_VertexDirect = false;
+    bool m_IndexDirect = false;
     UINT m_VertexCapacity = 0;   // in vertices
     UINT m_IndexCapacity = 0;    // in indices
     UINT m_ResidentCount = 0;

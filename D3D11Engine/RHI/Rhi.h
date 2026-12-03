@@ -259,6 +259,8 @@ namespace Rhi {
         bool Tessellation = true;
         /** The GPU shares system memory (D3D12 UMA / Vulkan integrated device type): a mobile or APU iGPU. */
         bool Integrated = false;
+        /** D3D12 only: the UMA's CPU and GPU caches are coherent (ARCHITECTURE1.CacheCoherentUMA). Logged for now. */
+        bool CacheCoherentUma = false;
         UINT VendorId = 0;
         LUID AdapterLuid = {};
     };

@@ -949,6 +949,7 @@ struct GothicRendererSettings {
         GpuWorldConeCulling = true;
         ShadowTriangleCulling = false;
         UseGpuUploadRings = false;
+        UseUmaDirectBufferWrites = true;
         VertexPulling = true;
         EnableVSync = true;
         DoZPrepass = false;
@@ -1324,6 +1325,10 @@ struct GothicRendererSettings {
     // D3D12/Vulkan: the light, skeletal and VOB/shadow instance rings live in CPU-writable VRAM (GPU_UPLOAD /
     // ReBAR) instead of system memory. Read when the rings are created, so it takes effect after a restart.
     bool UseGpuUploadRings;
+    // D3D12/Vulkan, integrated GPUs only: static vertex/index buffers (D3D12VertexBuffer's static path and the
+    // skeletal/attachment mesh arenas) live in CPU-writable GPU memory (GPU_UPLOAD) and are filled with a memcpy,
+    // skipping the staging buffer and the copy-queue round trip. Read at startup and when an arena is (re)created.
+    bool UseUmaDirectBufferWrites;
     // D3D12/Vulkan, temporary A/B: the world mesh is read by vertex pulling instead of the input assembler.
     // Live (latched per frame). To be removed after measuring (VERTEX_PULLING_PLAN.md phase 1).
     bool VertexPulling;
