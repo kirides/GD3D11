@@ -1268,6 +1268,8 @@ void GothicAPI::OnWorldLoaded() {
         RendererState.RendererSettings.SetupNewWorldSpecificValues();
     }
 
+    ReloadTimeOfDayTints();
+
     // first load the global defaults, then the world specific ones
     LoadRendererWorldSettings( RendererState.RendererSettings, MENU_SETTINGS_FILE );
     LoadRendererWorldSettings( RendererState.RendererSettings );
@@ -5915,6 +5917,17 @@ XMFLOAT3 GothicAPI::GetEffectOrigin( const XMFLOAT3& fallback ) {
     XMFLOAT3 r;
     XMStoreFloat3( &r, GetEffectOriginXM( XMLoadFloat3( &fallback ) ) );
     return r;
+}
+
+void GothicAPI::ReloadTimeOfDayTints() {
+    if ( !LoadedWorldInfo || !GetSky() ) return;
+    // A mod's own ZENResources folder wins over the shared file next to UserSettings.ini
+    const std::string gameName = GetGameName();
+    std::vector<std::string> paths;
+    if ( gameName != "Original" ) paths.push_back( "system\\GD3D11\\ZENResources\\" + gameName + "\\TimeOfDay.ini" );
+    paths.push_back( "system\\GD3D11\\ZENResources\\TimeOfDay.ini" );
+    paths.push_back( "system\\GD3D11\\TimeOfDay.ini" );
+    GetSky()->LoadTimeOfDayTints( LoadedWorldInfo->WorldName, paths );
 }
 
 /** Loads resources created for this .ZEN */

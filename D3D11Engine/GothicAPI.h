@@ -479,6 +479,9 @@ public:
     /** Called when a material got removed */
     void OnMaterialCreated( zCMaterial* mat );
 
+    /** (Re)loads the moddable time-of-day day kinds (TimeOfDay.ini) for the loaded world. */
+    void ReloadTimeOfDayTints();
+
     /** Loads resources created for this .ZEN */
     void LoadCustomZENResources();
 

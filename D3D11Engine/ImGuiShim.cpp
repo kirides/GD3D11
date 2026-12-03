@@ -1714,6 +1714,23 @@ void RenderAdvancedColumn1( GothicRendererSettings& settings, GothicAPI* gapi ) 
                 ImGui::Text( "Sun tint: %.2f %.2f %.2f  x%.2f", g.SunTint.x, g.SunTint.y, g.SunTint.z, g.SunIntensityScale );
                 ImGui::Text( "Haze: %.2f toward %.2f %.2f %.2f", g.FogWeight, g.FogChroma.x, g.FogChroma.y, g.FogChroma.z );
                 ImGui::Text( "Sun glow: %.2f %.2f %.2f", g.SunGlow.x, g.SunGlow.y, g.SunGlow.z );
+
+                // Moddable day kinds (TimeOfDay.ini)
+                const auto& kinds = sky->GetDayKinds();
+                if ( kinds.empty() ) {
+                    ImGui::TextDisabled( "No TimeOfDay.ini day kinds for this world" );
+                } else {
+                    ImGui::Text( "Day kinds: %d from %s", static_cast<int>( kinds.size() ), sky->GetDayKindSource().c_str() );
+                    ImGui::Text( "Today: kind %d, window weight %.2f", g.DayKind, g.CustomWeight );
+                    if ( g.CustomWeight > 0.0f ) {
+                        ImGui::SameLine();
+                        ImGui::ColorButton( "##DayKindColor", ImVec4( g.CustomColor.x, g.CustomColor.y, g.CustomColor.z, 1.0f ), ImGuiColorEditFlags_NoTooltip, ImVec2( 14, 14 ) );
+                    }
+                    int forced = sky->GetDayKindOverride();
+                    if ( ImGui::InputInt( "Force day kind", &forced ) ) sky->SetDayKindOverride( forced < 0 ? -1 : forced );
+                    ImGui::SetItemTooltip( "-1 = drawn per in-game day. Not saved." );
+                }
+                if ( ImGui::Button( "Reload TimeOfDay.ini" ) ) gapi->ReloadTimeOfDayTints();
             }
             ImGui::PopID();
         }
