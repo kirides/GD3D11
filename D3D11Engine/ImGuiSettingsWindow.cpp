@@ -571,10 +571,6 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
             { "High", 2, "Four rays per pixel with finer steps. Expensive." },
         };
         ComboRow( "GI Quality", "##SsgiQuality", ssgiQuality, &ssgi.Quality );
-        SliderFloatRow( "GI Intensity", "##SsgiIntensity", &ssgi.Intensity, 0.0f, 8.0f, "%.2f",
-            "Scales the bounced light." );
-        SliderFloatRow( "GI Radius", "##SsgiRadius", &ssgi.Radius, 0.5f, 30.0f, "%.1f m",
-            "How far light travels between surfaces. Longer rays find more bounce but cost more." );
         ImGui::EndDisabled();
 
         if ( Engine::GraphicsEngine->GetDeviceCapabilities().RayQuery ) {
@@ -589,23 +585,8 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
                 { "High", 2, "40x12x40 probes, 96 rays each. Expensive." },
             };
             ComboRow( "DDGI Quality", "##DdgiQuality", ddgiQuality, &ddgi.Quality );
-            SliderFloatRow( "DDGI Intensity", "##DdgiIntensity", &ddgi.Intensity, 0.0f, 4.0f, "%.2f",
-                "Scales the probe lighting." );
-            SliderFloatRow( "DDGI Probe Spacing", "##DdgiSpacing", &ddgi.Spacing, 1.0f, 10.0f, "%.1f m",
-                "Distance between probes. Wider spacing covers more of the world in coarser detail." );
-            SliderFloatRow( "GI Contrast", "##GiContrast", &settings.GiLook.Contrast, 0.0f, 1.0f, "%.2f",
-                "How much darker than the game's flat ambient light the probes may make a corner.\n"
-                "Low keeps the original look, high gives deep, moody shadows indoors." );
-            SliderFloatRow( "Fog Glow", "##GiFogGlow", &settings.GiLook.FogGlow, 0.0f, 3.0f, "%.2f",
-                "Fog and mist pick up the light around them from the probes: a haze glows orange\n"
-                "around torches and in a spell's colour. 0 leaves the fog as it was." );
             ImGui::EndDisabled();
         }
-        ImGui::BeginDisabled( !ssgi.Enabled && !settings.DdgiSettings.Enabled );
-        SliderFloatRow( "GI Saturation", "##GiSaturation", &settings.GiLook.Saturation, 0.0f, 2.0f, "%.2f",
-            "Colour of the bounced light. Above 1, torches, spells and coloured walls tint their\n"
-            "surroundings more strongly." );
-        ImGui::EndDisabled();
         CheckRow( "Spell Effect Lights", &settings.GiLook.EffectLights,
             "Glowing spell effects light and tint their surroundings in their own colour, also spells\n"
             "that carry no light of their own (Fear's red glow). With GI on, the light bounces too." );

@@ -2160,6 +2160,33 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
             "(D3D11's atmospheric scattering hardcodes the same idea). 0 disables the floor.\n"
             "Blue-weighted, so it reads as moonlight rather than grey underexposure." );
 
+        // Global illumination tuning; the on/off switches and quality presets live in the settings window
+        ImGui::SeparatorText( "Global Illumination (D3D12)##AdvancedGi" );
+        {
+            SSGISettings& ssgi = settings.SsgiSettings;
+            DDGISettings& ddgi = settings.DdgiSettings;
+            GILookSettings& look = settings.GiLook;
+            ImGui::DragFloat( "SsgiIntensity", &ssgi.Intensity, 0.02f, 0.0f, 8.0f, "%.2f", ImGuiSliderFlags_ClampOnInput );
+            ImGui::SetItemTooltip( "Screen-space GI: scales the bounced light. 1 is physical, which hardly\n"
+                "shows against Gothic's ambient; the default is 3." );
+            ImGui::DragFloat( "SsgiRadius", &ssgi.Radius, 0.1f, 0.5f, 30.0f, "%.1f m", ImGuiSliderFlags_ClampOnInput );
+            ImGui::SetItemTooltip( "Screen-space GI ray length. Longer rays find more bounce but cost more." );
+            ImGui::DragFloat( "DdgiIntensity", &ddgi.Intensity, 0.02f, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_ClampOnInput );
+            ImGui::SetItemTooltip( "Ray-traced GI: scales the probe lighting." );
+            ImGui::DragFloat( "DdgiProbeSpacing", &ddgi.Spacing, 0.1f, 1.0f, 10.0f, "%.1f m", ImGuiSliderFlags_ClampOnInput );
+            ImGui::SetItemTooltip( "Distance between DDGI probes. Wider spacing covers more of the world\n"
+                "in coarser detail. Changing it restarts the probes." );
+            ImGui::DragFloat( "GiContrast", &look.Contrast, 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_ClampOnInput );
+            ImGui::SetItemTooltip( "How much darker than the game's flat ambient light the probes may make\n"
+                "a surface. Low keeps the original look, high gives deep shadows indoors." );
+            ImGui::DragFloat( "GiSaturation", &look.Saturation, 0.01f, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_ClampOnInput );
+            ImGui::SetItemTooltip( "Colour of the bounced light (SSGI and DDGI). Above 1, torches, spells and\n"
+                "coloured walls tint their surroundings more strongly." );
+            ImGui::DragFloat( "GiFogGlow", &look.FogGlow, 0.01f, 0.0f, 3.0f, "%.2f", ImGuiSliderFlags_ClampOnInput );
+            ImGui::SetItemTooltip( "DDGI only. Fog picks up the probes' local light, so haze glows around\n"
+                "torches and in a spell's colour. 0 leaves the fog as it was." );
+        }
+
         // Default material roughness — only the discrete values the backend built a 1x1 ORM texture for at
         // startup are reachable, so this is a slider over the step index that displays the roughness itself.
         ImGui::SeparatorText( "Default Material (D3D12)##AdvancedDefaultMaterial" );
