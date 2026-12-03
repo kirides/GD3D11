@@ -949,7 +949,7 @@ struct GothicRendererSettings {
         GpuWorldConeCulling = true;
         ShadowTriangleCulling = false;
         UseGpuUploadRings = false;
-        UseUmaDirectBufferWrites = true;
+        UseUmaDirectBufferWrites = false;
         VertexPulling = true;
         EnableVSync = true;
         DoZPrepass = false;
@@ -1327,7 +1327,7 @@ struct GothicRendererSettings {
     bool UseGpuUploadRings;
     // D3D12/Vulkan, integrated GPUs only: static vertex/index buffers (D3D12VertexBuffer's static path and the
     // skeletal/attachment mesh arenas) live in CPU-writable GPU memory (GPU_UPLOAD) and are filled with a memcpy,
-    // skipping the staging buffer and the copy-queue round trip. Read at startup and when an arena is (re)created.
+    // skipping the staging buffer and the copy-queue round trip. Off by default until measured on an iGPU. Read at startup.
     bool UseUmaDirectBufferWrites;
     // D3D12/Vulkan, temporary A/B: the world mesh is read by vertex pulling instead of the input assembler.
     // Live (latched per frame). To be removed after measuring (VERTEX_PULLING_PLAN.md phase 1).
