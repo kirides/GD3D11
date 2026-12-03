@@ -225,7 +225,7 @@ namespace {
         }
 
         XMFLOAT3 fogColorBase = rs.RendererSettings.AtmosphericScattering
-            ? Engine::GAPI->GetSky()->GetWeatherFogColorMod( rs.RendererSettings.FogColorMod )
+            ? Engine::GAPI->GetSky()->GetGradedFogColorMod( rs.RendererSettings.FogColorMod )
             : XMFLOAT3( rs.GraphicsState.FF_FogColor );
 
         if ( !rs.RendererSettings.DrawFog ) {

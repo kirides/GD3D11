@@ -42,6 +42,8 @@ cbuffer PFXBuffer : register( b0 )
 
     float2 HF_ProjAB;
     float2 HF_JitterOffset;
+
+    float4 HF_SunGlow;         // rgb = time-of-day glow toward a low sun (0 = off), see GSky::UpdateTimeOfDayGrade
 };
 
 cbuffer FogCompositeCB : register( b2 )
@@ -201,7 +203,11 @@ float4 ComputeHeightFog( float2 texcoord )
     // Never let the fog become a 100% solid wall of color.
     float maxFogOpacity = 0.85f;
 
-    return float4( saturate( color / darknessFactor ), saturate( fog ) * maxFogOpacity );
+    float3 fogRgb = saturate( color / darknessFactor );
+    // Dawn and dusk: haze toward a low sun forward-scatters its warm light. Covered haze sees no sun.
+    fogRgb = saturate( fogRgb + TimeOfDaySunGlow( HF_SunGlow.rgb, AC_LightPos, posOriginal - HF_CameraPosition ) * skyVis );
+
+    return float4( fogRgb, saturate( fog ) * maxFogOpacity );
 }
 
 //--------------------------------------------------------------------------------------

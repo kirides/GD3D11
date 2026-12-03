@@ -16,6 +16,7 @@
 #include "corecrt_io.h"
 #include "SkyWeather.h"
 
+#include <algorithm>
 #include <chrono>
 
 GSky::GSky() {
@@ -304,6 +305,8 @@ XRESULT GSky::RenderSky() {
     }
     AtmosphereCB.AC_RainFXWeight = Engine::GAPI->GetRainFXWeight();
 
+    UpdateTimeOfDayGrade();
+
     //Engine::GraphicsEngine->DrawSky();
 
     // Extract fog settings
@@ -551,10 +554,10 @@ void GSky::FillLowCloudConstants( LowCloudConstantBuffer& cb ) {
     const float fogOverride = std::clamp( Engine::GAPI->GetFogOverride(), 0.0f, 1.0f );
     cb.LC_FogHeight = settings.FogHeight;
     cb.LC_FogOverride = fogOverride;
-    const XMFLOAT3 weatherFog = GetWeatherFogColorMod( settings.FogColorMod );
+    const XMFLOAT3 weatherFog = GetGradedFogColorMod( settings.FogColorMod );
     XMStoreFloat3( &cb.LC_FogColor, fogOverride > 0.0f ? Engine::GAPI->GetFogColor() : XMLoadFloat3( &weatherFog ) );
 
-    cb.LC_DayColor = settings.LowCloudDayColor;
+    cb.LC_DayColor = GradeSunColor( settings.LowCloudDayColor );   // lit by the low sun's colour at dawn and dusk
     cb.LC_RainColor = XMFLOAT3( 0.70f, 0.70f, 0.70f );
     cb.LC_NightColor = XMFLOAT3( 0.50f, 0.55f, 0.55f );
     // Clear days thin the clouds only while the weather model runs; otherwise density is the user's
@@ -755,6 +758,134 @@ XMFLOAT3 GSky::GetWeatherFogColorMod( const XMFLOAT3& fogColorMod ) const {
     return XMFLOAT3( ( fogColorMod.x + ( lum - fogColorMod.x ) * desat ) * dim,
         ( fogColorMod.y + ( lum - fogColorMod.y ) * desat ) * dim,
         ( fogColorMod.z + ( lum - fogColorMod.z ) * desat ) * dim );
+}
+
+namespace {
+    // Blackbody colours in sRGB (D65 white), 0..255: Mitchell Charity's table, 2-degree observer.
+    struct KelvinRow { float K, R, G, B; };
+    constexpr KelvinRow kKelvinTable[] = {
+        { 1000.0f, 255, 56, 0 },    { 1500.0f, 255, 109, 0 },   { 2000.0f, 255, 137, 18 },  { 2500.0f, 255, 161, 72 },
+        { 3000.0f, 255, 180, 107 }, { 3500.0f, 255, 196, 137 }, { 4000.0f, 255, 209, 163 }, { 4500.0f, 255, 219, 186 },
+        { 5000.0f, 255, 228, 206 }, { 5500.0f, 255, 236, 224 }, { 6000.0f, 255, 243, 239 }, { 6500.0f, 255, 249, 253 },
+        { 7000.0f, 245, 243, 255 }, { 8000.0f, 227, 233, 255 }, { 10000.0f, 204, 219, 255 },
+    };
+
+    // Unclamped sRGB transfer: LowCloudDayColor and friends go above 1.
+    float ToLinear( float c ) { c = std::max( c, 0.0f ); return c <= 0.04045f ? c / 12.92f : std::pow( ( c + 0.055f ) / 1.055f, 2.4f ); }
+    float ToSrgb( float c ) { c = std::max( c, 0.0f ); return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow( c, 1.0f / 2.4f ) - 0.055f; }
+    float Luma( const XMFLOAT3& c ) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; }
+    XMFLOAT3 Scaled( const XMFLOAT3& c, float s ) { return XMFLOAT3( c.x * s, c.y * s, c.z * s ); }
+    XMFLOAT3 MaxNormalized( const XMFLOAT3& c ) { return Scaled( c, 1.0f / std::max( { c.x, c.y, c.z, 1e-4f } ) ); }
+    XMFLOAT3 LumaNormalized( const XMFLOAT3& c ) { return Scaled( c, 1.0f / std::max( Luma( c ), 1e-4f ) ); }
+    XMFLOAT3 ToSrgb3( const XMFLOAT3& c ) { return XMFLOAT3( ToSrgb( c.x ), ToSrgb( c.y ), ToSrgb( c.z ) ); }
+
+    /** Linear RGB of a blackbody at kelvin, relative to 6500 K (= white), brightest channel 1. */
+    XMFLOAT3 KelvinLinear( float kelvin ) {
+        constexpr size_t n = std::size( kKelvinTable );
+        kelvin = std::clamp( kelvin, kKelvinTable[0].K, kKelvinTable[n - 1].K );
+        size_t i = 0;
+        while ( i + 2 < n && kelvin > kKelvinTable[i + 1].K ) i++;
+        const KelvinRow& a = kKelvinTable[i];
+        const KelvinRow& b = kKelvinTable[i + 1];
+        const float t = Saturate( ( kelvin - a.K ) / ( b.K - a.K ) );
+        const KelvinRow& w = kKelvinTable[11];   // 6500 K
+        const XMFLOAT3 lin(
+            ToLinear( std::lerp( a.R, b.R, t ) / 255.0f ) / ToLinear( w.R / 255.0f ),
+            ToLinear( std::lerp( a.G, b.G, t ) / 255.0f ) / ToLinear( w.G / 255.0f ),
+            ToLinear( std::lerp( a.B, b.B, t ) / 255.0f ) / ToLinear( w.B / 255.0f ) );
+        return MaxNormalized( lin );
+    }
+
+    /** Sun colour temperature by the sine of its elevation. Gothic's sun rises at 05:00 and sets at 19:00
+        and climbs fast (h = 0.19 at 06:00, 0.37 at 07:00, 0.54 at 08:00), so the warm part is stretched
+        over the first and last two hours; from about 09:00 to 15:00 it stays neutral white. */
+    float SunKelvinAt( float h ) {
+        struct Key { float H, K; };
+        constexpr Key keys[] = {
+            { -0.05f, 1700.0f }, { 0.00f, 1900.0f }, { 0.05f, 2350.0f }, { 0.10f, 2850.0f }, { 0.20f, 3650.0f },
+            { 0.30f, 4500.0f }, { 0.45f, 5400.0f }, { 0.60f, 6050.0f }, { 0.75f, 6500.0f },
+        };
+        if ( h <= keys[0].H ) return keys[0].K;
+        for ( size_t i = 0; i + 1 < std::size( keys ); i++ ) {
+            if ( h <= keys[i + 1].H )
+                return std::lerp( keys[i].K, keys[i + 1].K, ( h - keys[i].H ) / ( keys[i + 1].H - keys[i].H ) );
+        }
+        return 6500.0f;
+    }
+}
+
+void GSky::UpdateTimeOfDayGrade() {
+    const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+    TimeOfDayGrade g;
+    const float h = AtmosphereCB.AC_LightPos.y;
+    g.SunHeight = h;
+
+    zCSkyController_Outdoor* sc = ( oCGame::GetGame() && oCGame::GetGame()->_zCSession_world )
+        ? oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor() : nullptr;
+    // D3D11 keeps its look; interiors never follow the clock.
+    if ( !Engine::IsModernBackend() || !sc || Engine::GAPI->IsIndoorWorld() || settings.TimeOfDayColor <= 0.0f ) {
+        ToDGrade = g;
+        return;
+    }
+
+    const float hour = fmodf( sc->GetMasterTime() * 24.0f + 12.0f, 24.0f );
+    const bool evening = hour >= 12.0f;
+    // Overcast skies scatter the low sun into grey, and rain washes it out completely.
+    const float rain = Saturate( Engine::GAPI->GetRainFXWeight() * 2.0f );
+    const float s = std::clamp( settings.TimeOfDayColor, 0.0f, 2.0f ) * ( 1.0f - 0.75f * Overcast ) * ( 1.0f - rain );
+    g.Strength = s;
+    g.Active = s > 0.0f;
+
+    // --- Sun -------------------------------------------------------------------------------------------
+    // Sunset runs a little deeper red than sunrise; sunrise gets a touch of rose instead.
+    const float low = 1.0f - Smoothstep( 0.05f, 0.35f, h );
+    const float kelvin = SunKelvinAt( h ) - ( evening ? 250.0f * low : 0.0f );
+    g.Kelvin = kelvin;
+    const XMFLOAT3 bb = KelvinLinear( kelvin );
+    XMFLOAT3 tint( 1.0f + ( bb.x - 1.0f ) * s, 1.0f + ( bb.y - 1.0f ) * s, 1.0f + ( bb.z - 1.0f ) * s );
+    if ( !evening ) tint.y *= 1.0f - 0.08f * std::min( s, 1.0f ) * low;
+    tint = MaxNormalized( XMFLOAT3( std::max( tint.x, 0.02f ), std::max( tint.y, 0.02f ), std::max( tint.z, 0.02f ) ) );
+    g.SunTint = tint;
+    // A deep orange tint keeps well under half the luminance of white: give some of it back so the low
+    // sun still reads as sunlight rather than as dusk.
+    g.SunIntensityScale = std::min( 1.4f, std::lerp( 1.0f, 1.0f / std::sqrt( std::max( Luma( tint ), 0.05f ) ), 0.7f ) );
+
+    // --- Haze --------------------------------------------------------------------------------------------
+    // Golden haze while the sun is low (with an afterglow until ~19:25), then a cool blue hour that hands
+    // over to the height fog's own night colour.
+    const float golden = Smoothstep( 0.45f, 0.05f, h ) * Smoothstep( -0.12f, 0.0f, h );
+    const float blue = Smoothstep( 0.02f, -0.08f, h );
+    const XMFLOAT3 goldHue = LumaNormalized( ToSrgb3( KelvinLinear( kelvin - 500.0f ) ) );
+    const XMFLOAT3 blueHue = LumaNormalized( XMFLOAT3( 0.60f, 0.70f, 1.0f ) );
+    const float wGold = 0.65f * golden, wBlue = 0.45f * blue;
+    if ( wGold + wBlue > 0.0f ) {
+        const float t = wBlue / ( wGold + wBlue );
+        g.FogChroma = LumaNormalized( XMFLOAT3( std::lerp( goldHue.x, blueHue.x, t ), std::lerp( goldHue.y, blueHue.y, t ),
+            std::lerp( goldHue.z, blueHue.z, t ) ) );
+        g.FogWeight = std::min( 0.85f, s * std::max( wGold, wBlue ) );
+    }
+
+    // Haze toward a low sun glows in its colour (forward scattering), lingering a little after sunset.
+    const float glow = 0.5f * s * Smoothstep( 0.40f, 0.02f, h ) * Smoothstep( -0.14f, -0.01f, h );
+    g.SunGlow = Scaled( MaxNormalized( ToSrgb3( KelvinLinear( kelvin - 700.0f ) ) ), glow );
+
+    ToDGrade = g;
+}
+
+XMFLOAT3 GSky::GetGradedFogColorMod( const XMFLOAT3& fogColorMod ) const {
+    const XMFLOAT3 w = GetWeatherFogColorMod( fogColorMod );
+    if ( !ToDGrade.Active || ToDGrade.FogWeight <= 0.0f ) return w;
+    const float lum = Luma( w );
+    const float k = ToDGrade.FogWeight;
+    return XMFLOAT3( Saturate( std::lerp( w.x, ToDGrade.FogChroma.x * lum, k ) ),
+        Saturate( std::lerp( w.y, ToDGrade.FogChroma.y * lum, k ) ),
+        Saturate( std::lerp( w.z, ToDGrade.FogChroma.z * lum, k ) ) );
+}
+
+XMFLOAT3 GSky::GradeSunColor( const XMFLOAT3& c ) const {
+    if ( !ToDGrade.Active ) return c;
+    return XMFLOAT3( ToSrgb( ToLinear( c.x ) * ToDGrade.SunTint.x ), ToSrgb( ToLinear( c.y ) * ToDGrade.SunTint.y ),
+        ToSrgb( ToLinear( c.z ) * ToDGrade.SunTint.z ) );
 }
 
 /** Overcast model: day-seed target blended overnight, biased by the sky textures, raised by rain, smoothed. */

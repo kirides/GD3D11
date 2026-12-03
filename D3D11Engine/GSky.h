@@ -62,6 +62,20 @@ struct WeatherDebugInfo {
     float Overcast = 0.0f;      // final, smoothed
 };
 
+/** Time-of-day colour grade (D3D12/Vulkan only; neutral on D3D11, indoors and with the setting at 0).
+    Warm low sun at dawn and dusk, neutral midday, a cool blue hour after sunset. See GSky::UpdateTimeOfDayGrade. */
+struct TimeOfDayGrade {
+    XMFLOAT3 SunTint = { 1.0f, 1.0f, 1.0f };   // LINEAR multiplier on the sun's colour, max channel 1
+    float SunIntensityScale = 1.0f;             // partly makes up the brightness a warm tint takes away
+    XMFLOAT3 FogChroma = { 1.0f, 1.0f, 1.0f };  // gamma-space hue the haze moves toward, luminance 1
+    float FogWeight = 0.0f;                     // 0 = haze keeps the world's FogColorMod hue
+    XMFLOAT3 SunGlow = { 0.0f, 0.0f, 0.0f };    // gamma-space haze glow around a low sun (premultiplied)
+    float Kelvin = 6500.0f;                     // sun colour temperature before the strength blend (debug)
+    float Strength = 0.0f;                      // effective strength after setting, weather and rain (debug)
+    float SunHeight = 0.0f;                     // sine of the sun's elevation (debug)
+    bool Active = false;
+};
+
 class zCTexture;
 class zCSkyLayer;
 class zCSkyState;
@@ -159,6 +173,16 @@ public:
     /** fogColorMod desaturated toward its luminance and darkened (up to 35%) by the overcast. */
     XMFLOAT3 GetWeatherFogColorMod( const XMFLOAT3& fogColorMod ) const;
 
+    /** GetWeatherFogColorMod, then moved toward this frame's time-of-day haze hue (D3D12/Vulkan). */
+    XMFLOAT3 GetGradedFogColorMod( const XMFLOAT3& fogColorMod ) const;
+
+    /** Gamma-space sun colour with this frame's time-of-day tint (D3D12/Vulkan; unchanged elsewhere). */
+    XMFLOAT3 GradeSunColor( const XMFLOAT3& sunColorSrgb ) const;
+
+    /** Per-frame time-of-day colour grade (called at the end of RenderSky). */
+    void UpdateTimeOfDayGrade();
+    const TimeOfDayGrade& GetTimeOfDayGrade() const { return ToDGrade; }
+
     /** Weight (0.3 * overcast) for lerping the fog density toward the rain fog density. */
     float GetWeatherFogDensityWeight() const { return 0.3f * Overcast; }
 
@@ -213,6 +237,7 @@ protected:
     float Overcast = 0.0f;
     XMFLOAT3 WeatherTint = XMFLOAT3( 1, 1, 1 );
     WeatherDebugInfo WeatherDebug;
+    TimeOfDayGrade ToDGrade;
     bool WeatherSmoothingValid = false;
     int64_t WeatherLastTickNs = 0;
     float WeatherLastMaster = 0.0f;

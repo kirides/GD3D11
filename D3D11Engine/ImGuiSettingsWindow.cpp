@@ -517,6 +517,10 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
         SliderFloatRow( "Sky Light", "##SkyIblIntensity", &settings.SkyIblIntensity, 0.0f, 2.0f, "%.2f",
             "How strongly the sky's colour lights surfaces out of direct sunlight.\n"
             "0 = plain flat ambient light, as in D3D11." );
+        SliderFloatRow( "Time of Day Color", "##TimeOfDayColor", &settings.TimeOfDayColor, 0.0f, 2.0f, "%.2f",
+            "Colour temperature that follows the sun: red-orange light and haze at sunrise and sunset,\n"
+            "neutral white at midday, a cool blue hour after dusk. Clouds and rain mute it; interiors\n"
+            "never follow it. 0 = off." );
     }
 
     ImText( "Specular Highlights", ImVec2( LabelWidth, 0 ) );

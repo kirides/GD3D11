@@ -823,6 +823,7 @@ struct GothicRendererSettings {
         LowCloudSunLight = 1.0f;
         LowCloudDayColor = SwitchG1G2( XMFLOAT3( 0.90f, 0.80f, 0.65f ), XMFLOAT3( 1.05f, 1.15f, 1.15f ) );
         DynamicWeather = true;
+        TimeOfDayColor = 1.0f;
         WeatherVariety = 1.0f;
         WeatherBias = 0.0f;
         FogRange = SwitchG1G2(1.0f, 3.0f);
@@ -1283,6 +1284,7 @@ struct GothicRendererSettings {
     bool DynamicWeather;        // each day gets clear, cloudy or overcast weather (needs AtmosphericScattering)
     float WeatherVariety;       // 0..1: how far the daily weather can range
     float WeatherBias;          // -1..1: shifts the overcast estimate (+ = gloomier)
+    float TimeOfDayColor;       // D3D12/Vulkan: 0..2 strength of the warm dawn/dusk and cool blue-hour grade
     float FogRange;
     int WindQuality;
     bool HeroAffectsObjects;

@@ -502,7 +502,7 @@ void D3D12GraphicsEngine::UploadWetnessConstants() {
     const auto& set = Engine::GAPI->GetRendererState().RendererSettings;
     WetSkyCBData sky = {};
     GSky* gsky = Engine::GAPI->GetSky();
-    const XMFLOAT3 weatherFog = gsky ? gsky->GetWeatherFogColorMod( set.FogColorMod ) : XMFLOAT3( set.FogColorMod );
+    const XMFLOAT3 weatherFog = gsky ? gsky->GetGradedFogColorMod( set.FogColorMod ) : XMFLOAT3( set.FogColorMod );
     XMVECTOR tint = XMLoadFloat3( &weatherFog );
     if ( Engine::GAPI->GetFogOverride() > 0.0f )
         tint = Engine::GAPI->GetFogColor();
