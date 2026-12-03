@@ -125,6 +125,7 @@ bool D3D12GraphicsEngine::CreateBloomResources( INT2 size ) {
 			if ( !makeTex( mw, mh, m_BloomUp[i], nameBuf ) ) return false;
 			if ( !ensureSlot( m_BloomUpUavSlot[i] ) || !ensureSlot( m_BloomUpSrvSlot[i] ) ) return false;
 			device->CreateUnorderedAccessView( m_BloomUp[i].Get(), nullptr, &uavDesc, GetSrvCpuHandle( m_BloomUpUavSlot[i] ) );
+			device->CreateShaderResourceView( m_BloomUp[i].Get(), &srvDesc, GetSrvCpuHandle( m_BloomUpSrvSlot[i] ) );
 
 			// Upsample SRV table for level i needs 2 CONTIGUOUS slots (t0=source, rewritten per-frame in
 			// RenderBloom; t1=down[i], fixed here). One pair PER IN-FLIGHT FRAME (see the header comment on
@@ -140,6 +141,17 @@ bool D3D12GraphicsEngine::CreateBloomResources( INT2 size ) {
 				device->CreateShaderResourceView( m_BloomDown[i].Get(), &srvDesc, GetSrvCpuHandle( m_BloomUpSrvPairSlot[frame][i] + 1 ) );
 			}
 		}
+	}
+
+	// Upsample t0 (the level's source) never changes between resizes either: down[last] for the innermost level,
+	// up[i+1] otherwise. Write it here, once, after every up[] exists, so RenderBloom writes NO descriptors per
+	// frame. CPU descriptor writes are not ordered against GPU execution, so a per-frame rewrite of a slot an
+	// earlier, still-in-flight frame reads is a race even when the content is identical; with nothing written
+	// per frame there is nothing to race, however many frames are in flight.
+	for ( int i = 0; i < mipCount - 1; ++i ) {
+		Rhi::Resource* source = ( i == mipCount - 2 ) ? m_BloomDown[mipCount - 1].Get() : m_BloomUp[i + 1].Get();
+		for ( UINT frame = 0; frame < kBackBufferCount; ++frame )
+			device->CreateShaderResourceView( source, &srvDesc, GetSrvCpuHandle( m_BloomUpSrvPairSlot[frame][i] ) );
 	}
 
 	m_BloomMipCount = mipCount;
@@ -216,26 +228,15 @@ void D3D12GraphicsEngine::RenderBloom() {
 	}
 
 	// --- Upsample chain: current = down[mipCount-1]; for i = mipCount-2..0: up[i] = down[i] + tent(current) ---
-	// Each level's t0 (variable source) is written into the pair slot right before dispatch; t1 (down[i]) was
-	// already written once at creation (CreateBloomResources) and never changes.
-	D3D12_SHADER_RESOURCE_VIEW_DESC upSrcSrvDesc = {};
-	upSrcSrvDesc.Format = kPostFxDownsampledFormat;   // views bloom mips, not the scene colour
-	upSrcSrvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-	upSrcSrvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-	upSrcSrvDesc.Texture2D.MipLevels = 1;
-
+	// Both halves of each level's SRV pair (t0 = source, t1 = down[i]) and up[i]'s own SRV are written once at
+	// creation (CreateBloomResources); nothing is written to the descriptor heap here.
 	UINT finalBloomSrvSlot = m_BloomDownSrvSlot[0];
 	if ( mipCount >= 2 ) {
 		m_CmdList->SetPipelineState( m_Pipelines.Bloom.UpsamplePSO.Get() );
 		m_CmdList->SetComputeRootSignature( m_Pipelines.Bloom.UpRootSig.Get() );
 		for ( int i = mipCount - 2; i >= 0; --i ) {
 			const bool firstStep = (i == mipCount - 2);
-			Rhi::Resource* source = firstStep ? m_BloomDown[mipCount - 1].Get() : m_BloomUp[i + 1].Get();
-			// Double-buffered by m_FrameIndex: this CPU-side descriptor write must never land in the same heap
-			// slot a still-in-flight PRIOR frame's GPU dispatch is reading (see the header comment on
-			// m_BloomUpSrvPairSlot) — that race was the actual cause of the flickering black regions in bloom.
 			const UINT pairSlot = m_BloomUpSrvPairSlot[m_FrameIndex][i];
-			m_Rhi->CreateShaderResourceView( source, &upSrcSrvDesc, GetSrvCpuHandle( pairSlot ) );
 
 			const int srcW = firstStep ? m_BloomMipSize[mipCount - 1].x : m_BloomMipSize[i + 1].x;
 			const int srcH = firstStep ? m_BloomMipSize[mipCount - 1].y : m_BloomMipSize[i + 1].y;
@@ -247,11 +248,6 @@ void D3D12GraphicsEngine::RenderBloom() {
 			const UINT gx = (m_BloomMipSize[i].x + 7) / 8, gy = (m_BloomMipSize[i].y + 7) / 8;
 			m_CmdList->Dispatch( gx, gy, 1 );
 			toBloomRead( m_BloomUp[i].Get() );
-
-			// Refresh this level's canonical SRV (read by the i-1 step's t0 above, and by the composite pass
-			// once i reaches 0) — same resource/view every resize, so this is a cheap no-op-content rewrite,
-			// not a new allocation.
-			m_Rhi->CreateShaderResourceView( m_BloomUp[i].Get(), &upSrcSrvDesc, GetSrvCpuHandle( m_BloomUpSrvSlot[i] ) );
 		}
 		finalBloomSrvSlot = m_BloomUpSrvSlot[0];
 	}

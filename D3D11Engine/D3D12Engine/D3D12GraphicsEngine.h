@@ -1496,11 +1496,9 @@ private:
     // downsample (i>0) results; up[i] holds the tent-upsampled composite of down[i] + the lower mip. Both chains
     // stay permanently in UNORDERED_ACCESS between dispatches (all work happens within one frame's command list,
     // no cross-frame RESOURCE-STATE to track — unlike m_SceneColor, which is also read by the next frame's UI).
-    // The descriptor HEAP CONTENT for the upsample pass's variable "t0" slot is a different story (see below):
-    // that one genuinely needs double-buffering, because CPU descriptor-heap writes are not synchronized to GPU
-    // instruction execution — with kBackBufferCount=2 the CPU can be recording/submitting frame N's Bloom pass
-    // (overwriting the shared heap slot) before the GPU has actually executed frame N-1's identical dispatch that
-    // reads the SAME slot, corrupting frame N-1's sample with frame N's (wrong-resolution/wrong-resource) source.
+    // Every bloom descriptor (including the upsample pass's "t0" source slot) is written ONCE in
+    // CreateBloomResources and never per frame: CPU descriptor-heap writes are not synchronized to GPU execution,
+    // so rewriting a slot an earlier, still-in-flight frame reads is a race. RenderBloom writes no descriptors.
     static constexpr int kBloomMaxMips = 6;
     static constexpr int kBloomMinMipSize = 8;
     int m_BloomMipCount = 0;
@@ -1510,12 +1508,10 @@ private:
     UINT m_BloomDownSrvSlot[kBloomMaxMips] = { UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX };   // down[i]'s canonical SRV (downsample-chain reads + upsample t1)
     UINT m_BloomDownUavSlot[kBloomMaxMips] = { UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX };
     UINT m_BloomUpUavSlot[kBloomMaxMips] = { UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX };     // up[i] UAV (i = 0..mipCount-2)
-    UINT m_BloomUpSrvSlot[kBloomMaxMips] = { UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX };     // up[i] canonical SRV, written after producing it; read by the next (i-1) upsample step and by the composite pass (i==0)
-    // Per-level upsample SRV table: 2 CONTIGUOUS heap slots (t0=variable source, t1=down[i], fixed at creation).
-    // t0 is rewritten every frame right before its dispatch (the source differs per level — down[last] for the
-    // innermost level, up[i+1] otherwise); t1 is a static copy of down[i]'s SRV, written once at creation.
-    // Indexed [m_FrameIndex][level] — double-buffered so frame N's t0 rewrite can never race frame N-1's
-    // still-in-flight GPU read of the same slot (see the comment block above this section).
+    UINT m_BloomUpSrvSlot[kBloomMaxMips] = { UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX };     // up[i] canonical SRV, written at creation; read by the next (i-1) upsample step and by the composite pass (i==0)
+    // Per-level upsample SRV table: 2 CONTIGUOUS heap slots (t0=source, t1=down[i]), both written once at
+    // creation. The source differs per level (down[last] for the innermost level, up[i+1] otherwise) but never
+    // per frame. Indexed [m_FrameIndex][level]; the per-frame copies are identical now that nothing is rewritten.
     UINT m_BloomUpSrvPairSlot[kBackBufferMax][kBloomMaxMips] = {
         { UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX },
         { UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX },

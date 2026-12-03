@@ -29,10 +29,31 @@ float Luma( float3 c )
     return dot( c, float3( 0.2126f, 0.7152f, 0.0722f ) );
 }
 
+#if BLOOM_PREFILTER
+// The prefilter is the only pass that reads the HDR scene color, which can hold a stray NaN/Inf
+// (an fp16 overflow in lighting, or a degenerate normalize) or a negative value. Without this,
+// one such texel turns KarisWeight into NaN (Inf * 0), and the downsample/upsample chain smears
+// it into a tile-sized black box on the final image for that frame. Bit test instead of
+// isnan/isinf so neither FXC nor DXC/SPIR-V can optimise the check away. The cap leaves
+// headroom so the upsample chain's mip sums stay inside fp16 range.
+static const float kBloomMaxInput = 4096.0f;
+
+float SanitizeChannel( float v )
+{
+    return ( ( asuint( v ) & 0x7F800000u ) == 0x7F800000u ) ? 0.0f : clamp( v, 0.0f, kBloomMaxInput );
+}
+
+float3 SampleSrc( float2 uv, float2 offset )
+{
+    float3 c = TX_Source.SampleLevel( SS_LinearClamp, uv + offset * B_TexelSize, 0 ).rgb;
+    return float3( SanitizeChannel( c.r ), SanitizeChannel( c.g ), SanitizeChannel( c.b ) );
+}
+#else
 float3 SampleSrc( float2 uv, float2 offset )
 {
     return TX_Source.SampleLevel( SS_LinearClamp, uv + offset * B_TexelSize, 0 ).rgb;
 }
+#endif
 
 #if BLOOM_PREFILTER
 // Karis average weight: bias toward darker samples so a single very bright texel cannot
