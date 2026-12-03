@@ -109,8 +109,10 @@ public:
     }
 
     const char* GetVisualName() {
-        if ( GetMeshSoftSkinList()->NumInArray > 0 )
-            return GetMeshSoftSkinList()->Array[0]->GetObjectName();
+        // GetMeshSoftSkinList() is nullptr on G1 (BUILD_GOTHIC_1_08k).
+        zCArray<zCMeshSoftSkin*>* softSkins = GetMeshSoftSkinList();
+        if ( softSkins && softSkins->NumInArray > 0 && softSkins->Array[0] )
+            return softSkins->Array[0]->GetObjectName();
 
         return "";
         //return __GetVisualName().ToChar();
@@ -173,8 +175,10 @@ public:
 
     /** Returns the name of the first Mesh inside this */
     const char* GetVisualName() {
-        if ( GetMeshSoftSkinList()->NumInArray > 0 )
-            return GetMeshSoftSkinList()->Array[0]->GetObjectName();
+        // GetMeshSoftSkinList() is nullptr on G1 (BUILD_GOTHIC_1_08k).
+        zCArray<zCMeshSoftSkin*>* softSkins = GetMeshSoftSkinList();
+        if ( softSkins && softSkins->NumInArray > 0 && softSkins->Array[0] )
+            return softSkins->Array[0]->GetObjectName();
 
         return "";
     }

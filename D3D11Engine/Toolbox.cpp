@@ -14,7 +14,7 @@ namespace Toolbox {
             std::string cu = checkStrings[i];
             std::transform( cu.begin(), cu.end(), cu.begin(), ::toupper );
 
-            if ( us.find( cu[i] ) != std::string::npos )
+            if ( !cu.empty() && us.find( cu ) != std::string::npos )
                 return true;
         }
 

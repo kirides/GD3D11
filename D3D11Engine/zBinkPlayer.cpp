@@ -1,4 +1,6 @@
 #include "pch.h"
+#include <algorithm>
+#include <cmath>
 #include "Detours/detours.h"
 #include "zSTRING.h"
 #include "Engine.h"
@@ -150,7 +152,10 @@ int __fastcall BinkPlayerPlayHandleEvents(DWORD BinkPlayer)
 float __fastcall BinkPlayerSetSoundVolume(DWORD BinkPlayer, DWORD _EDX, float volume)
 {
 	BinkVideo* video = *reinterpret_cast<BinkVideo**>(BinkPlayer + GothicMemoryLocations::zCBinkPlayer::Offset_VideoHandle);
-	video->videoVolume = std::min<float>(1.0f, std::max<float>(video->videoVolume, 0.0f));
+	if ( !video )
+		return 0;
+	// Apply the requested volume (this used to clamp the old value and ignore the argument).
+	video->videoVolume = std::isfinite( volume ) ? std::clamp( volume, 0.0f, 1.0f ) : video->videoVolume;
 	video->updateVolume = true;
 	return 1;
 }
