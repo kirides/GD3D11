@@ -44,6 +44,19 @@ struct VisPickHit {
     int X = -1, Y = -1;                // the pixel this result is for
 };
 
+/** What the editor outlines on screen (BaseGraphicsEngine::SetEditorHighlight): the selection and what the
+    cursor is over. At most one pointer per entry is set; an empty entry outlines nothing. */
+struct EditorHighlight {
+    struct Item {
+        MeshInfo* WorldMesh = nullptr;
+        VobInfo* Vob = nullptr;
+        SkeletalVobInfo* SkeletalVob = nullptr;
+        bool Empty() const { return !WorldMesh && !Vob && !SkeletalVob; }
+    };
+    Item Selected;
+    Item Hovered;
+};
+
 static void UpdateShouldBlockGameInput();
 
 /** Set by CGameManager::Hook() when the CGameManager::Run() inline main-loop patch was
@@ -435,6 +448,9 @@ public:
         the request (out.X/out.Y say which pixel it is for). False when the backend cannot pick this way (no
         visibility buffer), so the caller falls back to CPU ray casts. Keep calling it every frame while picking. */
     virtual bool PickVisibilityBuffer( int x, int y, VisPickHit& out ) { return false; }
+    /** The editor, every frame it is open: outline these on screen with their edges, from the visibility buffer.
+        False when the backend cannot (no visibility buffer); then the editor draws its own line overlays. */
+    virtual bool SetEditorHighlight( const EditorHighlight& highlight ) { return false; }
 
     /** Union's font-scaling plugins set this through the ddraw export of the same name. Backend-neutral so
         every renderer's DrawString scales its glyphs by it. Returns the previous value. */

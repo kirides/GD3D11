@@ -1612,6 +1612,7 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
     size_t totalWorldIndices = 0;
     for ( WorldMeshInfo* mesh : allMeshes ) {
         mesh->BaseVertexLocation = static_cast<unsigned int>( totalWorldVertices );   // WrapVertexBuffers concatenates in this order
+        mesh->VertexCount = static_cast<unsigned int>( mesh->Vertices.size() );
         vertexBuffers.emplace_back( &mesh->Vertices );
         indexBuffers.emplace_back( &mesh->Indices );
         shadowIndexBuffers.emplace_back( mesh->ShadowIndices.empty()

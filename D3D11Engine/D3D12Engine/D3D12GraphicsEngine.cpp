@@ -40,6 +40,7 @@ using Microsoft::WRL::ComPtr;
 #include "D3D12GeometryStreams.h"
 #include "D3D12VertexPullSelfTest.h"
 #include "D3D12VisPick.h"
+#include "D3D12VisOutline.h"
 #include "D3D12VisGBuffer.h"
 #include "D3D12VisResolve.h"
 #include "D3D12RenderGraph.h"
@@ -71,6 +72,7 @@ D3D12GraphicsEngine::D3D12GraphicsEngine( Rhi::Backend api ) : m_Api( api ), m_V
     m_GeometryStreams = std::make_unique<D3D12GeometryStreams>( *this );
     m_VertexPullSelfTest = std::make_unique<D3D12VertexPullSelfTest>( *this );
     m_VisPick = std::make_unique<D3D12VisPick>( *this );
+    m_VisOutline = std::make_unique<D3D12VisOutline>( *this );
     m_VisGBuffer = std::make_unique<D3D12VisGBuffer>( *this );
     m_VisResolve = std::make_unique<D3D12VisResolve>( *this );
     m_BackbufferResolution = m_NewResolution = Engine::GAPI->GetRendererState().RendererSettings.LoadedResolution;
@@ -2247,6 +2249,10 @@ void D3D12GraphicsEngine::WaitForFrameLatencyWaitable() {
 
 bool D3D12GraphicsEngine::PickVisibilityBuffer( int x, int y, VisPickHit& out ) {
     return m_VisPick && m_VisPick->Pick( x, y, out );
+}
+
+bool D3D12GraphicsEngine::SetEditorHighlight( const EditorHighlight& highlight ) {
+    return m_VisOutline && m_VisOutline->SetHighlight( highlight );
 }
 
 

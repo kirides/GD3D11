@@ -1132,6 +1132,32 @@ void D3D12GpuScene::GatherMobInstances( uint32_t visual, const XMFLOAT3& center,
 }
 
 
+void D3D12GpuScene::SlotMobs( uint32_t visual, std::vector<MobSlotRef>& out ) const {
+    out.clear();
+    if ( visual >= m_Visuals.size() || !m_Visuals[visual].Mob ) return;
+    const Visual& vis = m_Visuals[visual];
+    for ( uint32_t slot = vis.SlotBase; slot < vis.SlotBase + vis.SlotCount; ++slot ) {
+        if ( slot < m_FirstMobSlot || m_SlotState[slot] != kSlotLive ) continue;
+        const MobSlot& ms = m_MobSlotData[slot - m_FirstMobSlot];
+        if ( ms.Mob < m_Mobs.size() && m_Mobs[ms.Mob].Info ) out.push_back( { m_Mobs[ms.Mob].Info, ms.World } );
+    }
+}
+
+void D3D12GpuScene::MobNodePositions( const SkeletalVobInfo* mob, std::vector<XMFLOAT3>& out ) const {
+    out.clear();
+    if ( !mob ) return;
+    for ( const Mob& m : m_Mobs ) {
+        if ( m.Info != mob ) continue;
+        for ( uint32_t i = m.SlotFirst; i < m.SlotFirst + m.SlotCount && i < m_MobSlots.size(); ++i ) {
+            const uint32_t slot = m_MobSlots[i];
+            if ( slot < m_FirstMobSlot || slot >= m_SlotState.size() || m_SlotState[slot] != kSlotLive ) continue;
+            const MobSlot& ms = m_MobSlotData[slot - m_FirstMobSlot];
+            out.push_back( XMFLOAT3( ms.World._14, ms.World._24, ms.World._34 ) );
+        }
+        return;
+    }
+}
+
 void D3D12GpuScene::SlotVobs( uint32_t visual, std::vector<VobInfo*>& out ) const {
     out.clear();
     if ( visual >= m_Visuals.size() ) return;

@@ -141,6 +141,14 @@ protected:
     /** Handles selection */
     void DoSelection();
 
+    /** Hands the selection and what the cursor is over to the backend's outline. False when the backend has no
+        visibility buffer: then the editor draws its own line overlays. */
+    bool UpdateHighlight();
+
+    /** The world mesh under the cursor: from the visibility buffer where the backend has one, else a ray cast.
+        `texture` and `tri` are optional. */
+    bool CursorWorldHit(XMFLOAT3& hit, std::string* texture, XMFLOAT3* tri);
+
     /** Handles vegetation removing */
     void DoVegetationRemove();
 
@@ -214,6 +222,8 @@ protected:
     zCMaterial* TracedMaterial;
     VobInfo* TracedVobInfo;
     SkeletalVobInfo* TracedSkeletalVobInfo;
+    EditorHighlight::Item HoverItem;   // what DoSelection found under the cursor, outlined next frame
+    bool GpuOutline = false;           // the backend outlines the selection (visibility buffer)
     ImGuiSelectionInfo Selection;
 
     /** Mouse controls - ImGui handles most of this but we need some state */

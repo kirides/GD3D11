@@ -196,6 +196,8 @@ struct WorldMeshInfo : public MeshInfo {
     unsigned int BaseShadowIndexLocation;
     // First vertex in the wrapped world vertex buffer (its indices are already offset by it)
     unsigned int BaseVertexLocation = 0;
+    // Its vertices there: [BaseVertexLocation, BaseVertexLocation + VertexCount). Kept when the CPU copy is gone.
+    unsigned int VertexCount = 0;
     // Index in WorldTessOverrides' table (UINT_MAX: none, e.g. dead load paths or D3D11)
     unsigned int TessMeshIndex = UINT_MAX;
 

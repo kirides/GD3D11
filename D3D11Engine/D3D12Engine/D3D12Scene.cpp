@@ -40,6 +40,7 @@
 #include "D3D12GeometryStreams.h"
 #include "D3D12VertexPullSelfTest.h"
 #include "D3D12VisPick.h"
+#include "D3D12VisOutline.h"
 #include "D3D12VisGBuffer.h"
 #include "D3D12VisResolve.h"
 #include "InstancingUtils.h"
@@ -3008,6 +3009,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 			&& rts.EnablePointlightShadows != GothicRendererSettings::PLS_DISABLED
 			&& m_Pipelines.RtShadows.PSO && m_RayTracing->CanTrace();
 	}
+	m_VisOutline->BeginFrame();   // asks the pick to record while a skinned mesh is outlined
 	m_VisPick->BeginFrame();   // resolves this slot's last pick before the builds record the next one
 	g_FrameVobs.clear(); g_FrameLights.clear(); g_FrameMobs.clear();
 	Engine::GAPI->CollectVisibleVobs( g_FrameVobs, g_FrameLights, g_FrameMobs,
@@ -3361,6 +3363,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// the clear sentinel, so the true per-object velocities the prepass wrote are left alone. See D3D12Motion.cpp.
 	FillCameraVelocity();
 	m_VisPick->Dispatch();   // editor picking: the visibility buffer and the depth are final here
+	m_VisOutline->Dispatch();   // the editor's selection outline: which pixels are the selected and hovered objects
 
 	// --- Post-FX tail, issued through D3D12RenderGraph. --------------------------------------------------
 	// First live-frame use of the render-graph infrastructure (D3D12RenderGraph.h / D3D12AliasedTextureArena.h)
@@ -3476,6 +3479,11 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// the ImGui overlay composite, so both stay readable on top of it). No-op unless one of the shared
 	// DebugSettings.TAA.Display* flags is on. This is currently the ONLY consumer of either target — TAA, FSR3
 	// and XeGTAO are still to come — and therefore the only way to verify this whole feature on the GPU.
+	// The editor's selection outline, on the finished image under the 2D UI and ImGui.
+	postFxGraph.AddPass( RG_PASS_NAME( "Editor Outline" ), [&]( D3D12RGBuilder&, D3D12RenderPass& pass ) {
+		pass.m_executeCallback = [this]( const D3D12RenderGraph&, D3D12CmdList& ) { m_VisOutline->DrawOverlay(); };
+		} );
+
 	postFxGraph.AddPass( RG_PASS_NAME( "Motion Debug Overlay" ), [&]( D3D12RGBuilder&, D3D12RenderPass& pass ) {
 		pass.m_executeCallback = [this]( const D3D12RenderGraph&, D3D12CmdList& ) { RenderMotionDebugOverlay(); };
 		} );

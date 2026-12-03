@@ -23,8 +23,17 @@ public:
     /** Main thread, after the frame slot's fence wait and before any command build: resolves what this slot
         picked last time round, then starts recording for this frame if the editor is asking. */
     void BeginFrame();
-    /** Whether the command builds should record for this frame. */
+    /** Whether the command builds should record for this frame: the editor picks, or outlines a selection. */
     bool Recording() const { return m_Recording; }
+    /** D3D12VisOutline: keep recording while the editor outlines something, even with no pick asked. */
+    void KeepRecording() { m_KeepTime = GetTickCount64(); }
+
+    /** What this frame recorded to name the skeletal and attachment draws (valid while Recording()). */
+    struct SkelRec { SkeletalVobInfo* Vob; zCMaterial* Material; bool Alpha; };
+    struct AttachRec { MeshInfo* Mesh; zCMaterial* Material; uint32_t OwnerFirst; uint32_t OwnerCount; bool Alpha; };
+    const std::vector<SkelRec>& FrameSkeletal() const { return Cur().Skel; }
+    const std::vector<AttachRec>& FrameAttach() const { return Cur().Attach; }
+    const std::vector<const zCVob*>& FrameAttachOwners() const { return Cur().AttachOwners; }
 
     /** After the main view's VOB command build. */
     void RecordVobs();
@@ -40,8 +49,6 @@ public:
     void Dispatch();
 
 private:
-    struct SkelRec { SkeletalVobInfo* Vob; zCMaterial* Material; bool Alpha; };
-    struct AttachRec { MeshInfo* Mesh; zCMaterial* Material; uint32_t OwnerFirst; uint32_t OwnerCount; bool Alpha; };
     struct VobBlock { uint32_t InstanceBase; uint32_t InstanceCount; MeshVisualInfo* Visual; uint32_t VobFirst; };
     struct Frame {
         bool Pending = false;
@@ -56,6 +63,7 @@ private:
         Microsoft::WRL::ComPtr<Rhi::Resource> Readback;
     };
 
+    const Frame& Cur() const;
     bool EnsurePipeline();
     void Resolve( Frame& f, const uint32_t raw[12] );
     void ResolveWorld( const uint32_t v[3], VisPickHit& hit ) const;
@@ -66,6 +74,8 @@ private:
     D3D12GraphicsEngine& E;
     std::array<Frame, 3> m_Frames;   // D3D12GraphicsEngine::kBackBufferMax
     bool m_Recording = false;
+    bool m_PickWanted = false;     // the editor asked for a pick lately: Dispatch runs
+    ULONGLONG m_KeepTime = 0;      // GetTickCount64 of the outline's last KeepRecording
     int m_RequestX = -1, m_RequestY = -1;
     ULONGLONG m_RequestTime = 0;   // GetTickCount64 of the editor's last ask
     VisPickHit m_Latest;

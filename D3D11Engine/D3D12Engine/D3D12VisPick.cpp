@@ -78,8 +78,15 @@ void D3D12VisPick::BeginFrame() {
     f.VobInstances.clear();
     f.Grass.clear();
 
-    m_Recording = m_RequestTime && GetTickCount64() - m_RequestTime <= kRequestTimeoutMs && E.m_VisBuffer && !m_PipelineFailed;
-    if ( !m_Recording ) m_Latest = VisPickHit{};   // stale once nobody asks
+    const ULONGLONG now = GetTickCount64();
+    m_PickWanted = m_RequestTime && now - m_RequestTime <= kRequestTimeoutMs && E.m_VisBuffer && !m_PipelineFailed;
+    const bool outline = m_KeepTime && now - m_KeepTime <= kRequestTimeoutMs && E.m_VisBuffer;
+    m_Recording = m_PickWanted || outline;
+    if ( !m_PickWanted ) m_Latest = VisPickHit{};   // stale once nobody asks
+}
+
+const D3D12VisPick::Frame& D3D12VisPick::Cur() const {
+    return m_Frames[E.m_FrameIndex % m_Frames.size()];
 }
 
 void D3D12VisPick::RecordVobs() {
@@ -163,12 +170,12 @@ bool D3D12VisPick::EnsurePipeline() {
 }
 
 void D3D12VisPick::Dispatch() {
-    if ( !m_Recording || !E.m_FrameOpen || !E.VisBufferActive() || E.m_VisBufferSrvSlot == UINT_MAX
+    if ( !m_PickWanted || !E.m_FrameOpen || !E.VisBufferActive() || E.m_VisBufferSrvSlot == UINT_MAX
         || !E.m_VisBufferReadable || E.m_DepthSrvSlot == UINT_MAX || !E.m_DepthBuffer ) return;
     const D3D12_GPU_VIRTUAL_ADDRESS motionCb = E.GetMotionCbAddress();
     D3D12VisSources src;
     if ( !motionCb || !src.Gather( E ) ) return;
-    if ( !EnsurePipeline() ) { m_Recording = false; return; }
+    if ( !EnsurePipeline() ) { m_PickWanted = false; return; }
 
     Frame& f = m_Frames[E.m_FrameIndex % m_Frames.size()];
     const INT2 bb = E.GetBackbufferResolution();
@@ -317,6 +324,37 @@ void D3D12VisPick::ResolveVob( MeshVisualInfo* visual, const zCVob* const* candi
 
 void D3D12VisPick::ResolveSceneVob( uint32_t visual, uint32_t startIndex, VisPickHit& hit ) const {
     if ( visual >= E.m_GpuScene->VisualCount() ) return;
+    if ( visual >= E.m_GpuScene->FirstMobVisual() ) {
+        // A still MOB's node mesh, drawn from its snapshot: the snapshot whose node box holds the hit names it.
+        static std::vector<D3D12GpuScene::MobSlotRef> mobs;
+        E.m_GpuScene->SlotMobs( visual, mobs );
+        MeshVisualInfo* info = E.m_GpuScene->VisualInfo( visual );
+        if ( mobs.empty() || !info ) return;
+        using namespace DirectX;
+        SkeletalVobInfo* best = nullptr;
+        float bestDist = FLT_MAX;
+        for ( const auto& m : mobs ) {
+            XMFLOAT3 local;
+            XMStoreFloat3( &local, XMVector3TransformCoord( XMLoadFloat3( &hit.Position ),
+                XMMatrixInverse( nullptr, XMLoadFloat3x4( &m.World ) ) ) );
+            const zTBBox3D& b = info->BBox;
+            const float dx = std::max( std::max( b.Min.x - local.x, local.x - b.Max.x ), 0.0f );
+            const float dy = std::max( std::max( b.Min.y - local.y, local.y - b.Max.y ), 0.0f );
+            const float dz = std::max( std::max( b.Min.z - local.z, local.z - b.Max.z ), 0.0f );
+            const float d = dx * dx + dy * dy + dz * dz;
+            if ( d < bestDist ) { bestDist = d; best = m.Mob; }
+        }
+        if ( !best ) return;
+        hit.Kind = VisPickHit::EKind::Skeletal;
+        hit.SkeletalVob = best;
+        for ( auto& [material, meshes] : info->Meshes ) {
+            if ( meshes.empty() ) continue;
+            hit.Material = material;   // the node mesh's first material: MOB node meshes rarely have more
+            hit.Mesh = meshes[0].get();
+            break;
+        }
+        return;
+    }
     static std::vector<VobInfo*> slots;
     E.m_GpuScene->SlotVobs( visual, slots );
     static std::vector<const zCVob*> vobs;

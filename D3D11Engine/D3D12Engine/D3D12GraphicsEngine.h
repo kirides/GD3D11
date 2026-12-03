@@ -55,6 +55,7 @@ class D3D12RayTracing;
 class D3D12GeometryStreams;
 class D3D12VertexPullSelfTest;
 class D3D12VisPick;
+class D3D12VisOutline;
 class D3D12VisGBuffer;
 class D3D12VisResolve;
 struct D3D12VisSources;
@@ -86,6 +87,7 @@ class D3D12GraphicsEngine : public BaseGraphicsEngine {
     friend class D3D12GeometryStreams;
     friend class D3D12VertexPullSelfTest;
     friend class D3D12VisPick;
+    friend class D3D12VisOutline;
     friend class D3D12VisGBuffer;
     friend class D3D12VisResolve;
     friend struct D3D12VisSources;
@@ -130,6 +132,7 @@ public:
     /** DXGI waits on the handle; Vulkan has none and waits on present ids inside the swapchain. */
     void WaitForFrameLatencyWaitable() override;
     bool PickVisibilityBuffer( int x, int y, VisPickHit& out ) override;
+    bool SetEditorHighlight( const EditorHighlight& highlight ) override;
 
     /** Settings/ImGui-driven shader hot-reload. Only RECORDS the request (ORs into m_PendingShaderReload) —
         callable any number of times per frame (e.g. an ImGui button held/spammed, or several settings
@@ -1033,6 +1036,7 @@ private:
     std::unique_ptr<D3D12VertexPullSelfTest> m_VertexPullSelfTest; // one-shot SV_VertexID/InstanceID base check
     std::unique_ptr<D3D12VisGBuffer> m_VisGBuffer;   // normals and velocity from the visibility buffer (D3D12VisGBuffer.cpp)
     std::unique_ptr<D3D12VisPick> m_VisPick;   // editor picking from the visibility buffer (D3D12VisPick.cpp)
+    std::unique_ptr<D3D12VisOutline> m_VisOutline;   // the editor's selection outline (D3D12VisOutline.cpp)
     std::unique_ptr<D3D12VisResolve> m_VisResolve;   // opaque world shaded from the visibility buffer (D3D12VisResolve.cpp)
     // [Debug] VertexPulling A/B: latched once per frame in OnStartWorldRendering (after the stream table refresh); every
     // world and VOB pass of the frame reads these, so prepass and lit pass always agree and the two never mix.

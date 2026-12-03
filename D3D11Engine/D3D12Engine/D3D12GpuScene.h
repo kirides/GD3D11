@@ -109,6 +109,11 @@ public:
     uint32_t SlotOf( const zCVob* vob ) const;
     /** The live vobs drawn through a visual's slots (empty for a MOB visual). */
     void SlotVobs( uint32_t visual, std::vector<VobInfo*>& out ) const;
+    /** The live MOB snapshots drawn through a MOB visual's slots: whose they are, and where the node sits. */
+    struct MobSlotRef { SkeletalVobInfo* Mob; DirectX::XMFLOAT3X4 World; };
+    void SlotMobs( uint32_t visual, std::vector<MobSlotRef>& out ) const;
+    /** Where a MOB's live snapshot node meshes sit (their instance translations); empty while it is on the CPU path. */
+    void MobNodePositions( const SkeletalVobInfo* mob, std::vector<DirectX::XMFLOAT3>& out ) const;
 
     Rhi::Resource* Table() const { return m_Table.Get(); }
     Rhi::Resource* Records() const { return m_Records.Get(); }

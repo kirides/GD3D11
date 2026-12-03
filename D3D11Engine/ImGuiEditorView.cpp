@@ -534,7 +534,9 @@ void ImGuiEditorView::Update(float deltaTime) {
 
     Widgets->Render();
 
-    if (Selection.SelectedMesh) {
+    // D3D12/Vulkan outline the selection from the visibility buffer; without one the line overlays stand in.
+    GpuOutline = UpdateHighlight();
+    if (Selection.SelectedMesh && !GpuOutline) {
         VisualizeMeshInfo(Selection.SelectedMesh, XMFLOAT4(1, 0, 0, 1));
     }
 
@@ -572,7 +574,6 @@ void ImGuiEditorView::Update(float deltaTime) {
 }
 
 void ImGuiEditorView::DoVegetationRemove() {
-    XMFLOAT3 wDir; XMStoreFloat3(&wDir, Engine::GAPI->UnprojectCursorXM());
     XMFLOAT3 hit;
     XMFLOAT3 hitTri[3];
 
@@ -584,7 +585,7 @@ void ImGuiEditorView::DoVegetationRemove() {
     bool ctrlHeld = io.KeyCtrl;
     
     if (Selection.SelectedVegetationBox) {
-        if (Engine::GAPI->TraceWorldMesh(GetCameraPosition(), wDir, hit, nullptr, hitTri)) {
+        if (CursorWorldHit(hit, nullptr, hitTri)) {
             XMFLOAT4 c;
 
             // Do this when only Mouse1 and CTRL are pressed
@@ -610,9 +611,8 @@ void ImGuiEditorView::DoVegetationRemove() {
 }
 
 void ImGuiEditorView::DoVegetationPlacement() {
-    XMFLOAT3 wDir; XMStoreFloat3(&wDir, Engine::GAPI->UnprojectCursorXM());
     XMFLOAT3 hit;
-    XMFLOAT3 hitTri[3];
+    XMFLOAT3 hitTri[3] = {};
 
     TracedTexture = "";
 
@@ -625,7 +625,7 @@ void ImGuiEditorView::DoVegetationPlacement() {
     bool leftDown = io.MouseDown[0];
 
     // Trace the worldmesh from the cursor
-    if (Engine::GAPI->TraceWorldMesh(GetCameraPosition(), wDir, hit, rtp, hitTri)) {
+    if (CursorWorldHit(hit, rtp, hitTri)) {
         // Update the position if successful
         DraggedBoxCenter = hit;
 
@@ -687,6 +687,7 @@ GVegetationBox* ImGuiEditorView::FindVegetationFromMeshInfo(MeshInfo* info) {
 }
 
 void ImGuiEditorView::DoSelection() {
+    HoverItem = {};
     TracedTexture = "";
     TracedSkeletalVobInfo = nullptr;
     TracedVobInfo = nullptr;
@@ -705,11 +706,12 @@ void ImGuiEditorView::DoSelection() {
     SkeletalVobInfo* tSkelVob = nullptr;
 
     // D3D12/Vulkan with the visibility buffer: the object under the cursor is a readback, a few frames behind
-    // the cursor. A pixel it cannot name (a MOB, something the editor deleted since) falls through to the ray casts.
+    // the cursor, and the only answer: no ray casts. Only a backend without one (D3D11) traces on the CPU.
     VisPickHit pick;
     const POINT cursor = Engine::GAPI->GetCursorPosition();
+    const bool visPick = Engine::GraphicsEngine->PickVisibilityBuffer(cursor.x, cursor.y, pick);
     bool picked = false;
-    if (Engine::GraphicsEngine->PickVisibilityBuffer(cursor.x, cursor.y, pick) && pick.Valid) {
+    if (visPick && pick.Valid) {
         picked = true;
         switch (pick.Kind) {
         case VisPickHit::EKind::None:
@@ -738,11 +740,9 @@ void ImGuiEditorView::DoSelection() {
             winner = tVob ? EHit::Vob : EHit::None;
             break;
         }
-        // A kind with no object behind it: let the ray casts decide.
-        if (pick.Kind != VisPickHit::EKind::None && winner == EHit::None) picked = false;
     }
 
-    if (!picked) {
+    if (!visPick) {
         XMFLOAT3 wDir; XMStoreFloat3(&wDir, Engine::GAPI->UnprojectCursorXM());
         XMFLOAT3 hitVob(FLT_MAX, FLT_MAX, FLT_MAX), hitSkel(FLT_MAX, FLT_MAX, FLT_MAX);
 
@@ -819,18 +819,23 @@ void ImGuiEditorView::DoSelection() {
             TracedMesh = hitMesh;
             TracedMaterial = hitMaterial;
 
-            if (hitMesh && Selection.SelectedMesh != TracedMesh)
-                VisualizeMeshInfo(hitMesh);
+            if (hitMesh && Selection.SelectedMesh != TracedMesh) {
+                HoverItem.WorldMesh = hitMesh;
+                if (!GpuOutline) VisualizeMeshInfo(hitMesh);
+            }
         }
         return;
 
     case EHit::Skeletal: {
         TracedSkeletalVobInfo = tSkelVob;
-        XMFLOAT3 minAABB;
-        XMFLOAT3 maxAABB;
-        XMStoreFloat3(&minAABB, XMVectorSet(TracedSkeletalVobInfo->Vob->GetBBoxLocal().Min.x, TracedSkeletalVobInfo->Vob->GetBBoxLocal().Min.y, TracedSkeletalVobInfo->Vob->GetBBoxLocal().Min.z, 0) + TracedSkeletalVobInfo->Vob->GetPositionWorldXM());
-        XMStoreFloat3(&maxAABB, XMVectorSet(TracedSkeletalVobInfo->Vob->GetBBoxLocal().Max.x, TracedSkeletalVobInfo->Vob->GetBBoxLocal().Max.y, TracedSkeletalVobInfo->Vob->GetBBoxLocal().Max.z, 0) + TracedSkeletalVobInfo->Vob->GetPositionWorldXM());
-        Engine::GraphicsEngine->GetLineRenderer()->AddAABBMinMax(minAABB, maxAABB, XMFLOAT4(1, 1, 1, 1));
+        if (Selection.SelectedSkeletalVob != tSkelVob) HoverItem.SkeletalVob = tSkelVob;
+        if (!GpuOutline) {
+            XMFLOAT3 minAABB;
+            XMFLOAT3 maxAABB;
+            XMStoreFloat3(&minAABB, XMVectorSet(TracedSkeletalVobInfo->Vob->GetBBoxLocal().Min.x, TracedSkeletalVobInfo->Vob->GetBBoxLocal().Min.y, TracedSkeletalVobInfo->Vob->GetBBoxLocal().Min.z, 0) + TracedSkeletalVobInfo->Vob->GetPositionWorldXM());
+            XMStoreFloat3(&maxAABB, XMVectorSet(TracedSkeletalVobInfo->Vob->GetBBoxLocal().Max.x, TracedSkeletalVobInfo->Vob->GetBBoxLocal().Max.y, TracedSkeletalVobInfo->Vob->GetBBoxLocal().Max.z, 0) + TracedSkeletalVobInfo->Vob->GetPositionWorldXM());
+            Engine::GraphicsEngine->GetLineRenderer()->AddAABBMinMax(minAABB, maxAABB, XMFLOAT4(1, 1, 1, 1));
+        }
 
         if (picked && pick.Material)
             TracedMaterial = pick.Material;
@@ -841,13 +846,15 @@ void ImGuiEditorView::DoSelection() {
 
     case EHit::Vob: {
         TracedVobInfo = tVob;
+        TracedMaterial = hitMaterialVob;
+        if (Selection.SelectedVobInfo != tVob) HoverItem.Vob = tVob;
+        if (GpuOutline) return;
+
         XMFLOAT3 min_XMFloat3;
         XMFLOAT3 max_XMFloat3;
         XMStoreFloat3(&min_XMFloat3, XMVectorSet(TracedVobInfo->Vob->GetBBoxLocal().Min.x, TracedVobInfo->Vob->GetBBoxLocal().Min.y, TracedVobInfo->Vob->GetBBoxLocal().Min.z, 0) + TracedVobInfo->Vob->GetPositionWorldXM());
         XMStoreFloat3(&max_XMFloat3, XMVectorSet(TracedVobInfo->Vob->GetBBoxLocal().Max.x, TracedVobInfo->Vob->GetBBoxLocal().Max.y, TracedVobInfo->Vob->GetBBoxLocal().Max.z, 0) + TracedVobInfo->Vob->GetPositionWorldXM());
         Engine::GraphicsEngine->GetLineRenderer()->AddAABBMinMax(min_XMFloat3, max_XMFloat3, XMFLOAT4(1, 1, 1, 1));
-
-        TracedMaterial = hitMaterialVob;
 
         if (Selection.SelectedVobInfo != TracedVobInfo && hitMaterialVob) {
             auto meshes = TracedVobInfo->VisualInfo->Meshes.find(hitMaterialVob);
@@ -860,6 +867,36 @@ void ImGuiEditorView::DoSelection() {
         return;
     }
     }
+}
+
+bool ImGuiEditorView::UpdateHighlight() {
+    EditorHighlight h;
+    h.Selected.WorldMesh = Selection.SelectedMesh;
+    h.Selected.Vob = Selection.SelectedVobInfo;
+    h.Selected.SkeletalVob = Selection.SelectedSkeletalVob;
+    h.Hovered = HoverItem;
+    HoverItem = {};   // DoSelection finds it again while the cursor rests
+    return Engine::GraphicsEngine->SetEditorHighlight(h);
+}
+
+bool ImGuiEditorView::CursorWorldHit(XMFLOAT3& hit, std::string* texture, XMFLOAT3* tri) {
+    VisPickHit pick;
+    const POINT cursor = Engine::GAPI->GetCursorPosition();
+    if (Engine::GraphicsEngine->PickVisibilityBuffer(cursor.x, cursor.y, pick)) {
+        if (!pick.Valid || pick.Kind != VisPickHit::EKind::WorldMesh) return false;
+        hit = pick.Position;
+        if (texture) {
+            *texture = pick.Material && pick.Material->GetTextureSingle()
+                ? pick.Material->GetTextureSingle()->GetNameWithoutExt() : std::string();
+        }
+        if (tri) {
+            if (pick.HasTriangle) memcpy(tri, pick.Triangle, sizeof(pick.Triangle));
+            else tri[0] = tri[1] = tri[2] = hit;
+        }
+        return true;
+    }
+    XMFLOAT3 wDir; XMStoreFloat3(&wDir, Engine::GAPI->UnprojectCursorXM());
+    return Engine::GAPI->TraceWorldMesh(GetCameraPosition(), wDir, hit, texture, tri);
 }
 
 void ImGuiEditorView::VisualizeMeshInfo(MeshInfo* m, const XMFLOAT4& color, bool showBounds, const XMFLOAT4X4* world) {
@@ -916,11 +953,8 @@ void ImGuiEditorView::OnMouseClick(int button) {
         SelectionTabIndex = 0; // Default to texture tab
 
         if (shiftHeld) {
-            XMFLOAT3 wDir; XMStoreFloat3(&wDir, Engine::GAPI->UnprojectCursorXM());
             XMFLOAT3 hit;
-            XMFLOAT3 hitTri[3];
-            auto hasHit = Engine::GAPI->TraceWorldMesh(GetCameraPosition(), wDir, hit, nullptr, hitTri);
-            if (hasHit) {
+            if (CursorWorldHit(hit, nullptr, nullptr)) {
                 XMFLOAT3 pos = hit;
                 Logging::Inf( "Setting player position to: {}", float3(pos).toString() );
                 pos.y += 370.0f; // Spawn above ground to avoid getting stuck in terrain
