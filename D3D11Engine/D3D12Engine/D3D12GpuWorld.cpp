@@ -310,7 +310,7 @@ bool D3D12GpuWorld::Build( Rhi::CmdList& cmd ) {
         }
         if ( !m_ExtCb[i] ) {
             const D3D12_RESOURCE_DESC cd = BufferDesc( static_cast<UINT64>( kViews ) * kExtCbStride, false );
-            ok = ok && SUCCEEDED( rhi->CreateResource( D3D12_HEAP_TYPE_UPLOAD, &cd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_ExtCb[i].ReleaseAndGetAddressOf() ) );
+            ok = ok && SUCCEEDED( m_E.CreateGpuReadRing( cd, m_ExtCb[i], GpuRing::Constants ) );
             D3D12_RANGE noRead = { 0, 0 };
             void* mapped = nullptr;
             ok = ok && SUCCEEDED( m_ExtCb[i]->Map( 0, &noRead, &mapped ) );

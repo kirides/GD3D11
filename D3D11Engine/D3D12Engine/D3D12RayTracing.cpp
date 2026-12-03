@@ -418,7 +418,7 @@ struct D3D12RayTracing::Impl {
         Rhi::Device* rhi = Rhi();
         if ( !s.Ring ) {
             const D3D12_RESOURCE_DESC d = BufferDesc( kRingBytes );
-            if ( FAILED( rhi->CreateResource( DefaultUploadHeapType, &d, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, s.Ring.GetAddressOf() ) ) )
+            if ( FAILED( E.CreateGpuReadRing( d, s.Ring, GpuRing::Instances ) ) )
                 return false;
             s.Ring->SetName( L"RtFrameRing" );
             D3D12_RANGE noRead = { 0, 0 };

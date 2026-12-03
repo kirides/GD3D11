@@ -3,6 +3,9 @@
 #define DIRECTINPUT_VERSION 0x0700
 #include <dinput.h>
 #include <thread>
+#include <algorithm>
+#include <format>
+#include <vector>
 #include "GothicMemoryLocations.h"
 #include "Engine.h"
 #include "GothicAPI.h"
@@ -25,6 +28,22 @@ namespace AutomationInput {
         constexpr int VtGetDeviceData = 10;
 
         volatile BYTE* g_Keys = nullptr;      // shared with the driver
+        // Wall time between per-frame Ticks, for 'frametimes' (perf runs on any backend, GPU timers or not).
+        std::vector<float> g_FrameMs;
+        LARGE_INTEGER g_LastFrameQpc = {};
+
+        std::string FrameTimes() {
+            // Since the previous call: frame count, mean, percentiles and worst frame in ms; then starts over.
+            std::vector<float> v;
+            v.swap( g_FrameMs );
+            if ( v.empty() ) return "ERR no frames";
+            double sum = 0.0;
+            for ( float f : v ) sum += f;
+            std::sort( v.begin(), v.end() );
+            auto pct = [&]( double p ) { return v[std::min( v.size() - 1, static_cast<size_t>( p * v.size() ) )]; };
+            return std::format( "OK n={} avg={:.3f} p50={:.3f} p95={:.3f} p99={:.3f} max={:.3f}", v.size(), sum / v.size(),
+                pct( 0.50 ), pct( 0.95 ), pct( 0.99 ), v.back() );
+        }
         BYTE g_LastSent[256] = {};            // what GetDeviceData has already reported as events
         GetDeviceStateFn g_OrigState = nullptr;
         GetDeviceDataFn g_OrigData = nullptr;
@@ -328,6 +347,7 @@ namespace AutomationInput {
 #endif
 
         std::string Execute( const std::string& cmd, const std::string& arg ) {
+            if ( cmd == "frametimes" ) return FrameTimes();
 #ifdef AUTOMATION_HAS_GAME_CALLS
             if ( cmd == "applyini" ) return ApplyRuntimeSettings( arg == "reload" );
             if ( cmd == "reload" ) {
@@ -390,6 +410,15 @@ namespace AutomationInput {
 
     void Tick( bool force ) {
         if ( !g_Keys ) return;
+        if ( !force ) {
+            static LARGE_INTEGER s_freq = {};
+            if ( !s_freq.QuadPart ) QueryPerformanceFrequency( &s_freq );
+            LARGE_INTEGER now;
+            QueryPerformanceCounter( &now );
+            if ( g_LastFrameQpc.QuadPart && g_FrameMs.size() < 1000000 )
+                g_FrameMs.push_back( static_cast<float>( 1000.0 * ( now.QuadPart - g_LastFrameQpc.QuadPart ) / s_freq.QuadPart ) );
+            g_LastFrameQpc = now;
+        }
 #ifdef AUTOMATION_HAS_BEAM
         if ( oCNPC* player = oCGame::GetPlayer() ) MakeImmortal( player );   // a dead hero leaves the camera on the ground
 #endif

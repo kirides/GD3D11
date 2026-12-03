@@ -268,7 +268,7 @@ bool D3D12PointShadows::Init() {
 	cbDesc.SampleDesc.Count = 1;
 	cbDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 	for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-		if ( FAILED( m_E->m_Rhi->CreateResource( uploadAlloc.HeapType, &cbDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_FaceCB[i].ReleaseAndGetAddressOf() ) ) )
+		if ( FAILED( m_E->CreateGpuReadRing( cbDesc, m_FaceCB[i], GpuRing::Constants ) ) )
 			return false;
 		m_FaceCB[i]->SetName( L"PointShadowFaceCB" );
 		D3D12_RANGE noRead = { 0, 0 };
@@ -293,7 +293,7 @@ bool D3D12PointShadows::Init() {
 	viDesc.SampleDesc.Count = 1;
 	viDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 	for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-		if ( FAILED( m_E->m_Rhi->CreateResource( uploadAlloc.HeapType, &viDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_VobInst[i].ReleaseAndGetAddressOf() ) ) )
+		if ( FAILED( m_E->CreateGpuReadRing( viDesc, m_VobInst[i], GpuRing::Instances ) ) )
 			return false;
 		m_VobInst[i]->SetName( L"PointShadowVobInstRing" );
 		D3D12_RANGE noRead = { 0, 0 };
@@ -308,7 +308,7 @@ bool D3D12PointShadows::Init() {
 	D3D12_RESOURCE_DESC argDesc = viDesc;
 	argDesc.Width = static_cast<UINT64>( kMaxCasterCommands ) * sizeof( PointShadowCasterCommand );
 	for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-		if ( FAILED( m_E->m_Rhi->CreateResource( uploadAlloc.HeapType, &argDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_CasterArgs[i].ReleaseAndGetAddressOf() ) ) )
+		if ( FAILED( m_E->CreateGpuReadRing( argDesc, m_CasterArgs[i], GpuRing::DrawArgs ) ) )
 			return false;
 		m_CasterArgs[i]->SetName( L"PointShadowCasterArgsRing" );
 		D3D12_RANGE noRead = { 0, 0 };

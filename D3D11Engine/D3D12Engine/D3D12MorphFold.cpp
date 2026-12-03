@@ -72,7 +72,7 @@ bool D3D12GraphicsEngine::CreateMorphFoldResources() {
     bd.Flags = D3D12_RESOURCE_FLAG_NONE;
 
     for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-        if ( FAILED( m_Rhi->CreateResource( upload.HeapType, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_MorphChannelBuffer[i].ReleaseAndGetAddressOf() ) ) ) {
+        if ( FAILED( CreateGpuReadRing( bd, m_MorphChannelBuffer[i], GpuRing::Instances ) ) ) {
             Logging::Wrn( "D3D12: failed to create the morph-fold channel ring." );
             MorphGpu::SetBackendAvailable( false );
             return false;

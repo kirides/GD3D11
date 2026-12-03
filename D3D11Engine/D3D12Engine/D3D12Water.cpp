@@ -152,7 +152,7 @@ bool D3D12GraphicsEngine::CreateWaterConstantBuffers() {
     cbDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
     for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-        if ( FAILED( m_Rhi->CreateResource( uploadAlloc.HeapType, &cbDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_WaterCB[i].ReleaseAndGetAddressOf() ) ) ) {
+        if ( FAILED( CreateGpuReadRing( cbDesc, m_WaterCB[i], GpuRing::Constants ) ) ) {
             Logging::Wrn( "D3D12: failed to create the water constant buffer." );
             return false;
         }

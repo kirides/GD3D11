@@ -949,6 +949,9 @@ struct GothicRendererSettings {
         GpuWorldConeCulling = true;
         ShadowTriangleCulling = false;
         UseGpuUploadRings = false;
+        UseGpuUploadConstants = false;
+        UseGpuUploadVertices = false;
+        UseGpuUploadDrawArgs = false;
         UseUmaDirectBufferWrites = false;
         VertexPulling = true;
         EnableVSync = true;
@@ -1325,6 +1328,11 @@ struct GothicRendererSettings {
     // D3D12/Vulkan: the light, skeletal and VOB/shadow instance rings live in CPU-writable VRAM (GPU_UPLOAD /
     // ReBAR) instead of system memory. Read when the rings are created, so it takes effect after a restart.
     bool UseGpuUploadRings;
+    // Same switch for the other per-frame ring classes (see GpuRing in D3D12GraphicsEngine.h): root constant
+    // buffers, the UI/FX/line vertex streams, and the ExecuteIndirect argument rings (D3D12 only). Read at startup.
+    bool UseGpuUploadConstants;
+    bool UseGpuUploadVertices;
+    bool UseGpuUploadDrawArgs;
     // D3D12/Vulkan, integrated GPUs only: static vertex/index buffers (D3D12VertexBuffer's static path and the
     // skeletal/attachment mesh arenas) live in CPU-writable GPU memory (GPU_UPLOAD) and are filled with a memcpy,
     // skipping the staging buffer and the copy-queue round trip. Off by default until measured on an iGPU. Read at startup.

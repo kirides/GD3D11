@@ -513,7 +513,7 @@ bool D3D12ShadowMap::CreateWorldArgRings( const D3D12_RESOURCE_DESC& bufferDesc 
 	upload.HeapType = DefaultUploadHeapType;
 	for ( UINT c = 0; c < kShadowCascades; ++c ) {
 		for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-			if ( FAILED( m_E->m_Rhi->CreateResource( upload.HeapType, &bufferDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_WorldDrawArgs[c][i].ReleaseAndGetAddressOf() ) ) )
+			if ( FAILED( m_E->CreateGpuReadRing( bufferDesc, m_WorldDrawArgs[c][i], GpuRing::DrawArgs ) ) )
 				return false;
 
 			m_WorldDrawArgs[c][i]->SetName( L"ShadowWorldDrawArgsRing" );
@@ -545,7 +545,7 @@ bool D3D12ShadowMap::CreateVobArgRings( UINT commandStride ) {
 
 	for ( UINT c = 0; c < kShadowCascades; ++c ) {
 		for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-			if ( FAILED( m_E->m_Rhi->CreateResource( upload.HeapType, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_VobDrawArgs[c][i].ReleaseAndGetAddressOf() ) ) )
+			if ( FAILED( m_E->CreateGpuReadRing( bd, m_VobDrawArgs[c][i], GpuRing::DrawArgs ) ) )
 				return false;
 			m_VobDrawArgs[c][i]->SetName( L"ShadowVobDrawArgsRing" );
 			D3D12_RANGE noRead = { 0, 0 };
@@ -569,7 +569,7 @@ bool D3D12ShadowMap::CreateSkeletalArgRings() {
 
 	auto makeRing = [&]( UINT64 bytes, Microsoft::WRL::ComPtr<Rhi::Resource>& res, uint8_t*& ptr, const wchar_t* name ) -> bool {
 		bd.Width = bytes;
-		if ( FAILED( m_E->m_Rhi->CreateResource( DefaultUploadHeapType, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, res.ReleaseAndGetAddressOf() ) ) )
+		if ( FAILED( m_E->CreateGpuReadRing( bd, res, GpuRing::DrawArgs ) ) )
 			return false;
 		res->SetName( name );
 		D3D12_RANGE noRead = { 0, 0 };

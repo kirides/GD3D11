@@ -99,7 +99,7 @@ bool D3D12GraphicsEngine::CreateRainBuffers( UINT numParticles ) {
         for ( UINT i = 0; i < kBackBufferCount; ++i ) {
             void* mapped = nullptr;
             D3D12_RANGE noRead = { 0, 0 };
-            if ( FAILED( m_Rhi->CreateResource( DefaultUploadHeapType, &cbDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_RainDrawCB[i].ReleaseAndGetAddressOf() ) )
+            if ( FAILED( CreateGpuReadRing( cbDesc, m_RainDrawCB[i], GpuRing::Constants ) )
                 || FAILED( m_RainDrawCB[i]->Map( 0, &noRead, &mapped ) ) ) {
                 Logging::Wrn( "D3D12: failed to create the rain draw constant buffer." );
                 for ( UINT j = 0; j <= i; ++j ) { m_RainDrawCB[j].Reset(); m_RainDrawCBMapped[j] = nullptr; }
@@ -592,7 +592,7 @@ bool D3D12GraphicsEngine::CreateRainVobArgRings( UINT commandStride ) {
     bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
     for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-        if ( FAILED( m_Rhi->CreateResource( upload.HeapType, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_RainVobDrawArgs[i].ReleaseAndGetAddressOf() ) ) )
+        if ( FAILED( CreateGpuReadRing( bd, m_RainVobDrawArgs[i], GpuRing::DrawArgs ) ) )
             return false;
         m_RainVobDrawArgs[i]->SetName( L"RainVobDrawArgsRing" );
         D3D12_RANGE noRead = { 0, 0 };

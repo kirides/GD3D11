@@ -1789,9 +1789,21 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
             "Takes effect after a restart: it also decides how the morph vertex buffers are created.\n"
             "Ignored on a backend with no fold pipeline (D3D11 today)." );
         ImGui::Checkbox( "GPU upload rings (ReBAR)", &settings.UseGpuUploadRings );
-        ImGui::SetItemTooltip( "D3D12/Vulkan: keep the light, skeletal and VOB/shadow instance rings in CPU-writable\n"
-            "VRAM (GPU_UPLOAD / ReBAR) so the GPU stops reading them over PCIe. Needs Resizable BAR on D3D12.\n"
+        ImGui::SetItemTooltip( "D3D12/Vulkan: keep the per-frame instance rings (VOB/shadow/particle/decal instances,\n"
+            "lights, skinning, cull records) in CPU-writable VRAM (GPU_UPLOAD / ReBAR) so the GPU stops reading\n"
+            "them over PCIe. Needs Resizable BAR on D3D12.\n"
             "Takes effect after a restart. See Log.txt for which heap the rings got." );
+        ImGui::Indent();
+        ImGui::Checkbox( "ReBAR: constant buffers", &settings.UseGpuUploadConstants );
+        ImGui::SetItemTooltip( "Same, for the per-frame root constant buffers (shadow, fog, sky, water, motion, lights).\n"
+            "Takes effect after a restart." );
+        ImGui::Checkbox( "ReBAR: UI/FX/line vertices", &settings.UseGpuUploadVertices );
+        ImGui::SetItemTooltip( "Same, for the per-frame UI, effect and line vertex streams.\n"
+            "Takes effect after a restart." );
+        ImGui::Checkbox( "ReBAR: indirect draw arguments", &settings.UseGpuUploadDrawArgs );
+        ImGui::SetItemTooltip( "D3D12 only: same, for the CPU-built ExecuteIndirect argument rings.\n"
+            "Ignored on Vulkan, which reads them back on the CPU for replayed draws. Takes effect after a restart." );
+        ImGui::Unindent();
         ImGui::Checkbox( "Direct static buffer writes (iGPU)", &settings.UseUmaDirectBufferWrites );
         ImGui::SetItemTooltip( "D3D12/Vulkan, integrated GPUs only: static mesh buffers are written in place in\n"
             "CPU-visible GPU memory instead of through a staging buffer and a copy-queue upload.\n"
