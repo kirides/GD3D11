@@ -32,7 +32,7 @@ The hero is immortal while -GAUTOMATION runs; a beam parks him (asleep: no AI or
 Waiting on game state instead of sleeping: waitfor:COND[,SEC] (default 120 s), COND = ingame | dialog | nodialog |
   choices (dialog waiting for a pick) | changed (the dialog state differs from when the wait began: opened/closed, next
   line, new options) | key=value[&key=value] over the 'state' fields (frame game world player loading paused dialog mode
-  select choices sel info npc list). Waits follow the DLL's per-frame change log (<System>/auto_events.txt).
+  select choices sel npc list). Waits follow the DLL's per-frame change log (<System>/auto_events.txt).
 Key names: enter esc space up down left right tab f1..f12 num0..num9 a..z 0..9 ctrl alt shift
 Output: tools/auto_out/<run>/ (screenshots, Log.txt copy). Env: G2_SYSTEM_PATH / G1_SYSTEM_PATH (--game g1|g2).
 """
@@ -149,6 +149,7 @@ class Game:
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         si.wShowWindow = 4  # SW_SHOWNOACTIVATE: not even Gothic's first window takes the foreground
         quiet = [] if self.sound else ['-znosound', '-znomusic']
+        (self.system / 'auto_events.txt').unlink(missing_ok=True)  # the previous run's log; the DLL starts a new one
         self.proc = subprocess.Popen([str(self.exe), '-GAUTOMATION', *quiet, *args], cwd=str(self.root), startupinfo=si)
         t0 = time.time()
         while time.time() - t0 < timeout:
@@ -295,7 +296,7 @@ class Game:
             return {}
         return dict(kv.split('=', 1) for kv in r.split()[1:] if '=' in kv)
 
-    DIALOG_KEYS = ('dialog', 'mode', 'select', 'choices', 'info', 'npc', 'list')
+    DIALOG_KEYS = ('dialog', 'mode', 'select', 'choices', 'sel', 'npc', 'list')
     CONDITIONS = {
         'ingame': lambda s: s.get('game') == '1' and s.get('player') == '1' and s.get('world', '-') != '-'
                             and s.get('loading') == '0' and s.get('paused') == '0',
@@ -338,6 +339,8 @@ class Game:
                 if s and test(s):
                     return s
             elif events.exists():
+                if events.stat().st_size < offset:  # a new run's DLL started the log over
+                    offset, pending = 0, b''
                 with open(events, 'rb') as f:
                     f.seek(offset)
                     data = f.read()
