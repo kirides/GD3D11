@@ -168,6 +168,10 @@ namespace {
     }
 }
 
+/** Set by the CreateWindowExA hook (DLLMain.cpp) when Gothic creates its main window: keeps that window
+    hidden from its creation until RevealOutputWindow(), covering the seconds before SetWindow() too. */
+bool g_HoldGameWindowHidden = false;
+
 namespace {
     /** Timer that shows the window if no frame was presented this long after SetWindow(). WM_TIMER only
         arrives while Gothic pumps messages, so it can never fire into a stalled load. */
@@ -249,6 +253,7 @@ void BaseGraphicsEngine::ForceActivateOutputWindow() {
 void BaseGraphicsEngine::RevealOutputWindow() {
     if ( m_OutputWindowRevealed || !m_OutputWindow ) return;
     m_OutputWindowRevealed = true;
+    g_HoldGameWindowHidden = false;
     KillTimer( m_OutputWindow, kRevealTimerId );
 
     EnumWindows( EnumWindowsKillSplashProc, 0 );
