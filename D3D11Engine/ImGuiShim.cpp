@@ -1203,12 +1203,6 @@ void ImGuiShim::RenderSettingsWindow()
                     shadersToReload |= ShaderCategory::Water;
                 }
             }
-            ImGui::Checkbox( "Visibility buffer (D3D12/Vulkan)", &settings.VisibilityBuffer );
-            ImGui::SetItemTooltip( "Per-pixel draw and triangle IDs from the depth prepass; the editor picks objects with them.\nRestart required." );
-            ImGui::Checkbox( "Visibility buffer world resolve", &settings.VisBufferResolve );
-            ImGui::SetItemTooltip( "Shades the opaque world mesh from the visibility buffer instead of drawing it a second time.\nNeeds the visibility buffer; not while the world is tessellated." );
-            ImGui::Checkbox( "Accurate normals (D3D12/Vulkan)", &settings.AccurateNormals );
-            ImGui::SetItemTooltip( "The normal target XeGTAO and SSGI read: 16-bit (on), or 8-bit (off) for integrated GPUs,\nhalf the bandwidth for about a degree of error. Restart required." );
 #ifndef PUBLIC_RELEASE
             ImGui::Checkbox( "Water tessellation (D3D12/Vulkan)", &settings.WaterTessellation );
             ImGui::SetItemTooltip( "Tessellates water in the DX11 wave mode; the edge presplit needs a world reload." );
@@ -2494,6 +2488,13 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
                             Engine::GraphicsEngine->GetDeviceCapabilities().IntegratedGpu,
                             "D3D12/Vulkan: cheaper shader permutations for GPUs that share system memory (fewer\nsky-visibility and shadow taps, unused features and dry-weather wetness compiled out)\nand a compressed R11G11B10 scene colour (not with TAA). Auto is on for integrated GPUs.\nReloads shaders, once more the first time the scene gets wet; the scene colour format\napplies after a restart.",
                             ShaderCategory::All );
+
+                        ImGui::Checkbox( "Visibility Buffer", &settings.VisibilityBuffer );
+                        ImGui::SetItemTooltip( "D3D12/Vulkan: the depth prepass also writes each pixel's draw and triangle. The editor\npicks objects with it, and normals and motion vectors come from it.\nRequires restart." );
+                        ImGui::BeginDisabled( !settings.VisibilityBuffer );
+                        ImGui::Checkbox( "Visibility Buffer Resolve", &settings.VisBufferResolve );
+                        ImGui::SetItemTooltip( "Shades the opaque world, VOBs and characters from the visibility buffer instead of\ndrawing them a second time. Alpha-tested and tessellated geometry stays on the forward path." );
+                        ImGui::EndDisabled();
 
                         FeatureOverrideRow( "Alias Transient Textures", settings,
                             settings.DebugSettings.FeatureSet.UseTransientAliasingOverride,

@@ -939,6 +939,12 @@ void RenderSystemTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
 
     CheckRow( "Threaded Shadow Culling", &settings.ThreadedShadowCulling,
         "Culls the shadow cascades on worker threads instead of the render thread." );
+    if ( IsD3D12() ) {
+        CheckRow( "Accurate Normals [*]", &settings.AccurateNormals,
+            "Precision of the surface normals ambient occlusion and global illumination read. Off halves\n"
+            "their bandwidth for about a degree of error, which helps integrated GPUs.\n"
+            "[*] Applies after a restart." );
+    }
 
     ImGui::SeparatorText( "Memory" );
 
