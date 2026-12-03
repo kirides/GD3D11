@@ -41,6 +41,7 @@
 #include "D3D12VertexPullSelfTest.h"
 #include "D3D12VisPick.h"
 #include "D3D12VisGBuffer.h"
+#include "D3D12VisResolve.h"
 #include "InstancingUtils.h"
 #include "../ThreadPool.h"   // Engine::RenderingThreadPool — MT shadow-cascade cull/record fan-out
 
@@ -5256,6 +5257,9 @@ XRESULT D3D12GraphicsEngine::DrawWorldMesh( bool /*noTextures*/ ) {
     XMFLOAT4X4 viewProj;
     XMStoreFloat4x4( &viewProj, XMMatrixMultiply( XMLoadFloat4x4( &projM ), XMLoadFloat4x4( &viewM ) ) );
 
+    // With [Display] VisBufferResolve the opaque run is shaded from the visibility buffer instead (D3D12VisResolve.cpp).
+    const bool resolved = m_VisResolve && m_VisResolve->ResolveWorld( viewProj );
+
     // Opaque run depth-EQUAL against the prepass (no clip, early depth); alpha-tested run keeps PSO's clip.
     // Tessellated (patch) twins while m_WorldTessActive, matching the prepass of this frame.
     const D3D12PipelineState::WorldPipeline& wp = m_Pipelines.World;
@@ -5288,8 +5292,10 @@ XRESULT D3D12GraphicsEngine::DrawWorldMesh( bool /*noTextures*/ ) {
         // Both phases, in the PSOs the prepass drew them with.
         const bool late = m_GpuWorldTwoPhase && m_GpuWorld->Drawable( D3D12GpuWorld::kViewMainLate );
         if ( m_GpuWorld->Drawable( D3D12GpuWorld::kViewMain ) ) {
-            m_GpuWorld->Draw( m_CmdList, D3D12GpuWorld::kViewMain, false );
-            if ( late ) m_GpuWorld->Draw( m_CmdList, D3D12GpuWorld::kViewMainLate, false );
+            if ( !resolved ) {
+                m_GpuWorld->Draw( m_CmdList, D3D12GpuWorld::kViewMain, false );
+                if ( late ) m_GpuWorld->Draw( m_CmdList, D3D12GpuWorld::kViewMainLate, false );
+            }
             m_CmdList->SetPipelineState( clipPso );
             m_GpuWorld->Draw( m_CmdList, D3D12GpuWorld::kViewMain, true );
             if ( late ) m_GpuWorld->Draw( m_CmdList, D3D12GpuWorld::kViewMainLate, true );
@@ -5298,7 +5304,7 @@ XRESULT D3D12GraphicsEngine::DrawWorldMesh( bool /*noTextures*/ ) {
         return XR_SUCCESS;
     }
     if ( m_WorldDrawCount == 0 ) return XR_SUCCESS;
-    if ( m_WorldOpaqueDrawCount > 0 ) {
+    if ( m_WorldOpaqueDrawCount > 0 && !resolved ) {
         m_CmdList->ExecuteIndirect( m_WorldIndirectCmdSig.Get(), m_WorldOpaqueDrawCount,
             m_WorldDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
     }

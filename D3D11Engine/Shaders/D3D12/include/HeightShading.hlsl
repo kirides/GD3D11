@@ -62,7 +62,7 @@ HeightCtx HeightBegin( uint slot, float2 uv, SurfGrad g, float3 N, float4 wtan, 
     [branch]
     if ( HeightShading > 0.0 && HeightDepth > 0.0 && slot != 0xFFFFFFFFu )
     {
-        const Texture2D<float4> tex = GD_HEAP( slot );
+        const Texture2D<float4> tex = GD_HEAP_MAT( slot );
         const HeightFrame f = HeightMakeFrame( g.posDx, g.posDy, N, wtan, density, gx, gy );
         c.gU = f.gU; c.gV = f.gV;
         c.N = N;
@@ -82,7 +82,7 @@ HeightCtx HeightBegin( uint slot, float2 uv, SurfGrad g, float3 N, float4 wtan, 
 // Shading normal from the height field's surface gradient; only for materials without a normal map
 float3 HeightNormal( HeightCtx c, float2 uv, float3 N )
 {
-    const Texture2D<float4> tex = GD_HEAP( c.slot );
+    const Texture2D<float4> tex = GD_HEAP_MAT( c.slot );
     const float2 o = c.invDims * exp2( c.lod );
     const float dHdu = ( tex.SampleLevel( smp, uv + float2( o.x, 0 ), c.lod ).r - tex.SampleLevel( smp, uv - float2( o.x, 0 ), c.lod ).r ) / ( 2.0 * o.x );
     const float dHdv = ( tex.SampleLevel( smp, uv + float2( 0, o.y ), c.lod ).r - tex.SampleLevel( smp, uv - float2( 0, o.y ), c.lod ).r ) / ( 2.0 * o.y );
@@ -95,7 +95,7 @@ float3 HeightNormal( HeightCtx c, float2 uv, float3 N )
 // AO factor for texels below the local average height
 float HeightCavity( HeightCtx c, float2 uv )
 {
-    const Texture2D<float4> tex = GD_HEAP( c.slot );
+    const Texture2D<float4> tex = GD_HEAP_MAT( c.slot );
     const float hAvg = tex.SampleLevel( smp, uv, c.lod + 3.0 ).r;
     const float below = max( hAvg - c.h, 0.0 ) * HeightDepth;
     return lerp( 1.0, saturate( 1.0 - below / kCavityRange ), c.fade );
@@ -111,7 +111,7 @@ float HeightMicroShadow( HeightCtx c, float2 uv, float3 L )
     const float tTop = ( 1.0 - c.h ) * HeightDepth / lz;                       // ray leaves the top of the height field
     const float tMax = min( tTop, kHeightRayUvMax / max( length( dUv ), 1e-6 ) );
     const float riseH = lz / HeightDepth;                                       // ray height (0..1) per unit travel
-    const Texture2D<float4> tex = GD_HEAP( c.slot );
+    const Texture2D<float4> tex = GD_HEAP_MAT( c.slot );
     float occ = 0.0;
     [loop]
     for ( int i = 1; i <= 32; i++ )
@@ -168,7 +168,7 @@ float2 PomResolve( uint slot, float2 uv, SurfGrad g, float3 wpos, float3 wnrm, f
             const bool silhouettes = ( (uint)PomFlags & 2u ) != 0u;
             const float2 curv = silhouettes ? pom.zw * w : float2( 0, 0 );
             const float invD = 1.0 / max( D, 1e-4 );
-            const Texture2D<float4> tex = GD_HEAP( slot );
+            const Texture2D<float4> tex = GD_HEAP_MAT( slot );
             const int n = clamp( (int)PomSteps, 4, kPomMaxSteps );
             precise float tLo = 0.0, tHit = 1.0, hrel;
             bool entered = false, hit = false, left = false;

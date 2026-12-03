@@ -236,14 +236,14 @@ float4 ShadeWorld( VS_OUT i, SurfGrad g, uniform bool alphaTest )
     float3 N = normalize( i.wnrm );
     float3 geomN = N;
     if ( alphaTest ) i.uv = PomResolve( heightSlot, i.uv, g, i.wpos, geomN, i.wtan, i.pom );   // same call as the prepass PSClip; height materials run here
-    Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );   // bindless diffuse (ExecuteIndirect, P2.11)
+    Texture2D difTex = GD_HEAP_MAT( DiffuseSlot( MatDiffuseIndex ) );   // bindless diffuse (ExecuteIndirect, P2.11)
     // Every fetch uses the gradients of the original uv: POM shifts it per pixel.
     float4 t = difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy );
     if ( alphaTest ) clip( t.a - 0.5 );       // fixed alpha-test cutout (opaque textures have a==1 -> kept)
     const HeightCtx hc = HeightBegin( heightSlot, i.uv, g, geomN, i.wtan, i.pom.x, i.fogDist );
     if ( MatNormalIndex != 0xffffffff )       // bindless normal map (BC5/BC1, Z reconstructed) if this material has one
     {
-        Texture2D nrmTex = GD_HEAP( MatNormalIndex );
+        Texture2D nrmTex = GD_HEAP_MAT( MatNormalIndex );
         N = PerturbNormal( N, g, i.wtan, nrmTex, i.uv, smp, MatNormalStrength );
     }
     else if ( hc.fade > 0.0 )

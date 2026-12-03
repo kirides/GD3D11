@@ -74,7 +74,7 @@ float3 ApplyDetailTexture( float3 albedoGamma, float2 uv, SurfGrad g, MaterialFx
     [branch]
     if ( fx.DetailScale > 0.0 )
     {
-        Texture2D detail = GD_HEAP( fx.DetailSlot );
+        Texture2D detail = GD_HEAP_MAT( fx.DetailSlot );
         const SurfGrad dg = SurfGradScaleUv( g, fx.DetailScale );
         albedoGamma = saturate( albedoGamma * 2.0 * detail.SampleGrad( s, uv * fx.DetailScale, dg.uvDx, dg.uvDy ).rgb );
     }

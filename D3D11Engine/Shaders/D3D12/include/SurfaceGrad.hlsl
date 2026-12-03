@@ -3,6 +3,15 @@
 #ifndef SURFGRAD_ANALYTIC
 #define SURFGRAD_ANALYTIC 0
 #endif
+// A material's textures. Draw-uniform in the forward pixel shaders; the visibility-buffer resolve (MATERIALCB_STATIC)
+// shades a different material in each lane, which needs NonUniformResourceIndex or a wave reads one lane's texture.
+#ifndef GD_HEAP_MAT
+#ifdef MATERIALCB_STATIC
+#define GD_HEAP_MAT( i ) GD_HEAP_NONUNIFORM( i )
+#else
+#define GD_HEAP_MAT( i ) GD_HEAP( i )
+#endif
+#endif
 // Screen-space gradients of a shaded surface point: everything the lit World/Vob/Skeletal shading needs from
 // ddx/ddy, taken once up front. Texture fetches use SampleGrad with uvDx/uvDy, tangent frames are built from
 // posDx/posDy, so the same shading code runs where there are no quad derivatives: the forward pixel shaders

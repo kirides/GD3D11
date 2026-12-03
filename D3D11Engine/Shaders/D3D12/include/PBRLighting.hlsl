@@ -296,7 +296,7 @@ static const uint ORM_FORMAT_SHIFT = 30;
 //   2 = Roughness   (_R.DDS):  r=Roughness only, AO defaults to 1, Metallic to 0
 float3 SampleOrm( uint packedOrmIndex, float2 uv, SurfGrad g )
 {
-    Texture2D ormTex = GD_HEAP( packedOrmIndex & ORM_INDEX_MASK );
+    Texture2D ormTex = GD_HEAP_MAT( packedOrmIndex & ORM_INDEX_MASK );
     float4 s = ormTex.SampleGrad( smp, uv, g.uvDx, g.uvDy );
     uint fmt = packedOrmIndex >> ORM_FORMAT_SHIFT;
     if ( fmt == 1 ) return float3( s.r, s.g, 0.0 );

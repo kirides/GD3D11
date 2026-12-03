@@ -14,18 +14,30 @@ static const uint VIS_SRC_SCENE  = 8u;    // t4: the GPU scene list
 static const uint VIS_SRC_SKEL   = 16u;   // t8
 static const uint VIS_SRC_ATTACH = 32u;   // t9/t11
 
-ByteAddressBuffer VisWorldArgs   : register( t0 );    // WorldDrawCommand (40 B), CPU-built ring of this frame
-ByteAddressBuffer VisEarlyArgs   : register( t1 );    // WorldDrawCommand, D3D12GpuWorld main view
-ByteAddressBuffer VisLateArgs    : register( t2 );    // WorldDrawCommand, D3D12GpuWorld main view, late phase
+// A pass that binds other t registers moves these: the world resolve (VisResolve.hlsl) defines VIS_WORLD_ONLY and
+// puts the six world sources where World.hlsl has nothing.
+#ifndef VIS_REG_WORLD_ARGS
+#define VIS_REG_WORLD_ARGS t0
+#define VIS_REG_EARLY_ARGS t1
+#define VIS_REG_LATE_ARGS  t2
+#define VIS_REG_WORLD_IB   t5
+#define VIS_REG_EARLY_IB   t6
+#define VIS_REG_LATE_IB    t7
+#endif
+ByteAddressBuffer VisWorldArgs   : register( VIS_REG_WORLD_ARGS );    // WorldDrawCommand (40 B), CPU-built ring of this frame
+ByteAddressBuffer VisEarlyArgs   : register( VIS_REG_EARLY_ARGS );    // WorldDrawCommand, D3D12GpuWorld main view
+ByteAddressBuffer VisLateArgs    : register( VIS_REG_LATE_ARGS );     // WorldDrawCommand, D3D12GpuWorld main view, late phase
+ByteAddressBuffer VisWorldIb     : register( VIS_REG_WORLD_IB );      // the wrapped world index buffer (R32)
+ByteAddressBuffer VisEarlyIb     : register( VIS_REG_EARLY_IB );      // what the early list indexes: a compacted IB, or the world IB
+ByteAddressBuffer VisLateIb      : register( VIS_REG_LATE_IB );       // the same for the late list
+#ifndef VIS_WORLD_ONLY
 ByteAddressBuffer VisVobArgs     : register( t3 );    // VobDrawCommand (64 B), CPU-built ring of this frame
 ByteAddressBuffer VisSceneArgs   : register( t4 );    // VobDrawCommand, D3D12GpuScene main view
-ByteAddressBuffer VisWorldIb     : register( t5 );    // the wrapped world index buffer (R32)
-ByteAddressBuffer VisEarlyIb     : register( t6 );    // what the early list indexes: a compacted IB, or the world IB
-ByteAddressBuffer VisLateIb      : register( t7 );    // the same for the late list
 ByteAddressBuffer VisSkelArgs    : register( t8 );    // SkeletalDrawCommand (44 B)
 ByteAddressBuffer VisAttachArgs  : register( t9 );    // VobDrawCommand over the attachment arena
 ByteAddressBuffer VisVobInst     : register( t10 );   // the instances the main-view VOB draws bound (compacted when GPU culled)
 ByteAddressBuffer VisAttachInst  : register( t11 );   // the VOB upload ring the attachment draws address
+#endif
 
 static const uint kVisWorldStride = 40u;   // D3D12GraphicsEngine::WorldDrawCommand
 static const uint kVisVobStride   = 64u;   // D3D12GraphicsEngine::VobDrawCommand

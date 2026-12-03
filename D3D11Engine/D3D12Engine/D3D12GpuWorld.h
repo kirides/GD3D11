@@ -75,6 +75,8 @@ public:
     bool Drawable( UINT view ) const { return m_ArgsDrawable[view]; }
     /** A view's command list (WorldDrawCommand, the alpha list from CommandCapacity on); INDIRECT_ARGUMENT while Drawable. */
     Rhi::Resource* Args( UINT view ) const { return m_Args[view].Get(); }
+    /** Commands per list of a view: its alpha-tested list starts at this index of Args. */
+    UINT OpaqueCapacity( UINT view ) const { return CommandCapacity( view ); }
     /** The index buffer a view's commands index when Cull compacted it this frame, else nullptr (the world IB). */
     Rhi::Resource* CompactIndices( UINT view ) const { return m_Compacted[view] ? m_Compact[view].Get() : nullptr; }
     /** -GPUTIMERS: copies the drawn index counts of the main and cascade views for the timer log. Main thread, after the lit pass. */

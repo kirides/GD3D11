@@ -41,6 +41,7 @@ using Microsoft::WRL::ComPtr;
 #include "D3D12VertexPullSelfTest.h"
 #include "D3D12VisPick.h"
 #include "D3D12VisGBuffer.h"
+#include "D3D12VisResolve.h"
 #include "D3D12RenderGraph.h"
 #include "../WorldObjects.h"
 #include "../MorphGpu.h"
@@ -71,6 +72,7 @@ D3D12GraphicsEngine::D3D12GraphicsEngine( Rhi::Backend api ) : m_Api( api ), m_V
     m_VertexPullSelfTest = std::make_unique<D3D12VertexPullSelfTest>( *this );
     m_VisPick = std::make_unique<D3D12VisPick>( *this );
     m_VisGBuffer = std::make_unique<D3D12VisGBuffer>( *this );
+    m_VisResolve = std::make_unique<D3D12VisResolve>( *this );
     m_BackbufferResolution = m_NewResolution = Engine::GAPI->GetRendererState().RendererSettings.LoadedResolution;
     m_Resolution = ComputeRenderResolution( m_BackbufferResolution );
     m_AppliedResolutionScalePercent = Engine::GAPI->GetRendererState().RendererSettings.ResolutionScalePercent;

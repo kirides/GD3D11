@@ -6217,6 +6217,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Display", "WorldTessellationStrength", float_to_string( s.WorldTessellationStrength, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "VisibilityBuffer", to_string_locale_independent( s.VisibilityBuffer ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "AccurateNormals", to_string_locale_independent( s.AccurateNormals ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "VisBufferResolve", to_string_locale_independent( s.VisBufferResolve ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "HeightMapShading", to_string_locale_independent( s.HeightMapShading ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "HeightMapDepth", float_to_string( s.HeightMapDepth, 1 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "HeightMapShadowSteps", to_string_locale_independent( s.HeightMapShadowSteps ).c_str(), ini.c_str() );
@@ -6574,6 +6575,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.WorldTessellationStrength = std::clamp( GetPrivateProfileFloatA( "Display", "WorldTessellationStrength", ds.WorldTessellationStrength, ini ), 0.0f, 1.0f );
         s.VisibilityBuffer = GetPrivateProfileBoolA( "Display", "VisibilityBuffer", ds.VisibilityBuffer, ini );
         s.AccurateNormals = GetPrivateProfileBoolA( "Display", "AccurateNormals", ds.AccurateNormals, ini );
+        s.VisBufferResolve = GetPrivateProfileBoolA( "Display", "VisBufferResolve", ds.VisBufferResolve, ini );
         // Debug views only, read but never saved: lets an automated run pick them without the menu.
         s.DebugSettings.TAA.DisplayVisBuffer = std::clamp<INT>( GetPrivateProfileIntA( "Debug", "DisplayVisBuffer", 0, ini.c_str() ), 0, 3 );
         s.DebugSettings.TAA.DisplayNormals = GetPrivateProfileBoolA( "Debug", "DisplayNormals", false, ini );

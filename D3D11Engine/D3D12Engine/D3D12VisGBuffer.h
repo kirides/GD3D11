@@ -17,8 +17,9 @@ struct D3D12VisSources {
     uint32_t Flags = 0;
     std::vector<Rhi::ResourceTransition> Pre, Post;
 
-    /** False when the world index buffer or this frame's world list is missing; then nothing may dispatch. */
-    bool Gather( D3D12GraphicsEngine& E );
+    /** False when the world index buffer or this frame's world list is missing; then nothing may dispatch. `read` is
+        the state the GPU-written lists are read in: compute by default, PIXEL_SHADER_RESOURCE for a pixel shader. */
+    bool Gather( D3D12GraphicsEngine& E, D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE );
 };
 
 /** With the visibility buffer on, the depth prepass writes neither normals nor (but for grass) velocity: this

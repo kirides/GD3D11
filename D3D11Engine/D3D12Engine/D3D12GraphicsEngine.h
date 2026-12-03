@@ -56,6 +56,7 @@ class D3D12GeometryStreams;
 class D3D12VertexPullSelfTest;
 class D3D12VisPick;
 class D3D12VisGBuffer;
+class D3D12VisResolve;
 struct D3D12VisSources;
 class D3D12HeapCheck;
 class D3D12GpuTimers;
@@ -86,6 +87,7 @@ class D3D12GraphicsEngine : public BaseGraphicsEngine {
     friend class D3D12VertexPullSelfTest;
     friend class D3D12VisPick;
     friend class D3D12VisGBuffer;
+    friend class D3D12VisResolve;
     friend struct D3D12VisSources;
 
 public:
@@ -1029,6 +1031,7 @@ private:
     std::unique_ptr<D3D12VertexPullSelfTest> m_VertexPullSelfTest; // one-shot SV_VertexID/InstanceID base check
     std::unique_ptr<D3D12VisGBuffer> m_VisGBuffer;   // normals and velocity from the visibility buffer (D3D12VisGBuffer.cpp)
     std::unique_ptr<D3D12VisPick> m_VisPick;   // editor picking from the visibility buffer (D3D12VisPick.cpp)
+    std::unique_ptr<D3D12VisResolve> m_VisResolve;   // opaque world shaded from the visibility buffer (D3D12VisResolve.cpp)
     // [Debug] VertexPulling A/B: latched once per frame in OnStartWorldRendering (after the stream table refresh); every
     // world and VOB pass of the frame reads these, so prepass and lit pass always agree and the two never mix.
     // m_WorldVbSlot = the world VB's heap index = the stream table's base.

@@ -23,7 +23,7 @@ namespace {
     constexpr uint32_t kWriteNormals = 1u << 8, kWriteVelocity = 1u << 9;
 }
 
-bool D3D12VisSources::Gather( D3D12GraphicsEngine& E ) {
+bool D3D12VisSources::Gather( D3D12GraphicsEngine& E, D3D12_RESOURCE_STATES read ) {
     Pre.clear();
     Post.clear();
     Flags = 0;
@@ -37,10 +37,10 @@ bool D3D12VisSources::Gather( D3D12GraphicsEngine& E ) {
     for ( D3D12_GPU_VIRTUAL_ADDRESS& a : Srv ) a = fallback;
     Srv[5] = Srv[6] = Srv[7] = wib->GetGpuVirtualAddress();
 
-    // The GPU-written lists rest in a state compute can't read; read them alongside it for the dispatch.
+    // The GPU-written lists rest in a state a shader can't read; read them alongside it for the pass.
     auto readAlso = [&]( Rhi::Resource* r, D3D12_RESOURCE_STATES rest ) {
-        Pre.push_back( { r, rest, rest | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE } );
-        Post.push_back( { r, rest | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, rest } );
+        Pre.push_back( { r, rest, rest | read } );
+        Post.push_back( { r, rest | read, rest } );
     };
     if ( E.m_GpuWorldActive && E.m_GpuWorld ) {
         const UINT views[2] = { D3D12GpuWorld::kViewMain, D3D12GpuWorld::kViewMainLate };
