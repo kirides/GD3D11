@@ -911,7 +911,7 @@ void ImGuiEditorView::VisualizeMeshInfo(MeshInfo* m, const XMFLOAT4& color, bool
         return slim ? (*slim)[idx].Position : m->Vertices[idx].Position;
     };
     auto edgeMark = [&](VERTEX_INDEX idx) -> float {
-        return slim ? (*slim)[idx].TexCoord2.x : m->Vertices[idx].TexCoord2.x;
+        return slim ? 1.0f : m->Vertices[idx].TexCoord2.x;   // the slim world copy keeps no edge marks
     };
 
     for (unsigned int i = 0; i < m->Indices.size(); i += 3) {

@@ -7226,14 +7226,12 @@ void GothicAPI::CreatezCPolygonsForSections() {
 
                 first.Material->SetAlphaFunc( zMAT_ALPHA_FUNC_NONE );
 
-                // The world mesh only keeps WorldVertexCPU now, so rebuild the full vertices this wants.
-                // Per-vertex normals come out zero; zCPolygon::CalcNormal() still derives the polygon plane
+                // The world mesh only keeps positions now (WorldVertexCPU), so rebuild the full vertices this
+                // wants. Normals and UVs come out zero; zCPolygon::CalcNormal() still derives the polygon plane
                 // from the positions, which is what the BSP/collision side of this path uses.
                 std::vector<ExVertexStruct> rebuilt( second->CpuVertices.size() );
                 for ( size_t v = 0; v < second->CpuVertices.size(); ++v ) {
                     rebuilt[v].Position = second->CpuVertices[v].Position;
-                    rebuilt[v].TexCoord = second->CpuVertices[v].TexCoord;
-                    rebuilt[v].TexCoord2 = second->CpuVertices[v].TexCoord2;
                 }
 
                 WorldConverter::ConvertExVerticesTozCPolygons( rebuilt, second->Indices, first.Material, section.SectionPolygons );

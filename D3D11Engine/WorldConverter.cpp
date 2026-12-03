@@ -805,8 +805,10 @@ namespace {
         // because they move the whole ExVertexStruct stride, including Tangent).
         GenerateTangents( mesh->Vertices, mesh->Indices );
 
-        // Optimize faces/vertices (optional - see RendererSettings.EnableMeshOptimization)
-        OptimizeMeshBuffers( mesh->MeshVertexBuffer.get(), mesh->Indices, mesh->Vertices, &mesh->ShadowIndices, nullptr );
+        // Optimize faces/vertices (optional - see RendererSettings.EnableMeshOptimization). The welded shadow
+        // indices are D3D11's: D3D12 and Vulkan draw world shadows from the wrapped mesh's own indices.
+        OptimizeMeshBuffers( mesh->MeshVertexBuffer.get(), mesh->Indices, mesh->Vertices,
+            Engine::IsModernBackend() ? nullptr : &mesh->ShadowIndices, nullptr );
 
         // Must run after OptimizeMeshBuffers and before shadow-index derivation below - see
         // ClusterWorldMeshTriangles's comment.
@@ -872,127 +874,6 @@ namespace {
             XMStoreFloat3( &result, n );
             vertices[i].Normal = result;
         }
-    }
-}
-
-/** Collects all world-polys in the specific range. Drops all materials that have no alphablending */
-void WorldConverter::WorldMeshCollectPolyRange( const float3& position, float range, std::map<int, std::map<int, WorldMeshSectionInfo>>& inSections,
-    std::vector<MeshDrawRange>& outMeshes ) {
-    ZoneScoped;
-
-    INT2 s = GetSectionOfPos( position );
-    MeshKey opaqueKey;
-    opaqueKey.Material = nullptr;
-    opaqueKey.Info = nullptr;
-    opaqueKey.Texture = nullptr;
-
-    MeshInfo* opaqueMesh = new MeshInfo;
-    outMeshes.push_back( MeshDrawRange{ opaqueMesh, opaqueKey, 0, 0 } );
-
-    XMVECTOR xmPosition = XMLoadFloat3( &position );
-
-
-    XMVECTOR vRange2 = XMVectorReplicate( range * range );
-
-    // Generate the meshes
-    for ( auto const& itx : Engine::GAPI->GetWorldSections() ) {
-        for ( auto const& ity : itx.second ) {
-            float px = static_cast<float>(itx.first - s.x);
-            float py = static_cast<float>(ity.first - s.y);
-            float len = sqrtf((px * px) + (py * py));
-            if ( len < 2 ) {
-                // Check all polys from all meshes
-                for ( auto const& it : ity.second.WorldMeshes ) {
-                    MeshInfo* m = nullptr;
-
-                    // Create new mesh-part for alphatested surfaces
-                    if ( it.first.Texture && it.first.Texture->HasAlphaChannel() ) {
-                        for ( const MeshDrawRange& range : outMeshes ) {
-                            if ( it.first == range.Key ) {
-                                m = range.Mesh;
-                                break;
-                            }
-                        }
-                        if ( m == nullptr ) {
-                            m = new MeshInfo;
-                            outMeshes.push_back( MeshDrawRange{ m, it.first, 0, 0 } );
-                        }
-                    } else {
-                        // Just use the same mesh for opaque surfaces
-                        m = opaqueMesh;
-                    }
-
-                    // The source world mesh only keeps the slim CPU copy (see WorldVertexCPU), so the caster
-                    // vertices are rebuilt with Normal/Color/Tangent zeroed. Lossless here: these meshes are
-                    // only drawn into point-light cubes, which write depth and alpha-test on TexCoord.
-                    const std::vector<WorldVertexCPU>& src = it.second->CpuVertices;
-                    if ( src.empty() ) {
-                        continue;
-                    }
-
-                    // reserve required size beforehand to avoid multiple reallocations
-                    m->Vertices.reserve( src.size() );
-                    for ( unsigned int i = 0; i < it.second->Indices.size(); i += 3 ) {
-                        // Check if one of them is in range
-
-                        XMVECTOR v0 = XMLoadFloat3( &src[it.second->Indices[i + 0]].Position );
-                        XMVECTOR v1 = XMLoadFloat3( &src[it.second->Indices[i + 1]].Position );
-                        XMVECTOR v2 = XMLoadFloat3( &src[it.second->Indices[i + 2]].Position );
-
-                        if ( XMVector3Less( XMVector3LengthSq( XMVectorSubtract( xmPosition, v0 ) ), vRange2 ) ||
-                            XMVector3Less( XMVector3LengthSq( XMVectorSubtract( xmPosition, v1 ) ), vRange2 ) ||
-                            XMVector3Less( XMVector3LengthSq( XMVectorSubtract( xmPosition, v2 ) ), vRange2 ) ) {
-                            for ( int v = 0; v < 3; v++ ) {
-                                const WorldVertexCPU& sv = src[it.second->Indices[i + v]];
-                                ExVertexStruct& dv = m->Vertices.emplace_back();
-                                dv.Position = sv.Position;
-                                dv.TexCoord = sv.TexCoord;
-                                dv.TexCoord2 = sv.TexCoord2;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Index all meshes
-    for ( size_t i = 0; i < outMeshes.size(); ) {
-        MeshDrawRange it = outMeshes[i];
-
-        if ( it.Mesh->Vertices.empty() ) {
-            delete it.Mesh;
-            if ( i != outMeshes.size() - 1 ) {
-                outMeshes[i] = std::move( outMeshes.back() );
-            }
-            outMeshes.pop_back();
-            continue;
-        }
-
-        std::vector<VERTEX_INDEX> indices;
-        std::vector<ExVertexStruct> vertices;
-        IndexVertices( &it.Mesh->Vertices[0], it.Mesh->Vertices.size(), vertices, indices );
-
-        it.Mesh->Vertices = std::move( vertices );
-        it.Mesh->Indices = std::move( indices );
-
-        // Create the buffers
-        Engine::GraphicsEngine->CreateVertexBuffer( it.Mesh->MeshVertexBuffer );
-        Engine::GraphicsEngine->CreateVertexBuffer( it.Mesh->MeshIndexBuffer );
-
-        // Optimize index and vertex locality before uploading immutable buffers (optional).
-        OptimizeMeshBuffers( it.Mesh->MeshVertexBuffer.get(), it.Mesh->Indices, it.Mesh->Vertices,
-            &it.Mesh->ShadowIndices, nullptr );
-
-        // Init and fill them
-        it.Mesh->MeshVertexBuffer->Init( &it.Mesh->Vertices[0], it.Mesh->Vertices.size() * sizeof( ExVertexStruct ), D3D11VertexBuffer::B_VERTEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
-        it.Mesh->MeshIndexBuffer->Init( &it.Mesh->Indices[0], it.Mesh->Indices.size() * sizeof( VERTEX_INDEX ), D3D11VertexBuffer::B_INDEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
-        CreateShadowIndexBuffer( it.Mesh );
-
-        // Keep IndexCount in sync for callers reading MeshDrawRange directly.
-        outMeshes[i].IndexCount = static_cast<uint32_t>(it.Mesh->Indices.size());
-
-        ++i;
     }
 }
 
@@ -1635,9 +1516,16 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
     std::vector<unsigned int> wrappedShadowIndices;
     std::vector<unsigned int> shadowOffsets;
 
-    // Calculate fat vertexbuffer
+    // Calculate fat vertexbuffer. The shadow-index pass is D3D11's alone; it also built a second full copy of
+    // every vertex only to throw it away, the largest allocation of the whole world load.
+    const bool shadowIndexBuffer = !Engine::IsModernBackend();
     WorldConverter::WrapVertexBuffers( vertexBuffers, indexBuffers, wrappedVertices, wrappedIndices, offsets );
-    WorldConverter::WrapVertexBuffers( vertexBuffers, shadowIndexBuffers, wrappedShadowVertices, wrappedShadowIndices, shadowOffsets );
+    if ( shadowIndexBuffer ) {
+        WorldConverter::WrapVertexBuffers( vertexBuffers, shadowIndexBuffers, wrappedShadowVertices, wrappedShadowIndices, shadowOffsets );
+        std::vector<ExVertexStruct>().swap( wrappedShadowVertices );
+    } else {
+        shadowOffsets = offsets;
+    }
 
     // Propergate the offsets
     int i = 0;
@@ -1656,7 +1544,7 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
     MeshInfo* wmi = new MeshInfo();
     Engine::GraphicsEngine->CreateVertexBuffer( wmi->MeshVertexBuffer );
     Engine::GraphicsEngine->CreateVertexBuffer( wmi->MeshIndexBuffer );
-    Engine::GraphicsEngine->CreateVertexBuffer( wmi->MeshShadowIndexBuffer );
+    if ( shadowIndexBuffer ) Engine::GraphicsEngine->CreateVertexBuffer( wmi->MeshShadowIndexBuffer );
 
     // Init and fill them. The wrapped world mesh is uploaded in the packed 36-byte GPU format
     // (see VertexPacking.h); it is drawn by VS_ExPacked (color) / the packed alpha depth-shadow path.
@@ -1665,7 +1553,8 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
         wmi->MeshVertexBuffer->Init( packed.data(), static_cast<unsigned int>(packed.size() * sizeof( ExVertexStructGPU )), D3D11VertexBuffer::B_VERTEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
     }
     wmi->MeshIndexBuffer->Init( &wrappedIndices[0], wrappedIndices.size() * sizeof( unsigned int ), D3D11VertexBuffer::B_INDEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
-    wmi->MeshShadowIndexBuffer->Init( &wrappedShadowIndices[0], wrappedShadowIndices.size() * sizeof( unsigned int ), D3D11VertexBuffer::B_INDEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
+    if ( shadowIndexBuffer )
+        wmi->MeshShadowIndexBuffer->Init( &wrappedShadowIndices[0], wrappedShadowIndices.size() * sizeof( unsigned int ), D3D11VertexBuffer::B_INDEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
 
     // Position-only companion stream for opaque depth/shadow passes (same ordering as above).
     BuildWrappedPositionBuffer( wmi, wrappedVertices );
@@ -3057,8 +2946,7 @@ void WorldConverter::IndexVertices( ExVertexStruct* input, unsigned int numInput
         if ( inserted ) ++index;
     }
 
-    // 16-bit indices: the per-point-light collector (WorldMeshCollectPolyRange) merges whole section
-    // neighbourhoods into one MeshInfo, so this ceiling is reachable.
+    // 16-bit indices: a mesh merged from many sources can exceed this ceiling.
     if ( static_cast<size_t>(index) > static_cast<size_t>(std::numeric_limits<VERTEX_INDEX>::max()) + 1 ) {
         Logging::Err( "IndexVertices: {} unique vertices exceeds the 16-bit index range - mesh truncated", index );
     }

@@ -43,22 +43,18 @@ struct ExVertexStructGPU {
 };
 static_assert( sizeof( ExVertexStructGPU ) == 36, "ExVertexStructGPU must be 36 bytes to match layout1" );
 
-/** What the CPU keeps of a world-mesh vertex once the GPU buffers are built (28 bytes vs
+/** What the CPU keeps of a world-mesh vertex once the GPU buffers are built (12 bytes vs
     ExVertexStruct's 60). The world mesh is the one geometry set we hold a full second copy of and never
     free, so this is the largest single CPU-side item in a 32-bit address space.
 
-    Exactly the three fields something still reads after world load:
-      Position  - GothicAPI::TraceWorldMesh (ray picking) and the editor overlays.
-      TexCoord  - WorldConverter::WorldMeshCollectPolyRange rebuilds per-point-light caster meshes from
-                  this, and those get alpha-tested in the cube shadow pass, so UV0 has to be exact.
-      TexCoord2 - the editor's edge visualization (ImGuiEditorView::VisualizeMeshInfo).
-    Normal, Color and Tangent are dropped: after upload nothing reads them back except the dead
-    zCPolygon rebuild path (see GothicAPI::CreatezCPolygonsForSections). */
+    Only the position is read after world load: the ray traces (GothicAPI::TraceWorldMesh, grass placement),
+    floating plants, the shore field, the static-light far field, the GPU world's cluster cones and the
+    editor. The UVs went with the point-light caster collector and the D3D11 editor's edge colouring; the
+    Gothic 1 custom-world zCPolygon rebuild (GothicAPI::CreatezCPolygonsForSections) only needs positions. */
 struct WorldVertexCPU {
     float3 Position;
-    float2 TexCoord;
-    float2 TexCoord2;
 };
+static_assert( sizeof( WorldVertexCPU ) == 12, "the slim world copy is positions only" );
 
 struct SimpleObjectVertexStruct {
     float3 Position;
