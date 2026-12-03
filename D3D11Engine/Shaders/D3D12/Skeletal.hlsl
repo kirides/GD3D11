@@ -43,7 +43,7 @@ float4 SampleSkelDiffuse( float2 uv )
 }
 float4 SampleSkelDiffuse( float2 uv, SurfGrad g )
 {
-    Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
+    Texture2D difTex = GD_HEAP_MAT( DiffuseSlot( MatDiffuseIndex ) );
     return difTex.SampleGrad( smp, uv, g.uvDx, g.uvDy );
 }
 TextureCubeArray        PointShadowCubes : register(t5);   // point-light shadow cubes (P2.10d), R16 linear depth
@@ -129,18 +129,21 @@ VS_OUT VSMain( VS_POSED_ENTRY_IN e )
 }
 
 // The skinned-mesh shading. i.uv comes in before the material scroll; g holds the screen gradients of the scrolled
-// uv and of i.wpos. No implicit derivatives in here: the visibility-buffer resolve calls it with analytic ones.
+// uv and of i.wpos. No implicit derivatives in here: the visibility-buffer resolve calls it with analytic ones, and
+// defines SHADE_SKEL_NO_CLIP: its pixels passed the prepass's alpha test already.
 float4 ShadeSkeletal( VS_OUT i, SurfGrad g )
 {
     const MaterialFxEntry fx = LoadMaterialFx( MatDiffuseIndex );
     i.uv += fx.Scroll;
     float4 t = SampleSkelDiffuse( i.uv, g );
+#ifndef SHADE_SKEL_NO_CLIP
     clip( t.a - 0.5 );
+#endif
     float3 N = normalize( i.wnrm );
     float3 geomN = N;
     if ( MatNormalIndex != 0xffffffff )
     {
-        Texture2D nrmTex = GD_HEAP( MatNormalIndex );
+        Texture2D nrmTex = GD_HEAP_MAT( MatNormalIndex );
         N = PerturbNormal( N, g, nrmTex, i.uv, smp );
     }
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );   // AO/Roughness/Metallic, decoded per the material's FxMap layout

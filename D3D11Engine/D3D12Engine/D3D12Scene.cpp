@@ -5665,7 +5665,7 @@ XRESULT D3D12GraphicsEngine::DrawVobsInstanced() {
     XMStoreFloat4x4( &viewProj, XMMatrixMultiply( XMLoadFloat4x4( &projM ), XMLoadFloat4x4( &viewM ) ) );
 
     // With [Display] VisBufferResolve every instanced VOB is shaded from the visibility buffer instead (D3D12VisResolve.cpp).
-    if ( m_VisResolve && m_VisResolve->ResolveVobs( viewProj ) ) {
+    if ( m_VisResolve && m_VisResolve->ResolveVobs( viewProj, false ) ) {
         rs.RendererInfo.FrameDrawnTriangles += m_VobDrawnTriangles;
         return XR_SUCCESS;
     }
@@ -6148,6 +6148,7 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
     // so the tiled light cull bounds tiles to NPCs/monsters (fixing the static near-skeletal cutoff). Depth-only;
     // consumes the shared records. Base meshes via m_Pipelines.Skeletal.DepthPrepassPSO (skinned), attachments via
     // m_Pipelines.World.DepthPrepassVobPSO (packed vertex + instance) — both read only b0 + t0/s0, so no BindFrameLights.
+    m_SkelPrepassVis = m_AttachPrepassVis = false;
     if ( !m_FrameOpen || !m_DepthBuffer ) return;
     if ( m_SkeletalDrawCount == 0 && m_AttachDrawCount == 0 ) return;
 
@@ -6176,6 +6177,7 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         // Motion vectors + normals — see DrawDepthPrepass. The posed previous-frame position (SkinVertices.hlsl)
         // gives NPCs true per-vertex velocity on limbs.
         const bool skelGbuf = motionCb && MotionGBufferActive();
+        m_SkelPrepassVis = skelGbuf && VisBufferActive();
         // See DrawDepthPrepass: opaque prefix with no pixel shader, alpha-tested suffix with the clipping one.
         const bool splitAlpha = !skelGbuf && m_Pipelines.Skeletal.DepthPrepassNoAlphaPSO != nullptr;
         m_CmdList->SetPipelineState( skelGbuf ? PullPick( m_Pipelines.Skeletal.DepthPrepassGBufPSO.Get(), m_Pipelines.Skeletal.DepthPrepassGBufPSOPull.Get() )
@@ -6214,6 +6216,7 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         DX_ZONE( m_CmdList.Get(), "Depth Prepass (attachments)" );
         TracyD3D12ZoneCGX( m_CmdList.Get(), "Depth Prepass (attachments)" );
         const bool attachGbuf = motionCb && MotionGBufferActive();
+        m_AttachPrepassVis = attachGbuf && VisBufferActive();
         // See DrawDepthPrepass: opaque prefix with no pixel shader, alpha-tested suffix with the clipping one.
         const bool attachSplit = !attachGbuf && m_Pipelines.World.DepthPrepassVobAttachNoAlphaPSO != nullptr;
         m_CmdList->SetPipelineState( attachGbuf ? PullPick( m_Pipelines.World.DepthPrepassVobAttachGBufPSO.Get(), m_Pipelines.World.DepthPrepassVobAttachGBufPSOPull.Get() )
@@ -6270,8 +6273,12 @@ void D3D12GraphicsEngine::DrawSkeletalColor() {
     D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( m_Resolution.x ), static_cast<float>( m_Resolution.y ), 0.0f, 1.0f };
     D3D12_RECT     sc = { 0, 0, m_Resolution.x, m_Resolution.y };
 
+    // With [Display] VisBufferResolve both lists are shaded from the visibility buffer instead (D3D12VisResolve.cpp).
+    const bool skelResolved = m_VisResolve && m_SkeletalDrawCount > 0 && m_VisResolve->ResolveSkeletal( viewProj );
+    const bool attachResolved = m_VisResolve && m_AttachDrawCount > 0 && m_VisResolve->ResolveVobs( viewProj, true );
+
     // Base skinned meshes (lit) — one ExecuteIndirect over the shared command set (see the prepass).
-    if ( m_SkeletalDrawCount > 0 && m_SkeletalIndirectCmdSig && m_SkeletalDrawArgs[m_FrameIndex] && m_SkelArena->Ready() ) {
+    if ( !skelResolved && m_SkeletalDrawCount > 0 && m_SkeletalIndirectCmdSig && m_SkeletalDrawArgs[m_FrameIndex] && m_SkelArena->Ready() ) {
         DX_ZONE( m_CmdList.Get(), "Draw skeletal" );
         TracyD3D12ZoneCGX( m_CmdList.Get(), "Draw skeletal" );
         m_CmdList->SetPipelineState( PullPick( m_Pipelines.Skeletal.PSO.Get(), m_Pipelines.Skeletal.PSOPull.Get() ) );
@@ -6295,7 +6302,7 @@ void D3D12GraphicsEngine::DrawSkeletalColor() {
     // VSMainAttach; non-morph attachments get Fatness=0/Scaling=1, a no-op, so this is a drop-in replacement
     // for the plain VobPSO). BindFrameLights() is REQUIRED — the VOB PS reads the light count/grid, so an
     // unbound count would run the loop on garbage → GPU TDR hang.
-    if ( m_AttachDrawCount > 0 && m_VobIndirectCmdSig && m_AttachDrawArgs[m_FrameIndex]
+    if ( !attachResolved && m_AttachDrawCount > 0 && m_VobIndirectCmdSig && m_AttachDrawArgs[m_FrameIndex]
         && m_Pipelines.World.VobAttachPSO && m_Pipelines.World.RootSig && m_AttachArena->Ready() ) {
         DX_ZONE( m_CmdList.Get(), "Draw attachments" );
         TracyD3D12ZoneCGX( m_CmdList.Get(), "Draw attachments" );

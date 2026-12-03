@@ -16,10 +16,13 @@ using Microsoft::WRL::ComPtr;
 namespace {
     // VisClassifyCB, and VisResolveCB of the world pass: { VisIndex, Width, Height, Flags, WorldOpaqueCount, GpuOpaqueCapacity }
     constexpr UINT kConstCount = 6;
-    // VisResolveVobCB: { VisIndex, Width, Height, Flags, VobVbSlot, VobIbSlot, InstanceStride }
-    constexpr UINT kVobConstCount = 7;
+    // VisResolveVobCB: { VisIndex, Width, Height, Flags, VobVbSlot, VobIbSlot, InstanceStride, AttachVbSlot, AttachIbSlot }
+    constexpr UINT kVobConstCount = 9;
+    // VisResolveSkelCB: { VisIndex, Width, Height, Flags, PosUvSlot, NrmPrevSlot, SkelIbSlot }
+    constexpr UINT kSkelConstCount = 7;
     // include/VisResolveCommon.hlsl VIS_RS_*
-    constexpr uint32_t kRsEarly = 1u, kRsLate = 2u, kRsCpu = 4u, kRsVobs = 8u, kRsScene = 16u, kRsPassVob = 1u << 8;
+    constexpr uint32_t kRsEarly = 1u, kRsLate = 2u, kRsCpu = 4u, kRsVobs = 8u, kRsScene = 16u, kRsAttach = 32u, kRsSkel = 64u,
+        kRsPassVob = 1u << 8, kRsPassSkel = 1u << 9;
     constexpr UINT kTileSize = 8;
     constexpr UINT kTileListOffset = 16;   // after the DrawInstanced arguments
     constexpr UINT kWindCount = sizeof( VS_ExConstantBuffer_Wind ) / 4;   // Vob.hlsl WindCB
@@ -39,8 +42,16 @@ namespace {
         kVbViewProj, kVbFog, kVbLights, kVbLightCb, kVbLightGrid, kVbShadowCb, kVbShadowMap, kVbPointShadows,
         kVbWind, kVbAo, kVbConsts, kVbSrc0, kVbTiles = kVbSrc0 + 3,
     };
-    // Which D3D12VisSources::Srv feeds t6..t8 (VisResolveVob.hlsl): the CPU VOB list, the GPU scene list, the instances.
+    // Which D3D12VisSources::Srv feeds t6..t8 (VisResolveVob.hlsl): the CPU VOB list, the GPU scene list, their
+    // instances; for the attachment pass, the attachment list and its instances in place of the VOB ones. That
+    // signature is at the 64-DWORD limit.
     constexpr UINT kVobSrcOf[3] = { 3, 4, 10 };
+    constexpr UINT kAttachSrcOf[3] = { 9, 4, 11 };
+    // Skeletal pass root parameters: Skeletal.hlsl's frame state (as DrawSkeletalColor binds it), then the pass's own.
+    enum : UINT {
+        kSkViewProj, kSkSkelData, kSkFog, kSkLights, kSkLightCb, kSkLightGrid, kSkShadowCb, kSkShadowMap,
+        kSkPointShadows, kSkAo, kSkConsts, kSkArgs, kSkTiles,
+    };
 
     // The frame state both lit shaders read, in the same order in both root signatures.
     void AddLitFrameParams( D3D12RootLayout& rs ) {
@@ -221,6 +232,55 @@ bool D3D12VisResolve::EnsureVobPipeline() {
     return true;
 }
 
+bool D3D12VisResolve::EnsureSkelPipeline() {
+    Rhi::RootSignature* worldRs = E.m_Pipelines.World.RootSig.Get();
+    if ( m_Skel.Pso && m_Skel.BuiltFor == worldRs ) return true;
+    if ( m_Skel.BuiltFor != worldRs ) { m_Skel.Failed = false; m_Skel.Pso.Reset(); }
+    if ( m_Skel.Failed || !worldRs ) return false;
+    m_Skel.Failed = true;   // until everything below succeeded
+    m_Skel.BuiltFor = worldRs;
+    Rhi::Device* device = E.GetRhi();
+
+    ComPtr<ID3DBlob> vs, ps;
+    if ( !E.m_ShaderBackend.CompileFromFile( "VisResolveSkel.hlsl", "VSResolveTile", "vs_6_6", vs.GetAddressOf() )
+        || !E.m_ShaderBackend.CompileFromFile( "VisResolveSkel.hlsl", "PSResolveSkel", "ps_6_6", ps.GetAddressOf() ) ) {
+        Logging::Wrn( "D3D12 visibility-buffer resolve: VisResolveSkel.hlsl failed to compile; skinned meshes stay forward." );
+        return false;
+    }
+    // The registers ShadeSkeletal reads, in Skeletal.hlsl's own numbering (fog b3, lights b4, shadows b5, AO b8).
+    D3D12RootLayout rs;
+    rs.Reset( "VisResolveSkel" );
+    rs.AddConstants( 0, 16, D3D12_SHADER_VISIBILITY_PIXEL );                // b0 ViewProj
+    rs.AddSRV( 3, D3D12_SHADER_VISIBILITY_PIXEL );                          // t3 skeletal ring (instance records)
+    rs.AddConstants( 3, 8, D3D12_SHADER_VISIBILITY_PIXEL );                 // b3 fog
+    rs.AddSRV( 1, D3D12_SHADER_VISIBILITY_PIXEL );                          // t1 lights
+    rs.AddCBV( 4, D3D12_SHADER_VISIBILITY_PIXEL );                          // b4 LightCB
+    rs.AddSRV( 2, D3D12_SHADER_VISIBILITY_PIXEL );                          // t2 light grid
+    rs.AddCBV( 5, D3D12_SHADER_VISIBILITY_PIXEL );                          // b5 shadow CB
+    rs.AddTable( D3D12RootLayout::SRVRange( 4, 1, 0, D3D12RootLayout::RangeStatic ), D3D12_SHADER_VISIBILITY_PIXEL );   // t4 CSM
+    rs.AddTable( D3D12RootLayout::SRVRange( 5, 1, 0, D3D12RootLayout::RangeStatic ), D3D12_SHADER_VISIBILITY_PIXEL );   // t5 point shadows
+    rs.AddConstants( 8, 1, D3D12_SHADER_VISIBILITY_PIXEL );                 // b8 AOCB
+    rs.AddConstants( 6, kSkelConstCount, D3D12_SHADER_VISIBILITY_ALL );     // b6 VisResolveSkelCB
+    rs.AddSRV( 6, D3D12_SHADER_VISIBILITY_PIXEL );                          // t6 skeletal list
+    rs.AddSRV( 12, D3D12_SHADER_VISIBILITY_VERTEX );                        // t12 tile list
+    AddLitSamplers( rs );
+    if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) ) {
+        Logging::Wrn( "D3D12 visibility-buffer resolve: skeletal root signature failed; skinned meshes stay forward." );
+        return false;
+    }
+    rs.ValidateShaders( {
+        { vs.Get(), "VisResolveSkel.hlsl:VSResolveTile", D3D12_SHADER_VISIBILITY_VERTEX },
+        { ps.Get(), "VisResolveSkel.hlsl:PSResolveSkel", D3D12_SHADER_VISIBILITY_PIXEL },
+    } );
+    if ( !CreateTilePso( device, rs.Get(), vs.Get(), ps.Get(), m_Skel.Pso ) ) {
+        Logging::Wrn( "D3D12 visibility-buffer resolve: skeletal pipeline creation failed; skinned meshes stay forward." );
+        return false;
+    }
+    m_Skel.RootSig = rs.RootSig();
+    m_Skel.Failed = false;
+    return true;
+}
+
 bool D3D12VisResolve::EnsureTiles() {
     const UINT count = ( ( E.m_Resolution.x + kTileSize - 1 ) / kTileSize ) * ( ( E.m_Resolution.y + kTileSize - 1 ) / kTileSize );
     if ( m_Tiles && m_TilesFor >= count ) return true;
@@ -332,31 +392,40 @@ bool D3D12VisResolve::ResolveWorld( const DirectX::XMFLOAT4X4& viewProj ) {
     return true;
 }
 
-bool D3D12VisResolve::ResolveVobs( const DirectX::XMFLOAT4X4& viewProj ) {
-    if ( !Enabled() || !E.m_VobPrepassVis || !E.m_GeometryStreams ) return false;
+bool D3D12VisResolve::ResolveVobs( const DirectX::XMFLOAT4X4& viewProj, bool attachments ) {
+    if ( !Enabled() || !E.m_GeometryStreams ) return false;
+    if ( attachments ? !E.m_AttachPrepassVis : !E.m_VobPrepassVis ) return false;
     using S = D3D12GeometryStreams::Stream;
     const D3D12GeometryStreams& gs = *E.m_GeometryStreams;
-    if ( gs.Slot( S::VobVB ) == UINT_MAX || gs.Slot( S::VobIB ) == UINT_MAX ) return false;
+    if ( attachments ? ( gs.Slot( S::AttachVB ) == UINT_MAX || gs.Slot( S::AttachIB ) == UINT_MAX )
+                     : ( gs.Slot( S::VobVB ) == UINT_MAX || gs.Slot( S::VobIB ) == UINT_MAX ) )
+        return false;
     D3D12VisSources src;
     if ( !src.Gather( E, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE ) ) return false;
     // Every list the forward pass would draw has to be readable here, or its VOBs would go missing.
-    const bool cpuDraws = E.m_VobDrawCount > 0 && E.GetVobDrawArgsBuffer();
-    const bool sceneDraws = E.m_GpuSceneActive && E.m_GpuScene && E.m_GpuScene->ArgsDrawable;
-    if ( cpuDraws && !( src.Flags & D3D12VisSources::kVobs ) ) return false;
-    if ( sceneDraws && !( src.Flags & D3D12VisSources::kScene ) ) return false;
-    const uint32_t flags = kRsPassVob | ( cpuDraws ? kRsVobs : 0u ) | ( sceneDraws ? kRsScene : 0u );
-    if ( !( flags & ( kRsVobs | kRsScene ) ) ) return false;
+    uint32_t flags = kRsPassVob;
+    if ( attachments ) {
+        if ( !( src.Flags & D3D12VisSources::kAttach ) ) return false;
+        flags |= kRsAttach;
+    } else {
+        const bool cpuDraws = E.m_VobDrawCount > 0 && E.GetVobDrawArgsBuffer();
+        const bool sceneDraws = E.m_GpuSceneActive && E.m_GpuScene && E.m_GpuScene->ArgsDrawable;
+        if ( cpuDraws && !( src.Flags & D3D12VisSources::kVobs ) ) return false;
+        if ( sceneDraws && !( src.Flags & D3D12VisSources::kScene ) ) return false;
+        flags |= ( cpuDraws ? kRsVobs : 0u ) | ( sceneDraws ? kRsScene : 0u );
+        if ( !( flags & ( kRsVobs | kRsScene ) ) ) return false;
+    }
     if ( !EnsureShared() || !EnsureVobPipeline() || !EnsureTiles() ) return false;
 
     D3D12CmdList& cmd = E.m_CmdList;
     DX_ZONE( cmd.Get(), "Visibility buffer VOB resolve" );
     TracyD3D12ZoneCGX( cmd.Get(), "Visibility buffer VOB resolve" );
-    const D3D12GpuTimerScope timer( E.m_GpuTimers.get(), cmd, "vob resolve" );
+    const D3D12GpuTimerScope timer( E.m_GpuTimers.get(), cmd, attachments ? "attach resolve" : "vob resolve" );
 
     const uint32_t width = static_cast<uint32_t>( E.m_Resolution.x ), height = static_cast<uint32_t>( E.m_Resolution.y );
     const uint32_t clsConsts[kConstCount] = { E.m_VisBufferSrvSlot, width, height, flags, 0u, 0u };
     const uint32_t consts[kVobConstCount] = { E.m_VisBufferSrvSlot, width, height, flags,
-        gs.Slot( S::VobVB ), gs.Slot( S::VobIB ), E.VobInstanceStride() };
+        gs.Slot( S::VobVB ), gs.Slot( S::VobIB ), E.VobInstanceStride(), gs.Slot( S::AttachVB ), gs.Slot( S::AttachIB ) };
     Classify( clsConsts, src );
     BeginTiles( m_Vob );
     const FogConstants fog = MakeSceneFogConstants();
@@ -369,8 +438,47 @@ bool D3D12VisResolve::ResolveVobs( const DirectX::XMFLOAT4X4& viewProj ) {
     cmd->SetGraphicsRoot32BitConstants( kVbWind, kWindCount, &E.m_WindBuffer, 0 );
     cmd->SetGraphicsRoot32BitConstants( kVbAo, 1, &E.m_ActiveAOMaskSrvSlot, 0 );
     cmd->SetGraphicsRoot32BitConstants( kVbConsts, kVobConstCount, consts, 0 );
-    for ( UINT t = 0; t < 3; ++t ) cmd->SetGraphicsRootShaderResourceView( kVbSrc0 + t, src.Srv[kVobSrcOf[t]] );
+    for ( UINT t = 0; t < 3; ++t )
+        cmd->SetGraphicsRootShaderResourceView( kVbSrc0 + t, src.Srv[attachments ? kAttachSrcOf[t] : kVobSrcOf[t]] );
     cmd->SetGraphicsRootShaderResourceView( kVbTiles, m_Tiles->GetGPUVirtualAddress() );
+    DrawTiles( src );
+    return true;
+}
+
+bool D3D12VisResolve::ResolveSkeletal( const DirectX::XMFLOAT4X4& viewProj ) {
+    if ( !Enabled() || !E.m_SkelPrepassVis || !E.m_GeometryStreams || !E.m_SkeletalCBBuffer[E.m_FrameIndex] ) return false;
+    using S = D3D12GeometryStreams::Stream;
+    const D3D12GeometryStreams& gs = *E.m_GeometryStreams;
+    if ( gs.Slot( S::SkinnedPosUv ) == UINT_MAX || gs.Slot( S::SkinnedNrmPrev ) == UINT_MAX || gs.Slot( S::SkelIB ) == UINT_MAX )
+        return false;
+    D3D12VisSources src;
+    if ( !src.Gather( E, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE ) || !( src.Flags & D3D12VisSources::kSkel ) ) return false;
+    if ( !EnsureShared() || !EnsureSkelPipeline() || !EnsureTiles() ) return false;
+
+    D3D12CmdList& cmd = E.m_CmdList;
+    DX_ZONE( cmd.Get(), "Visibility buffer skeletal resolve" );
+    TracyD3D12ZoneCGX( cmd.Get(), "Visibility buffer skeletal resolve" );
+    const D3D12GpuTimerScope timer( E.m_GpuTimers.get(), cmd, "skel resolve" );
+
+    const uint32_t width = static_cast<uint32_t>( E.m_Resolution.x ), height = static_cast<uint32_t>( E.m_Resolution.y );
+    const uint32_t flags = kRsPassSkel | kRsSkel;
+    const uint32_t clsConsts[kConstCount] = { E.m_VisBufferSrvSlot, width, height, flags, 0u, 0u };
+    const uint32_t consts[kSkelConstCount] = { E.m_VisBufferSrvSlot, width, height, flags,
+        gs.Slot( S::SkinnedPosUv ), gs.Slot( S::SkinnedNrmPrev ), gs.Slot( S::SkelIB ) };
+    Classify( clsConsts, src );
+    BeginTiles( m_Skel );
+    const FogConstants fog = MakeSceneFogConstants();
+    cmd->SetGraphicsRoot32BitConstants( kSkViewProj, 16, &viewProj, 0 );
+    cmd->SetGraphicsRootShaderResourceView( kSkSkelData, E.m_SkeletalCBBuffer[E.m_FrameIndex]->GetGPUVirtualAddress() );
+    cmd->SetGraphicsRoot32BitConstants( kSkFog, 8, &fog, 0 );
+    E.BindFrameLights( kSkLights, kSkLightCb, kSkLightGrid );
+    cmd->SetGraphicsRootConstantBufferView( kSkShadowCb, E.m_ShadowCBGpu[E.m_FrameIndex] );
+    cmd->SetGraphicsRootDescriptorTable( kSkShadowMap, E.GetSrvGpuHandle( E.m_ShadowMap.GetSrvSlot() ) );
+    cmd->SetGraphicsRootDescriptorTable( kSkPointShadows, E.GetSrvGpuHandle( E.m_PointShadows.GetStaticSrvSlot() ) );
+    cmd->SetGraphicsRoot32BitConstants( kSkAo, 1, &E.m_ActiveAOMaskSrvSlot, 0 );
+    cmd->SetGraphicsRoot32BitConstants( kSkConsts, kSkelConstCount, consts, 0 );
+    cmd->SetGraphicsRootShaderResourceView( kSkArgs, src.Srv[8] );
+    cmd->SetGraphicsRootShaderResourceView( kSkTiles, m_Tiles->GetGPUVirtualAddress() );
     DrawTiles( src );
     return true;
 }

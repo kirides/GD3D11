@@ -1,20 +1,25 @@
 //--------------------------------------------------------------------------------------
 // Visibility-buffer VOB resolve (D3D12VisResolve.cpp): shades the instanced VOBs (the CPU-built list and the GPU
-// scene's) from the visibility buffer instead of drawing them a second time. The world resolve (VisResolve.hlsl)
-// explains the scheme; here the draw key names a VobDrawCommand and the primitive word the triangle and the
-// instance. The three vertices go through what Vob.hlsl's VSMain does to them (wind sway, instance matrix,
-// material waves), and ShadeVob runs without its alpha test: the prepass dropped what fails it.
+// scene's) and the node attachments from the visibility buffer instead of drawing them a second time. The world
+// resolve (VisResolve.hlsl) explains the scheme; here the draw key names a VobDrawCommand and the primitive word
+// the triangle and the instance. The three vertices go through what Vob.hlsl's VSMain (wind sway, instance
+// matrix, material waves) or VSMainAttach (fatness and scale) does to them, and ShadeVob runs without its alpha
+// test: the prepass dropped what fails it.
 //--------------------------------------------------------------------------------------
 #define SURFGRAD_ANALYTIC 1
 #define MATERIALCB_STATIC 1
 #define SHADE_VOB_NO_CLIP 1
 #include "Vob.hlsl"
 #include "include/VertexFetch.hlsl"
-// Vob.hlsl holds t0..t5; the VOB sources of include/VisTriangle.hlsl move above them.
+// Vob.hlsl holds t0..t5; the VOB sources of include/VisTriangle.hlsl move above them. The root signature has room
+// for three: the attachment pass (VIS_RS_ATTACH, never together with VIS_RS_VOBS) binds its list and instances in
+// place of the VOB ones, and the attachment registers stay unread.
 #define VIS_VOB_ONLY 1
-#define VIS_REG_VOB_ARGS   t6
-#define VIS_REG_SCENE_ARGS t7
-#define VIS_REG_VOB_INST   t8
+#define VIS_REG_VOB_ARGS    t6
+#define VIS_REG_SCENE_ARGS  t7
+#define VIS_REG_VOB_INST    t8
+#define VIS_REG_ATTACH_ARGS t9
+#define VIS_REG_ATTACH_INST t10
 #include "include/VisTriangle.hlsl"
 
 // b6 is free here: MaterialCB became per-pixel statics (MATERIALCB_STATIC).
@@ -27,6 +32,8 @@ cbuffer VisResolveVobCB : register( b6 )
     uint VobVbSlot;          // D3D12GeometryStreams: the VOB arena's vertices and indices
     uint VobIbSlot;
     uint InstanceStride;     // VobInstanceInfo bytes
+    uint AttachVbSlot;       // the attachment arena's
+    uint AttachIbSlot;
 };
 
 #include "include/VisResolveTile.hlsl"
@@ -39,14 +46,14 @@ struct VobCommand
     float2 windHeights;
 };
 
-VobCommand LoadVobCommand( ByteAddressBuffer args, uint index, uint2 v )
+VobCommand LoadVobCommand( ByteAddressBuffer args, ByteAddressBuffer ib, uint index, uint2 v )
 {
     uint startIndex, instanceBase;
     int baseVertex;
     VisVobCommand( args, index, startIndex, baseVertex, instanceBase );
     const uint at = index * kVisVobStride;
     VobCommand c;
-    c.tri = VisArenaTriangle( GD_HEAP( VobIbSlot ), startIndex, baseVertex, v.y & 0xFFFFu );
+    c.tri = VisArenaTriangle( ib, startIndex, baseVertex, v.y & 0xFFFFu );
     c.instance = VisVobInstance( instanceBase, v.y >> kVisInstanceShift );
     c.normal = args.Load( at );
     c.orm = args.Load( at + 4u );
@@ -66,10 +73,12 @@ float4 PSResolveVob( VS_RESOLVE_OUT input ) : SV_Target
     rp.GpuOpaqueCapacity = 0u;
     if ( !VisResolves( v, rp ) ) discard;
 
-    const uint index = VisDraw( v );
+    const uint kind = VisKind( v ), index = VisDraw( v );
+    const bool attach = kind == kVisKindAttach;
     VobCommand c;
-    if ( VisKind( v ) == kVisKindVob ) c = LoadVobCommand( VisVobArgs, index, v );
-    else c = LoadVobCommand( VisSceneArgs, index, v );
+    if ( kind == kVisKindVob ) c = LoadVobCommand( VisVobArgs, GD_HEAP( VobIbSlot ), index, v );
+    else if ( kind == kVisKindVobScene ) c = LoadVobCommand( VisSceneArgs, GD_HEAP( VobIbSlot ), index, v );
+    else c = LoadVobCommand( VisVobArgs, GD_HEAP( AttachIbSlot ), index, v );   // the attachment list, see above
     MatNormalIndex = c.normal;
     MatOrmIndex = c.orm;
     MatDiffuseIndex = c.diffuse;
@@ -83,8 +92,8 @@ float4 PSResolveVob( VS_RESOLVE_OUT input ) : SV_Target
     w.MinHeight = c.windHeights.x;
     w.MaxHeight = c.windHeights.y;
 
-    // The three vertices, as VSMain outputs them.
-    const ByteAddressBuffer vb = GD_HEAP( VobVbSlot );
+    // The three vertices, as VSMain or VSMainAttach output them.
+    const ByteAddressBuffer vb = GD_HEAP_NONUNIFORM( attach ? AttachVbSlot : VobVbSlot );
     float3 wpos[3], wnrm[3];
     float2 uv[3];
     float3 hc[3];   // clip x, y, w
@@ -92,10 +101,18 @@ float4 PSResolveVob( VS_RESOLVE_OUT input ) : SV_Target
     [unroll] for ( uint k = 0; k < 3; ++k )
     {
         const FetchedVertex f = LoadFull( vb, VF_EX60, c.tri[k] );
-        const float3 local = VobWindDisplaceEx( f.pos, inst.wind, inst.world, WindGlobalTime, false, w );
-        wpos[k] = mul( inst.world, float4( local, 1.0 ) );
-        wpos[k] += MaterialWaveOffset( wpos[k], MatDiffuseIndex, false );
-        wnrm[k] = mul( (float3x3)inst.world, VobWindNormal( f.pos, f.nrm, inst.wind, inst.world, WindGlobalTime, w ) );
+        if ( attach )
+        {
+            wpos[k] = mul( inst.world, float4( ApplyAttachFatness( f.pos, f.nrm, inst.wind ), 1.0 ) );
+            wnrm[k] = mul( (float3x3)inst.world, f.nrm );
+        }
+        else
+        {
+            const float3 local = VobWindDisplaceEx( f.pos, inst.wind, inst.world, WindGlobalTime, false, w );
+            wpos[k] = mul( inst.world, float4( local, 1.0 ) );
+            wpos[k] += MaterialWaveOffset( wpos[k], MatDiffuseIndex, false );
+            wnrm[k] = mul( (float3x3)inst.world, VobWindNormal( f.pos, f.nrm, inst.wind, inst.world, WindGlobalTime, w ) );
+        }
         uv[k] = f.uv;
         const float4 clip = mul( float4( wpos[k], 1.0 ), ViewProj );
         hc[k] = clip.xyw;

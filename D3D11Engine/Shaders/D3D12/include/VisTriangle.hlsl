@@ -14,10 +14,14 @@ static const uint VIS_SRC_SCENE  = 8u;    // t4: the GPU scene list
 static const uint VIS_SRC_SKEL   = 16u;   // t8
 static const uint VIS_SRC_ATTACH = 32u;   // t9/t11
 
-// A pass that binds other t registers moves these: the world resolve (VisResolve.hlsl) defines VIS_WORLD_ONLY and
-// puts the six world sources where World.hlsl has nothing; the VOB resolve (VisResolveVob.hlsl) defines VIS_VOB_ONLY
-// and moves the three VOB sources.
-#ifndef VIS_VOB_ONLY
+// A resolve pass binds the lit shading's t registers first, so it declares only the sources it reads and moves them
+// above those: VisResolve.hlsl defines VIS_WORLD_ONLY, VisResolveVob.hlsl VIS_VOB_ONLY (VOBs, the GPU scene and
+// attachments), VisResolveSkel.hlsl VIS_SKEL_ONLY, each with its VIS_REG_* registers.
+#if !defined( VIS_WORLD_ONLY ) && !defined( VIS_VOB_ONLY ) && !defined( VIS_SKEL_ONLY )
+#define VIS_ALL_SOURCES 1
+#endif
+
+#if defined( VIS_ALL_SOURCES ) || defined( VIS_WORLD_ONLY )
 #ifndef VIS_REG_WORLD_ARGS
 #define VIS_REG_WORLD_ARGS t0
 #define VIS_REG_EARLY_ARGS t1
@@ -33,20 +37,27 @@ ByteAddressBuffer VisWorldIb     : register( VIS_REG_WORLD_IB );      // the wra
 ByteAddressBuffer VisEarlyIb     : register( VIS_REG_EARLY_IB );      // what the early list indexes: a compacted IB, or the world IB
 ByteAddressBuffer VisLateIb      : register( VIS_REG_LATE_IB );       // the same for the late list
 #endif
-#ifndef VIS_WORLD_ONLY
+
+#if defined( VIS_ALL_SOURCES ) || defined( VIS_VOB_ONLY )
 #ifndef VIS_REG_VOB_ARGS
-#define VIS_REG_VOB_ARGS   t3
-#define VIS_REG_SCENE_ARGS t4
-#define VIS_REG_VOB_INST   t10
+#define VIS_REG_VOB_ARGS     t3
+#define VIS_REG_SCENE_ARGS   t4
+#define VIS_REG_ATTACH_ARGS  t9
+#define VIS_REG_VOB_INST     t10
+#define VIS_REG_ATTACH_INST  t11
 #endif
-ByteAddressBuffer VisVobArgs     : register( VIS_REG_VOB_ARGS );     // VobDrawCommand (64 B), CPU-built ring of this frame
-ByteAddressBuffer VisSceneArgs   : register( VIS_REG_SCENE_ARGS );   // VobDrawCommand, D3D12GpuScene main view
-ByteAddressBuffer VisVobInst     : register( VIS_REG_VOB_INST );     // the instances the main-view VOB draws bound (compacted when GPU culled)
-#ifndef VIS_VOB_ONLY
-ByteAddressBuffer VisSkelArgs    : register( t8 );    // SkeletalDrawCommand (44 B)
-ByteAddressBuffer VisAttachArgs  : register( t9 );    // VobDrawCommand over the attachment arena
-ByteAddressBuffer VisAttachInst  : register( t11 );   // the VOB upload ring the attachment draws address
+ByteAddressBuffer VisVobArgs     : register( VIS_REG_VOB_ARGS );      // VobDrawCommand (64 B), CPU-built ring of this frame
+ByteAddressBuffer VisSceneArgs   : register( VIS_REG_SCENE_ARGS );    // VobDrawCommand, D3D12GpuScene main view
+ByteAddressBuffer VisAttachArgs  : register( VIS_REG_ATTACH_ARGS );   // VobDrawCommand over the attachment arena
+ByteAddressBuffer VisVobInst     : register( VIS_REG_VOB_INST );      // the instances the main-view VOB draws bound (compacted when GPU culled)
+ByteAddressBuffer VisAttachInst  : register( VIS_REG_ATTACH_INST );   // the VOB upload ring the attachment draws address
 #endif
+
+#if defined( VIS_ALL_SOURCES ) || defined( VIS_SKEL_ONLY )
+#ifndef VIS_REG_SKEL_ARGS
+#define VIS_REG_SKEL_ARGS t8
+#endif
+ByteAddressBuffer VisSkelArgs    : register( VIS_REG_SKEL_ARGS );     // SkeletalDrawCommand (44 B)
 #endif
 
 static const uint kVisWorldStride = 40u;   // D3D12GraphicsEngine::WorldDrawCommand

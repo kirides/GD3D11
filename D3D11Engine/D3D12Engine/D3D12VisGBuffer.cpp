@@ -76,6 +76,11 @@ bool D3D12VisSources::Gather( D3D12GraphicsEngine& E, D3D12_RESOURCE_STATES read
     if ( E.m_SkeletalDrawArgs[E.m_FrameIndex] && E.m_SkeletalDrawCount > 0 && E.m_SkinnedPosUv && E.m_SkinnedNrmPrev ) {
         Srv[8] = E.m_SkeletalDrawArgs[E.m_FrameIndex]->GetGPUVirtualAddress();
         Flags |= kSkel;
+        // The posed streams, likewise: where the skeletal vertex shaders and compute read them.
+        if ( read & D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE ) {
+            readAlso( E.m_SkinnedPosUv.Get(), D3D12GraphicsEngine::kSkinnedRead );
+            readAlso( E.m_SkinnedNrmPrev.Get(), D3D12GraphicsEngine::kSkinnedRead );
+        }
     }
     if ( E.m_AttachDrawArgs[E.m_FrameIndex] && E.m_AttachDrawCount > 0 && E.m_VobInstanceBuffer[E.m_FrameIndex] ) {
         Srv[9] = E.m_AttachDrawArgs[E.m_FrameIndex]->GetGPUVirtualAddress();
