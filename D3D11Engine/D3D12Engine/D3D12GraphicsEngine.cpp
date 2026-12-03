@@ -1972,7 +1972,7 @@ void D3D12GraphicsEngine::EncodeHdrDisplayToBackBuffer() {
 
 XRESULT D3D12GraphicsEngine::SetWindow( HWND hWnd ) {
     Logging::Inf( "D3D12: creating the swapchain." );
-    CommonSetWindow( hWnd ); // stores m_OutputWindow, force-activates, clips cursor, hides mouse cursor
+    CommonSetWindow( hWnd ); // stores m_OutputWindow, keeps it hidden until the first Present, hides mouse cursor
 
     // Use the configured target resolution (NOT the current client rect — Gothic creates its window
     // tiny, so GetClientRect here would size the swapchain to a few pixels). Mirrors the D3D11 path,
@@ -1984,6 +1984,8 @@ XRESULT D3D12GraphicsEngine::SetWindow( HWND hWnd ) {
         size = INT2( std::max<int>( 800, rc.right - rc.left ), std::max<int>( 600, rc.bottom - rc.top ) );
     }
 
+    // The player's choice; OnResize clamps what actually gets used to the window's monitor.
+    SetPreferredResolution( size );
     m_NewResolution = size;
     return OnResize( size );
 }
@@ -2350,6 +2352,8 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     // Closed+Executed+Presented at this point (no open recording to disrupt), so this is the one place in
     // the frame it's safe to stall the GPU and swap the depth/scene-color/swapchain resources out from under
     // ourselves. Mirrors D3D11GraphicsEngine::OnBeginFrame's `if (NewResolution != Resolution) OnResize(...)`.
+    // UpdateOutputWindow first: it retargets the request when the window moved to another monitor.
+    UpdateOutputWindow( m_NewResolution );
     if ( m_NewResolution.x > 0 && m_NewResolution.y > 0
         && ( m_NewResolution.x != m_BackbufferResolution.x || m_NewResolution.y != m_BackbufferResolution.y ) ) {
         OnResize( m_NewResolution );
@@ -2913,6 +2917,9 @@ XRESULT D3D12GraphicsEngine::Present() {
         exit( hr );
         return XR_FAILED;
     }
+
+    // The first presented frame shows the (until now hidden) window.
+    OnOutputPresented();
 
     MoveToNextFrame( frameFenceValue, submittedOrdinal );
     return XR_SUCCESS;
@@ -3612,18 +3619,17 @@ void D3D12GraphicsEngine::ApplyPendingAoResolutionChange() {
 XRESULT D3D12GraphicsEngine::OnResize( INT2 newSize ) {
     if ( newSize.x <= 0 || newSize.y <= 0 ) return XR_SUCCESS;
 
-    // Never exceed the monitor's current desktop resolution, no matter where the size came from (initial
-    // SetWindow() at launch, an in-game TriggerResize(), a stale/forced ini or -zRes commandline value,
-    // etc.) — clamping only the ImGui dropdown's offered list isn't enough, since callers can still reach
-    // OnResize() directly with an oversized value. A window/swapchain bigger than the desktop is at best
-    // wasted GPU memory (DXGI_SCALING_STRETCH silently covers for it) and at worst an off-screen window.
-    const int maxWidth = GetSystemMetrics( SM_CXSCREEN );
-    const int maxHeight = GetSystemMetrics( SM_CYSCREEN );
-    if ( maxWidth > 0 && maxHeight > 0 && ( newSize.x > maxWidth || newSize.y > maxHeight ) ) {
-        Logging::Wrn( "D3D12GraphicsEngine::OnResize: requested {}x{} exceeds the desktop resolution ({}x{}) — clamping.",
-            newSize.x, newSize.y, maxWidth, maxHeight );
-        newSize.x = std::min( newSize.x, maxWidth );
-        newSize.y = std::min( newSize.y, maxHeight );
+    // Never exceed the current desktop resolution of the monitor the window is on (not the primary one),
+    // no matter where the size came from (initial SetWindow() at launch, an in-game TriggerResize(), a
+    // stale/forced ini or -zRes commandline value, a 4K ini on a 1080p monitor, etc.) — clamping only the
+    // ImGui dropdown's offered list isn't enough, since callers can still reach OnResize() directly with
+    // an oversized value. A window/swapchain bigger than the monitor is at best wasted GPU memory
+    // (DXGI_SCALING_STRETCH silently covers for it) and at worst an off-screen window.
+    const INT2 clamped = ClampToOutputMonitor( newSize );
+    if ( clamped != newSize ) {
+        Logging::Wrn( "D3D12GraphicsEngine::OnResize: requested {}x{} exceeds the monitor's resolution — using {}x{}.",
+            newSize.x, newSize.y, clamped.x, clamped.y );
+        newSize = clamped;
         m_NewResolution = newSize;   // keep in sync so OnBeginFrame doesn't re-trigger this every frame
     }
 
@@ -3662,6 +3668,7 @@ XRESULT D3D12GraphicsEngine::TriggerResize( INT2 resolution ) {
     // top of the next OnBeginFrame, never here. This can run mid-frame (e.g. from the ImGui settings window,
     // while the command list is open and mid-recording), and resizing the swapchain/depth/scene-color targets
     // right now would touch resources the currently-recording command list still references.
+    SetPreferredResolution( resolution );
     m_NewResolution = resolution;
     return XR_SUCCESS;
 }

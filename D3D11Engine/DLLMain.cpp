@@ -15,6 +15,7 @@
 #include "InstructionSet.h"
 #include "D3D11GraphicsEngine.h"
 #include "CrashDump.h"
+#include "AutomationInput.h"
 
 #include <shlwapi.h>
 #include <psapi.h>
@@ -469,6 +470,9 @@ void InitializeEngine() {
 
     EnableCrashingOnCrashes();
     CrashDump::Install();
+
+    // -GAUTOMATION only (nothing otherwise): no window activation, -GLOADSAVE redirect
+    AutomationInput::InstallEarly();
 }
 
 static decltype(&ExitProcess) originalExitProcess = ExitProcess;
@@ -559,13 +563,102 @@ static void PreloadGameFolderDlls() {
     }
 }
 
+/** Makes the process per-monitor DPI aware before Gothic creates its window. DPI-unaware, Windows hands
+    every window API scaled (virtual) pixels on a scaled monitor while DXGI's mode list is physical: a 4K
+    monitor at 150% reports a 2560x1440 desktop, so the resolution was clamped, the window sized and the
+    borderless check made against the wrong numbers, and DWM bitmap-stretched the result. Per-monitor
+    aware, all of them are physical pixels on whichever monitor the window is on. */
+static void EnablePerMonitorDpiAwareness() {
+    const HMODULE user32 = GetModuleHandleA( "user32.dll" );
+    using SetContextFn = BOOL( WINAPI* )( HANDLE );
+    if ( const auto setContext = user32 ? reinterpret_cast<SetContextFn>( GetProcAddress( user32, "SetProcessDpiAwarenessContext" ) ) : nullptr ) {
+        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (Windows 10 1703+), then V1.
+        if ( setContext( reinterpret_cast<HANDLE>( -4 ) ) || setContext( reinterpret_cast<HANDLE>( -3 ) ) ) {
+            Logging::Inf( "DPI awareness: per-monitor." );
+            return;
+        }
+        if ( GetLastError() == ERROR_ACCESS_DENIED ) {
+            Logging::Inf( "DPI awareness was already set for this process (manifest or compatibility setting)." );
+            return;
+        }
+    }
+    if ( const HMODULE shcore = LoadLibraryA( "Shcore.dll" ) ) {
+        using SetAwarenessFn = HRESULT( WINAPI* )( int );
+        const auto setAwareness = reinterpret_cast<SetAwarenessFn>( GetProcAddress( shcore, "SetProcessDpiAwareness" ) );
+        const HRESULT hr = setAwareness ? setAwareness( 2 /* PROCESS_PER_MONITOR_DPI_AWARE */ ) : E_NOTIMPL;
+        FreeLibrary( shcore );
+        if ( SUCCEEDED( hr ) || hr == E_ACCESSDENIED ) {
+            Logging::Inf( "DPI awareness: per-monitor (Windows 8.1 API)." );
+            return;
+        }
+    }
+    SetProcessDPIAware();
+    Logging::Inf( "DPI awareness: system." );
+}
+
+extern bool g_HoldGameWindowHidden;
+
+namespace GameWindowHold {
+    /** Gothic's main window class (DirectDraw-era zengine). */
+    constexpr char kGameWindowClass[] = "DDWndClass";
+    /** Fallback: give the window back if the renderer never took it over (it then has no SetWindow()). */
+    constexpr UINT_PTR kHoldTimerId = 0x6D3E;
+    constexpr UINT kHoldTimeoutMs = 60000;
+
+    decltype(&CreateWindowExA) originalCreateWindowExA = CreateWindowExA;
+    WNDPROC originalWndProc = nullptr;
+    HWND heldWindow = nullptr;
+
+    /** Sits under Gothic's window procedure (GothicAPI subclasses on top of it later) and drops every
+        attempt to show the window until the renderer reveals it on its first Present. */
+    LRESULT CALLBACK HoldWndProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam ) {
+        if ( msg == WM_WINDOWPOSCHANGING && g_HoldGameWindowHidden && lParam ) {
+            reinterpret_cast<WINDOWPOS*>( lParam )->flags &= ~SWP_SHOWWINDOW;
+        } else if ( msg == WM_TIMER && wParam == kHoldTimerId ) {
+            KillTimer( hWnd, kHoldTimerId );
+            if ( g_HoldGameWindowHidden && !( Engine::GraphicsEngine && Engine::GraphicsEngine->GetOutputWindow() ) ) {
+                Logging::Wrn( "The renderer never took over the game window; showing it." );
+                g_HoldGameWindowHidden = false;
+                ShowWindow( hWnd, SW_SHOW );
+            }
+            return 0;
+        }
+        return CallWindowProcA( originalWndProc, hWnd, msg, wParam, lParam );
+    }
+
+    /** Gothic creates and shows its window seconds before the renderer gets it (SetClipper): an unpainted
+        window at 0,0 that takes clicks while the Union splash and plugins load. Create it hidden instead. */
+    HWND WINAPI hooked_CreateWindowExA( DWORD exStyle, LPCSTR className, LPCSTR windowName, DWORD style,
+        int x, int y, int width, int height, HWND parent, HMENU menu, HINSTANCE instance, LPVOID param ) {
+        const bool isGameWindow = !heldWindow && !parent && className && !IS_INTRESOURCE( className )
+            && _stricmp( className, kGameWindowClass ) == 0;
+        if ( !isGameWindow ) {
+            return originalCreateWindowExA( exStyle, className, windowName, style, x, y, width, height, parent, menu, instance, param );
+        }
+
+        HWND hWnd = originalCreateWindowExA( exStyle, className, windowName, style & ~WS_VISIBLE, x, y, width, height, parent, menu, instance, param );
+        if ( hWnd ) {
+            heldWindow = hWnd;
+            g_HoldGameWindowHidden = true;
+            originalWndProc = reinterpret_cast<WNDPROC>( SetWindowLongPtrA( hWnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>( HoldWndProc ) ) );
+            SetTimer( hWnd, kHoldTimerId, kHoldTimeoutMs, nullptr );
+            Logging::Inf( "Game window created hidden; it is shown on the first presented frame." );
+        }
+        return hWnd;
+    }
+}
+
 /** Replaces the exe's CRT entry point; runs before Gothic's static init and before Union's WinMain hook. */
 static void __cdecl hooked_EntryPoint() {
     DetourTransactionBegin();
     InitializeEngine();
+    if ( !Engine::PassThrough ) {
+        DetourAttachTyped( &GameWindowHold::originalCreateWindowExA, GameWindowHold::hooked_CreateWindowExA );
+    }
     DetourTransactionCommit();
 
     if ( !Engine::PassThrough ) {
+        EnablePerMonitorDpiAwareness();
         PreloadGameFolderDlls();
     }
     originalEntryPoint();

@@ -968,7 +968,7 @@ XRESULT D3D11GraphicsEngine::SetWindow( HWND hWnd ) {
         Logging::Inf( "Creating swapchain" );
         CommonSetWindow( hWnd );
 
-        const INT2 res = Resolution;
+        INT2 res = Resolution;
 
 #ifdef BUILD_SPACER
         RECT r;
@@ -976,6 +976,9 @@ XRESULT D3D11GraphicsEngine::SetWindow( HWND hWnd ) {
 
         res.x = r.right;
         res.y = r.bottom;
+#else
+        // The player's choice; OnResize clamps what actually gets used to the window's monitor.
+        SetPreferredResolution( res );
 #endif
         if ( res.x != 0 && res.y != 0 ) OnResize( res );
     }
@@ -1213,6 +1216,18 @@ XRESULT D3D11GraphicsEngine::RecreateBuffers() {
 /** Called on window resize/resolution change */
 XRESULT D3D11GraphicsEngine::OnResize( INT2 newSize ) {
     HRESULT hr;
+#ifndef BUILD_SPACER
+    // Never bigger than the monitor the window is on (a 4K ini on a 1080p monitor, the window moved to a
+    // smaller monitor). Exclusive fullscreen picks its own display mode, so the desktop size doesn't apply.
+    if ( !IsExclusiveFullscreen() ) {
+        const INT2 clamped = ClampToOutputMonitor( newSize );
+        if ( clamped != newSize ) {
+            Logging::Wrn( "D3D11GraphicsEngine::OnResize: requested {}x{} exceeds the monitor's resolution — using {}x{}.",
+                newSize.x, newSize.y, clamped.x, clamped.y );
+            newSize = clamped;
+        }
+    }
+#endif
     if ( memcmp( &Resolution, &newSize, sizeof( newSize ) ) == 0 && SwapChain.Get() )
         return XR_SUCCESS;  // Don't resize if we don't have to
 
@@ -1248,27 +1263,18 @@ XRESULT D3D11GraphicsEngine::OnResize( INT2 newSize ) {
         newMode.Format = DXGI_FORMAT_ENGINE_SWAPCHAIN ;
         SwapChain->ResizeTarget( &newMode );
 
-        RECT desktopRect;
-        GetClientRect( GetDesktopWindow(), &desktopRect );
-        SetWindowPos( m_OutputWindow, nullptr, 0, 0, desktopRect.right, desktopRect.bottom, SWP_SHOWWINDOW );
+        RECT monitorRect = {};
+        GetOutputMonitorRects( monitorRect );
+        SetWindowPos( m_OutputWindow, nullptr, monitorRect.left, monitorRect.top,
+            monitorRect.right - monitorRect.left, monitorRect.bottom - monitorRect.top,
+            IsOutputWindowRevealed() ? SWP_SHOWWINDOW : SWP_NOACTIVATE );
     } else if ( Engine::GAPI->GetRendererState().RendererSettings.StretchWindow ) {
-        RECT desktopRect;
-        GetClientRect( GetDesktopWindow(), &desktopRect );
-        ApplyWindowStyle( WindowModes::WINDOW_MODE_FULLSCREEN_BORDERLESS, RECT{ 0, 0, desktopRect.right, desktopRect.bottom } );
+        // Fullscreen borderless: cover the window's monitor, the swapchain stretches onto it.
+        PlaceOutputWindow( bbres, true );
     } else {
-        RECT desktopRect;
-        GetClientRect( GetDesktopWindow(), &desktopRect );
-
-        auto isFullScreenWindow = bbres.x == desktopRect.right && bbres.y == desktopRect.bottom;
-
-        RECT rect;
-        RECT targetRect;
-        if ( GetWindowRect( m_OutputWindow, &rect ) && !isFullScreenWindow ) {
-            targetRect = RECT{ rect.left, rect.top, rect.left + bbres.x, rect.top + bbres.y };
-        } else {
-            targetRect = RECT{ 0, 0, bbres.x, bbres.y };
-        }
-        ApplyWindowStyle( isFullScreenWindow ? WindowModes::WINDOW_MODE_FULLSCREEN_BORDERLESS : WindowModes::WINDOW_MODE_WINDOWED, targetRect );
+        // Windowed: a client area of exactly the backbuffer size (borderless when that is the whole monitor).
+        const INT2 monitorSize = GetOutputMonitorSize();
+        PlaceOutputWindow( bbres, bbres.x >= monitorSize.x && bbres.y >= monitorSize.y );
     }
 #endif
 
@@ -1384,6 +1390,8 @@ XRESULT D3D11GraphicsEngine::OnResize( INT2 newSize ) {
                 newMode.RefreshRate.Denominator = CachedRefreshRate.Denominator;
                 newMode.Format = DXGI_FORMAT_ENGINE_SWAPCHAIN ;
                 SwapChain->ResizeTarget( &newMode );
+                // Exclusive fullscreen needs a visible window to take over the output.
+                RevealOutputWindow();
                 SwapChain->SetFullscreenState( true, nullptr );
             }
         }
@@ -1606,6 +1614,9 @@ XRESULT D3D11GraphicsEngine::OnBeginFrame() {
         ? ResolvedDrawMultiIndexedInstancedIndirect
         : Stub_DrawMultiIndexedInstancedIndirect;
 
+    // Retargets m_NewResolution when the window moved to another monitor (and re-acquires input after activation).
+    UpdateOutputWindow( m_NewResolution );
+
     if (m_NewResolution != Resolution) {
         OnResize(m_NewResolution);
     } else if ( currentWindowMode && lastWindowMode != currentWindowMode) {
@@ -1666,7 +1677,7 @@ XRESULT D3D11GraphicsEngine::OnBeginFrame() {
     SteamOverlay::Update();
 #ifdef BUILD_1_12F
     // Some shitty workaround for weird hidden window bug that happen on d3d11 renderer
-    if ( !(GetWindowLongA( m_OutputWindow, GWL_STYLE ) & WS_VISIBLE) ) {
+    if ( IsOutputWindowRevealed() && !(GetWindowLongA( m_OutputWindow, GWL_STYLE ) & WS_VISIBLE) ) {
         ShowWindow( m_OutputWindow, SW_SHOW );
     }
 #endif
@@ -1992,6 +2003,11 @@ XRESULT D3D11GraphicsEngine::Present() {
     }
 
     LogDebugLayerMessages();
+
+    if ( SUCCEEDED( hr ) ) {
+        // The first presented frame shows the (until now hidden) window.
+        OnOutputPresented();
+    }
 
     if ( hr == DXGI_ERROR_DEVICE_REMOVED ) {
         switch ( GetDevice()->GetDeviceRemovedReason() ) {

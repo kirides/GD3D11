@@ -6,6 +6,7 @@
 #include "BaseGraphicsEngine.h"
 #include <algorithm>
 #include "zSTRING.h"
+#include "AutomationInput.h"
 
 class zCOption {
 public:
@@ -88,8 +89,11 @@ public:
             Engine::GAPI->SetIntParamFromConfig( "zWaterAniEnabled", 0 );
             return 0; // Disable water animations
         } else if ( _stricmp( var, "zStartupWindowed" ) == 0 ) {
-            Engine::GAPI->SetIntParamFromConfig( "zStartupWindowed", r );
+            // An automation run never takes the display over in exclusive fullscreen.
+            Engine::GAPI->SetIntParamFromConfig( "zStartupWindowed", AutomationInput::IsActive() ? 1 : r );
             return 1;
+        } else if ( AutomationInput::IsActive() && ( _stricmp( var, "musicEnabled" ) == 0 || _stricmp( var, "soundEnabled" ) == 0 ) ) {
+            return 0; // Automation runs are silent
         } else if ( _stricmp( var, "gameAbnormalExit" ) == 0 ) {
 #ifndef PUBLIC_RELEASE
             // No VDFS bullshit when testing
@@ -193,6 +197,8 @@ public:
             return 0.10f;
         } else if ( _stricmp( var, "ZNEARVALUE" ) == 0 ) {
             return 1.0f; // We do most of the rendering anyways. tell gothic we have a float -32 depth buffer.
+        } else if ( AutomationInput::IsActive() && ( _stricmp( var, "soundVolume" ) == 0 || _stricmp( var, "musicVolume" ) == 0 ) ) {
+            return 0.0f; // Automation runs are silent
         }
         
         return HookedFunctions::OriginalFunctions.original_zCOptionReadReal(thisptr, section, var, def);

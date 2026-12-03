@@ -7,6 +7,8 @@
 #include <iostream>
 #include <string>
 #include "fpslimiter.h"
+#include "zCInput.h"
+#include "AutomationInput.h"
 
 BaseGraphicsEngine::BaseGraphicsEngine() :
     m_UIRenderer2D( std::make_unique<UIRenderer2D>( *this ) ),
@@ -27,7 +29,8 @@ bool BaseGraphicsEngine::UseUIRenderer2D() const {
 int BaseGraphicsEngine::ResolveFrameLimit() const {
     auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
 
-    int limit = (!m_IsWindowActive && settings.EnableInactiveFpsLock) ? 20 : settings.FpsLimit;
+    // An automation run is never the active window and must still run at full speed.
+    int limit = (!m_IsWindowActive && settings.EnableInactiveFpsLock && !AutomationInput::IsActive()) ? 20 : settings.FpsLimit;
 
     // Nothing about a paused game is worth rendering at full speed, and ZENGIN's paused loop has
     // no pacing of its own (see PausedFrameLimiterBeginFrame). Not optional - the runaway framerate
@@ -167,46 +170,172 @@ namespace {
     }
 }
 
+/** Set by the CreateWindowExA hook (DLLMain.cpp) when Gothic creates its main window: keeps that window
+    hidden from its creation until RevealOutputWindow(), covering the seconds before SetWindow() too. */
+bool g_HoldGameWindowHidden = false;
+
+namespace {
+    /** Timer that shows the window if no frame was presented this long after SetWindow(). WM_TIMER only
+        arrives while Gothic pumps messages, so it can never fire into a stalled load. */
+    constexpr UINT_PTR kRevealTimerId = 0x6D3D;
+    constexpr UINT kRevealTimeoutMs = 30000;
+
+    /** Frames to keep retrying DirectInput's Acquire after the window became active (it fails while
+        another window still owns the foreground). */
+    constexpr int kInputAcquireRetryFrames = 120;
+
+    /** AdjustWindowRectExForDpi (Windows 10 1607+) so the frame matches the monitor's DPI the window is on. */
+    void AdjustWindowRectForWindowDpi( HWND hWnd, RECT& rect, DWORD style, DWORD exStyle ) {
+        using GetDpiForWindowFn = UINT( WINAPI* )( HWND );
+        using AdjustForDpiFn = BOOL( WINAPI* )( LPRECT, DWORD, BOOL, DWORD, UINT );
+        static const HMODULE user32 = GetModuleHandleA( "user32.dll" );
+        static const auto getDpi = user32 ? reinterpret_cast<GetDpiForWindowFn>( GetProcAddress( user32, "GetDpiForWindow" ) ) : nullptr;
+        static const auto adjust = user32 ? reinterpret_cast<AdjustForDpiFn>( GetProcAddress( user32, "AdjustWindowRectExForDpi" ) ) : nullptr;
+        const UINT dpi = ( getDpi && hWnd ) ? getDpi( hWnd ) : 0;
+        if ( adjust && dpi ) {
+            adjust( &rect, style, FALSE, exStyle, dpi );
+        } else {
+            AdjustWindowRectEx( &rect, style, FALSE, exStyle );
+        }
+    }
+
+    constexpr LONG kWindowedStyle = ( WS_OVERLAPPEDWINDOW | WS_VISIBLE ) & ~( WS_MAXIMIZEBOX | WS_THICKFRAME );
+}
+
 void BaseGraphicsEngine::CommonSetWindow( HWND hWnd ) {
     if ( m_OutputWindow || !hWnd ) return;
     m_OutputWindow = hWnd;
 
-    // Force activate the window on startup
-    {
-        EnumWindows( EnumWindowsKillSplashProc, 0 );
-
-        HWND hCurWnd = GetForegroundWindow();
-        DWORD dwMyID = GetCurrentThreadId();
-        DWORD dwCurID = GetWindowThreadProcessId( hCurWnd, NULL );
-        m_IsWindowActive = true;
-
-        ShowWindow( hWnd, SW_RESTORE );
-        AttachThreadInput( dwCurID, dwMyID, TRUE );
-        SetWindowPos( hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW );
-        SetWindowPos( hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW );
-        SetForegroundWindow( hWnd );
-        AttachThreadInput( dwCurID, dwMyID, FALSE );
-        SetFocus( hWnd );
-        SetActiveWindow( hWnd );
-    }
-
+#if defined(BUILD_SPACER) || defined(BUILD_SPACER_NET)
+    // The spacer's view is a child of its MFC frame: nothing to hide, show it right away. Its foreground
+    // window is that frame, never the view, so it counts as active from the start (as it always did).
+    RevealOutputWindow();
+    m_IsWindowActive = true;
 #ifndef BUILD_SPACER_NET
-    // We need to update clip cursor here because we hook the window too late to receive proper window messages
-    UpdateClipCursor();
+    // Force hide mouse cursor
+    while ( ShowCursor( false ) >= 0 );
+#endif
+#else
+    // Gothic created and showed its window long before the first frame can be presented (device and
+    // pipeline creation, the menu world load). Shown, that window is black, sits at 0,0, doesn't pump
+    // messages and swallows every click on that part of the desktop. Keep it hidden until the first
+    // Present; WM_WINDOWPOSCHANGING keeps Gothic from showing it again meanwhile.
+    m_IsWindowActive = false;
+    ShowWindow( hWnd, SW_HIDE );
+    SetTimer( hWnd, kRevealTimerId, kRevealTimeoutMs, nullptr );
 
     // Force hide mouse cursor
     while ( ShowCursor( false ) >= 0 );
 #endif
 }
 
+void BaseGraphicsEngine::ForceActivateOutputWindow() {
+    HWND hWnd = m_OutputWindow;
+    if ( !hWnd ) return;
+
+    // Windows only hands the foreground to the thread that owns it (or one attached to it), so borrow
+    // the current foreground thread's input state for the switch.
+    HWND hCurWnd = GetForegroundWindow();
+    const DWORD dwMyID = GetCurrentThreadId();
+    const DWORD dwCurID = hCurWnd ? GetWindowThreadProcessId( hCurWnd, nullptr ) : 0;
+    const bool attach = dwCurID && dwCurID != dwMyID && AttachThreadInput( dwCurID, dwMyID, TRUE );
+
+    if ( IsIconic( hWnd ) ) ShowWindow( hWnd, SW_RESTORE );
+    SetWindowPos( hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW );
+    SetWindowPos( hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW );
+    SetForegroundWindow( hWnd );
+    BringWindowToTop( hWnd );
+
+    if ( attach ) AttachThreadInput( dwCurID, dwMyID, FALSE );
+
+    SetActiveWindow( hWnd );
+    SetFocus( hWnd );
+}
+
+void BaseGraphicsEngine::RevealOutputWindow() {
+    if ( m_OutputWindowRevealed || !m_OutputWindow ) return;
+    m_OutputWindowRevealed = true;
+    g_HoldGameWindowHidden = false;
+    KillTimer( m_OutputWindow, kRevealTimerId );
+
+    EnumWindows( EnumWindowsKillSplashProc, 0 );
+
+    if ( AutomationInput::IsActive() ) {
+        // Automation runs in the background: shown behind every other window, never activated, no DirectInput
+        // acquire (the automation devices need none) and no cursor clip.
+        ShowWindow( m_OutputWindow, SW_SHOWNOACTIVATE );
+        SetWindowPos( m_OutputWindow, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE );
+        m_IsWindowActive = false;
+        m_MonitorCheckPending = true;
+        return;
+    }
+
+    ShowWindow( m_OutputWindow, SW_SHOW );
+    ForceActivateOutputWindow();
+
+    // The real state: SetForegroundWindow can be refused (the player clicked elsewhere while the game
+    // loaded). Then the taskbar button flashes and WM_ACTIVATE brings us through UpdateFocus later.
+    m_IsWindowActive = ( GetForegroundWindow() == m_OutputWindow );
+
+    // Gothic acquired its DirectInput devices while the window was hidden (DISCL_FOREGROUND refuses
+    // that) and only acquires again on an activation change, which a window that starts out active
+    // never sees: the game looked focused but ignored the keyboard until Alt+Tab. Acquire them here.
+    m_InputAcquireFramesLeft = kInputAcquireRetryFrames;
+    m_MonitorCheckPending = true;
+
+#ifndef BUILD_SPACER_NET
+    UpdateClipCursor();
+#endif
+}
+
+void BaseGraphicsEngine::OnOutputPresented() {
+    if ( !m_OutputWindowRevealed ) {
+        RevealOutputWindow();
+    }
+}
+
+bool BaseGraphicsEngine::ReacquireGameInput() {
+#if !defined(BUILD_SPACER) && !defined(BUILD_SPACER_NET)
+    zCInput* input = zCInput::GetInput();
+    if ( !input ) return false;
+
+    // Gothic's own LPDIRECTINPUTDEVICE7 globals. Acquire is vtable slot 7 (IUnknown's 3, then
+    // GetCapabilities, EnumObjects, GetProperty, SetProperty). DI_OK and S_FALSE (already acquired)
+    // both succeed; DIERR_OTHERAPPHASPRIO means another window still has the foreground.
+    auto acquire = []( unsigned int globalAddress ) {
+        void* device = *reinterpret_cast<void**>( globalAddress );
+        if ( !device ) return false;
+        using AcquireFn = HRESULT( STDMETHODCALLTYPE* )( void* );
+        const auto fn = reinterpret_cast<AcquireFn>( ( *reinterpret_cast<void***>( device ) )[7] );
+        return SUCCEEDED( fn( device ) );
+    };
+
+    // Only the devices Gothic has enabled: it disables them while our settings UI owns the input.
+    constexpr int kKeyboard = 1, kMouse = 2;
+    bool ok = true;
+    if ( input->GetDeviceEnabled( kKeyboard ) ) ok &= acquire( GothicMemoryLocations::GlobalObjects::DInput7DeviceKeyboard );
+    if ( input->GetDeviceEnabled( kMouse ) ) ok &= acquire( GothicMemoryLocations::GlobalObjects::DInput7DeviceMouse );
+    return ok;
+#else
+    return true;
+#endif
+}
+
 void BaseGraphicsEngine::ApplyWindowStyle( WindowModes windowMode, RECT windowRect, UINT swpFlags ) {
     if ( !m_OutputWindow ) return;
 
+    // Until the first Present the window stays hidden: no WS_VISIBLE, no SWP_SHOWWINDOW, no activation.
+    const LONG visibleBit = m_OutputWindowRevealed ? WS_VISIBLE : 0;
+    if ( !m_OutputWindowRevealed ) {
+        swpFlags = ( swpFlags & ~SWP_SHOWWINDOW ) | SWP_NOACTIVATE;
+    }
+    if ( AutomationInput::IsActive() ) {
+        swpFlags |= SWP_NOACTIVATE | SWP_NOZORDER;   // stays in the background
+    }
+
     if ( windowMode == WindowModes::WINDOW_MODE_WINDOWED ) {
-        // Standard window styles for a Win32 window in windowed mode
-        LONG style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
-        style &= ~(WS_MAXIMIZEBOX | WS_THICKFRAME); // no maximize and no resizing
-        SetWindowLong( m_OutputWindow, GWL_STYLE, style );
+        // Standard window styles for a Win32 window in windowed mode: no maximize and no resizing
+        SetWindowLong( m_OutputWindow, GWL_STYLE, ( kWindowedStyle & ~WS_VISIBLE ) | visibleBit );
 
         LONG exStyle = WS_EX_APPWINDOW;
         SetWindowLong( m_OutputWindow, GWL_EXSTYLE, exStyle );
@@ -225,6 +354,132 @@ void BaseGraphicsEngine::ApplyWindowStyle( WindowModes windowMode, RECT windowRe
         windowRect.right - windowRect.left, windowRect.bottom - windowRect.top, swpFlags );
 }
 
+void BaseGraphicsEngine::GetOutputMonitorRects( RECT& monitorRect, RECT* workRect ) const {
+    HMONITOR monitor = m_OutputWindow
+        ? MonitorFromWindow( m_OutputWindow, MONITOR_DEFAULTTONEAREST )
+        : MonitorFromPoint( POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY );
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof( mi );
+    if ( monitor && GetMonitorInfoA( monitor, &mi ) ) {
+        monitorRect = mi.rcMonitor;
+        if ( workRect ) *workRect = mi.rcWork;
+        return;
+    }
+    monitorRect = RECT{ 0, 0, GetSystemMetrics( SM_CXSCREEN ), GetSystemMetrics( SM_CYSCREEN ) };
+    if ( workRect ) *workRect = monitorRect;
+}
+
+INT2 BaseGraphicsEngine::GetOutputMonitorSize() const {
+    RECT rc = {};
+    GetOutputMonitorRects( rc );
+    return INT2( rc.right - rc.left, rc.bottom - rc.top );
+}
+
+INT2 BaseGraphicsEngine::ClampToOutputMonitor( INT2 size ) const {
+    const INT2 monitor = GetOutputMonitorSize();
+    if ( monitor.x <= 0 || monitor.y <= 0 ) return size;
+    // Clamping one axis alone would invent an aspect ratio nobody picked; the monitor's own mode is
+    // always valid and is what "too big for this monitor" should become (borderless on it).
+    if ( size.x > monitor.x || size.y > monitor.y ) return monitor;
+    return size;
+}
+
+void BaseGraphicsEngine::SetPreferredResolution( INT2 size ) {
+    if ( size.x <= 0 || size.y <= 0 ) return;
+    m_PreferredResolution = size;
+    const INT2 monitor = GetOutputMonitorSize();
+    m_PreferredIsMonitorSize = size.x >= monitor.x && size.y >= monitor.y;
+}
+
+INT2 BaseGraphicsEngine::GetPreferredResolution() {
+    return ( m_PreferredResolution.x > 0 && m_PreferredResolution.y > 0 ) ? m_PreferredResolution : GetBackbufferResolution();
+}
+
+void BaseGraphicsEngine::PlaceOutputWindow( INT2 size, bool borderless ) {
+    if ( !m_OutputWindow || size.x <= 0 || size.y <= 0 ) return;
+
+    RECT monitorRect = {}, workRect = {};
+    GetOutputMonitorRects( monitorRect, &workRect );
+
+    if ( borderless ) {
+        // Cover the monitor the window is on, not the primary one at 0,0.
+        ApplyWindowStyle( WindowModes::WINDOW_MODE_FULLSCREEN_BORDERLESS, monitorRect );
+    } else {
+        // Fixed-size window whose CLIENT area equals the target resolution, at the frame size of the DPI
+        // of the monitor it is on.
+        RECT wr = { 0, 0, size.x, size.y };
+        AdjustWindowRectForWindowDpi( m_OutputWindow, wr, kWindowedStyle, WS_EX_APPWINDOW );
+        const int w = wr.right - wr.left;
+        const int h = wr.bottom - wr.top;
+
+        RECT cur = {};
+        const bool haveCur = GetWindowRect( m_OutputWindow, &cur ) != FALSE;
+        const bool wasCovering = haveCur && EqualRect( &cur, &monitorRect );
+
+        int x, y;
+        if ( !haveCur || wasCovering || !m_OutputWindowRevealed ) {
+            // First placement, or leaving borderless: center on the work area.
+            x = workRect.left + ( ( workRect.right - workRect.left ) - w ) / 2;
+            y = workRect.top + ( ( workRect.bottom - workRect.top ) - h ) / 2;
+        } else {
+            x = cur.left;
+            y = cur.top;
+        }
+        // Keep it on its monitor's work area (title bar reachable) as far as it fits.
+        x = std::max<int>( workRect.left, std::min<int>( x, workRect.right - w ) );
+        y = std::max<int>( workRect.top, std::min<int>( y, workRect.bottom - h ) );
+
+        ApplyWindowStyle( WindowModes::WINDOW_MODE_WINDOWED, RECT{ x, y, x + w, y + h } );
+    }
+
+    m_OutputMonitor = MonitorFromWindow( m_OutputWindow, MONITOR_DEFAULTTONEAREST );
+    m_OutputMonitorSize = GetOutputMonitorSize();
+}
+
+void BaseGraphicsEngine::UpdateOutputWindow( INT2& requestedResolution ) {
+    if ( !m_OutputWindow || !m_OutputWindowRevealed ) return;
+
+    if ( m_InputAcquireFramesLeft > 0 && m_IsWindowActive ) {
+        if ( ReacquireGameInput() ) {
+            m_InputAcquireFramesLeft = 0;
+        } else {
+            --m_InputAcquireFramesLeft;
+        }
+    }
+
+#if !defined(BUILD_SPACER) && !defined(BUILD_SPACER_NET)
+    if ( !m_MonitorCheckPending ) return;
+    // A minimized window reports a parking position; look again once it is restored.
+    if ( IsIconic( m_OutputWindow ) ) return;
+    m_MonitorCheckPending = false;
+    if ( IsExclusiveFullscreen() ) return;
+
+    const HMONITOR monitor = MonitorFromWindow( m_OutputWindow, MONITOR_DEFAULTTONEAREST );
+    const INT2 monitorSize = GetOutputMonitorSize();
+    if ( monitorSize.x <= 0 || monitorSize.y <= 0 ) return;
+    if ( monitor == m_OutputMonitor && monitorSize == m_OutputMonitorSize ) return;
+
+    const INT2 preferred = ( m_PreferredResolution.x > 0 && m_PreferredResolution.y > 0 ) ? m_PreferredResolution : requestedResolution;
+    const INT2 target = m_PreferredIsMonitorSize ? monitorSize : ClampToOutputMonitor( preferred );
+
+    Logging::Inf( "Window is now on a {}x{} monitor (was {}x{}): resolution {} -> {}.",
+        monitorSize.x, monitorSize.y, m_OutputMonitorSize.x, m_OutputMonitorSize.y,
+        requestedResolution.toString(), target.toString() );
+
+    m_OutputMonitor = monitor;
+    m_OutputMonitorSize = monitorSize;
+
+    if ( target != requestedResolution ) {
+        requestedResolution = target;   // the backend's pending-resize check applies it this frame
+    } else {
+        // Same resolution, other monitor (or DPI): re-fit the frame and keep it on that monitor. A window
+        // without a caption is a borderless one and covers its new monitor.
+        const bool borderless = ( GetWindowLong( m_OutputWindow, GWL_STYLE ) & WS_CAPTION ) != WS_CAPTION;
+        PlaceOutputWindow( requestedResolution, borderless );
+    }
+#endif
+}
+
 /** Update focus window state */
 void BaseGraphicsEngine::UpdateFocus( bool focusState ) {
     bool hasFocus = (GetForegroundWindow() == m_OutputWindow);
@@ -232,7 +487,12 @@ void BaseGraphicsEngine::UpdateFocus( bool focusState ) {
         return;
     }
 
+    if ( !m_OutputWindowRevealed ) return;
+
     m_IsWindowActive = hasFocus;
+    if ( hasFocus ) {
+        m_InputAcquireFramesLeft = kInputAcquireRetryFrames;
+    }
     UpdateClipCursor();
 }
 
@@ -243,7 +503,7 @@ void BaseGraphicsEngine::UpdateClipCursor() {
     static RECT last_clipped_rect;
 
     // People use open settings window to navigate to other screens
-    if ( m_IsWindowActive && !HasSettingsWindow() ) {
+    if ( m_IsWindowActive && m_OutputWindowRevealed && !HasSettingsWindow() && !AutomationInput::IsActive() ) {
         GetClientRect( m_OutputWindow, &rect );
         ClientToScreen( m_OutputWindow, reinterpret_cast<LPPOINT>(&rect) + 0 );
         ClientToScreen( m_OutputWindow, reinterpret_cast<LPPOINT>(&rect) + 1 );
@@ -267,7 +527,32 @@ LRESULT BaseGraphicsEngine::OnWindowMessage( HWND hWnd, UINT msg, WPARAM wParam,
         case WM_SETFOCUS: UpdateFocus( true ); break;
         case WM_KILLFOCUS:
         case WM_ENTERIDLE: UpdateFocus( false ); break;
-        case WM_WINDOWPOSCHANGED: UpdateClipCursor(); break;
+        case WM_WINDOWPOSCHANGING:
+            // Keep the window hidden until the first Present, whoever tries to show it (Gothic does).
+            if ( !m_OutputWindowRevealed && hWnd == m_OutputWindow && lParam ) {
+                reinterpret_cast<WINDOWPOS*>( lParam )->flags &= ~SWP_SHOWWINDOW;
+            }
+            // Automation: nobody brings the window forward; it stays where RevealOutputWindow put it, at the bottom.
+            if ( AutomationInput::IsActive() && hWnd == m_OutputWindow && lParam ) {
+                auto* pos = reinterpret_cast<WINDOWPOS*>( lParam );
+                pos->flags |= SWP_NOACTIVATE;
+                if ( pos->hwndInsertAfter != HWND_BOTTOM ) pos->flags |= SWP_NOZORDER;
+            }
+            break;
+        case WM_WINDOWPOSCHANGED:
+            UpdateClipCursor();
+            m_MonitorCheckPending = true;
+            break;
+        case WM_DISPLAYCHANGE:
+        case 0x02E0: // WM_DPICHANGED: we size the window ourselves (UpdateOutputWindow), not to its suggestion
+            m_MonitorCheckPending = true;
+            break;
+        case WM_TIMER:
+            if ( wParam == kRevealTimerId && hWnd == m_OutputWindow ) {
+                Logging::Wrn( "No frame presented {} s after the window was created; showing it anyway.", kRevealTimeoutMs / 1000 );
+                RevealOutputWindow();
+            }
+            break;
     }
     return 0;
 }
@@ -298,24 +583,9 @@ void BaseGraphicsEngine::ResizeOutputWindow( INT2 size ) {
     if ( !m_OutputWindow || size.x <= 0 || size.y <= 0 ) return;
 
 #ifndef BUILD_SPACER
-    RECT desktopRect = {};
-    GetClientRect( GetDesktopWindow(), &desktopRect );
-    const bool borderless = ( size.x >= desktopRect.right && size.y >= desktopRect.bottom );
-
-    if ( borderless ) {
-        // Fullscreen-borderless: strip the frame and cover the desktop.
-        ApplyWindowStyle( WindowModes::WINDOW_MODE_FULLSCREEN_BORDERLESS, RECT{ 0, 0, desktopRect.right, desktopRect.bottom } );
-    } else {
-        // Windowed: fixed-size window whose CLIENT area equals the target resolution.
-        LONG style = ( WS_OVERLAPPEDWINDOW | WS_VISIBLE ) & ~( WS_MAXIMIZEBOX | WS_THICKFRAME );
-        RECT wr = { 0, 0, size.x, size.y };
-        AdjustWindowRectEx( &wr, style, FALSE, WS_EX_APPWINDOW );
-
-        RECT cur = {};
-        int x = 0, y = 0;
-        if ( GetWindowRect( m_OutputWindow, &cur ) ) { x = cur.left; y = cur.top; }
-        ApplyWindowStyle( WindowModes::WINDOW_MODE_WINDOWED, RECT{ x, y, x + (wr.right - wr.left), y + (wr.bottom - wr.top) } );
-    }
+    // Fullscreen-borderless when the resolution covers the monitor the window is on, else windowed.
+    const INT2 monitor = GetOutputMonitorSize();
+    PlaceOutputWindow( size, size.x >= monitor.x && size.y >= monitor.y );
 
     zCView::SetWindowMode( size.x, size.y, 32 );
     // Inform Gothic of the resolution (drives its virtual UI coordinate space).
