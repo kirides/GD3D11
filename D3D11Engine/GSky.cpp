@@ -846,18 +846,19 @@ void GSky::UpdateTimeOfDayGrade() {
     if ( !evening ) tint.y *= 1.0f - 0.08f * std::min( s, 1.0f ) * low;
     tint = MaxNormalized( XMFLOAT3( std::max( tint.x, 0.02f ), std::max( tint.y, 0.02f ), std::max( tint.z, 0.02f ) ) );
     g.SunTint = tint;
-    // A deep orange tint keeps well under half the luminance of white: give some of it back so the low
-    // sun still reads as sunlight rather than as dusk.
-    g.SunIntensityScale = std::min( 1.4f, std::lerp( 1.0f, 1.0f / std::sqrt( std::max( Luma( tint ), 0.05f ) ), 0.7f ) );
+    // A deep orange tint keeps well under half the luminance of white. Give most of it back: the sun also
+    // feeds the bounce light (sky-IBL ground, SSGI, DDGI), and without this the shadowed side went murky.
+    g.SunIntensityScale = std::min( 2.0f, std::lerp( 1.0f, 1.0f / std::max( Luma( tint ), 0.05f ), 0.85f ) );
 
     // --- Haze --------------------------------------------------------------------------------------------
-    // Golden haze while the sun is low (with an afterglow until ~19:25), then a cool blue hour that hands
-    // over to the height fog's own night colour.
-    const float golden = Smoothstep( 0.45f, 0.05f, h ) * Smoothstep( -0.12f, 0.0f, h );
-    const float blue = Smoothstep( 0.02f, -0.08f, h );
+    // Golden haze while the sun is low, then a cool blue hour that hands over to the height fog's own night
+    // colour. The two barely overlap: blending them gave a mauve dusk instead of a blue one. The sun-side
+    // afterglow stays with SunGlow below.
+    const float golden = Smoothstep( 0.45f, 0.05f, h ) * Smoothstep( -0.035f, 0.005f, h );
+    const float blue = Smoothstep( 0.0f, -0.05f, h );
     const XMFLOAT3 goldHue = LumaNormalized( ToSrgb3( KelvinLinear( kelvin - 500.0f ) ) );
-    const XMFLOAT3 blueHue = LumaNormalized( XMFLOAT3( 0.60f, 0.70f, 1.0f ) );
-    const float wGold = 0.65f * golden, wBlue = 0.45f * blue;
+    const XMFLOAT3 blueHue = LumaNormalized( XMFLOAT3( 0.50f, 0.68f, 1.0f ) );
+    const float wGold = 0.65f * golden, wBlue = 0.55f * blue;
     if ( wGold + wBlue > 0.0f ) {
         const float t = wBlue / ( wGold + wBlue );
         g.FogChroma = LumaNormalized( XMFLOAT3( std::lerp( goldHue.x, blueHue.x, t ), std::lerp( goldHue.y, blueHue.y, t ),
