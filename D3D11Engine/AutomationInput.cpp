@@ -367,6 +367,16 @@ namespace AutomationInput {
                 vis, ray, hit.Position.x, hit.Position.y, hit.Position.z );
         }
 
+        /** Replaces the spaces inside values ("k=a b c" -> "k=a_b_c") of a " k=v" line. */
+        std::string NoSpacesInValues( std::string line ) {
+            for ( size_t i = 0; i < line.size(); i++ ) {
+                if ( line[i] != ' ' ) continue;
+                const size_t next = line.find_first_of( " =", i + 1 );
+                if ( next == std::string::npos || line[next] == ' ' ) line[i] = '_';  // no key follows: part of a value
+            }
+            return line;
+        }
+
         /** "state": one line of key=value pairs the driver waits on (tools/gothic_auto.py waitfor:):
             frame, game (session), world (zen name or -), player, loading (load/save screen), paused (in-game menu),
             and the information manager (dialogs): dialog (open), mode (0 important, 1 info, 2 choice, 3 trade),
@@ -392,7 +402,7 @@ namespace AutomationInput {
                 open && choice ? *reinterpret_cast<const int*>(choice + 0x100) : -1,
                 open ? static_cast<unsigned>(field( 0x28 )) : 0u, open && npc ? npc->GetName() : std::string( "-" ) );
 #endif
-            return out;
+            return NoSpacesInValues( out );  // one token per value for the driver's key=value parsing
         }
 
         /** Loads the runtime ini over the live settings (the driver writes launch ini + overrides there). Never saves. */
