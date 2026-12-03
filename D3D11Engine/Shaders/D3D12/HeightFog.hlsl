@@ -104,11 +104,12 @@ float ComputeVolumetricFog( float3 cameraToWorldPos, float3 posOriginal )
     return exp( -HF_GlobalDensity * w * fogInt );
 }
 
-// How much of the air between the eye and a surface lies under open sky, from the rain/sky occlusion map in
-// ShadowCB (the map PBRLighting.hlsl's SampleSkyVisibility reads; no comparison sampler here, so the compare is
-// done by hand). 1 = open sky or no map, 0 = roofed. The haze is what gets fogged, so the test points sit in the
-// air along the view ray, never on the surface: a per-surface test on rock faces and foliage came out as hard
-// stair-stepped blocks, and a single test at the camera flipped the whole frame's fog at a doorway.
+// How open to the sky the viewer's surroundings are, from the rain/sky occlusion map in ShadowCB (the map
+// PBRLighting.hlsl's SampleSkyVisibility reads; no comparison sampler here, so the compare is done by hand).
+// 1 = open sky or no map, 0 = roofed. Fog is a large-scale effect, so the map is never tested at the fogged
+// surface or along the ray: at map resolution that turned every tree canopy, eave and overhang into blocks of
+// night-coloured haze. Instead: the camera and a ring around it, soft-compared, so walking through a doorway
+// fades over a few metres rather than flipping the frame.
 float FogOpenAt( Texture2D occMap, float2 texel, float3 p, float zPerWorld )
 {
     float4 clip = mul( float4( p, 1.0 ), RainViewProj );
@@ -121,7 +122,7 @@ float FogOpenAt( Texture2D occMap, float2 texel, float3 p, float zPerWorld )
     return lerp( lerp( open.w, open.z, f.x ), lerp( open.x, open.y, f.x ), f.y );
 }
 
-float FogSkyVisibility( float3 cameraPos, float3 surfacePos )
+float FogViewerSkyVisibility( float3 cameraPos )
 {
     [branch]
     if ( RainShadowIndex == 0xFFFFFFFFu ) return 1.0;
@@ -131,12 +132,19 @@ float FogSkyVisibility( float3 cameraPos, float3 surfacePos )
     const float2 texel = float2( 1.0 / w, 1.0 / h );
     const float zPerWorld = length( float3( RainViewProj._13, RainViewProj._23, RainViewProj._33 ) );
 
-    float open = 0.0;
+    float open = FogOpenAt( occMap, texel, cameraPos, zPerWorld );
     [unroll]
-    for ( uint k = 0; k < 6; ++k )
-        open += FogOpenAt( occMap, texel, lerp( cameraPos, surfacePos, ( k + 0.5 ) / 6.0 ), zPerWorld );
-    return open / 6.0;
+    for ( uint d = 0; d < 8; ++d )
+    {
+        float a = d * ( 3.14159265 / 4.0 );
+        open += FogOpenAt( occMap, texel, cameraPos + float3( cos( a ), 0.0, sin( a ) ) * 300.0, zPerWorld );
+    }
+    return open / 9.0;
 }
+
+// Beyond this distance the haze is the outdoor world's, whatever the viewer stands under (a valley seen
+// through a doorway keeps its daytime fog).
+static const float kFogIndoorReach = 2000.0;
 
 float4 ComputeHeightFog( float2 texcoord )
 {
@@ -166,7 +174,8 @@ float4 ComputeHeightFog( float2 texcoord )
 
     // Haze under a roof is not lit by the sky, so it must not follow the clock: covered pixels take the night
     // look (dim, blue-grey) at any hour. Fog Glow below still adds the probes' local light (torches) to it.
-    float skyVis = FogSkyVisibility( HF_CameraPosition, posOriginal );
+    float skyVis = lerp( FogViewerSkyVisibility( HF_CameraPosition ), 1.0,
+        saturate( distance( posOriginal, HF_CameraPosition ) / kFogIndoorReach ) );
     color = lerp( nightFogColor, color, skyVis );
     darknessFactor = lerp( 2.5f, darknessFactor, skyVis );
 
