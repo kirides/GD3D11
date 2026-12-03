@@ -4,6 +4,9 @@
 #include "D3D12EngineCommon.h"        // kSceneColorFormat — runtime-resolved, must not be duplicated
 #include <wrl/client.h>
 #include "../Logger.h"
+#include <algorithm>
+#include <thread>
+#include <system_error>
 #include "../GothicGraphicsState.h"   // GothicBlendStateInfo / GothicDepthBufferStateInfo (full defs for BlendKey/DepthKey)
 
 using Microsoft::WRL::ComPtr;
@@ -133,12 +136,15 @@ void D3D12PipelineState::FailWorldTess( const char* what ) {
 }
 
 D3D12RootLayout& D3D12PipelineState::Layout( const char* name ) {
+    std::unique_lock<std::mutex> lock( *m_LayoutsMutex );
     D3D12RootLayout& layout = m_Layouts[name];
+    lock.unlock();
     layout.Reset( name );
     return layout;
 }
 
 D3D12RootLayout* D3D12PipelineState::GetLayout( const char* name ) {
+    std::lock_guard<std::mutex> lock( *m_LayoutsMutex );
     auto it = m_Layouts.find( name );
     return ( it == m_Layouts.end() ) ? nullptr : &it->second;
 }
@@ -4760,82 +4766,126 @@ bool D3D12PipelineState::CreateLines() {
 }
 
 bool D3D12PipelineState::ReloadAll( bool hdrEncodeActive, bool sceneEnabled, std::vector<std::string>& failedFatal,
-    std::vector<std::string>& failedOptional ) {
+    std::vector<std::string>& failedOptional, unsigned threads ) {
     // "Fatal" mirrors exactly the Create*() calls D3D12GraphicsEngine::Init() treats as XR_FAILED-worthy
     // (world/UI/lighting-critical passes nothing else falls back for); "optional" mirrors the ones Init()
     // already logs-and-continues on. See the big comment block in Init() for the per-pass reasoning — kept
-    // in that one place rather than duplicated here. Order matches Init(): World before DepthPrepass/Vob
-    // (they reuse World.RootSig via GetLayout), Skeletal/PointShadow/Water/etc. after.
-    auto runFatal = [&]( const char* name, bool (D3D12PipelineState::*fn)() ) {
-        if ( !(this->*fn)() ) failedFatal.push_back( name );
+    // in that one place rather than duplicated here.
+    //
+    // Each Create*() touches only its own pass struct (plus the shared device/shader backend, which are thread-safe),
+    // with one exception: CreateDepthPrepass/CreateVob build against World.RootSig through GetLayout, so World,
+    // DepthPrepass and Vob are one task that runs in that order. Every other pass is a task of its own, so with
+    // `threads` > 1 a pass starts as soon as its own shaders are compiled.
+    struct Step {
+        const char* Name;
+        bool ( D3D12PipelineState::*Fn )();
+        bool Fatal;
+        bool WorldFamily;
     };
-    auto runOptional = [&]( const char* name, bool (D3D12PipelineState::*fn)() ) {
-        if ( !(this->*fn)() ) failedOptional.push_back( name );
-    };
+    std::vector<Step> steps;
+    auto fatal = [&]( const char* name, bool ( D3D12PipelineState::*fn )(), bool world = false ) { steps.push_back( { name, fn, true, world } ); };
+    auto optional = [&]( const char* name, bool ( D3D12PipelineState::*fn )() ) { steps.push_back( { name, fn, false, false } ); };
 
-    if ( hdrEncodeActive ) runFatal( "HdrEncode", &D3D12PipelineState::CreateHdrEncode );
-    runFatal( "UI", &D3D12PipelineState::CreateUI );
-    UI.Pipelines.clear();   // blend-keyed cache; entries were built from the blobs CreateUI() just replaced
-    runOptional( "UI2D", &D3D12PipelineState::CreateUI2D );
-    if ( !sceneEnabled ) {
-        // Display-only mode (Vulkan until the scene passes are lowered): what Init() created.
-        runOptional( "Preview", &D3D12PipelineState::CreatePreview );
-        runOptional( "PreviewSkeletal", &D3D12PipelineState::CreatePreviewSkeletal );
-        runOptional( "InventoryItem", &D3D12PipelineState::CreateInventoryItem );
-        runOptional( "Video", &D3D12PipelineState::CreateVideo );
-        runOptional( "GammaCorrect", &D3D12PipelineState::CreateGammaCorrect );
-        runOptional( "Lines", &D3D12PipelineState::CreateLines );
-        return failedFatal.empty();
-    }
-    runFatal( "World", &D3D12PipelineState::CreateWorld );
+    // Caches of lazily built PSOs: their entries were built from blobs this reload replaces.
+    UI.Pipelines.clear();
     World.QuadMarkPipelines.clear();
-    runFatal( "DepthPrepass", &D3D12PipelineState::CreateDepthPrepass );
-    runOptional( "WorldTransparency", &D3D12PipelineState::CreateWorldTransparency );   // clears its own cache
-    runFatal( "LightCull", &D3D12PipelineState::CreateLightCull );
-    runFatal( "Vob", &D3D12PipelineState::CreateVob );
-    runOptional( "Cull", &D3D12PipelineState::CreateCull );
-    // Reloadable, but a reload cannot flip MorphGpu::IsActive() (it is frozen for the session — the morph
-    // vertex buffers already exist in one usage or the other), so this only refreshes the shader.
-    runOptional( "MorphFold", &D3D12PipelineState::CreateMorphFold );
-    runOptional( "Ocean", &D3D12PipelineState::CreateOcean );
-    runFatal( "Skeletal", &D3D12PipelineState::CreateSkeletal );
-    runFatal( "Skinning", &D3D12PipelineState::CreateSkinning );
-    runFatal( "PointShadow", &D3D12PipelineState::CreatePointShadow );
-    runFatal( "Water", &D3D12PipelineState::CreateWater );
-    runOptional( "WaterRT", &D3D12PipelineState::CreateWaterRT );
-    runOptional( "RtShadows", &D3D12PipelineState::CreateRtShadows );
-    runOptional( "RtScene", &D3D12PipelineState::CreateRtScene );
-    runFatal( "Particle", &D3D12PipelineState::CreateParticle );
     Particle.Pipelines.clear();
-    runFatal( "Decal", &D3D12PipelineState::CreateDecal );
     Decal.BlendPipelines.clear();
-    runFatal( "Tonemap", &D3D12PipelineState::CreateTonemap );
-    runFatal( "LumAdapt", &D3D12PipelineState::CreateLumAdapt );
-    runFatal( "Preview", &D3D12PipelineState::CreatePreview );
-    runOptional( "PreviewSkeletal", &D3D12PipelineState::CreatePreviewSkeletal );
-    runOptional( "InventoryItem", &D3D12PipelineState::CreateInventoryItem );
-    runOptional( "Bloom", &D3D12PipelineState::CreateBloom );
-    runOptional( "Ghost", &D3D12PipelineState::CreateGhost );
-    runOptional( "GhostSkeletal", &D3D12PipelineState::CreateGhostSkeletal );
-    runOptional( "Grass", &D3D12PipelineState::CreateGrass );
-    runOptional( "Video", &D3D12PipelineState::CreateVideo );
-    runOptional( "Smaa", &D3D12PipelineState::CreateSmaa );
-    runOptional( "Sharpen", &D3D12PipelineState::CreateSharpen );
-    runOptional( "GammaCorrect", &D3D12PipelineState::CreateGammaCorrect );
-    runOptional( "AO", &D3D12PipelineState::CreateAO );
-    runOptional( "Gtao", &D3D12PipelineState::CreateGtao );
-    runOptional( "Motion", &D3D12PipelineState::CreateMotion );
-    runOptional( "Taa", &D3D12PipelineState::CreateTaa );
-    runOptional( "DoF", &D3D12PipelineState::CreateDoF );
-    runOptional( "SkyIbl", &D3D12PipelineState::CreateSkyIbl );
-    runOptional( "Sky", &D3D12PipelineState::CreateSky );
-    runOptional( "Fog", &D3D12PipelineState::CreateFog );
-    runOptional( "LowClouds", &D3D12PipelineState::CreateLowClouds );
-    runOptional( "AdvanceRain", &D3D12PipelineState::CreateAdvanceRain );
-    runOptional( "RainDraw", &D3D12PipelineState::CreateRainDraw );
-    runOptional( "Lines", &D3D12PipelineState::CreateLines );
-    runOptional( "Fx", &D3D12PipelineState::CreateFx );
     Fx.BlendPipelines.clear();
 
+    if ( hdrEncodeActive ) fatal( "HdrEncode", &D3D12PipelineState::CreateHdrEncode );
+    fatal( "UI", &D3D12PipelineState::CreateUI );
+    optional( "UI2D", &D3D12PipelineState::CreateUI2D );
+    if ( !sceneEnabled ) {
+        // Display-only mode (Vulkan until the scene passes are lowered): what Init() created.
+        optional( "Preview", &D3D12PipelineState::CreatePreview );
+        optional( "PreviewSkeletal", &D3D12PipelineState::CreatePreviewSkeletal );
+        optional( "InventoryItem", &D3D12PipelineState::CreateInventoryItem );
+        optional( "Video", &D3D12PipelineState::CreateVideo );
+        optional( "GammaCorrect", &D3D12PipelineState::CreateGammaCorrect );
+        optional( "Lines", &D3D12PipelineState::CreateLines );
+    } else {
+        fatal( "World", &D3D12PipelineState::CreateWorld, true );
+        fatal( "DepthPrepass", &D3D12PipelineState::CreateDepthPrepass, true );
+        optional( "WorldTransparency", &D3D12PipelineState::CreateWorldTransparency );   // clears its own cache
+        fatal( "LightCull", &D3D12PipelineState::CreateLightCull );
+        fatal( "Vob", &D3D12PipelineState::CreateVob, true );
+        optional( "Cull", &D3D12PipelineState::CreateCull );
+        // Reloadable, but a reload cannot flip MorphGpu::IsActive() (it is frozen for the session — the morph
+        // vertex buffers already exist in one usage or the other), so this only refreshes the shader.
+        optional( "MorphFold", &D3D12PipelineState::CreateMorphFold );
+        optional( "Ocean", &D3D12PipelineState::CreateOcean );
+        fatal( "Skeletal", &D3D12PipelineState::CreateSkeletal );
+        fatal( "Skinning", &D3D12PipelineState::CreateSkinning );
+        fatal( "PointShadow", &D3D12PipelineState::CreatePointShadow );
+        fatal( "Water", &D3D12PipelineState::CreateWater );
+        optional( "WaterRT", &D3D12PipelineState::CreateWaterRT );
+        optional( "RtShadows", &D3D12PipelineState::CreateRtShadows );
+        optional( "RtScene", &D3D12PipelineState::CreateRtScene );
+        fatal( "Particle", &D3D12PipelineState::CreateParticle );
+        fatal( "Decal", &D3D12PipelineState::CreateDecal );
+        fatal( "Tonemap", &D3D12PipelineState::CreateTonemap );
+        fatal( "LumAdapt", &D3D12PipelineState::CreateLumAdapt );
+        fatal( "Preview", &D3D12PipelineState::CreatePreview );
+        optional( "PreviewSkeletal", &D3D12PipelineState::CreatePreviewSkeletal );
+        optional( "InventoryItem", &D3D12PipelineState::CreateInventoryItem );
+        optional( "Bloom", &D3D12PipelineState::CreateBloom );
+        optional( "Ghost", &D3D12PipelineState::CreateGhost );
+        optional( "GhostSkeletal", &D3D12PipelineState::CreateGhostSkeletal );
+        optional( "Grass", &D3D12PipelineState::CreateGrass );
+        optional( "Video", &D3D12PipelineState::CreateVideo );
+        optional( "Smaa", &D3D12PipelineState::CreateSmaa );
+        optional( "Sharpen", &D3D12PipelineState::CreateSharpen );
+        optional( "GammaCorrect", &D3D12PipelineState::CreateGammaCorrect );
+        optional( "AO", &D3D12PipelineState::CreateAO );
+        optional( "Gtao", &D3D12PipelineState::CreateGtao );
+        optional( "Motion", &D3D12PipelineState::CreateMotion );
+        optional( "Taa", &D3D12PipelineState::CreateTaa );
+        optional( "DoF", &D3D12PipelineState::CreateDoF );
+        optional( "SkyIbl", &D3D12PipelineState::CreateSkyIbl );
+        optional( "Sky", &D3D12PipelineState::CreateSky );
+        optional( "Fog", &D3D12PipelineState::CreateFog );
+        optional( "LowClouds", &D3D12PipelineState::CreateLowClouds );
+        optional( "AdvanceRain", &D3D12PipelineState::CreateAdvanceRain );
+        optional( "RainDraw", &D3D12PipelineState::CreateRainDraw );
+        optional( "Lines", &D3D12PipelineState::CreateLines );
+        optional( "Fx", &D3D12PipelineState::CreateFx );
+    }
+
+    // Tasks: the World family first (it is the long chain), then one per remaining step in Init order.
+    std::vector<std::vector<size_t>> tasks( 1 );
+    for ( size_t i = 0; i < steps.size(); ++i ) {
+        if ( steps[i].WorldFamily ) tasks[0].push_back( i );
+        else tasks.push_back( { i } );
+    }
+    if ( tasks[0].empty() ) tasks.erase( tasks.begin() );
+
+    std::vector<char> failed( steps.size(), 0 );
+    std::atomic<size_t> next{ 0 };
+    auto work = [&] {
+        for ( ;; ) {
+            const size_t t = next.fetch_add( 1 );
+            if ( t >= tasks.size() ) return;
+            for ( const size_t i : tasks[t] ) {
+                failed[i] = ( this->*steps[i].Fn )() ? 0 : 1;   // each task owns its own slots
+                D3D12ShaderBackend::PipelineBuildStep();
+            }
+        }
+    };
+
+    std::vector<std::thread> pool;
+    const unsigned extra = static_cast<unsigned>( std::min<size_t>( threads > 1 ? threads - 1 : 0, tasks.size() > 0 ? tasks.size() - 1 : 0 ) );
+    try {
+        for ( unsigned i = 0; i < extra; ++i ) pool.emplace_back( work );
+    } catch ( const std::system_error& ) {
+        // Fewer threads than asked: the calling thread still drains every remaining task below.
+    }
+    work();
+    for ( std::thread& t : pool ) t.join();
+
+    for ( size_t i = 0; i < steps.size(); ++i ) {
+        if ( !failed[i] ) continue;
+        ( steps[i].Fatal ? failedFatal : failedOptional ).push_back( steps[i].Name );
+    }
     return failedFatal.empty();
 }

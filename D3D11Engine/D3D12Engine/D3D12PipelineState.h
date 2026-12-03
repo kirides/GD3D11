@@ -7,6 +7,9 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <atomic>
+#include <memory>
+#include <mutex>
 #include "D3D12Device.h"
 #include "D3D12RootLayout.h"
 
@@ -713,7 +716,11 @@ public:
     // Passes in `failedOptional` failed too, but Init() already tolerates them individually (their PSO
     // ends up null/whatever it was and every draw site already guards on that) — no rollback needed for
     // those alone. Returns true only if failedFatal ended up empty.
-    bool ReloadAll( bool hdrEncodeActive, bool sceneEnabled, std::vector<std::string>& failedFatal, std::vector<std::string>& failedOptional );
+    // `threads` > 1 runs the passes concurrently (a pass touches only its own struct; the World family, which shares
+    // World.RootSig, is one sequential task), so each pass starts the moment its own shaders are compiled instead of
+    // after all of them. 1 runs them one after the other on the calling thread.
+    bool ReloadAll( bool hdrEncodeActive, bool sceneEnabled, std::vector<std::string>& failedFatal, std::vector<std::string>& failedOptional,
+        unsigned threads = 1 );
 
     // --- Per-pass pipeline creation (pure pipeline state; no GPU buffers/textures) ---
     bool CreateWorld();        // shared world root sig + lit world-mesh PSO (must run before the two below)
@@ -871,7 +878,16 @@ public:
     LinePipeline     Lines;         // debug/editor line lists (Shaders/D3D12/Lines.hlsl)
     WorldTransparencyPipeline WorldTransparency;  // alpha-blended world surfaces (Shaders/D3D12/World.hlsl VSTransparent/PSTransparent)
     // [Debug] VertexPulling A/B: set when any pulled twin failed to build; the frame latch then stays on IA.
-    bool VertexPullFailed = false;
+    // A bool the pass threads of a parallel ReloadAll may all set; copyable like the plain bool it replaced.
+    struct SharedFlag {
+        std::atomic<bool> Value{ false };
+        SharedFlag() = default;
+        SharedFlag( const SharedFlag& o ) : Value( o.Value.load() ) {}
+        SharedFlag& operator=( const SharedFlag& o ) { Value.store( o.Value.load() ); return *this; }
+        SharedFlag& operator=( bool b ) { Value.store( b ); return *this; }
+        operator bool() const { return Value.load(); }
+    };
+    SharedFlag VertexPullFailed;
     // The G-buffer prepass PSOs write the visibility buffer as a third target (RendererSettings.VisibilityBuffer at init).
     bool VisBuffer = false;
     // The normal target's format (RendererSettings.AccurateNormals at init): RG16F, or RG8 SNORM without it.
@@ -907,4 +923,7 @@ private:
     // Retained root-signature declarations, one per root sig. Kept past Build() so
     // D3D12RootLayout::ValidateShaders can check each pass's shaders against what it declared.
     std::map<std::string, D3D12RootLayout> m_Layouts;
+    // Guards the map's structure (find/insert) for the pass threads of a parallel ReloadAll; the layouts themselves
+    // are each used by one pass. Shared between copies of this object, which is harmless.
+    std::shared_ptr<std::mutex> m_LayoutsMutex = std::make_shared<std::mutex>();
 };
