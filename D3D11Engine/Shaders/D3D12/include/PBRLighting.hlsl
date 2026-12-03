@@ -364,7 +364,10 @@ float3 PBR_DirectLighting( float3 baseColor, float3 lightColor, float3 N, float3
     if ( NdotL <= 0.0 || attenuation <= 0.0 ) return 0.0;
     // abs (Frostbite): a back-facing facet mirrors; saturate cut spec to 0 next to its 1/k peak (crescent holes).
     float NdotV = abs( dot( N, V ) ) + 1e-5;
-    float3 H = normalize( V + L );
+    // V == -L (light straight behind the surface point as seen from the camera) makes V + L zero, and
+    // normalize(0) is NaN. Guarded so it can't poison the HDR target (bloom spreads one NaN into a box).
+    float3 VL = V + L;
+    float3 H = VL * rsqrt( max( dot( VL, VL ), 1e-8 ) );
     float NdotH = saturate( dot( N, H ) );
     float VdotH = saturate( dot( V, H ) );
     // PBR_DistributionGGX/PBR_GeometrySchlickGGX both take PERCEPTUAL roughness and do their own internal
@@ -385,10 +388,16 @@ float3 PBR_DirectLighting( float3 baseColor, float3 lightColor, float3 N, float3
     float  D = PBR_DistributionGGX( NdotH, cr );
     float  G = PBR_GeometrySmith( NdotV, NdotL, cr );
     lf_t3  F = PBR_FresnelSchlick( lf_t( VdotH ), F0 );
-    lf_t3  specular = lf_t3( F * lf_t( ( D * G ) / max( 4.0 * NdotV * NdotL, 1e-4 ) * specularScale ) );
+    // The specular BRDF term is unbounded: at the minimum roughness D alone peaks at 1/(pi*a2) ~ 77,600, and
+    // a grazing V/L pair multiplies that by ~13 more. Narrowed to fp16 (max 65,504) it became +Inf, then
+    // Inf * a zero light-colour channel = NaN, written into the HDR target for a frame and spread by bloom
+    // into flickering black boxes (indoors, many lights). So it stays fp32 and is capped well below what an
+    // fp16 render target can hold even after a few lights add up; on screen the cap is still pure white.
+    static const float kMaxSpecularBrdf = 2048.0;
+    float  specBrdf = min( ( D * G ) / max( 4.0 * NdotV * NdotL, 1e-4 ) * specularScale, kMaxSpecularBrdf );
     lf_t3  kD = ( lf_t( 1.0 ) - F ) * ( lf_t( 1.0 ) - cm );
     lf_t3  diffuse = kD * albedo16 * lf_t( 1.0 / PBR_PI );
-    return float3( ( diffuse + specular ) * lf_t3( lightColor ) ) * ( NdotL * attenuation );
+    return ( float3( diffuse ) + float3( F ) * specBrdf ) * lightColor * ( NdotL * attenuation );
 }
 
 // --- Sky image-based lighting (indirect diffuse + specular) -----------------------------------------------
@@ -804,7 +813,7 @@ void ApplyTiledLight( uint lightIndex, float3 wpos, float3 N, float3 V, float3 a
     float dist = length( dir );
     float range = L.Range * rangeScale;
     if ( dist >= range ) return;
-    dir /= dist;
+    dir /= max( dist, 1e-4 );   // a light sitting exactly on the surface would divide by zero (NaN)
     float nd  = saturate( 1.0 - dist / range );
     float falloff = nd * ( nd * 0.2 + 0.8 );   // PLS_ComputeRangeFalloff
     // Color.w = PointLightSpecularScale: static "atmospheric" fill lights get no material highlight (phantom lamps).
