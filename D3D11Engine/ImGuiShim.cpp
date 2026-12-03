@@ -369,27 +369,28 @@ static void RenderShaderCompileProgress()
 {
     const D3D12ShaderBackend::PrecompileStatus shaders = D3D12ShaderBackend::GetPrecompileStatus();
     const D3D12ShaderBackend::PipelineBuildStatus pipelines = D3D12ShaderBackend::GetPipelineBuildStatus();
-    const bool showShaders = shaders.Active && shaders.Total > 0 && shaders.ElapsedMs >= 300;
-    const bool showPipelines = pipelines.Active && pipelines.ElapsedMs >= 300;
+    const bool showShaders = shaders.Active && shaders.Total > 0 && shaders.ElapsedMs >= 250;
+    const bool showPipelines = pipelines.Active && pipelines.ElapsedMs >= 250;
     if ( !showShaders && !showPipelines ) return;
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    const float margin = ImGui::GetFontSize() * 0.8f;
+    const float margin = 10.0f * ImGui::GetIO().FontGlobalScale;
     ImGui::SetNextWindowPos( ImVec2( vp->Pos.x + vp->Size.x - margin, vp->Pos.y + margin ), ImGuiCond_Always, ImVec2( 1.0f, 0.0f ) );
-    ImGui::SetNextWindowBgAlpha( 0.45f );
+    ImGui::SetNextWindowBgAlpha( 0.5f );
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize
         | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav
         | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
     ImGui::PushStyleVar( ImGuiStyleVar_WindowPadding, ImVec2( margin * 0.6f, margin * 0.5f ) );
     ImGui::PushStyleVar( ImGuiStyleVar_ItemSpacing, ImVec2( 0.0f, margin * 0.25f ) );
     if ( ImGui::Begin( "##ShaderCompileProgress", nullptr, flags ) ) {
-        const float width = ImGui::GetFontSize() * 11.0f;
+        const float scale = ImGui::GetIO().FontGlobalScale;
+        const float width = 220.0f * scale;
         auto row = [&]( const char* what, uint32_t done, uint32_t total ) {
             ImGui::Text( "%s  %u / %u", what, done, total );
-            ImGui::ProgressBar( static_cast<float>( done ) / static_cast<float>( total ), ImVec2( width, 3.0f ), "" );
+            ImGui::ProgressBar( static_cast<float>( done ) / static_cast<float>( total ), ImVec2( width, 6.0f * scale ), "" );
         };
-        if ( showShaders ) row( "Shaders", shaders.Done, shaders.Total );
-        if ( showPipelines ) row( "Pipelines", pipelines.Done, pipelines.Total );
+        if ( showShaders ) row( "Compiling shaders", shaders.Done, shaders.Total );
+        if ( showPipelines ) row( "Building pipelines", pipelines.Done, pipelines.Total );
     }
     ImGui::End();
     ImGui::PopStyleVar( 2 );
