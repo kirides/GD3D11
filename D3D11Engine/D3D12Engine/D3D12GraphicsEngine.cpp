@@ -169,6 +169,13 @@ XRESULT D3D12GraphicsEngine::Init() {
         Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.IntegratedGpuTuning ? "on" : "off" );
     m_UmaDirectBufferWrites = caps.Integrated && caps.GpuUploadHeap
         && Engine::GAPI->GetRendererState().RendererSettings.UseUmaDirectBufferWrites;
+    {
+        const GothicRendererSettings& rs = Engine::GAPI->GetRendererState().RendererSettings;
+        Logging::Inf( "GPU upload heap (ReBAR) {}; rings in it: instances {}, constants {}, vertices {}, draw args {}.",
+            caps.GpuUploadHeap ? "available" : "unavailable", rs.UseGpuUploadRings ? "on" : "off",
+            rs.UseGpuUploadConstants ? "on" : "off", rs.UseGpuUploadVertices ? "on" : "off",
+            rs.UseGpuUploadDrawArgs && m_Api == Rhi::Backend::D3D12 ? "on" : "off" );
+    }
     if ( caps.Integrated ) {
         Logging::Inf( "UMA: cache-coherent {}, GPU_UPLOAD heap {}; direct static buffer writes {}.",
             caps.CacheCoherentUma ? "yes" : "no", caps.GpuUploadHeap ? "yes" : "no", m_UmaDirectBufferWrites ? "on" : "off" );
@@ -1296,7 +1303,7 @@ bool D3D12GraphicsEngine::CreateShadowConstantBuffer() {
     cbDesc.SampleDesc.Count = 1;
     cbDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-        if ( FAILED( m_Rhi->CreateResource( uploadAlloc.HeapType, &cbDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_ShadowCB[i].ReleaseAndGetAddressOf() ) ) )
+        if ( FAILED( CreateGpuReadRing( cbDesc, m_ShadowCB[i], GpuRing::Constants ) ) )
             return false;
         m_ShadowCB[i]->SetName( L"ShadowSamplingCB" );
         D3D12_RANGE noRead = { 0, 0 };
@@ -3130,19 +3137,34 @@ void D3D12GraphicsEngine::SubmitRecordedCommandsAndReopen( Rhi::CommandList* con
 }
 
 
-HRESULT D3D12GraphicsEngine::CreateGpuReadRing( const D3D12_RESOURCE_DESC& desc, ComPtr<Rhi::Resource>& out ) {
-    static bool s_logged = false;
-    const bool wanted = Engine::GAPI->GetRendererState().RendererSettings.UseGpuUploadRings;
-    if ( wanted && m_Rhi->GetCaps().GpuUploadHeap ) {
+D3D12_HEAP_TYPE D3D12GraphicsEngine::GpuReadRingHeap( GpuRing ring ) const {
+    const GothicRendererSettings& s = Engine::GAPI->GetRendererState().RendererSettings;
+    bool wanted = false;
+    switch ( ring ) {
+    case GpuRing::Instances: wanted = s.UseGpuUploadRings; break;
+    case GpuRing::Constants: wanted = s.UseGpuUploadConstants; break;
+    case GpuRing::Vertices:  wanted = s.UseGpuUploadVertices; break;
+    // Vulkan replays some ExecuteIndirect signatures on the CPU, which reads the arguments: never from ReBAR.
+    case GpuRing::DrawArgs:  wanted = s.UseGpuUploadDrawArgs && m_Api == Rhi::Backend::D3D12; break;
+    default: break;
+    }
+    return wanted && m_Rhi->GetCaps().GpuUploadHeap ? D3D12_HEAP_TYPE_GPU_UPLOAD : DefaultUploadHeapType;
+}
+
+
+HRESULT D3D12GraphicsEngine::CreateGpuReadRing( const D3D12_RESOURCE_DESC& desc, ComPtr<Rhi::Resource>& out, GpuRing ring ) {
+    static constexpr const char* kNames[] = { "instance", "constant", "vertex", "draw-argument" };
+    static std::atomic<bool> s_logged[static_cast<size_t>( GpuRing::Count )] = {};
+    const size_t idx = static_cast<size_t>( ring );
+    if ( GpuReadRingHeap( ring ) == D3D12_HEAP_TYPE_GPU_UPLOAD ) {
         const HRESULT hr = m_Rhi->CreateResource( D3D12_HEAP_TYPE_GPU_UPLOAD, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
             out.ReleaseAndGetAddressOf(), 0 );
         if ( SUCCEEDED( hr ) ) {
-            if ( !std::exchange( s_logged, true ) ) Logging::Inf( "D3D12: GPU-read rings use GPU_UPLOAD (VRAM) memory." );
+            if ( !s_logged[idx].exchange( true ) ) Logging::Inf( "GPU upload: {} rings use GPU_UPLOAD (VRAM) memory.", kNames[idx] );
             return hr;
         }
-        Logging::Wrn( "D3D12: a GPU_UPLOAD ring failed to allocate (0x{:08X}); falling back to UPLOAD.", static_cast<uint32_t>( hr ) );
-    } else if ( wanted && !std::exchange( s_logged, true ) ) {
-        Logging::Inf( "D3D12: GPU upload rings requested, but the device has no GPU_UPLOAD heap (Resizable BAR off?)." );
+        Logging::Wrn( "GPU upload: a GPU_UPLOAD {} ring failed to allocate (0x{:08X}); falling back to UPLOAD.",
+            kNames[idx], static_cast<uint32_t>( hr ) );
     }
     return m_Rhi->CreateResource( DefaultUploadHeapType, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, out.ReleaseAndGetAddressOf(), 0 );
 }

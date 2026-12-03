@@ -163,7 +163,7 @@ bool D3D12GraphicsEngine::CreateVobCullResources() {
     {
         D3D12_RESOURCE_DESC bd = makeBufferDesc( static_cast<UINT64>( kMaxCullVisuals ) * sizeof( VobCullVisual ), false );
         for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-            if ( FAILED( m_Rhi->CreateResource( upload.HeapType, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_VobCullVisuals[i].ReleaseAndGetAddressOf() ) ) ) {
+            if ( FAILED( CreateGpuReadRing( bd, m_VobCullVisuals[i], GpuRing::Instances ) ) ) {
                 Logging::Wrn( "D3D12: failed to create the VOB cull-record ring." );
                 return false;
             }

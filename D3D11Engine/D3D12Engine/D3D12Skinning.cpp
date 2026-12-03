@@ -60,8 +60,7 @@ namespace {
 bool D3D12GraphicsEngine::CreateSkinningResources() {
     const D3D12_RESOURCE_DESC desc = BufferDesc( kSkinRingBytes, D3D12_RESOURCE_FLAG_NONE );
     for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-        if ( FAILED( m_Rhi->CreateResource( DefaultUploadHeapType, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-            m_SkinJobRing[i].ReleaseAndGetAddressOf() ) ) )
+        if ( FAILED( CreateGpuReadRing( desc, m_SkinJobRing[i], GpuRing::Instances ) ) )
             return false;
         m_SkinJobRing[i]->SetName( L"SkinJobRing" );
         D3D12_RANGE noRead = { 0, 0 };

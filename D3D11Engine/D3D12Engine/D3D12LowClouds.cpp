@@ -29,8 +29,7 @@ bool D3D12GraphicsEngine::CreateLowCloudConstantBuffers() {
     cbDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
     for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-        if ( FAILED( m_Rhi->CreateResource( DefaultUploadHeapType, &cbDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-                m_LowCloudCB[i].ReleaseAndGetAddressOf() ) ) ) {
+        if ( FAILED( CreateGpuReadRing( cbDesc, m_LowCloudCB[i], GpuRing::Constants ) ) ) {
             Logging::Wrn( "D3D12: failed to create the low cloud constant buffer." );
             return false;
         }

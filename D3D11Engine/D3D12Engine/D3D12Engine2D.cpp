@@ -63,7 +63,7 @@ bool D3D12GraphicsEngine::CreateUIVertexBuffers() {
 	bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
 	for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-		if ( FAILED( m_Rhi->CreateResource( allocDesc.HeapType, &bufDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_UIVertexBuffer[i].ReleaseAndGetAddressOf() ) ) )
+		if ( FAILED( CreateGpuReadRing( bufDesc, m_UIVertexBuffer[i], GpuRing::Vertices ) ) )
 			return false;
 		m_UIVertexBuffer[i]->SetName( i == 0 ? L"UIVertexRing0" : L"UIVertexRing1" );
 		D3D12_RANGE noRead = { 0, 0 };

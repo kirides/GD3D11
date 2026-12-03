@@ -61,6 +61,12 @@ class D3D12VisResolve;
 struct D3D12VisSources;
 class D3D12HeapCheck;
 class D3D12GpuTimers;
+
+/** Classes of per-frame CPU-written, GPU-read rings, each with its own ReBAR (GPU_UPLOAD) switch so they can be
+    measured apart. Instances: VOB/shadow/particle/decal instances, lights, skinning and cull records (the
+    original UseGpuUploadRings set). Constants: root CBVs (shadow, fog, sky, water, motion, ...). Vertices: UI, FX
+    and line streams. DrawArgs: ExecuteIndirect argument rings (D3D12 only: Vulkan's CPU replay reads them back). */
+enum class GpuRing : uint8_t { Instances, Constants, Vertices, DrawArgs, Count };
 struct FrameSkelDraw;
 struct FrameAttachDraw;
 struct TransparentItem;
@@ -1392,9 +1398,13 @@ private:
     // already recorded instead of idling until Present.
     // `after` lists execute in the same call, right behind m_CmdList.
     void SubmitRecordedCommandsAndReopen( Rhi::CommandList* const* after = nullptr, UINT afterCount = 0 );
-    // Persistently-mapped ring the GPU reads several times per frame: GPU_UPLOAD when UseGpuUploadRings is on and
-    // supported, else UPLOAD. The CPU may only write it, in whole sequential memcpys; never read it back.
-    HRESULT CreateGpuReadRing( const D3D12_RESOURCE_DESC& desc, Microsoft::WRL::ComPtr<Rhi::Resource>& out );
+    // Persistently-mapped per-frame ring the GPU reads: GPU_UPLOAD (VRAM through ReBAR) when the setting for its
+    // class is on and the device has the heap, else UPLOAD (system memory). The CPU may only write it; never read
+    // it back (write-combined, and over PCIe on a discrete GPU). Born in GENERIC_READ. See GpuRing.
+    HRESULT CreateGpuReadRing( const D3D12_RESOURCE_DESC& desc, Microsoft::WRL::ComPtr<Rhi::Resource>& out,
+        GpuRing ring = GpuRing::Instances );
+    // The heap CreateGpuReadRing would try first for `ring` (GPU_UPLOAD or UPLOAD).
+    D3D12_HEAP_TYPE GpuReadRingHeap( GpuRing ring ) const;
     // True once the GPU finished every earlier frame, i.e. what this frame submitted is all it has left.
     bool GpuCaughtUp() const;
     // Submits the scene so far when the GPU would otherwise run dry, then restores the scene RT/viewport.

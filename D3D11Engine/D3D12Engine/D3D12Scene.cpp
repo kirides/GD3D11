@@ -1750,7 +1750,7 @@ bool D3D12GraphicsEngine::CreateLightConstantBuffer() {
 	bd.SampleDesc.Count = 1;
 	bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 	for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-		if ( FAILED( m_Rhi->CreateResource( DefaultUploadHeapType, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_LightCB[i].ReleaseAndGetAddressOf() ) ) )
+		if ( FAILED( CreateGpuReadRing( bd, m_LightCB[i], GpuRing::Constants ) ) )
 			return false;
 		m_LightCB[i]->SetName( L"LightCBRing" );
 		D3D12_RANGE noRead = { 0, 0 };
@@ -1887,7 +1887,7 @@ bool D3D12GraphicsEngine::CreateParticleInstanceBuffers() {
 	bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
 	for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-		if ( FAILED( m_Rhi->CreateResource( uploadHeap.HeapType, &bufDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_ParticleInstanceBuffer[i].ReleaseAndGetAddressOf() ) ) )
+		if ( FAILED( CreateGpuReadRing( bufDesc, m_ParticleInstanceBuffer[i], GpuRing::Instances ) ) )
 			return false;
 		m_ParticleInstanceBuffer[i]->SetName( i == 0 ? L"ParticleInstanceRing0" : L"ParticleInstanceRing1" );
 		D3D12_RANGE noRead = { 0, 0 };
@@ -2043,7 +2043,7 @@ bool D3D12GraphicsEngine::CreateDecalInstanceBuffers() {
 	bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
 	for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-		if ( FAILED( m_Rhi->CreateResource( uploadHeap.HeapType, &bufDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_DecalInstanceBuffer[i].ReleaseAndGetAddressOf() ) ) )
+		if ( FAILED( CreateGpuReadRing( bufDesc, m_DecalInstanceBuffer[i], GpuRing::Instances ) ) )
 			return false;
 		m_DecalInstanceBuffer[i]->SetName( i == 0 ? L"DecalInstanceRing0" : L"DecalInstanceRing1" );
 		D3D12_RANGE noRead = { 0, 0 };
@@ -3677,7 +3677,7 @@ bool D3D12GraphicsEngine::CreateWorldIndirect() {
     bd.Format = DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count = 1;
     bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-        if ( FAILED( m_Rhi->CreateResource( upload.HeapType, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_WorldDrawArgs[i].ReleaseAndGetAddressOf() ) ) )
+        if ( FAILED( CreateGpuReadRing( bd, m_WorldDrawArgs[i], GpuRing::DrawArgs ) ) )
             return false;
         m_WorldDrawArgs[i]->SetName( L"WorldDrawArgsRing" );
         D3D12_RANGE noRead = { 0, 0 };
@@ -4160,7 +4160,7 @@ bool D3D12GraphicsEngine::CreateVobIndirect() {
 
     auto makeRing = [&]( UINT maxCommands, Microsoft::WRL::ComPtr<Rhi::Resource>& res, uint8_t*& ptr, const wchar_t* name ) -> bool {
         bd.Width = static_cast<UINT64>( maxCommands ) * sizeof( VobDrawCommand );
-        if ( FAILED( m_Rhi->CreateResource( upload.HeapType, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, res.ReleaseAndGetAddressOf() ) ) )
+        if ( FAILED( CreateGpuReadRing( bd, res, GpuRing::DrawArgs ) ) )
             return false;
         res->SetName( name );
         D3D12_RANGE noRead = { 0, 0 };
@@ -4705,7 +4705,7 @@ bool D3D12GraphicsEngine::CreateSkeletalIndirect() {
 
     auto makeRing = [&]( UINT64 bytes, Microsoft::WRL::ComPtr<Rhi::Resource>& res, uint8_t*& ptr, const wchar_t* name ) -> bool {
         bd.Width = bytes;
-        if ( FAILED( m_Rhi->CreateResource( upload.HeapType, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, res.ReleaseAndGetAddressOf() ) ) )
+        if ( FAILED( CreateGpuReadRing( bd, res, GpuRing::DrawArgs ) ) )
             return false;
         res->SetName( name );
         D3D12_RANGE noRead = { 0, 0 };

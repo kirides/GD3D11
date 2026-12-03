@@ -180,7 +180,7 @@ bool D3D12GraphicsEngine::CreateMotionConstantBuffers() {
     bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
     for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-        if ( FAILED( m_Rhi->CreateResource( allocDesc.HeapType, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_MotionCB[i].ReleaseAndGetAddressOf() ) ) ) {
+        if ( FAILED( CreateGpuReadRing( bd, m_MotionCB[i], GpuRing::Constants ) ) ) {
             Logging::Wrn( "D3D12: failed to create the motion-vector constant buffer." );
             return false;
         }

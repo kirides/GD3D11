@@ -88,7 +88,7 @@ bool D3D12GraphicsEngine::CreateFogConstantBuffers() {
         "AtmosphereConstantBuffer must fit in the second 256-byte block of the fog CB" );
 
     for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-        if ( FAILED( m_Rhi->CreateResource( uploadAlloc.HeapType, &cbDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_FogCB[i].ReleaseAndGetAddressOf() ) ) ) {
+        if ( FAILED( CreateGpuReadRing( cbDesc, m_FogCB[i], GpuRing::Constants ) ) ) {
             Logging::Wrn( "D3D12: failed to create the height-fog constant buffer." );
             return false;
         }
