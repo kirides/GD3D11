@@ -143,6 +143,7 @@ struct BspInfo {
         OcclusionInfo.LastCameraClipType = ZTCAM_CLIPTYPE_OUT;
 
         OcclusionInfo.NodeMesh = nullptr;
+        ExpandedBBox = {};
     }
 
     BspInfo( BspInfo&& other ) noexcept {
@@ -161,6 +162,7 @@ struct BspInfo {
         OriginalNode = other.OriginalNode;
         Front = other.Front;
         Back = other.Back;
+        ExpandedBBox = other.ExpandedBBox;
     }
 
     BspInfo( const BspInfo& ) = delete;
@@ -205,6 +207,14 @@ struct BspInfo {
     zCBspBase* OriginalNode;
     BspInfo* Front;
     BspInfo* Back;
+
+    /** OriginalNode->BBox3D grown by everything the subtree holds: the boxes of its static VOBs (Vobs,
+        SmallVobs, IndoorVobs, Mobs) and the range spheres of its static lights; for an inner node, the union
+        of both children's ExpandedBBox. Gothic's leaf box only spans the leaf's polygons, so a tall tree
+        standing on a flat ground leaf sticks far out of it, and looking up at the sky culled the tree
+        together with the ground. Built once at world load (BuildBspVobMapCacheHelper); VOBs that move
+        afterwards leave their leaf for DynamicallyAddedVobs, so a stale box is only ever too large. */
+    zTBBox3D ExpandedBBox;
 };
 
 /** Pre-built linear cache of all BSP leaf bounding boxes for SIMD-accelerated frustum culling.

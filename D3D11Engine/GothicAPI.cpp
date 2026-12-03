@@ -244,6 +244,31 @@ namespace
         XMFLOAT3 Center = {};
     };
 
+    bool IsValidWorldBBox( const zTBBox3D& box ) {
+        return std::isfinite( box.Min.x ) && std::isfinite( box.Min.y ) && std::isfinite( box.Min.z )
+            && std::isfinite( box.Max.x ) && std::isfinite( box.Max.y ) && std::isfinite( box.Max.z )
+            && box.Min.x <= box.Max.x && box.Min.y <= box.Max.y && box.Min.z <= box.Max.z
+            && ( box.Max.x - box.Min.x ) < 1.0e7f
+            && ( box.Max.y - box.Min.y ) < 1.0e7f
+            && ( box.Max.z - box.Min.z ) < 1.0e7f;
+    }
+
+    /** Grows dst by src. The first valid box replaces dst; invalid or absurd boxes are skipped. */
+    void ExpandBBoxWith( zTBBox3D& dst, bool& hasBounds, const zTBBox3D& src ) {
+        if ( !IsValidWorldBBox( src ) ) return;
+        if ( !hasBounds ) {
+            dst = src;
+            hasBounds = true;
+            return;
+        }
+        dst.Min.x = std::min( dst.Min.x, src.Min.x );
+        dst.Min.y = std::min( dst.Min.y, src.Min.y );
+        dst.Min.z = std::min( dst.Min.z, src.Min.z );
+        dst.Max.x = std::max( dst.Max.x, src.Max.x );
+        dst.Max.y = std::max( dst.Max.y, src.Max.y );
+        dst.Max.z = std::max( dst.Max.z, src.Max.z );
+    }
+
     bool IsValidSectionBounds( const zTBBox3D& box ) {
         return box.Min.x <= box.Max.x
             && box.Min.y <= box.Max.y
@@ -5532,6 +5557,29 @@ void GothicAPI::BuildBspVobMapCacheHelper( zCBspBase* base ) {
 
         bvi.NumStaticLights = leaf->LightVobList.NumInArray;
         bvi.LightsEpoch = LightMirrorEpoch;
+
+        // Leaf box grown by its static contents, see BspInfo::ExpandedBBox.
+        zTBBox3D expanded = base->BBox3D;
+        bool hasBounds = false;
+        ExpandBBoxWith( expanded, hasBounds, base->BBox3D );
+        for ( const auto* list : { &bvi.IndoorVobs, &bvi.SmallVobs, &bvi.Vobs } ) {
+            for ( const LeafVobEntry& e : *list ) {
+                if ( e.Info && e.Info->Vob ) ExpandBBoxWith( expanded, hasBounds, e.Info->Vob->GetBBox() );
+            }
+        }
+        for ( const SkeletalVobInfo* m : bvi.Mobs ) {
+            if ( m && m->Vob ) ExpandBBoxWith( expanded, hasBounds, m->Vob->GetBBox() );
+        }
+        for ( const VobLightInfo* li : bvi.Lights ) {
+            if ( !li || !li->Vob || !li->Vob->GetLightInfoFlags().isStatic ) continue;
+            const float range = li->Vob->GetLightRange();
+            if ( !std::isfinite( range ) || range <= 0.0f ) continue;
+            const XMFLOAT3 pos = li->Vob->GetPositionWorld();
+            const zTBBox3D lightBox{ { pos.x - range, pos.y - range, pos.z - range },
+                                     { pos.x + range, pos.y + range, pos.z + range } };
+            ExpandBBoxWith( expanded, hasBounds, lightBox );
+        }
+        bvi.ExpandedBBox = hasBounds ? expanded : base->BBox3D;
     } else {
         zCBspNode* node = static_cast<zCBspNode*>(base);
 
@@ -5543,6 +5591,15 @@ void GothicAPI::BuildBspVobMapCacheHelper( zCBspBase* base ) {
         // Save front and back to this
         bvi.Front = &State->BspLeafVobLists[node->Front];
         bvi.Back = &State->BspLeafVobLists[node->Back];
+
+        // Union of both children's expanded boxes, so CollectVisibleVobsHelper never rejects a subtree
+        // whose contents reach into the frustum.
+        zTBBox3D expanded = base->BBox3D;
+        bool hasBounds = false;
+        ExpandBBoxWith( expanded, hasBounds, base->BBox3D );
+        if ( node->Front && bvi.Front->OriginalNode ) ExpandBBoxWith( expanded, hasBounds, bvi.Front->ExpandedBBox );
+        if ( node->Back && bvi.Back->OriginalNode ) ExpandBBoxWith( expanded, hasBounds, bvi.Back->ExpandedBBox );
+        bvi.ExpandedBBox = hasBounds ? expanded : base->BBox3D;
     }
 }
 
@@ -5560,7 +5617,7 @@ void BspLeafLinearCache::Build( BspInfo* root ) {
             continue;
 
         if ( base->OriginalNode->IsLeaf() ) {
-            const zTBBox3D& bb = base->OriginalNode->BBox3D;
+            const zTBBox3D& bb = base->ExpandedBBox;
             MinX.push_back( bb.Min.x );
             MinY.push_back( bb.Min.y );
             MinZ.push_back( bb.Min.z );
@@ -7641,12 +7698,15 @@ static void CollectVisibleVobsHelper( BspInfo* base,
             return;
         }
 
-        zTBBox3D nodeBox = base->OriginalNode->BBox3D;
+        // ExpandedBBox, not OriginalNode->BBox3D: tall VOBs over flat ground leaves reach far above the
+        // leaf's polygons and must not be culled with them (see BspInfo::ExpandedBBox).
+        const zTBBox3D& expandedBox = base->ExpandedBBox;
+        zTBBox3D nodeBox = expandedBox;
         float nodeYMax = std::min( yMaxWorld, camPos.y );
-        nodeYMax = std::max( nodeYMax, base->OriginalNode->BBox3D.Max.y );
+        nodeYMax = std::max( nodeYMax, expandedBox.Max.y );
         nodeBox.Max.y = nodeYMax;
 
-        float distSq = Toolbox::ComputePointAABBDistanceSq( camPos, base->OriginalNode->BBox3D.Min, base->OriginalNode->BBox3D.Max );
+        float distSq = Toolbox::ComputePointAABBDistanceSq( camPos, expandedBox.Min, expandedBox.Max );
         ContainmentType clipResult = inheritedContainment;
         if ( distSq < vobOutdoorDistSq ) {
             if ( skipVobFrustumCull ) {
@@ -7900,7 +7960,7 @@ void GothicAPI::CollectVisibleVobs( const RndCullContext& ctx ) {
             ctx,
             &bspVobVisitor,
             ContainmentType::INTERSECTS,
-            Engine::GAPI->GetLoadedWorldInfo()->BspTree->GetRootNode()->BBox3D.Max.y
+            root->ExpandedBBox.Max.y
         );
         ZoneText( "vobs", std::size( "vobs" ) - 1 );
         ZoneValue( bspVobVisitor.GetSeenVobs() );
