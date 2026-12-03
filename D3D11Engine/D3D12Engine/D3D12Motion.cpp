@@ -43,6 +43,7 @@
 
 using Microsoft::WRL::ComPtr;
 #include "D3D12EngineCommon.h"
+#include "D3D12VisGBuffer.h"
 
 /** (Re)creates the two G-buffer targets and their views. Called from the same resize path as the AO resources
     (after CreateDepthBuffer, so the resolution is settled). Heap slots persist across resizes; only the
@@ -443,7 +444,10 @@ void D3D12GraphicsEngine::RenderMotionDebugOverlay() {
     const bool showNormals = taa.DisplayNormals && !showVis;
     if ( !taa.DisplayVelocity && !showNormals && !showVis ) return;
 
-    const UINT srcSlot = showVis ? m_VisBufferSrvSlot : showNormals ? m_NormalSrvSlot : m_VelocitySrvSlot;
+    // By draw or by triangle: the stable IDs D3D12VisGBuffer wrote this frame, when it did; the keys themselves
+    // name slots the GPU cull refills in a different order every frame.
+    const UINT debugIds = showVis && taa.DisplayVisBuffer <= 2 && m_VisGBuffer ? m_VisGBuffer->DebugIdsSrvSlot() : UINT_MAX;
+    const UINT srcSlot = debugIds != UINT_MAX ? debugIds : showVis ? m_VisBufferSrvSlot : showNormals ? m_NormalSrvSlot : m_VelocitySrvSlot;
     if ( srcSlot == UINT_MAX ) return;
     // Both targets rest in the combined shader-read state by this point in the frame (FillCameraVelocity put
     // them there), so no barrier is needed — but if the fill pass early-outed, velocity is still a render
@@ -464,7 +468,7 @@ void D3D12GraphicsEngine::RenderMotionDebugOverlay() {
     m_CmdList->SetPipelineState( m_Pipelines.Motion.DebugPSO.Get() );
     m_CmdList->SetGraphicsRootSignature( m_Pipelines.Motion.DebugRootSig.Get() );
     struct { UINT srcIndex; UINT mode; float amplification; float pad; } cb = {
-        srcSlot, showVis ? 1u + static_cast<UINT>( std::clamp( taa.DisplayVisBuffer, 1, 3 ) ) : showNormals ? 1u : 0u,
+        srcSlot, debugIds != UINT_MAX ? 5u : showVis ? 1u + static_cast<UINT>( std::clamp( taa.DisplayVisBuffer, 1, 3 ) ) : showNormals ? 1u : 0u,
         // D3D11's VelocityDebugConstantBuffer hardcodes 100; a slider would be nicer but this matches the
         // reference view's scaling so the two backends read the same.
         100.0f, 0.0f,

@@ -21,7 +21,8 @@
 cbuffer MotionDebugCB : register( b0 )
 {
     uint  SrcIndex;        // SRV heap slot: the velocity target, or the normal target
-    uint  Mode;            // 0 = velocity, 1 = normals, 2/3/4 = visibility buffer by draw / triangle / kind
+    uint  Mode;            // 0 = velocity, 1 = normals, 2/3/4 = visibility buffer by draw / triangle / kind,
+                           // 5 = the visibility buffer's stable debug IDs (VisGBuffer.hlsl), by draw or triangle
     float Amplification;   // velocity mode only; D3D11's VelocityDebugConstantBuffer uses 100
     float _pad;
 };
@@ -73,6 +74,14 @@ float4 VisColor( float2 uv )
 
 float4 PSMain( VS_OUT i ) : SV_TARGET
 {
+    if ( Mode == 5u )
+    {
+        Texture2D<uint> ids = GD_HEAP( SrcIndex );
+        uint w, h;
+        ids.GetDimensions( w, h );
+        const uint id = ids.Load( int3( min( uint2( i.uv * float2( w, h ) ), uint2( w - 1, h - 1 ) ), 0 ) );
+        return float4( id ? HashColor( id ) : float3( 0, 0, 0 ), 1 );
+    }
     if ( Mode >= 2u ) return VisColor( i.uv );
     // Both targets are RG16F, so one declaration serves each mode.
     Texture2D<float2> src = GD_HEAP( SrcIndex );

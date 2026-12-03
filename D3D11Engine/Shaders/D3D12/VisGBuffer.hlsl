@@ -39,6 +39,7 @@ cbuffer VisGBufferCB : register( b0 )
     uint NrmPrevSlot;
     uint InstanceStride;  // VobInstanceInfo bytes in the instance streams
     uint VelocityIndex;   // UAV heap slot of the velocity target
+    uint DebugIndex;      // UAV heap slot of the debug view's IDs (R32_UINT), with VIS_GB_DEBUG
 };
 
 // The frame's wind (VS_ExConstantBuffer_Wind, Vob.hlsl's WindCB); the per-visual heights come from each command.
@@ -51,6 +52,65 @@ cbuffer WindCB : register( b4 )
 
 static const uint VIS_GB_NORMALS  = 1u << 8;
 static const uint VIS_GB_VELOCITY = 1u << 9;
+static const uint VIS_GB_DEBUG    = 1u << 10;   // write the debug view's IDs: by draw,
+static const uint VIS_GB_DEBUG_TRI = 1u << 11;  // or by triangle
+
+// The debug view's IDs ([Debug] Display Visibility Buffer, by draw or by triangle). The draw key names a slot in
+// this frame's command list, and the GPU-culled lists fill theirs in whatever order the cull threads finish, so
+// a colour per key flickers. These hash what stays put instead: a world draw's material, a VOB or skinned
+// mesh's place in its arena, the triangle's vertex indices, an instance's position.
+uint DebugCombine( uint h, uint x )
+{
+    return ( h ^ x ) * 0x01000193u + 0x9E3779B9u;
+}
+
+uint WorldDebugId( ByteAddressBuffer args, ByteAddressBuffer ib, uint index, uint prim, bool tri )
+{
+    uint h = DebugCombine( 1u, VisCommandMaterial( args, index, kVisWorldStride ) );
+    if ( tri )
+    {
+        const uint3 t = VisWorldTriangle( args, ib, index, prim );
+        h = DebugCombine( DebugCombine( DebugCombine( h, t.x ), t.y ), t.z );
+    }
+    return h;
+}
+
+uint ArenaDebugId( ByteAddressBuffer args, ByteAddressBuffer instances, uint index, uint2 v, bool tri )
+{
+    uint startIndex, instanceBase;
+    int baseVertex;
+    VisVobCommand( args, index, startIndex, baseVertex, instanceBase );
+    uint h = DebugCombine( DebugCombine( 3u, startIndex ), asuint( baseVertex ) );
+    if ( tri )
+    {
+        const VobInstance inst = LoadVobInstance( instances, InstanceStride, VisVobInstance( instanceBase, v.y >> kVisInstanceShift ) );
+        h = DebugCombine( h, v.y & 0xFFFFu );
+        h = DebugCombine( DebugCombine( DebugCombine( h, asuint( inst.world[0].w ) ), asuint( inst.world[1].w ) ), asuint( inst.world[2].w ) );
+    }
+    return h;
+}
+
+uint SkeletalDebugId( uint index, uint prim, bool tri )
+{
+    const uint at = index * kVisSkelStride;
+    const uint h = DebugCombine( DebugCombine( 5u, VisSkelArgs.Load( at + 32u ) ), VisSkelArgs.Load( at + 36u ) );
+    return tri ? DebugCombine( h, prim ) : h;
+}
+
+uint DebugId( uint kind, uint index, uint2 v )
+{
+    if ( kind == kVisKindNone ) return 0u;
+    const bool tri = ( Flags & VIS_GB_DEBUG_TRI ) != 0u;
+    uint id = tri ? DebugCombine( v.x, v.y ) : v.x;   // grass, or a list this frame did not draw from
+    if ( kind == kVisKindWorld )                                         id = WorldDebugId( VisWorldArgs, VisWorldIb, index, v.y, tri );
+    else if ( kind == kVisKindWorldGpu && ( Flags & VIS_SRC_EARLY ) )    id = WorldDebugId( VisEarlyArgs, VisEarlyIb, index, v.y, tri );
+    else if ( kind == kVisKindWorldGpuLate && ( Flags & VIS_SRC_LATE ) ) id = WorldDebugId( VisLateArgs, VisLateIb, index, v.y, tri );
+    else if ( kind == kVisKindVob && ( Flags & VIS_SRC_VOBS ) )          id = ArenaDebugId( VisVobArgs, VisVobInst, index, v, tri );
+    else if ( kind == kVisKindVobScene && ( Flags & VIS_SRC_SCENE ) )    id = ArenaDebugId( VisSceneArgs, VisVobInst, index, v, tri );
+    else if ( kind == kVisKindAttach && ( Flags & VIS_SRC_ATTACH ) )     id = ArenaDebugId( VisAttachArgs, VisAttachInst, index, v, tri );
+    else if ( kind == kVisKindSkeletal && ( Flags & VIS_SRC_SKEL ) )     id = SkeletalDebugId( index, v.y, tri );
+    return id | 1u;   // 0 is the sky
+}
 
 float3 WorldAt( Texture2D<float> depthTex, int2 px, out float depth )
 {
@@ -210,6 +270,11 @@ void CSVisGBuffer( uint3 tid : SV_DispatchThreadID )
 
     const uint2 v = vis.Load( int3( px, 0 ) );
     const uint kind = VisKind( v );
+    if ( Flags & VIS_GB_DEBUG )
+    {
+        RWTexture2D<uint> debugIds = GD_HEAP( DebugIndex );
+        debugIds[px] = DebugId( kind, VisDraw( v ), v );
+    }
     float depth;
     const float3 P = WorldAt( depthTex, px, depth );
     if ( kind == kVisKindNone || !( depth > 0.0 ) )

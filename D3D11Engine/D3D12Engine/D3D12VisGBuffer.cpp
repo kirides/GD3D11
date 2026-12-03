@@ -16,11 +16,11 @@ using Microsoft::WRL::ComPtr;
 namespace {
     // Root parameters of the G-buffer signature.
     enum : UINT { kRootConsts, kRootMotion, kRootWind, kRootSrv0 };
-    constexpr UINT kConstCount = 16;   // VisGBuffer.hlsl VisGBufferCB
+    constexpr UINT kConstCount = 17;   // VisGBuffer.hlsl VisGBufferCB
     constexpr UINT kWindCount = sizeof( VS_ExConstantBuffer_Wind ) / 4;   // VisGBuffer.hlsl WindCB
     static_assert( kWindCount == 12, "VisGBuffer.hlsl WindCB is VS_ExConstantBuffer_Wind" );
     // VisGBufferCB::Flags above the VIS_SRC_* bits: what this dispatch writes.
-    constexpr uint32_t kWriteNormals = 1u << 8, kWriteVelocity = 1u << 9;
+    constexpr uint32_t kWriteNormals = 1u << 8, kWriteVelocity = 1u << 9, kWriteDebug = 1u << 10, kDebugTriangles = 1u << 11;
 }
 
 bool D3D12VisSources::Gather( D3D12GraphicsEngine& E, D3D12_RESOURCE_STATES read ) {
@@ -124,7 +124,50 @@ bool D3D12VisGBuffer::EnsurePipeline() {
     return true;
 }
 
+bool D3D12VisGBuffer::EnsureDebugIds() {
+    const UINT w = static_cast<UINT>( E.m_Resolution.x ), h = static_cast<UINT>( E.m_Resolution.y );
+    if ( m_DebugIds && m_DebugWidth == w && m_DebugHeight == h ) return true;
+    if ( m_DebugSrv == UINT_MAX ) m_DebugSrv = E.AllocateSrvSlot();
+    if ( m_DebugUav == UINT_MAX ) m_DebugUav = E.AllocateSrvSlot();
+    if ( m_DebugSrv == UINT_MAX || m_DebugUav == UINT_MAX || !w || !h ) return false;
+
+    D3D12_RESOURCE_DESC dd = {};
+    dd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    dd.Width = w;
+    dd.Height = h;
+    dd.DepthOrArraySize = 1;
+    dd.MipLevels = 1;
+    dd.Format = DXGI_FORMAT_R32_UINT;
+    dd.SampleDesc.Count = 1;
+    dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    ComPtr<Rhi::Resource> ids;
+    if ( FAILED( E.m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &dd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+            ids.GetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) ) {
+        Logging::Wrn( "D3D12 visibility-buffer debug view: failed to create its ID target ({}x{}).", w, h );
+        return false;
+    }
+    ids->SetName( L"VisDebugIds(R32U)" );
+    if ( m_DebugIds ) E.QueueResourceForRelease( std::move( m_DebugIds ) );   // a frame in flight may still read it
+    m_DebugIds = ids;
+    m_DebugWidth = w;
+    m_DebugHeight = h;
+    m_DebugInPixel = false;
+
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+    srv.Format = DXGI_FORMAT_R32_UINT;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MipLevels = 1;
+    E.GetRhi()->CreateShaderResourceView( m_DebugIds.Get(), &srv, E.GetSrvCpuHandle( m_DebugSrv ) );
+    D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
+    uav.Format = DXGI_FORMAT_R32_UINT;
+    uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    E.GetRhi()->CreateUnorderedAccessView( m_DebugIds.Get(), nullptr, &uav, E.GetSrvCpuHandle( m_DebugUav ) );
+    return true;
+}
+
 void D3D12VisGBuffer::Dispatch() {
+    m_DebugReady = false;
     if ( !E.m_FrameOpen || !E.VisBufferActive() || !E.m_NormalBuffer || E.m_NormalUavSlot == UINT_MAX
         || !E.m_VelocityBuffer || E.m_VelocityUavSlot == UINT_MAX
         || E.m_VisBufferSrvSlot == UINT_MAX || !E.m_VisBufferReadable || E.m_DepthSrvSlot == UINT_MAX || !E.m_DepthBuffer ) return;
@@ -133,6 +176,8 @@ void D3D12VisGBuffer::Dispatch() {
     const auto& rs = Engine::GAPI->GetRendererState().RendererSettings;
     const bool gtao = E.IsGtaoEnabled() && rs.AoResolution != AoResolutionScale::Half;
     const bool normals = gtao || E.IsSsgiEnabled() || rs.DebugSettings.TAA.DisplayNormals;
+    // [Debug] Display Visibility Buffer: 1 by draw, 2 by triangle (3, by kind, reads the keys themselves).
+    const int debugMode = rs.DebugSettings.TAA.DisplayVisBuffer;
     const D3D12_GPU_VIRTUAL_ADDRESS motionCb = E.GetMotionCbAddress();
     if ( !motionCb || !E.m_GeometryStreams ) return;
     using S = D3D12GeometryStreams::Stream;
@@ -140,6 +185,7 @@ void D3D12VisGBuffer::Dispatch() {
     if ( gs.Slot( S::WorldVB ) == UINT_MAX ) return;
     D3D12VisSources src;
     if ( !src.Gather( E ) || !EnsurePipeline() ) return;
+    const bool debug = ( debugMode == 1 || debugMode == 2 ) && EnsureDebugIds();
 
     D3D12CmdList& cmd = E.m_CmdList;
     DX_ZONE( cmd.Get(), "Visibility buffer G-buffer" );
@@ -152,15 +198,18 @@ void D3D12VisGBuffer::Dispatch() {
     src.Pre.push_back( { E.m_VelocityBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS } );
     if ( normals )
         src.Pre.push_back( { E.m_NormalBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_UNORDERED_ACCESS } );
+    if ( debug && m_DebugInPixel )
+        src.Pre.push_back( { m_DebugIds.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS } );
     cmd->TransitionBarriers( src.Pre.data(), static_cast<UINT>( src.Pre.size() ) );
 
-    const uint32_t flags = src.Flags | kWriteVelocity | ( normals ? kWriteNormals : 0u );
+    const uint32_t flags = src.Flags | kWriteVelocity | ( normals ? kWriteNormals : 0u )
+        | ( debug ? kWriteDebug | ( debugMode == 2 ? kDebugTriangles : 0u ) : 0u );
     const uint32_t consts[kConstCount] = {
         E.m_VisBufferSrvSlot, E.m_DepthSrvSlot, E.m_NormalUavSlot,
         static_cast<uint32_t>( E.m_Resolution.x ), static_cast<uint32_t>( E.m_Resolution.y ), flags,
         gs.Slot( S::WorldVB ), gs.Slot( S::VobVB ), gs.Slot( S::VobIB ), gs.Slot( S::AttachVB ), gs.Slot( S::AttachIB ),
         gs.Slot( S::SkelIB ), gs.Slot( S::SkinnedPosUv ), gs.Slot( S::SkinnedNrmPrev ), E.VobInstanceStride(),
-        E.m_VelocityUavSlot,
+        E.m_VelocityUavSlot, debug ? m_DebugUav : 0u,
     };
     cmd->SetPipelineState( m_Pso.Get() );
     cmd->SetComputeRootSignature( m_RootSig.Get() );
@@ -175,6 +224,11 @@ void D3D12VisGBuffer::Dispatch() {
     src.Post.push_back( { E.m_VelocityBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET } );
     if ( normals )
         src.Post.push_back( { E.m_NormalBuffer.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET } );
+    if ( debug ) {   // the debug overlay reads them at the end of the frame
+        src.Post.push_back( { m_DebugIds.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE } );
+        m_DebugInPixel = true;
+        m_DebugReady = true;
+    }
     cmd->TransitionBarriers( src.Post.data(), static_cast<UINT>( src.Post.size() ) );
     E.BindSceneColorTarget();
 }

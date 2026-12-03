@@ -34,11 +34,22 @@ public:
     /** After EndMotionGBuffer. Leaves both targets in RENDER_TARGET, where their readers expect them. */
     void Dispatch();
 
+    /** The SRV slot of this frame's debug IDs (R32_UINT, PIXEL_SHADER_RESOURCE) while [Debug] Display Visibility
+        Buffer shows draws or triangles, else UINT_MAX. Stable from frame to frame, unlike the draw keys. */
+    UINT DebugIdsSrvSlot() const { return m_DebugReady ? m_DebugSrv : UINT_MAX; }
+
 private:
     bool EnsurePipeline();
+    bool EnsureDebugIds();
 
     D3D12GraphicsEngine& E;
     bool m_PipelineFailed = false;
     Microsoft::WRL::ComPtr<Rhi::RootSignature> m_RootSig;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_Pso;
+    // The debug view's IDs, made the first time it is on; UNORDERED_ACCESS, PIXEL_SHADER_RESOURCE after a dispatch.
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_DebugIds;
+    UINT m_DebugSrv = UINT_MAX, m_DebugUav = UINT_MAX;
+    UINT m_DebugWidth = 0, m_DebugHeight = 0;
+    bool m_DebugInPixel = false;
+    bool m_DebugReady = false;
 };
