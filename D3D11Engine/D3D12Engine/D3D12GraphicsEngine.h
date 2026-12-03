@@ -1705,6 +1705,7 @@ private:
     bool VisBufferActive() const { return m_VisBuffer && MotionGBufferActive(); }
     bool m_MotionResourcesReady = false;  // false disables the whole feature (prepass falls back to depth-only)
     bool m_VelocityInPixelState = false;  // tracks RT vs shader-read rest state
+    bool m_VisBufferReadable = false;     // m_VisBuffer: shader-read from EndMotionGBuffer to the next BeginMotionGBuffer
     // The combined shader-read state m_VelocityBuffer rests in once FillCameraVelocity has run — the debug
     // overlay reads it from a pixel shader, TAA and FSR3 from compute. Named because FSR3 has to narrow it to
     // the plain NON_PIXEL state for the duration of its dispatch and put it back (see D3D12Fsr.cpp).

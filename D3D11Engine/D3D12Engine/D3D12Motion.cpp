@@ -154,6 +154,7 @@ bool D3D12GraphicsEngine::CreateMotionResources( INT2 size ) {
     }
 
     m_VelocityInPixelState = false;   // freshly created above, born in RENDER_TARGET
+    m_VisBufferReadable = false;
     m_MotionResourcesReady = true;
     return true;
 }
@@ -288,11 +289,13 @@ void D3D12GraphicsEngine::BeginMotionGBuffer() {
                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                 D3D12_RESOURCE_STATE_RENDER_TARGET },
         } );
-        if ( m_VisBuffer )
-            m_CmdList->TransitionBarrier( m_VisBuffer.Get(),
-                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                D3D12_RESOURCE_STATE_RENDER_TARGET );
         m_VelocityInPixelState = false;
+    }
+    if ( m_VisBuffer && m_VisBufferReadable ) {
+        m_CmdList->TransitionBarrier( m_VisBuffer.Get(),
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_RENDER_TARGET );
+        m_VisBufferReadable = false;
     }
 
     // The sentinel clear is what lets FillCameraVelocity tell "no prepass draw covered this pixel" from a
@@ -320,10 +323,17 @@ void D3D12GraphicsEngine::BeginMotionGBuffer() {
     m_CmdList->OMSetRenderTargets( 2, rtvs, FALSE, haveDepth ? &dsv : nullptr );
 }
 
-/** Restores the scene-color render target after the prepass. The G-buffer targets stay in RENDER_TARGET —
-    FillCameraVelocity flips the velocity one to UAV itself at the end of the frame. */
+/** Restores the scene-color render target after the prepass. The velocity and normal targets stay in
+    RENDER_TARGET — FillCameraVelocity flips the velocity one to UAV itself at the end of the frame. The visibility
+    buffer is final here: it goes to shader-read for its readers (D3D12VisGBuffer, the world resolve, picking, the
+    debug view) and stays there until next frame's BeginMotionGBuffer. */
 void D3D12GraphicsEngine::EndMotionGBuffer() {
     if ( !MotionGBufferActive() || !m_CmdList || !m_FrameOpen ) return;
+    if ( m_VisBuffer && !m_VisBufferReadable ) {
+        m_CmdList->TransitionBarrier( m_VisBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+        m_VisBufferReadable = true;
+    }
     BindSceneColorTarget();
 }
 
@@ -374,9 +384,6 @@ void D3D12GraphicsEngine::FillCameraVelocity() {
         { m_NormalBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE },
     } );
-    if ( m_VisBuffer )
-        m_CmdList->TransitionBarrier( m_VisBuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
     m_VelocityInPixelState = true;
 
     // Restore the render target the caller had bound (the scene color + depth), so the fog/god-ray and post
@@ -432,7 +439,7 @@ void D3D12GraphicsEngine::RenderMotionDebugOverlay() {
     if ( !m_Pipelines.Motion.DebugPSO || !m_Pipelines.Motion.DebugRootSig ) return;
 
     const auto& taa = Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.TAA;
-    const bool showVis = taa.DisplayVisBuffer > 0 && m_VisBuffer && m_VisBufferSrvSlot != UINT_MAX;
+    const bool showVis = taa.DisplayVisBuffer > 0 && m_VisBuffer && m_VisBufferReadable && m_VisBufferSrvSlot != UINT_MAX;
     const bool showNormals = taa.DisplayNormals && !showVis;
     if ( !taa.DisplayVelocity && !showNormals && !showVis ) return;
 

@@ -164,7 +164,7 @@ bool D3D12VisPick::EnsurePipeline() {
 
 void D3D12VisPick::Dispatch() {
     if ( !m_Recording || !E.m_FrameOpen || !E.VisBufferActive() || E.m_VisBufferSrvSlot == UINT_MAX
-        || E.m_DepthSrvSlot == UINT_MAX || !E.m_DepthBuffer ) return;
+        || !E.m_VisBufferReadable || E.m_DepthSrvSlot == UINT_MAX || !E.m_DepthBuffer ) return;
     const D3D12_GPU_VIRTUAL_ADDRESS motionCb = E.GetMotionCbAddress();
     D3D12VisSources src;
     if ( !motionCb || !src.Gather( E ) ) return;

@@ -118,7 +118,7 @@ bool D3D12VisGBuffer::EnsurePipeline() {
 void D3D12VisGBuffer::Dispatch() {
     if ( !E.m_FrameOpen || !E.VisBufferActive() || !E.m_NormalBuffer || E.m_NormalUavSlot == UINT_MAX
         || !E.m_VelocityBuffer || E.m_VelocityUavSlot == UINT_MAX
-        || E.m_VisBufferSrvSlot == UINT_MAX || E.m_DepthSrvSlot == UINT_MAX || !E.m_DepthBuffer ) return;
+        || E.m_VisBufferSrvSlot == UINT_MAX || !E.m_VisBufferReadable || E.m_DepthSrvSlot == UINT_MAX || !E.m_DepthBuffer ) return;
     // The velocity on every frame (the prepass wrote none); the normals only for a frame something reads them in:
     // XeGTAO at full resolution, SSGI, the normals debug view.
     const auto& rs = Engine::GAPI->GetRendererState().RendererSettings;

@@ -3201,8 +3201,8 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		// solid geometry already sits in front. Range-limited (kVegetationPrepassRange); its reason for being
 		// here is RenderSSAO, which builds the AO mask out of exactly this depth.
 		DrawVegetationDepthPrepass();
-		// Back to the scene-color RT for the lit passes. The G-buffer targets stay in RENDER_TARGET until
-		// FillCameraVelocity flips them at the end of the frame.
+		// Back to the scene-color RT for the lit passes. The velocity and normal targets stay in RENDER_TARGET until
+		// FillCameraVelocity flips them at the end of the frame; the visibility buffer becomes shader-read now.
 		EndMotionGBuffer();
     }
 	// With the visibility buffer the prepass wrote IDs instead of normals; rebuild them before AO and SSGI read them.
