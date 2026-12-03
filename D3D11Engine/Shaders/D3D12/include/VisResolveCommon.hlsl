@@ -1,14 +1,18 @@
 #ifndef D3D12_VISRESOLVECOMMON_HLSL
 #define D3D12_VISRESOLVECOMMON_HLSL
-// What the visibility-buffer world resolve shades, shared by its tile classification (VisClassify.hlsl) and the
-// resolve itself (VisResolve.hlsl) so both agree pixel for pixel: the opaque world commands, which the forward
-// lit pass then skips. Alpha-tested and height (POM) materials sit behind the opaque ones in each list and stay
-// forward, like every other kind.
+// What the visibility-buffer resolve shades, shared by its tile classification (VisClassify.hlsl) and the resolves
+// themselves (VisResolve.hlsl, VisResolveVob.hlsl) so both agree pixel for pixel. The world pass takes the opaque
+// world commands; alpha-tested and height (POM) materials sit behind the opaque ones in each list and stay forward.
+// The VOB pass (VIS_RS_PASS_VOB) takes every instanced VOB: they all draw with one pixel shader, which alpha-tests
+// what the prepass alpha-tested already. The forward lit pass skips whatever a pass resolved.
 #include "VisBuffer.hlsl"
 
 static const uint VIS_RS_EARLY = 1u;   // = VIS_SRC_EARLY: D3D12GpuWorld main view this frame
 static const uint VIS_RS_LATE  = 2u;   // = VIS_SRC_LATE: its late phase
 static const uint VIS_RS_CPU   = 4u;   // the CPU-built world list
+static const uint VIS_RS_VOBS  = 8u;   // the CPU-built VOB list
+static const uint VIS_RS_SCENE = 16u;  // the GPU scene list
+static const uint VIS_RS_PASS_VOB = 1u << 8;   // the VOB pass rather than the world one
 
 struct VisResolveParams
 {
@@ -23,6 +27,15 @@ bool VisResolvesWorld( uint2 v, VisResolveParams p )
     if ( kind == kVisKindWorld ) return ( p.Flags & VIS_RS_CPU ) != 0u && index < p.WorldOpaqueCount;
     if ( kind == kVisKindWorldGpu ) return ( p.Flags & VIS_RS_EARLY ) != 0u && index < p.GpuOpaqueCapacity;
     if ( kind == kVisKindWorldGpuLate ) return ( p.Flags & VIS_RS_LATE ) != 0u && index < p.GpuOpaqueCapacity;
+    return false;
+}
+
+bool VisResolves( uint2 v, VisResolveParams p )
+{
+    if ( !( p.Flags & VIS_RS_PASS_VOB ) ) return VisResolvesWorld( v, p );
+    const uint kind = VisKind( v );
+    if ( kind == kVisKindVob ) return ( p.Flags & VIS_RS_VOBS ) != 0u;
+    if ( kind == kVisKindVobScene ) return ( p.Flags & VIS_RS_SCENE ) != 0u;
     return false;
 }
 

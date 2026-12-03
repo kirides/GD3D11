@@ -31,7 +31,11 @@ SamplerComparisonState  shadowCmp : register(s2);
 // whole instanced-VOB pass (color/depth/shadow) submits as one ExecuteIndirect. The classic t0-table PS
 // (PSMain/PSDepthClip/PSShadowClip, used by node attachments) simply never reads the 3rd field.
 // Vob's 4th b6 constant: material color alpha, read only by PSAlphaBlendBindless.
+#ifdef MATERIALCB_STATIC
+#define MATERIALCB_EXTRA_FIELDS float MatAlpha; static uint MatDrawKey;   // both static (MaterialCB.hlsl)
+#else
 #define MATERIALCB_EXTRA_FIELDS float MatAlpha; uint MatDrawKey;
+#endif
 #include "include/MaterialCB.hlsl"
 #include "include/MaterialFx.hlsl"
 #undef MATERIALCB_EXTRA_FIELDS
@@ -276,19 +280,22 @@ SurfGrad VobQuadGrad( VS_OUT i )
 }
 
 // The opaque instanced-VOB shading. i.uv comes in before the material scroll; g holds the screen gradients of the
-// scrolled uv and of i.wpos. No implicit derivatives in here: the visibility-buffer resolve calls it with analytic ones.
+// scrolled uv and of i.wpos. No implicit derivatives in here: the visibility-buffer resolve calls it with analytic ones,
+// and defines SHADE_VOB_NO_CLIP: its pixels passed the prepass's alpha test already.
 float4 ShadeVob( VS_OUT i, SurfGrad g )
 {
     const MaterialFxEntry fx = LoadMaterialFx( MatDiffuseIndex );
     i.uv += fx.Scroll;
-    Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
+    Texture2D difTex = GD_HEAP_MAT( DiffuseSlot( MatDiffuseIndex ) );
     float4 t = difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy );
+#ifndef SHADE_VOB_NO_CLIP
     clip( t.a - 0.5 );
+#endif
     float3 N = normalize( i.wnrm );
     float3 geomN = N;
     if ( MatNormalIndex != 0xffffffff )
     {
-        Texture2D nrmTex = GD_HEAP( MatNormalIndex );
+        Texture2D nrmTex = GD_HEAP_MAT( MatNormalIndex );
         N = PerturbNormal( N, g, nrmTex, i.uv, smp );
     }
     N = BendFoliageNormal( N, BacklitClassOf( MatOrmIndex ), difTex, smp );

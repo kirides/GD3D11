@@ -5557,6 +5557,7 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
     // world, missing the near VOB). Depth-only via m_Pipelines.World.DepthPrepassVobPSO; consumes the shared g_FrameVobUploads.
     // Same per-material diffuse bind as the color pass for the alpha cutout. Node attachments (weapons/heads) are
     // NOT here — they upload during the skeletal color pass, after the cull; they'll join once skeletal does.
+    m_VobPrepassVis = false;
     if ( !m_FrameOpen || !m_Pipelines.World.DepthPrepassVobIndirectPSO || !m_Pipelines.World.RootSig
         || !m_VobIndirectCmdSig || !m_DepthBuffer )
         return;
@@ -5582,6 +5583,7 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
     // the instance data is byte-identical either way, so no upload changes.
     const D3D12_GPU_VIRTUAL_ADDRESS motionCb = GetMotionCbAddress();
     const bool gbuf = motionCb && MotionGBufferActive();
+    m_VobPrepassVis = gbuf && VisBufferActive();
 
     // See DrawDepthPrepass: opaque prefix with no pixel shader, alpha-tested suffix with the clipping one.
     const bool splitAlpha = !gbuf && m_Pipelines.World.DepthPrepassVobNoAlphaPSO != nullptr;
@@ -5661,6 +5663,12 @@ XRESULT D3D12GraphicsEngine::DrawVobsInstanced() {
     const XMFLOAT4X4& projM = Engine::GAPI->GetProjectionMatrix();
     XMFLOAT4X4 viewProj;
     XMStoreFloat4x4( &viewProj, XMMatrixMultiply( XMLoadFloat4x4( &projM ), XMLoadFloat4x4( &viewM ) ) );
+
+    // With [Display] VisBufferResolve every instanced VOB is shaded from the visibility buffer instead (D3D12VisResolve.cpp).
+    if ( m_VisResolve && m_VisResolve->ResolveVobs( viewProj ) ) {
+        rs.RendererInfo.FrameDrawnTriangles += m_VobDrawnTriangles;
+        return XR_SUCCESS;
+    }
 
     const FogConstants fog = MakeFogConstants();
 

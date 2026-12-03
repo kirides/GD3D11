@@ -24,7 +24,6 @@
 #define VIS_REG_LATE_IB    t11
 #include "World.hlsl"
 #include "include/VisTriangle.hlsl"
-#include "include/VisResolveCommon.hlsl"
 
 // b6 is free here: MaterialCB became per-pixel statics (MATERIALCB_STATIC).
 cbuffer VisResolveCB : register( b6 )
@@ -37,20 +36,7 @@ cbuffer VisResolveCB : register( b6 )
     uint GpuOpaqueCapacity;
 };
 
-ByteAddressBuffer VisTiles : register( t12 );   // VisClassify.hlsl's list
-
-struct VS_RESOLVE_OUT { float4 pos : SV_Position; };
-
-// Instance = tile; six vertices = its two triangles.
-VS_RESOLVE_OUT VSResolveTile( uint vid : SV_VertexID, uint iid : SV_InstanceID )
-{
-    const uint packed = VisTiles.Load( kVisTileListOffset + iid * 4u );
-    const uint2 corner = uint2( ( 0x32u >> vid ) & 1u, ( 0x2Cu >> vid ) & 1u );
-    const uint2 px = min( ( uint2( packed & 0xFFFFu, packed >> 16 ) + corner ) * kVisTileSize, uint2( Width, Height ) );
-    VS_RESOLVE_OUT o;
-    o.pos = float4( float2( px ) / float2( Width, Height ) * float2( 2.0, -2.0 ) + float2( -1.0, 1.0 ), 0.0, 1.0 );
-    return o;
-}
+#include "include/VisResolveTile.hlsl"
 
 struct WorldCommand
 {
@@ -71,9 +57,6 @@ WorldCommand LoadWorldCommand( ByteAddressBuffer args, ByteAddressBuffer ib, uin
     return c;
 }
 
-float3 Bary3( float3 b, float3 a0, float3 a1, float3 a2 ) { return a0 + b.y * ( a1 - a0 ) + b.z * ( a2 - a0 ); }
-float4 Bary4( float3 b, float4 a0, float4 a1, float4 a2 ) { return a0 * b.x + a1 * b.y + a2 * b.z; }
-
 float4 PSResolveWorld( VS_RESOLVE_OUT input ) : SV_Target
 {
     const int2 px = int2( input.pos.xy );
@@ -83,7 +66,7 @@ float4 PSResolveWorld( VS_RESOLVE_OUT input ) : SV_Target
     rp.Flags = Flags;
     rp.WorldOpaqueCount = WorldOpaqueCount;
     rp.GpuOpaqueCapacity = GpuOpaqueCapacity;
-    if ( !VisResolvesWorld( v, rp ) ) discard;
+    if ( !VisResolves( v, rp ) ) discard;
 
     const uint kind = VisKind( v ), index = VisDraw( v );
     WorldCommand c;
@@ -109,31 +92,20 @@ float4 PSResolveWorld( VS_RESOLVE_OUT input ) : SV_Target
         clipZ[k] = clip.z;
     }
 
-    // Perspective-correct barycentrics of the pixel centre: b is proportional to the inverse of the matrix with the
-    // clip (x, y, w) as columns applied to (ndc, 1). Its rows are cross products, which stays exact for triangles
-    // that cross the camera plane. Their screen derivatives follow from f being linear in ndc.
-    const float2 ndc = input.pos.xy / float2( Width, Height ) * float2( 2.0, -2.0 ) + float2( -1.0, 1.0 );
-    const float3 r0 = cross( hc[1], hc[2] ), r1 = cross( hc[2], hc[0] ), r2 = cross( hc[0], hc[1] );
-    const float3 p = float3( ndc, 1.0 );
-    const float3 f = float3( dot( r0, p ), dot( r1, p ), dot( r2, p ) );
-    const float invS = 1.0 / ( f.x + f.y + f.z );
-    const float3 b = f * invS;
-    const float3 fdx = float3( r0.x, r1.x, r2.x ) * ( 2.0 / float( Width ) );    // per pixel step right
-    const float3 fdy = float3( r0.y, r1.y, r2.y ) * ( -2.0 / float( Height ) );  // per pixel step down
-    const float3 bdx = ( fdx - b * ( fdx.x + fdx.y + fdx.z ) ) * invS;
-    const float3 bdy = ( fdy - b * ( fdy.x + fdy.y + fdy.z ) ) * invS;
+    float3 b, bdx, bdy;
+    VisBarycentrics( input.pos.xy, hc[0], hc[1], hc[2], b, bdx, bdy );
 
     VS_OUT i;
     const float w = b.x * hc[0].z + b.y * hc[1].z + b.z * hc[2].z;
     i.clip = float4( input.pos.xy, ( b.x * clipZ[0] + b.y * clipZ[1] + b.z * clipZ[2] ) / w, w );
-    i.uv = Bary3( b, float3( raw[0].uv, 0 ), float3( raw[1].uv, 0 ), float3( raw[2].uv, 0 ) ).xy;
-    i.col = Bary4( b, raw[0].col, raw[1].col, raw[2].col );
-    i.wpos = Bary3( b, wpos[0], wpos[1], wpos[2] );
-    i.wnrm = Bary3( b, DecodeOctNormal( raw[0].nrm ), DecodeOctNormal( raw[1].nrm ), DecodeOctNormal( raw[2].nrm ) );
-    i.wtan = Bary4( b, DecodeTangent( raw[0].tan ), DecodeTangent( raw[1].tan ), DecodeTangent( raw[2].tan ) );
+    i.uv = VisBary3( b, float3( raw[0].uv, 0 ), float3( raw[1].uv, 0 ), float3( raw[2].uv, 0 ) ).xy;
+    i.col = VisBary4( b, raw[0].col, raw[1].col, raw[2].col );
+    i.wpos = VisBary3( b, wpos[0], wpos[1], wpos[2] );
+    i.wnrm = VisBary3( b, DecodeOctNormal( raw[0].nrm ), DecodeOctNormal( raw[1].nrm ), DecodeOctNormal( raw[2].nrm ) );
+    i.wtan = VisBary4( b, DecodeTangent( raw[0].tan ), DecodeTangent( raw[1].tan ), DecodeTangent( raw[2].tan ) );
     i.fogDist = dot( b, float3( distance( wpos[0], CamPosWS ), distance( wpos[1], CamPosWS ), distance( wpos[2], CamPosWS ) ) );
-    i.farField = Bary4( b, LoadWorldFarField( c.tri[0] ), LoadWorldFarField( c.tri[1] ), LoadWorldFarField( c.tri[2] ) );
-    i.pom = Bary4( b, LoadWorldPom( c.tri[0] ), LoadWorldPom( c.tri[1] ), LoadWorldPom( c.tri[2] ) );
+    i.farField = VisBary4( b, LoadWorldFarField( c.tri[0] ), LoadWorldFarField( c.tri[1] ), LoadWorldFarField( c.tri[2] ) );
+    i.pom = VisBary4( b, LoadWorldPom( c.tri[0] ), LoadWorldPom( c.tri[1] ), LoadWorldPom( c.tri[2] ) );
 
     SurfGrad g;
     const float2 e1 = raw[1].uv - raw[0].uv, e2 = raw[2].uv - raw[0].uv;

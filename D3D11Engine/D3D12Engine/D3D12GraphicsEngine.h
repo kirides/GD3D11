@@ -891,6 +891,7 @@ private:
     UINT m_WorldOpaqueDrawCount = 0;
     // Set by DrawDepthPrepass once it submitted this frame's world commands; DrawWorldMesh's EQUAL run needs it.
     bool m_WorldPrepassDrawn = false;
+    bool m_VobPrepassVis = false;   // this frame's VOB prepass wrote the visibility buffer (D3D12VisResolve::ResolveVobs)
     // Coalesced mirror of the opaque prefix, appended PAST m_WorldDrawCount so the color pass' view of the
     // ring is untouched. The wrapped world index buffer is packed section-major, so a visible section's
     // opaque materials form one contiguous index run, and with no pixel shader bound their per-material b6

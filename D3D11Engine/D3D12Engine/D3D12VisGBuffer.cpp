@@ -69,6 +69,10 @@ bool D3D12VisSources::Gather( D3D12GraphicsEngine& E, D3D12_RESOURCE_STATES read
         Flags |= kScene;
     }
     if ( vobInstances ) Srv[10] = vobInstances->GetGPUVirtualAddress();
+    // The compacted instances rest where the VOB vertex shaders read them, which covers compute but not a pixel shader.
+    if ( vobInstances && vobInstances != E.m_VobInstanceBuffer[E.m_FrameIndex].Get()
+        && ( read & D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE ) )
+        readAlso( vobInstances, D3D12GraphicsEngine::kVobInstanceRead );
     if ( E.m_SkeletalDrawArgs[E.m_FrameIndex] && E.m_SkeletalDrawCount > 0 && E.m_SkinnedPosUv && E.m_SkinnedNrmPrev ) {
         Srv[8] = E.m_SkeletalDrawArgs[E.m_FrameIndex]->GetGPUVirtualAddress();
         Flags |= kSkel;

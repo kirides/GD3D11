@@ -1,8 +1,7 @@
 //--------------------------------------------------------------------------------------
-// Tile classification for the visibility-buffer world resolve (D3D12VisResolve.cpp). One group per 8x8 tile: a
-// tile with any pixel the resolve shades is appended to the list, and the list's length is the instance count of
-// the indirect draw that resolves it (one quad per tile). Sky, water and tiles of nothing but VOBs, NPCs or
-// alpha-tested world run nothing.
+// Tile classification for the visibility-buffer resolves (D3D12VisResolve.cpp), once per pass. One group per 8x8
+// tile: a tile with any pixel the pass shades is appended to the list, and the list's length is the instance count
+// of the indirect draw that resolves it (one quad per tile). Tiles with nothing for the pass run nothing.
 //
 // Buffer (u0): DrawInstanced arguments { 6, tile count, 0, 0 }, then one uint per tile (x | y << 16).
 //--------------------------------------------------------------------------------------
@@ -40,7 +39,7 @@ void CSClassify( uint3 dt : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi
         p.Flags = Flags;
         p.WorldOpaqueCount = WorldOpaqueCount;
         p.GpuOpaqueCapacity = GpuOpaqueCapacity;
-        if ( VisResolvesWorld( vis.Load( int3( dt.xy, 0 ) ), p ) ) gsResolve = 1u;   // a benign race: all write 1
+        if ( VisResolves( vis.Load( int3( dt.xy, 0 ) ), p ) ) gsResolve = 1u;   // a benign race: all write 1
     }
     GroupMemoryBarrierWithGroupSync();
     if ( gi == 0u && gsResolve != 0u )

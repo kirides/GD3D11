@@ -15,7 +15,9 @@ static const uint VIS_SRC_SKEL   = 16u;   // t8
 static const uint VIS_SRC_ATTACH = 32u;   // t9/t11
 
 // A pass that binds other t registers moves these: the world resolve (VisResolve.hlsl) defines VIS_WORLD_ONLY and
-// puts the six world sources where World.hlsl has nothing.
+// puts the six world sources where World.hlsl has nothing; the VOB resolve (VisResolveVob.hlsl) defines VIS_VOB_ONLY
+// and moves the three VOB sources.
+#ifndef VIS_VOB_ONLY
 #ifndef VIS_REG_WORLD_ARGS
 #define VIS_REG_WORLD_ARGS t0
 #define VIS_REG_EARLY_ARGS t1
@@ -30,13 +32,21 @@ ByteAddressBuffer VisLateArgs    : register( VIS_REG_LATE_ARGS );     // WorldDr
 ByteAddressBuffer VisWorldIb     : register( VIS_REG_WORLD_IB );      // the wrapped world index buffer (R32)
 ByteAddressBuffer VisEarlyIb     : register( VIS_REG_EARLY_IB );      // what the early list indexes: a compacted IB, or the world IB
 ByteAddressBuffer VisLateIb      : register( VIS_REG_LATE_IB );       // the same for the late list
+#endif
 #ifndef VIS_WORLD_ONLY
-ByteAddressBuffer VisVobArgs     : register( t3 );    // VobDrawCommand (64 B), CPU-built ring of this frame
-ByteAddressBuffer VisSceneArgs   : register( t4 );    // VobDrawCommand, D3D12GpuScene main view
+#ifndef VIS_REG_VOB_ARGS
+#define VIS_REG_VOB_ARGS   t3
+#define VIS_REG_SCENE_ARGS t4
+#define VIS_REG_VOB_INST   t10
+#endif
+ByteAddressBuffer VisVobArgs     : register( VIS_REG_VOB_ARGS );     // VobDrawCommand (64 B), CPU-built ring of this frame
+ByteAddressBuffer VisSceneArgs   : register( VIS_REG_SCENE_ARGS );   // VobDrawCommand, D3D12GpuScene main view
+ByteAddressBuffer VisVobInst     : register( VIS_REG_VOB_INST );     // the instances the main-view VOB draws bound (compacted when GPU culled)
+#ifndef VIS_VOB_ONLY
 ByteAddressBuffer VisSkelArgs    : register( t8 );    // SkeletalDrawCommand (44 B)
 ByteAddressBuffer VisAttachArgs  : register( t9 );    // VobDrawCommand over the attachment arena
-ByteAddressBuffer VisVobInst     : register( t10 );   // the instances the main-view VOB draws bound (compacted when GPU culled)
 ByteAddressBuffer VisAttachInst  : register( t11 );   // the VOB upload ring the attachment draws address
+#endif
 #endif
 
 static const uint kVisWorldStride = 40u;   // D3D12GraphicsEngine::WorldDrawCommand
