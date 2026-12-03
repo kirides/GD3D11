@@ -104,6 +104,37 @@ float ComputeVolumetricFog( float3 cameraToWorldPos, float3 posOriginal )
     return exp( -HF_GlobalDensity * w * fogInt );
 }
 
+// How open to the sky the fogged surface is, from the rain/sky occlusion map in ShadowCB (the same map
+// PBRLighting.hlsl's SampleSkyVisibility reads; no comparison sampler here, so the compare is done by hand).
+// 1 = open sky or no map, 0 = under a roof. A centre tap and a ring up a ~39 deg cone, like the lit passes.
+float FogSkyVisibility( float3 wpos )
+{
+    [branch]
+    if ( RainShadowIndex == 0xFFFFFFFFu ) return 1.0;
+    Texture2D occMap = GD_HEAP( RainShadowIndex );
+    float4 clip = mul( float4( wpos + float3( 0.0, 20.0, 0.0 ), 1.0 ), RainViewProj );
+    float2 uv = clip.xy * float2( 0.5, -0.5 ) + 0.5;
+    if ( any( uv < 0.0 ) || any( uv > 1.0 ) || clip.z < 0.0 || clip.z > 1.0 ) return 1.0;
+
+    float2 uvPerWorld = 0.5 * float2( length( float3( RainViewProj._11, RainViewProj._21, RainViewProj._31 ) ),
+                                      length( float3( RainViewProj._12, RainViewProj._22, RainViewProj._32 ) ) );
+    float zPerWorld = length( float3( RainViewProj._13, RainViewProj._23, RainViewProj._33 ) );
+    const float bias = 30.0, radius = 450.0, cone = 0.8;
+
+    // normal-Z occluder depth: the receiver is open where it lies at or in front of the nearest caster
+    float center = clip.z - bias * zPerWorld <= occMap.SampleLevel( SS_PointClamp, uv, 0 ).r ? 1.0 : 0.0;
+    float ring = 0.0;
+    [unroll]
+    for ( uint d = 0; d < 8; ++d )
+    {
+        float a = d * ( 3.14159265 / 4.0 );
+        float2 tapUv = uv + float2( cos( a ), sin( a ) ) * ( radius * uvPerWorld );
+        float tapZ = clip.z - ( bias + radius * cone ) * zPerWorld;
+        ring += tapZ <= occMap.SampleLevel( SS_PointClamp, tapUv, 0 ).r ? 1.0 : 0.0;
+    }
+    return lerp( center, ring / 8.0, 0.6 );
+}
+
 float4 ComputeHeightFog( float2 texcoord )
 {
     Texture2D depthTex = GD_HEAP( HFC_DepthIndex );
@@ -129,6 +160,12 @@ float4 ComputeHeightFog( float2 texcoord )
     if ( AC_LightPos.y > 0.0f ) {
         darknessFactor -= ( AC_LightPos.y * 0.8f );
     }
+
+    // Haze under a roof is not lit by the sky, so it must not follow the clock: covered pixels take the night
+    // look (dim, blue-grey) at any hour. Fog Glow below still adds the probes' local light (torches) to it.
+    float skyVis = FogSkyVisibility( posOriginal );
+    color = lerp( nightFogColor, color, skyVis );
+    darknessFactor = lerp( 2.5f, darknessFactor, skyVis );
 
     // Never let the fog become a 100% solid wall of color.
     float maxFogOpacity = 0.85f;
