@@ -380,29 +380,57 @@ namespace AutomationInput {
         /** "state": one line of key=value pairs the driver waits on (tools/gothic_auto.py waitfor:):
             frame, game (session), world (zen name or -), player, loading (load/save screen), paused (in-game menu),
             and the information manager (dialogs): dialog (open), mode (0 important, 1 info, 2 choice, 3 trade),
-            select (waiting for the player to pick), choices, sel (highlighted one), info (current oCInfo), npc. */
-        std::string StateText() {
+            select (waiting for the player to pick), choices, sel (highlighted one), info (current oCInfo), npc,
+            list (signature of the choice lines: changes when the options change, even at the same count).
+            StateFields() is everything but the frame; every change of it is also logged to auto_events.txt. */
+        std::string StateFields() {
             oCGame* game = oCGame::GetGame();
             const WorldInfo* world = Engine::GAPI->GetLoadedWorldInfo();
-            std::string out = std::format( "OK frame={} game={} world={} player={} loading={} paused={}", Engine::GAPI->GetFrameNumber(),
+            std::string out = std::format( "game={} world={} player={} loading={} paused={}",
                 game ? 1 : 0, world && !world->WorldName.empty() ? world->WorldName : "-", oCGame::GetPlayer() ? 1 : 0,
                 Engine::GAPI->IsInSavingLoadingState() ? 1 : 0, Engine::GAPI->IsIngameMenuPaused() ? 1 : 0 );
 #ifdef AUTOMATION_HAS_BEAM
             // oCInformationManager (ZenGin API layout, same in G1 and G2): DlgChoice +0x1C, Npc +0x20, Info +0x28,
-            // IsDone +0x2C, IsWaitingForSelection +0x40, Mode +0x54; zCViewDialogChoice: ChoiceSelected +0x100, Choices +0x104.
+            // IsDone +0x2C, IsWaitingForSelection +0x40, Mode +0x54; zCViewDialogChoice: ListTextLines (zCArray of
+            // zCViewText2*: array, numAlloc, numInArray) +0xAC, ChoiceSelected +0x100, Choices +0x104.
             auto* im = reinterpret_cast<const BYTE*>(reinterpret_cast<void* ( __cdecl* )()>(
                 GothicMemoryLocations::oCInformationManager::GetInformationManager)());
             auto field = [&]( unsigned offset ) { return *reinterpret_cast<const int*>(im + offset); };
             const bool open = game && field( 0x2C ) == 0;
-            const BYTE* choice = *reinterpret_cast<BYTE* const*>(im + 0x1C);
+            const BYTE* choice = open ? *reinterpret_cast<BYTE* const*>(im + 0x1C) : nullptr;
             const zCVob* npc = *reinterpret_cast<zCVob* const*>(im + 0x20);
-            out += std::format( " dialog={} mode={} select={} choices={} sel={} info={:08X} npc={}", open ? 1 : 0,
+            uint32_t list = 0;
+            if ( choice ) {
+                // The text lines are created anew for every set of options: hash their addresses.
+                void* const* lines = *reinterpret_cast<void* const* const*>(choice + 0xAC);
+                const int count = std::clamp( *reinterpret_cast<const int*>(choice + 0xAC + 8), 0, 256 );
+                list = 2166136261u;
+                for ( int i = 0; lines && i < count; i++ ) list = (list ^ static_cast<uint32_t>(reinterpret_cast<uintptr_t>(lines[i]))) * 16777619u;
+            }
+            out += std::format( " dialog={} mode={} select={} choices={} sel={} info={:08X} npc={} list={:08X}", open ? 1 : 0,
                 open ? field( 0x54 ) : -1, open ? field( 0x40 ) : 0,
-                open && choice ? *reinterpret_cast<const int*>(choice + 0x104) : 0,
-                open && choice ? *reinterpret_cast<const int*>(choice + 0x100) : -1,
-                open ? static_cast<unsigned>(field( 0x28 )) : 0u, open && npc ? npc->GetName() : std::string( "-" ) );
+                choice ? *reinterpret_cast<const int*>(choice + 0x104) : 0,
+                choice ? *reinterpret_cast<const int*>(choice + 0x100) : -1,
+                open ? static_cast<unsigned>(field( 0x28 )) : 0u, open && npc ? npc->GetName() : std::string( "-" ), list );
 #endif
-            return NoSpacesInValues( out );  // one token per value for the driver's key=value parsing
+            return NoSpacesInValues( " " + out ).substr( 1 );  // one token per value for the driver's key=value parsing
+        }
+
+        std::string StateText() {
+            return std::format( "OK frame={} ", Engine::GAPI->GetFrameNumber() ) + StateFields();
+        }
+
+        /** Every frame: appends "frame=N <fields>" to auto_events.txt whenever the state fields change, so the driver
+            sees every transition (a dialog line that lasts one frame, a new set of options) without polling the game. */
+        std::string g_LastFields;
+        void LogStateEvents() {
+            std::string fields = StateFields();
+            if ( fields == g_LastFields ) return;
+            g_LastFields = std::move( fields );
+            if ( FILE* f = fopen( (g_Dir + "auto_events.txt").c_str(), "ab" ) ) {
+                fprintf( f, "frame=%u %s\n", static_cast<unsigned>( Engine::GAPI->GetFrameNumber() ), g_LastFields.c_str() );
+                fclose( f );
+            }
         }
 
         /** Loads the runtime ini over the live settings (the driver writes launch ini + overrides there). Never saves. */
@@ -522,6 +550,9 @@ namespace AutomationInput {
 #ifdef AUTOMATION_HAS_BEAM
         if ( oCNPC* player = oCGame::GetPlayer() ) MakeImmortal( player );   // a dead hero leaves the camera on the ground
 #endif
+#ifdef AUTOMATION_HAS_GAME_CALLS
+        if ( !force ) LogStateEvents();
+#endif
         static unsigned frame = 0;
         if ( !force && (++frame & 7) != 0 ) return;  // poll about every 8th frame
         const std::string path = g_Dir + "auto_cmd.txt";
@@ -554,6 +585,7 @@ namespace AutomationInput {
         GetModuleFileNameA( nullptr, path, MAX_PATH );
         *strrchr( path, '\\' ) = 0;
         g_Dir = std::string( path ) + "\\";
+        DeleteFileA( (g_Dir + "auto_events.txt").c_str() );  // events of this run only
         strcat_s( path, "\\auto_keys.bin" );
         HANDLE file = CreateFileA( path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr );
         if ( file == INVALID_HANDLE_VALUE ) { Logging::Err( "Automation: cannot open {} ({})", path, GetLastError() ); return; }

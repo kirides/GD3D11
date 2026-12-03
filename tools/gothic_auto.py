@@ -29,8 +29,9 @@ The hero is immortal while -GAUTOMATION runs; a beam parks him (asleep: no AI or
   wait:SEC  key:NAME[+NAME] (game input)  wmkey:NAME (GD3D11 hotkey: f11, num0)  hold:NAME:SEC  text:STR  click:X,Y  shot:LABEL (window capture, png)  eshot:LABEL (engine NUMPAD7 jpg)
   log:SUBSTRING (wait until Log.txt contains it, 120 s)  state (print the game state)  quit
 Waiting on game state instead of sleeping: waitfor:COND[,SEC] (default 120 s), COND = ingame | dialog | nodialog |
-  choices (dialog waiting for a pick) | changed (anything in the dialog state differs from when the wait began) |
-  key=value[&key=value] over the 'state' fields (frame game world player loading paused dialog mode select choices sel info npc).
+  choices (dialog waiting for a pick) | changed (the dialog state differs from when the wait began: opened/closed, next
+  line, new options) | key=value[&key=value] over the 'state' fields (frame game world player loading paused dialog mode
+  select choices sel info npc list). Waits follow the DLL's per-frame change log (<System>/auto_events.txt).
 Key names: enter esc space up down left right tab f1..f12 num0..num9 a..z 0..9 ctrl alt shift
 Output: tools/auto_out/<run>/ (screenshots, Log.txt copy). Env: G2_SYSTEM_PATH / G1_SYSTEM_PATH (--game g1|g2).
 """
@@ -293,7 +294,7 @@ class Game:
             return {}
         return dict(kv.split('=', 1) for kv in r.split()[1:] if '=' in kv)
 
-    DIALOG_KEYS = ('dialog', 'mode', 'select', 'choices', 'info', 'npc')
+    DIALOG_KEYS = ('dialog', 'mode', 'select', 'choices', 'info', 'npc', 'list')
     CONDITIONS = {
         'ingame': lambda s: s.get('game') == '1' and s.get('player') == '1' and s.get('world', '-') != '-'
                             and s.get('loading') == '0' and s.get('paused') == '0',
@@ -302,8 +303,18 @@ class Game:
         'choices': lambda s: s.get('dialog') == '1' and s.get('select') == '1' and s.get('choices', '0') != '0',
     }
 
-    def waitfor(self, cond, timeout=120.0, poll=0.1):
-        """Poll the game state until cond holds; returns the state that satisfied it, or None on timeout."""
+    @staticmethod
+    def _parse_state(line):
+        return dict(kv.split('=', 1) for kv in line.split() if '=' in kv)
+
+    def waitfor(self, cond, timeout=120.0, poll=0.05):
+        """Wait until cond holds; returns the state that satisfied it, or None on timeout.
+
+        Event-driven: the DLL appends a line to <System>/auto_events.txt on every frame where the game state changes
+        (dialog opened, options changed, loading over, ...), so even a one-frame state is seen; this reads the new lines
+        as they come. Conditions on 'frame' poll the 'state' command instead (the frame changes every frame)."""
+        events = self.system / 'auto_events.txt'
+        offset = events.stat().st_size if events.exists() else 0
         start = self.state()
         if cond == 'changed':
             ref = tuple(start.get(k) for k in self.DIALOG_KEYS)
@@ -313,15 +324,30 @@ class Game:
         else:
             want = [kv.split('=', 1) for kv in cond.split('&')]
             test = lambda s: all(s.get(k) == v for k, v in want)
+        if start and cond != 'changed' and test(start):
+            return start
+        by_frame = 'frame=' in cond
         t0 = time.time()
-        s = start
+        pending = b''
         while time.time() - t0 < timeout:
-            if s and test(s):
-                return s
             if not self.alive():
                 raise RuntimeError(f'game died while waiting for {cond}')
+            if by_frame:
+                s = self.state()
+                if s and test(s):
+                    return s
+            elif events.exists():
+                with open(events, 'rb') as f:
+                    f.seek(offset)
+                    data = f.read()
+                offset += len(data)
+                pending += data
+                *lines, pending = pending.split(b'\n')
+                for line in lines:
+                    s = self._parse_state(line.decode('utf-8', 'replace'))
+                    if s and test(s):
+                        return s
             time.sleep(poll)
-            s = self.state()
         return None
 
     def beam(self, target, settle=2.5):
@@ -522,6 +548,8 @@ class Game:
         self.quit()
         if self.log_path.exists():
             (self.out / 'Log.txt').write_bytes(self.log_path.read_bytes()[self._log_offset:])
+        if (self.system / 'auto_events.txt').exists():
+            shutil.copy(self.system / 'auto_events.txt', self.out / 'events.txt')
         (self.system / 'GD3D11' / 'auto_settings.ini').unlink(missing_ok=True)
         self.restore_settings()
 
