@@ -113,14 +113,18 @@ namespace VulkanRhi {
             const uint32_t* first = static_cast<const uint32_t*>( code.pShaderBytecode );
             std::vector<uint32_t> words( first, first + code.BytecodeLength / 4 );
             if ( !rs.m_PushConstantParams ) return words;
+            std::vector<SpirvPatch::PushBlock> blocks;
+            std::vector<uint32_t> params;
             for ( uint32_t i = 0; i < rs.m_Params.size(); ++i ) {
                 const RootSignatureImpl::Param& p = rs.m_Params[i];
                 if ( !( rs.m_PushConstantParams & ( 1u << i ) ) || !( p.PushStages & stage ) ) continue;
-                if ( SpirvPatch::LowerUniformToPushConstant( words, p.Binding, p.PushOffset, p.ConstDwords * 4 )
-                    == SpirvPatch::LowerResult::Unsupported ) {
-                    uboFallback |= 1u << i;
-                }
+                blocks.push_back( { p.Binding, p.PushOffset, p.ConstDwords * 4 } );
+                params.push_back( i );
             }
+            if ( blocks.empty() ) return words;
+            const std::vector<SpirvPatch::LowerResult> results = SpirvPatch::LowerUniformsToPushConstant( words, blocks );
+            for ( size_t b = 0; b < results.size(); ++b )
+                if ( results[b] == SpirvPatch::LowerResult::Unsupported ) uboFallback |= 1u << params[b];
             return words;
         }
 
@@ -808,6 +812,9 @@ namespace VulkanRhi {
         sig->m_Stride = desc->ByteStride;
         sig->m_Args.assign( desc->pArgumentDescs, desc->pArgumentDescs + desc->NumArgumentDescs );
         sig->m_RootSig = static_cast<RootSignatureImpl*>( rootSig );
+        for ( const D3D12_INDIRECT_ARGUMENT_DESC& a : sig->m_Args )
+            if ( a.Type == D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT && a.Constant.RootParameterIndex < 32 )
+                sig->m_ConstantParams |= 1u << a.Constant.RootParameterIndex;
         sig->m_Generated = CreateGeneratedLayout( this, *sig.Get() );
         *outSig = sig.Detach();
         return S_OK;

@@ -245,6 +245,7 @@ namespace VulkanRhi {
         bool m_InIndirect = false;     // draws replayed by ExecuteIndirect count as its time
         int64_t m_UntimedTicks = 0;
         bool m_LoggedIndirect = false;
+        bool m_LoggedDgcFallback = false;
         bool m_LoggedBinding = false;
     };
 
@@ -829,6 +830,16 @@ namespace VulkanRhi {
         // The layout's tokens target the signature's root signature; D3D12 requires the bound one to match anyway.
         if ( !maxCount || m_Gfx.RootSig != s.m_RootSig.Get() || !m_Gfx.Pso || !args->m_DeviceAddress
             || ( count && !count->m_DeviceAddress ) || argOffset >= args->m_Size ) {
+            return false;
+        }
+        // Tokens only write push constants. A stage that still reads one of them as a uniform buffer (a block the
+        // SPIR-V rewrite couldn't lower) would draw with stale values: replay those on the CPU instead.
+        if ( m_Gfx.Pso->m_UboFallback & s.m_ConstantParams ) {
+            if ( !m_LoggedDgcFallback ) {
+                m_LoggedDgcFallback = true;
+                Logging::Inf( "Vulkan: ExecuteIndirect replays on the CPU where a shader reads its root constants as uniform buffers "
+                    "(parameters 0x{:x}).", m_Gfx.Pso->m_UboFallback & s.m_ConstantParams );
+            }
             return false;
         }
         const UINT64 fits = ( args->m_Size - argOffset ) / s.m_Stride;

@@ -312,6 +312,7 @@ namespace VulkanRhi {
         ComPtr<RootSignatureImpl> m_RootSig;
         /** Push-constant and draw tokens for signatures made of per-draw constants plus one draw; else null (replayed). */
         VkIndirectCommandsLayoutEXT m_Generated = VK_NULL_HANDLE;
+        uint32_t m_ConstantParams = 0;   // root parameters its CONSTANT arguments write
     };
 
     /** Placement heap for aliased render targets: one VMA allocation the placed images bind into. */
