@@ -590,7 +590,7 @@ struct D3D12RayTracing::Impl {
                     if ( inserted ) {
                         if ( WorldBlas.Materials.size() >= kMaxWorldMaterials ) { materialIndex.erase( it ); continue; }
                         WorldBlas.Materials.push_back( key.Material );
-                        WorldBlas.MaterialFlags.push_back( key.Info && key.Info->SunBlocker ? kMatTwoSided : 0u );
+                        WorldBlas.MaterialFlags.push_back( key.Info && key.Info->MaterialType == MaterialInfo::MT_SunBlocker ? kMatTwoSided : 0u );
                     }
                     const UINT count = static_cast<UINT>( mesh->Indices.size() );
                     GeomDescs.push_back( TriangleGeometry( vbVa, sizeof( ExVertexStructGPU ), vertexCount,

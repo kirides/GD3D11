@@ -1184,7 +1184,7 @@ static bool IsPortalMaterial( std::string_view matName )
         || matName.starts_with( "PI:" ));
 }
 
-/** SUN_BLOCKER, SUN_BLOCKER_2000, ...: see MaterialInfo::SunBlocker. ZenGin object names are upper case. */
+/** SUN_BLOCKER, SUN_BLOCKER_2000, ...: see MaterialInfo::MT_SunBlocker. ZenGin object names are upper case. */
 static bool IsSunBlockerMaterial( std::string_view matName )
 {
     return matName.starts_with( "SUN_BLOCKER" );
@@ -1304,7 +1304,8 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
         auto it = sectionInfo.WorldMeshes.find( key );
         if ( it == sectionInfo.WorldMeshes.end() ) {
             key.Info = Engine::GAPI->GetMaterialInfoFrom( mat );
-            key.Info->SunBlocker = IsSunBlockerMaterial( matName );
+            if ( key.Info->MaterialType == MaterialInfo::MT_None && IsSunBlockerMaterial( matName ) )
+                key.Info->MaterialType = MaterialInfo::MT_SunBlocker;
             it = sectionInfo.WorldMeshes.emplace( key, new WorldMeshInfo ).first;
         }
 
@@ -1320,7 +1321,8 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
         // to skip sun and sky through vertex alpha 0, which only the blended passes read otherwise.
         const bool ignoreSun = !indoorLocation && matGroup != zMAT_GROUP_WATER && mat->GetIgnoreSunLight();
         const int alphaFunc = mat->GetAlphaFunc();
-        const bool opaque = !_tex && it->first.Info->MaterialType == MaterialInfo::MT_None
+        const bool opaque = !_tex
+            && ( it->first.Info->MaterialType == MaterialInfo::MT_None || it->first.Info->MaterialType == MaterialInfo::MT_SunBlocker )
             && ( alphaFunc <= zMAT_ALPHA_FUNC_NONE || alphaFunc == zMAT_ALPHA_FUNC_TEST )
             && !( alphaFunc == zMAT_ALPHA_FUNC_MAT_DEFAULT && zColor( mat->GetColor() ).bgra.alpha < 255 );
 

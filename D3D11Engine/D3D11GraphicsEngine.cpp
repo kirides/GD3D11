@@ -6083,7 +6083,7 @@ namespace ShadowCasting {
     }
 }
 
-/** SUN_BLOCKER shells (MaterialInfo::SunBlocker) cast from both sides. The world casters cull front faces, so a
+/** SUN_BLOCKER shells (MaterialInfo::MT_SunBlocker) cast from both sides. The world casters cull front faces, so a
     single-layer shell whose faces point at the sun drew nothing and the sun went straight through it. Depth only,
     no pixel shader; leaves VS_ExPacked bound and the caller's cull mode restored. True when anything was drawn. */
 bool D3D11GraphicsEngine::ShadowPass_DrawSunBlockers( const std::vector<WorldMeshInfo*>& sunBlockers )
@@ -6149,7 +6149,8 @@ void D3D11GraphicsEngine::ShadowPass_DrawWorldMesh_Indirect( const std::vector<W
         auto _scopeClassify = RecordGraphicsEvent( GE_NAME( "ShadowPass_DrawWorldMesh_Indirect::Classify" ) );
         for ( const WorldMeshSectionInfo* section : visibleSections ) {
             for ( const auto& meshPair : section->WorldMeshes ) {
-                if ( meshPair.first.Info->MaterialType != MaterialInfo::MT_None )
+                const auto materialType = meshPair.first.Info->MaterialType;
+                if ( materialType != MaterialInfo::MT_None && materialType != MaterialInfo::MT_SunBlocker )
                     continue;
 
                 WorldMeshInfo* mesh = meshPair.second;
@@ -6164,7 +6165,7 @@ void D3D11GraphicsEngine::ShadowPass_DrawWorldMesh_Indirect( const std::vector<W
                     continue;
                 }
 
-                if ( meshPair.first.Info->SunBlocker ) {
+                if ( materialType == MaterialInfo::MT_SunBlocker ) {
                     sunBlockers.push_back( mesh );
                     continue;
                 }
@@ -6308,7 +6309,8 @@ void D3D11GraphicsEngine::ShadowPass_DrawWorldMesh( const std::vector<WorldMeshS
         for ( const WorldMeshSectionInfo* section : visibleSections ) {
             for ( const auto& meshPair : section->WorldMeshes ) {
                 // Skip non-standard materials (water, portals, etc.)
-                if ( meshPair.first.Info->MaterialType != MaterialInfo::MT_None )
+                const auto materialType = meshPair.first.Info->MaterialType;
+                if ( materialType != MaterialInfo::MT_None && materialType != MaterialInfo::MT_SunBlocker )
                     continue;
 
                 if ( cullingFrustum && !Engine::GAPI->IsWorldMeshVisibleInFrustum( meshPair.second, *cullingFrustum ) ) {
@@ -6322,7 +6324,7 @@ void D3D11GraphicsEngine::ShadowPass_DrawWorldMesh( const std::vector<WorldMeshS
                     continue;
                 }
 
-                if ( meshPair.first.Info->SunBlocker ) {
+                if ( materialType == MaterialInfo::MT_SunBlocker ) {
                     sunBlockers.push_back( meshPair.second );
                     continue;
                 }

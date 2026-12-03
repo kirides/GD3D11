@@ -68,9 +68,9 @@ namespace {
     };
     std::vector<ShadowWorldCaster> g_WorldCasters;
 
-    // SUN_BLOCKER shells (MaterialInfo::SunBlocker), drawn per cascade with m_CasterWorldTwoSidedPSO. Kept out of
-    // the CPU casters above; the GPU world still lists them front-culled (its caster set also feeds the rain map),
-    // which only draws some of the same depth twice. Resolved in Phase A, culled per cascade in CullCascade.
+    // SUN_BLOCKER shells (MaterialInfo::MT_SunBlocker), drawn per cascade with m_CasterWorldTwoSidedPSO. Like every
+    // non-MT_None material they are in neither the CPU casters above nor the GPU world's caster set. Resolved in
+    // Phase A, culled per cascade in CullCascade.
     std::vector<ShadowWorldCaster> g_SunBlockerCasters;
     std::vector<const ShadowWorldCaster*> g_SunBlockerDraws[kShadowCascades];
 
@@ -1015,8 +1015,8 @@ if ( !m_E->m_FrameOpen || !m_Map || !m_CasterWorldPSO || !m_DsvHeap || !m_E->m_P
 		for ( auto& [x, row] : Engine::GAPI->GetWorldSections() ) {
 			for ( auto& [y, section] : row ) {
 				for ( auto const& [meshKey, mesh] : section.WorldMeshes ) {
-					if ( !mesh || mesh->Indices.empty() || !meshKey.Info || !meshKey.Info->SunBlocker ) continue;
-					if ( meshKey.Info->MaterialType != MaterialInfo::MT_None ) continue;
+					if ( !mesh || mesh->Indices.empty() || !meshKey.Info ) continue;
+					if ( meshKey.Info->MaterialType != MaterialInfo::MT_SunBlocker ) continue;
 					g_SunBlockerCasters.push_back( { mesh, m_E->m_BlackTexture->GetSrvSlot(),
 						static_cast<UINT>( mesh->Indices.size() ), mesh->BaseIndexLocation, false } );
 				}
@@ -1034,7 +1034,6 @@ if ( !m_E->m_FrameOpen || !m_Map || !m_CasterWorldPSO || !m_DsvHeap || !m_E->m_P
 			for ( auto const& [meshKey, mesh] : section->WorldMeshes ) {
 				if ( !mesh || mesh->Indices.empty() ) continue;
 				if ( meshKey.Info && meshKey.Info->MaterialType != MaterialInfo::MT_None ) continue;
-				if ( twoSidedBlockers && meshKey.Info && meshKey.Info->SunBlocker ) continue;   // g_SunBlockerCasters
 
 				// Skip translucent / blended geometry in shadow maps
 				if ( (meshKey.Material->GetAlphaFunc() > zMAT_ALPHA_FUNC_NONE &&
