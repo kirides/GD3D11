@@ -342,7 +342,7 @@ void D3D12GraphicsEngine::DrawRainParticles() {
     m_CmdList->SetGraphicsRootShaderResourceView( 3, m_RainBufferStatic->GetGPUVirtualAddress() );
     m_CmdList->SetGraphicsRoot32BitConstants( 4, 2, &texCb, 0 );
     m_CmdList->SetGraphicsRootConstantBufferView( 5, cbGpu + kRainShadowCbOffset );
-    m_CmdList->SetGraphicsRootConstantBufferView( 6, cbGpu + kRainInfoCbOffset );
+    m_CmdList->SetGraphicsRootConstantBufferView( 6, cbGpu + kRainInfoCbOffset );   // b4: the PS's view of RainInfoCB
 
     // No IA vertex/index buffers — the VS pulls everything from the two root SRVs above by SV_VertexID/
     // SV_InstanceID (see Shaders/D3D12/Rain.hlsl).

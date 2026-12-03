@@ -32,6 +32,17 @@ cbuffer RainInfoCB : register( b1 )
     float2 RainScale;
 };
 
+// The same constants for the pixel shader, at their own register: as one register fed per stage (NVIDIA's VS once
+// read b1 from another parameter's data), Vulkan would see a single binding fed from two root parameters.
+cbuffer RainInfoPsCB : register( b4 )
+{
+    float3 PsCameraPosition;
+    float  PsRainFxWeight;
+    float  PsRainHeight;
+    float3 PsRainDirection;
+    float2 PsRainScale;
+};
+
 cbuffer RainTexCB : register( b2 )
 {
     uint TexArrayIndex;   // SRV heap slot of the active (rain or snow) Texture2DArray
@@ -296,10 +307,10 @@ float4 RainColor( PS_INPUT i )
 
     const float globalLighting = 1.0f;
     const float3 lightPos = normalize( float3( 0.333f, 0.433f, 0.333f ) ) * 10000.0f;
-    const float3 eyeVector = CameraPosition - i.vWorldPosition;   // matches D3D11's PSMain call site exactly
+    const float3 eyeVector = PsCameraPosition - i.vWorldPosition;   // matches D3D11's PSMain call site exactly
 
     float4 response = RainResponse( texArray, i.vType & 0xFFFF, i.vTexcoord,
-        lightPos, globalLighting * i.vDiffuse.a, float3( 1.0f, 1.0f, 1.0f ), eyeVector, RainDirection );
+        lightPos, globalLighting * i.vDiffuse.a, float3( 1.0f, 1.0f, 1.0f ), eyeVector, PsRainDirection );
 
     if ( IsSnow != 0 )
     {

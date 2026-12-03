@@ -3024,7 +3024,8 @@ bool D3D12PipelineState::CreateRainDraw() {
     // CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED is set because the PS reads the active rain/snow Texture2DArray
     // bindlessly (ResourceDescriptorHeap[TexArrayIndex]) — the array choice is a per-draw root const.
     // b0/b1/b3 are root CBVs into m_RainDrawCB: as VS root constants next to an ALL-visible one, NVIDIA's VS
-    // read b1 from b3's data. b1 gets one CBV per stage for the same reason.
+    // read b1 from b3's data. The PS reads the same RainInfoCB data at b4, a CBV of its own for the same reason
+    // (at b1 it would make Vulkan's one binding 1 fed from two parameters).
     Rhi::Device* device = m_Device;
     if ( !device ) return false;
 
@@ -3036,7 +3037,7 @@ bool D3D12PipelineState::CreateRainDraw() {
     rs.AddSRV( 1, D3D12_SHADER_VISIBILITY_VERTEX, 0, D3D12RootLayout::RootDataStatic );   // 3: t1 StaticData
     rs.AddConstants( 2, 2, D3D12_SHADER_VISIBILITY_PIXEL );     // 4: b2 RainTexCB
     rs.AddCBV( 3, D3D12_SHADER_VISIBILITY_VERTEX, 0, D3D12RootLayout::RootDataStatic );   // 5: b3 RainShadowCB (IsWet)
-    rs.AddCBV( 1, D3D12_SHADER_VISIBILITY_PIXEL, 0, D3D12RootLayout::RootDataStatic );    // 6: b1 RainInfoCB (PS)
+    rs.AddCBV( 4, D3D12_SHADER_VISIBILITY_PIXEL, 0, D3D12RootLayout::RootDataStatic );    // 6: b4 RainInfoPsCB (b1's data)
 
     rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL, 4 ) );   // s0 rain/snow texture array
     // s1: rain shadowmap comparison sampler — matches D3D11's m_RainDropShadowSamplerState (WRAP, LESS_EQUAL).
