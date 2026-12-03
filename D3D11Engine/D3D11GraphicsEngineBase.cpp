@@ -134,6 +134,9 @@ XRESULT D3D11GraphicsEngineBase::Present() {
     // We did our present, set the next frame ready
     PresentPending = false;
 
+    // The first presented frame shows the (until now hidden) window.
+    OnOutputPresented();
+
     return XR_SUCCESS;
 }
 

@@ -481,10 +481,11 @@ public:
 
     /** Common SetWindow() bring-up, called once per process by each backend's own SetWindow()
         override (before that override sizes and calls OnResize() itself — sizing sources differ
-        too much between backends to fold in here). Stores hWnd, force-activates the window
-        (foreground/focus dance + closes a stray "Union Splash" window if present), and — outside
-        BUILD_SPACER_NET — clips the cursor to the window and force-hides it. No-op if the output
-        window is already known or hWnd is null. */
+        too much between backends to fold in here). Stores hWnd and hides the window until the first
+        Present (OnOutputPresented shows, activates and focuses it then; a timer reveals it anyway if
+        no frame is ever presented). Spacer builds show and activate it right away. Outside
+        BUILD_SPACER_NET it force-hides the mouse cursor. No-op if the output window is already known
+        or hWnd is null. */
     void CommonSetWindow( HWND hWnd );
 
     /** Applies WS_ / WS_EX_ style bits for windowed vs. borderless/fullscreen-ish modes against
@@ -494,9 +495,41 @@ public:
         slightly differently today. */
     void ApplyWindowStyle( WindowModes windowMode, RECT windowRect, UINT swpFlags = SWP_SHOWWINDOW | SWP_FRAMECHANGED );
 
-    /** Sizes the OS window to the target resolution (borderless when it covers the desktop, else a fixed
-        windowed client area) and tells Gothic about the mode. Used by the flip-model backends (D3D12, Vulkan). */
+    /** Sizes the OS window to the target resolution (borderless when it covers the window's monitor, else a
+        fixed windowed client area) and tells Gothic about the mode. Used by the flip-model backends (D3D12, Vulkan). */
     void ResizeOutputWindow( INT2 size );
+
+    /** Places the output window on the monitor it is on: borderless covers that monitor, windowed gets a
+        client area of exactly `size`, kept inside the monitor's work area (centered on first placement and
+        when leaving borderless). Records that monitor for UpdateOutputWindow(). */
+    void PlaceOutputWindow( INT2 size, bool borderless );
+
+    /** Full rect (rcMonitor) and work area of the monitor the output window is mostly on; the primary
+        monitor while there is no window yet. Physical pixels (the process is per-monitor DPI aware). */
+    void GetOutputMonitorRects( RECT& monitorRect, RECT* workRect = nullptr ) const;
+    INT2 GetOutputMonitorSize() const;
+
+    /** A window resolution that fits the output window's monitor: `size` itself, or the monitor's size
+        when `size` is bigger than it on either axis. */
+    INT2 ClampToOutputMonitor( INT2 size ) const;
+
+    /** The resolution the player asked for (ini, -zRes, settings menu). Following the window to a smaller
+        monitor never overwrites it, so the ini keeps the player's choice and a bigger monitor gets it back. */
+    void SetPreferredResolution( INT2 size );
+    INT2 GetPreferredResolution();
+
+    /** Every backend calls this right after a successful swapchain Present. The first one shows the window,
+        which stays hidden from SetWindow() until then so a black, unresponsive window never covers the
+        desktop or eats mouse clicks while the game loads. */
+    void OnOutputPresented();
+    bool IsOutputWindowRevealed() const { return m_OutputWindowRevealed; }
+
+    /** Per-frame window upkeep, called by every backend at the top of its frame before it applies
+        `requestedResolution` (its pending resize): re-acquires Gothic's DirectInput devices after the window
+        became active, and when the window moved to another monitor or the desktop mode changed, retargets
+        `requestedResolution` (follows the monitor when the player's resolution was the full monitor, clamps
+        it down when it no longer fits) or re-fits the window when the resolution stays. */
+    void UpdateOutputWindow( INT2& requestedResolution );
 
     /** zCView::SetMode reflows Gothic's whole view tree, so it only runs when the backbuffer size changed. */
     void ApplyZViewModeIfChanged( INT2 backbufferSize );
@@ -537,6 +570,28 @@ protected:
 
     HWND m_OutputWindow = nullptr;
     bool m_IsWindowActive = false;
+    /** False from SetWindow() until the first Present: the window is kept hidden meanwhile. */
+    bool m_OutputWindowRevealed = false;
+    /** Set by window messages that can move the window to another monitor or change a monitor's mode. */
+    bool m_MonitorCheckPending = false;
+    /** Monitor the window was last placed on, and its size then (see UpdateOutputWindow). */
+    HMONITOR m_OutputMonitor = nullptr;
+    INT2 m_OutputMonitorSize = {};
+    /** See SetPreferredResolution. m_PreferredIsMonitorSize: the choice was the whole monitor (or more),
+        so it follows the monitor both ways. */
+    INT2 m_PreferredResolution = {};
+    bool m_PreferredIsMonitorSize = false;
+    /** Frames left to retry acquiring Gothic's DirectInput devices after the window became active. */
+    int m_InputAcquireFramesLeft = 0;
+
+    /** Shows and activates the window (once). Called by the first Present, or by a timeout fallback. */
+    void RevealOutputWindow();
+    /** Brings the output window to the foreground and gives it keyboard focus. */
+    void ForceActivateOutputWindow();
+    /** Acquires Gothic's DirectInput keyboard/mouse (those Gothic has enabled). True once all succeeded. */
+    bool ReacquireGameInput();
+    /** Exclusive fullscreen owns the display mode; monitor following stays out of its way. */
+    virtual bool IsExclusiveFullscreen() { return false; }
     INT2 m_NewResolution = {};
     /** Resolution zCView::SetMode was last handed (see ApplyZViewModeIfChanged). */
     INT2 m_AppliedZViewMode = {};

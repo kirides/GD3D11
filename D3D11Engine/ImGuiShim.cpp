@@ -113,12 +113,14 @@ namespace {
         Engine::GraphicsEngine->GetDisplayModeList( &modes );
         resolutions.clear();
 
-        // Don't offer a resolution bigger than the monitor's current desktop resolution. DXGI's mode list
-        // enumerates every mode the OUTPUT hardware supports, which can include entries above the current
-        // desktop resolution (e.g. the desktop is running scaled/non-native); picking one of those isn't
-        // useful here — the window/swapchain would end up larger than the visible desktop.
-        const int maxWidth = GetSystemMetrics( SM_CXSCREEN );
-        const int maxHeight = GetSystemMetrics( SM_CYSCREEN );
+        // Don't offer a resolution bigger than the current desktop resolution of the monitor the game window
+        // is on (not the primary one). DXGI's mode list enumerates every mode the OUTPUT hardware supports,
+        // which can include entries above the current desktop resolution (e.g. the desktop is running
+        // scaled/non-native); picking one of those isn't useful here — the window/swapchain would end up
+        // larger than the visible desktop.
+        const INT2 monitorSize = Engine::GraphicsEngine->GetOutputMonitorSize();
+        const int maxWidth = monitorSize.x;
+        const int maxHeight = monitorSize.y;
 
         for ( auto it = modes.rbegin(); it != modes.rend(); ++it ) {
             if ( maxWidth > 0 && maxHeight > 0 && ( (*it).Width > maxWidth || (*it).Height > maxHeight ) )

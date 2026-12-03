@@ -6208,7 +6208,8 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "General", "FpsLimit", to_string_locale_independent( s.FpsLimit ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "PausedFpsLimit", to_string_locale_independent( s.PausedFpsLimit ).c_str(), ini.c_str() );
     
-    auto res = Engine::GraphicsEngine->GetBackbufferResolution();
+    // The player's chosen resolution, not one the game fell back to because the window is on a smaller monitor.
+    auto res = Engine::GraphicsEngine->GetPreferredResolution();
     WritePrivateProfileStringA( "Display", "TextureQuality", to_string_locale_independent( s.textureMaxSize ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "AnisotropicFiltering", to_string_locale_independent( s.AnisotropicFiltering ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "Width", to_string_locale_independent( res.x ).c_str(), ini.c_str() );

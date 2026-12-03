@@ -129,7 +129,14 @@ public:
     /** Called when the game wants to render a new frame */
     XRESULT OnBeginFrame() override;
 
+    /** True while the DXGI swapchain owns the output in exclusive fullscreen. */
+    bool IsExclusiveFullscreen() override {
+        BOOL fullscreen = FALSE;
+        return SwapChain.Get() && SUCCEEDED( SwapChain->GetFullscreenState( &fullscreen, nullptr ) ) && fullscreen;
+    }
+
     XRESULT TriggerResize( INT2 resolution ) override {
+        SetPreferredResolution( resolution );
         m_NewResolution = resolution;
         return XR_SUCCESS;
     }

@@ -559,6 +559,39 @@ static void PreloadGameFolderDlls() {
     }
 }
 
+/** Makes the process per-monitor DPI aware before Gothic creates its window. DPI-unaware, Windows hands
+    every window API scaled (virtual) pixels on a scaled monitor while DXGI's mode list is physical: a 4K
+    monitor at 150% reports a 2560x1440 desktop, so the resolution was clamped, the window sized and the
+    borderless check made against the wrong numbers, and DWM bitmap-stretched the result. Per-monitor
+    aware, all of them are physical pixels on whichever monitor the window is on. */
+static void EnablePerMonitorDpiAwareness() {
+    const HMODULE user32 = GetModuleHandleA( "user32.dll" );
+    using SetContextFn = BOOL( WINAPI* )( HANDLE );
+    if ( const auto setContext = user32 ? reinterpret_cast<SetContextFn>( GetProcAddress( user32, "SetProcessDpiAwarenessContext" ) ) : nullptr ) {
+        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (Windows 10 1703+), then V1.
+        if ( setContext( reinterpret_cast<HANDLE>( -4 ) ) || setContext( reinterpret_cast<HANDLE>( -3 ) ) ) {
+            Logging::Inf( "DPI awareness: per-monitor." );
+            return;
+        }
+        if ( GetLastError() == ERROR_ACCESS_DENIED ) {
+            Logging::Inf( "DPI awareness was already set for this process (manifest or compatibility setting)." );
+            return;
+        }
+    }
+    if ( const HMODULE shcore = LoadLibraryA( "Shcore.dll" ) ) {
+        using SetAwarenessFn = HRESULT( WINAPI* )( int );
+        const auto setAwareness = reinterpret_cast<SetAwarenessFn>( GetProcAddress( shcore, "SetProcessDpiAwareness" ) );
+        const HRESULT hr = setAwareness ? setAwareness( 2 /* PROCESS_PER_MONITOR_DPI_AWARE */ ) : E_NOTIMPL;
+        FreeLibrary( shcore );
+        if ( SUCCEEDED( hr ) || hr == E_ACCESSDENIED ) {
+            Logging::Inf( "DPI awareness: per-monitor (Windows 8.1 API)." );
+            return;
+        }
+    }
+    SetProcessDPIAware();
+    Logging::Inf( "DPI awareness: system." );
+}
+
 /** Replaces the exe's CRT entry point; runs before Gothic's static init and before Union's WinMain hook. */
 static void __cdecl hooked_EntryPoint() {
     DetourTransactionBegin();
@@ -566,6 +599,7 @@ static void __cdecl hooked_EntryPoint() {
     DetourTransactionCommit();
 
     if ( !Engine::PassThrough ) {
+        EnablePerMonitorDpiAwareness();
         PreloadGameFolderDlls();
     }
     originalEntryPoint();
