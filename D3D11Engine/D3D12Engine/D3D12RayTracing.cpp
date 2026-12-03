@@ -50,6 +50,7 @@ namespace {
     constexpr uint32_t kWorldInstanceId = 0xFFFFFFu;
     constexpr uint32_t kMatAlphaTest = 0x80000000u;
     constexpr uint32_t kMatNoTexture = 0x40000000u;
+    constexpr uint32_t kMatTwoSided = 0x20000000u;   // world SUN_BLOCKER shell: a back-face hit is a wall (DDGI)
     constexpr uint32_t kMatSlotMask = 0x0000FFFFu;   // MaterialFx packs its table slot above
 
     constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -311,6 +312,7 @@ struct D3D12RayTracing::Impl {
         const MeshInfo* Wrapped = nullptr;
         Rhi::Resource* VertexBuffer = nullptr;
         std::vector<zCMaterial*> Materials;
+        std::vector<uint32_t> MaterialFlags;   // per Materials entry, OR'ed into its resolved word (kMatTwoSided)
         ComPtr<Rhi::Resource> Geoms;   // DEFAULT, uint2 per geometry
         bool Failed = false;
     } WorldBlas;
@@ -588,6 +590,7 @@ struct D3D12RayTracing::Impl {
                     if ( inserted ) {
                         if ( WorldBlas.Materials.size() >= kMaxWorldMaterials ) { materialIndex.erase( it ); continue; }
                         WorldBlas.Materials.push_back( key.Material );
+                        WorldBlas.MaterialFlags.push_back( key.Info && key.Info->SunBlocker ? kMatTwoSided : 0u );
                     }
                     const UINT count = static_cast<UINT>( mesh->Indices.size() );
                     GeomDescs.push_back( TriangleGeometry( vbVa, sizeof( ExVertexStructGPU ), vertexCount,
@@ -1390,7 +1393,7 @@ struct D3D12RayTracing::Impl {
         static const float kIdentity[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
         AddInstance( WorldBlas.Mem.Address, kIdentity, kWorldInstanceId, 0xFFFFFFFFu, D3D12RayTracing::kMaskWorld );
         uint32_t* worldMats = reinterpret_cast<uint32_t*>( s.RingPtr + kOffWorldMats );
-        for ( size_t i = 0; i < WorldBlas.Materials.size(); ++i ) worldMats[i] = ResolveMaterial( WorldBlas.Materials[i] );
+        for ( size_t i = 0; i < WorldBlas.Materials.size(); ++i ) worldMats[i] = ResolveMaterial( WorldBlas.Materials[i] ) | WorldBlas.MaterialFlags[i];
 
         AcquirePosed();
         CollectVobs( s, vobRadius, indoorVobs );

@@ -322,6 +322,10 @@ struct MaterialInfo {
     PShaderID PixelShader;
     EMaterialType MaterialType;
     Buffer buffer;
+    /** World material named SUN_BLOCKER*: an untextured shell the level designers wrap around interiors to keep
+        the sun out. Its faces point either way (often one layer only), so it casts from both sides: shadow passes
+        draw it without face culling and DDGI takes a back-face hit on it as a wall, not as "probe inside". */
+    bool SunBlocker = false;
 
     bool IsSame(const MaterialInfo* other ) const {
         if ( other == nullptr ) return false;

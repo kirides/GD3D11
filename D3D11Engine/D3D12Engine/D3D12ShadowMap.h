@@ -175,6 +175,8 @@ private:
     // run through these and only the tail through the clipping PSOs. Mirror of the main-view
     // World.DepthPrepassNoAlphaPSO family; likewise optional (null => no split, everything clips as before).
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterWorldNoAlphaPSO;
+    // CULL_NONE twin of m_CasterWorldNoAlphaPSO for the SUN_BLOCKER shells (MaterialInfo::SunBlocker).
+    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterWorldTwoSidedPSO;
     // [Debug] VertexPulling A/B twins of the two world casters (World.DepthPrepassVsBlobPull, no input layout).
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterWorldPSOPull, m_CasterWorldNoAlphaPSOPull;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobIndirectNoAlphaPSO;

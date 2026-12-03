@@ -328,6 +328,7 @@ public:
     /** Draws everything around the given position */
     void ShadowPass_DrawWorldMesh_Indirect( const std::vector<WorldMeshSectionInfo*>& visibleSections, const Frustum* cullingFrustum = nullptr );
     void ShadowPass_DrawWorldMesh( const std::vector<WorldMeshSectionInfo*>& visibleSections, const Frustum* cullingFrustum = nullptr );
+    bool ShadowPass_DrawSunBlockers( const std::vector<WorldMeshInfo*>& sunBlockers );
 
     void XM_CALLCONV DrawWorldAroundForWorldShadow( FXMVECTOR position, float sectionRange, const RenderShadowmapsParams& params );
     void DrawVegetationGeometryPass(const std::list<GVegetationBox*>& vegetationBoxes);

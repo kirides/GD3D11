@@ -147,8 +147,9 @@ float4 TraceProbeRay( float3 origin, float3 dir, float coneSpread )
 
     float hitT = q.CommittedRayT();
     Tri t = FetchTri( q.CommittedInstanceID(), q.CommittedInstanceIndex(), q.CommittedGeometryIndex(), q.CommittedPrimitiveIndex() );
-    // Alpha-tested cards are double sided; any other back face means the probe sits inside closed geometry
-    if ( !q.CommittedTriangleFrontFace() && ( t.material & kMatAlphaTest ) == 0u )
+    // Alpha-tested cards and SUN_BLOCKER shells are double sided; any other back face means the probe sits inside
+    // closed geometry
+    if ( !q.CommittedTriangleFrontFace() && ( t.material & ( kMatAlphaTest | kMatTwoSided ) ) == 0u )
         return float4( 0.0, 0.0, 0.0, -hitT * 0.2 );
 
     float2 bary = q.CommittedTriangleBarycentrics();

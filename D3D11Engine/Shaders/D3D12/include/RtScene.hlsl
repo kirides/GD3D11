@@ -28,6 +28,7 @@ static const uint kKindSkinned = 3u;
 static const uint kWorldInstanceId = 0xFFFFFFu;
 static const uint kMatAlphaTest = 0x80000000u;
 static const uint kMatNoTexture = 0x40000000u;
+static const uint kMatTwoSided = 0x20000000u;   // world SUN_BLOCKER shell (D3D12RayTracing.cpp)
 static const uint kMatSlotMask = 0x0000FFFFu;   // MaterialFx packs its table slot above
 
 #ifdef RT_SCENE_HEAP_BASE

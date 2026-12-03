@@ -6083,6 +6083,37 @@ namespace ShadowCasting {
     }
 }
 
+/** SUN_BLOCKER shells (MaterialInfo::SunBlocker) cast from both sides. The world casters cull front faces, so a
+    single-layer shell whose faces point at the sun drew nothing and the sun went straight through it. Depth only,
+    no pixel shader; leaves VS_ExPacked bound and the caller's cull mode restored. True when anything was drawn. */
+bool D3D11GraphicsEngine::ShadowPass_DrawSunBlockers( const std::vector<WorldMeshInfo*>& sunBlockers )
+{
+    if ( sunBlockers.empty() ) return false;
+    MeshInfo* wrappedWorldMesh = Engine::GAPI->GetWrappedWorldMesh();
+    if ( !wrappedWorldMesh ) return false;
+
+    TracyD3D11ZoneCGX( "ShadowPass_DrawSunBlockers" );
+    auto& rasterizerState = Engine::GAPI->GetRendererState().RasterizerState;
+    const auto previousCull = rasterizerState.CullMode;
+    rasterizerState.CullMode = GothicRasterizerStateInfo::CM_CULL_NONE;
+    rasterizerState.SetDirty();
+    UpdateRenderStates();
+
+    D3D11PipelineStateCache::SetPixelShader( Context.Get(), nullptr );
+    SetActiveVertexShader( VShaderID::VS_ExPacked );
+    ActiveVS->Apply();
+    BindMaterialFx( nullptr );
+    BindWrappedWorldMeshPacked( wrappedWorldMesh );   // packed VB + 32-bit MeshIndexBuffer
+    for ( WorldMeshInfo* mesh : sunBlockers ) {
+        DrawVertexBufferIndexedUINT( nullptr, nullptr, static_cast<unsigned int>( mesh->Indices.size() ), mesh->BaseIndexLocation );
+    }
+
+    rasterizerState.CullMode = previousCull;
+    rasterizerState.SetDirty();
+    UpdateRenderStates();
+    return true;
+}
+
 void D3D11GraphicsEngine::ShadowPass_DrawWorldMesh_Indirect( const std::vector<WorldMeshSectionInfo*>& visibleSections, const Frustum* cullingFrustum )
 {
     TracyD3D11ZoneCGX( "ShadowPass_DrawWorldMesh_Indirect" );
@@ -6104,8 +6135,10 @@ void D3D11GraphicsEngine::ShadowPass_DrawWorldMesh_Indirect( const std::vector<W
     // Collect all meshes first, then batch by alpha requirement.
     static thread_local std::vector<D3D11_DRAW_INDEXED_INSTANCED_INDIRECT_ARGS> opaqueDrawArgs;
     static thread_local std::vector<std::tuple<zCTexture*, MeshInfo*, zCMaterial*>> alphaMeshes;
+    static thread_local std::vector<WorldMeshInfo*> sunBlockers;
     opaqueDrawArgs.clear();
     alphaMeshes.clear();
+    sunBlockers.clear();
     if ( opaqueDrawArgs.capacity() == 0 ) {
         opaqueDrawArgs.reserve( 4096 );
         alphaMeshes.reserve( 512 );
@@ -6128,6 +6161,11 @@ void D3D11GraphicsEngine::ShadowPass_DrawWorldMesh_Indirect( const std::vector<W
                 if ( (meshPair.first.Material->GetAlphaFunc() > zMAT_ALPHA_FUNC_NONE &&
                     meshPair.first.Material->GetAlphaFunc() != zMAT_ALPHA_FUNC_TEST)
                         || (meshPair.first.Material->GetAlphaFunc() == 0 && zColor( meshPair.first.Material->GetColor() ).bgra.alpha < 255) ) {
+                    continue;
+                }
+
+                if ( meshPair.first.Info->SunBlocker ) {
+                    sunBlockers.push_back( mesh );
                     continue;
                 }
 
@@ -6159,7 +6197,7 @@ void D3D11GraphicsEngine::ShadowPass_DrawWorldMesh_Indirect( const std::vector<W
 
     MeshInfo* wrappedWorldMesh = Engine::GAPI->GetWrappedWorldMesh();
 
-    if ( opaqueDrawArgs.empty() && alphaMeshes.empty() ) {
+    if ( opaqueDrawArgs.empty() && alphaMeshes.empty() && sunBlockers.empty() ) {
         return;
     }
 
@@ -6205,6 +6243,8 @@ void D3D11GraphicsEngine::ShadowPass_DrawWorldMesh_Indirect( const std::vector<W
                 sizeof( D3D11_DRAW_INDEXED_INSTANCED_INDIRECT_ARGS ) );
         }
     }
+
+    if ( ShadowPass_DrawSunBlockers( sunBlockers ) ) swappedToDepthVS = true;
 
     if ( !alphaMeshes.empty() ) {
         TracyD3D11ZoneCGX( "ShadowPass_DrawWorldMesh_Indirect::AlphaSubmission" );
@@ -6257,8 +6297,10 @@ void D3D11GraphicsEngine::ShadowPass_DrawWorldMesh( const std::vector<WorldMeshS
 
     static thread_local std::vector<WorldMeshInfo*> opaqueMeshes;
     static thread_local std::vector<std::tuple<zCTexture*, MeshInfo*, zCMaterial*>> alphaMeshes;
+    static thread_local std::vector<WorldMeshInfo*> sunBlockers;
     opaqueMeshes.clear();
     alphaMeshes.clear();
+    sunBlockers.clear();
 
     {
         ZoneScopedN( "ShadowPass_DrawWorldMesh::Classify" );
@@ -6280,6 +6322,11 @@ void D3D11GraphicsEngine::ShadowPass_DrawWorldMesh( const std::vector<WorldMeshS
                     continue;
                 }
 
+                if ( meshPair.first.Info->SunBlocker ) {
+                    sunBlockers.push_back( meshPair.second );
+                    continue;
+                }
+
                 zCTexture* texSingle = meshPair.first.Material ? meshPair.first.Material->GetTextureSingle() : nullptr;
 
                 // Waving casters draw per material like alpha-tested ones, so BindMaterialFx reaches the VS
@@ -6296,7 +6343,7 @@ void D3D11GraphicsEngine::ShadowPass_DrawWorldMesh( const std::vector<WorldMeshS
         }
     }
 
-    if ( opaqueMeshes.empty() && alphaMeshes.empty() ) {
+    if ( opaqueMeshes.empty() && alphaMeshes.empty() && sunBlockers.empty() ) {
         return;
     }
 
@@ -6338,6 +6385,8 @@ void D3D11GraphicsEngine::ShadowPass_DrawWorldMesh( const std::vector<WorldMeshS
                 mesh->BaseShadowIndexLocation );
         }
     }
+
+    if ( ShadowPass_DrawSunBlockers( sunBlockers ) ) swappedToDepthVS = true;
 
     // Draw alpha-tested meshes with texture binding
     if ( !alphaMeshes.empty() ) {

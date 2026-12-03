@@ -1184,6 +1184,12 @@ static bool IsPortalMaterial( std::string_view matName )
         || matName.starts_with( "PI:" ));
 }
 
+/** SUN_BLOCKER, SUN_BLOCKER_2000, ...: see MaterialInfo::SunBlocker. ZenGin object names are upper case. */
+static bool IsSunBlockerMaterial( std::string_view matName )
+{
+    return matName.starts_with( "SUN_BLOCKER" );
+}
+
 /** Converts the worldmesh into a more usable format */
 HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPolygons, std::map<int, std::map<int, WorldMeshSectionInfo>>* outSections, WorldInfo* info, MeshInfo** outWrappedMesh, bool indoorLocation ) {
     ZoneScoped;
@@ -1298,6 +1304,7 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
         auto it = sectionInfo.WorldMeshes.find( key );
         if ( it == sectionInfo.WorldMeshes.end() ) {
             key.Info = Engine::GAPI->GetMaterialInfoFrom( mat );
+            key.Info->SunBlocker = IsSunBlockerMaterial( matName );
             it = sectionInfo.WorldMeshes.emplace( key, new WorldMeshInfo ).first;
         }
 

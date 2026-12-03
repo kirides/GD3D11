@@ -68,6 +68,12 @@ namespace {
     };
     std::vector<ShadowWorldCaster> g_WorldCasters;
 
+    // SUN_BLOCKER shells (MaterialInfo::SunBlocker), drawn per cascade with m_CasterWorldTwoSidedPSO. Kept out of
+    // the CPU casters above; the GPU world still lists them front-culled (its caster set also feeds the rain map),
+    // which only draws some of the same depth twice. Resolved in Phase A, culled per cascade in CullCascade.
+    std::vector<ShadowWorldCaster> g_SunBlockerCasters;
+    std::vector<const ShadowWorldCaster*> g_SunBlockerDraws[kShadowCascades];
+
     // Per-cascade grass caster boxes surviving that cascade's frustum. Culled in CullCascade so RecordCascade
     // does nothing but issue draws.
     std::vector<GVegetationBox*> g_GrassBoxes[kShadowCascades];
@@ -283,6 +289,17 @@ bool D3D12ShadowMap::CreateCasterPipelines() {
 		if ( FAILED( m_E->m_Rhi->CreateGraphicsPipelineState( &noAlpha, m_CasterWorldNoAlphaPSO.ReleaseAndGetAddressOf() ) ) ) {
 			Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (shadow caster, no-alpha) — world casters keep alpha-clipping every material." );
 			m_CasterWorldNoAlphaPSO.Reset();
+		}
+	}
+	// Two-sided twin for the SUN_BLOCKER shells (see g_SunBlockerCasters): untextured, so no pixel shader either.
+	// Front-culling skipped every shell face that points at the sun, and a one-layer shell then cast nothing.
+	{
+		Rhi::GraphicsPipelineStateDesc twoSided = pso;
+		twoSided.PS = {};
+		twoSided.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+		if ( FAILED( m_E->m_Rhi->CreateGraphicsPipelineState( &twoSided, m_CasterWorldTwoSidedPSO.ReleaseAndGetAddressOf() ) ) ) {
+			Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (shadow caster, two-sided) — SUN_BLOCKER meshes cast front-culled." );
+			m_CasterWorldTwoSidedPSO.Reset();
 		}
 	}
 
@@ -990,6 +1007,22 @@ if ( !m_E->m_FrameOpen || !m_Map || !m_CasterWorldPSO || !m_DsvHeap || !m_E->m_P
 	}
 
 	g_WorldCasters.clear();
+	g_SunBlockerCasters.clear();
+	const bool twoSidedBlockers = m_CasterWorldTwoSidedPSO != nullptr;
+	if ( haveWorld && castersNeeded && twoSidedBlockers ) {
+		// SUN_BLOCKER shells, for the GPU and the CPU world path alike. Walks every section: a shell outside the
+		// union frustum's sections can still sit between the sun and the view.
+		for ( auto& [x, row] : Engine::GAPI->GetWorldSections() ) {
+			for ( auto& [y, section] : row ) {
+				for ( auto const& [meshKey, mesh] : section.WorldMeshes ) {
+					if ( !mesh || mesh->Indices.empty() || !meshKey.Info || !meshKey.Info->SunBlocker ) continue;
+					if ( meshKey.Info->MaterialType != MaterialInfo::MT_None ) continue;
+					g_SunBlockerCasters.push_back( { mesh, m_E->m_BlackTexture->GetSrvSlot(),
+						static_cast<UINT>( mesh->Indices.size() ), mesh->BaseIndexLocation, false } );
+				}
+			}
+		}
+	}
 	if ( haveWorld && castersNeeded && !m_WorldGpu ) {
 		const Frustum& unionShadowFrustum = m_CascadeFrustum[kShadowCascades - 1];
 		static std::vector<WorldMeshSectionInfo*> shadowSections;
@@ -1001,6 +1034,7 @@ if ( !m_E->m_FrameOpen || !m_Map || !m_CasterWorldPSO || !m_DsvHeap || !m_E->m_P
 			for ( auto const& [meshKey, mesh] : section->WorldMeshes ) {
 				if ( !mesh || mesh->Indices.empty() ) continue;
 				if ( meshKey.Info && meshKey.Info->MaterialType != MaterialInfo::MT_None ) continue;
+				if ( twoSidedBlockers && meshKey.Info && meshKey.Info->SunBlocker ) continue;   // g_SunBlockerCasters
 
 				// Skip translucent / blended geometry in shadow maps
 				if ( (meshKey.Material->GetAlphaFunc() > zMAT_ALPHA_FUNC_NONE &&
@@ -1058,6 +1092,7 @@ if ( !m_E->m_FrameOpen || !m_Map || !m_CasterWorldPSO || !m_DsvHeap || !m_E->m_P
 			m_SkelDrawCount[c] = 0;
 			m_AttachDrawCount[c] = 0;
 			g_GrassBoxes[c].clear();
+			g_SunBlockerDraws[c].clear();
 			SkelDraws[c].clear();
 			AttachDraws[c].clear();
 		}
@@ -1336,6 +1371,11 @@ void D3D12ShadowMap::CullCascade( UINT cascade ) {
 	const UINT c = cascade;
 	const Frustum& frustum = m_CascadeFrustum[c];
 
+	g_SunBlockerDraws[c].clear();
+	for ( const ShadowWorldCaster& caster : g_SunBlockerCasters ) {
+		if ( Engine::GAPI->IsWorldMeshVisibleInFrustum( caster.mesh, frustum ) ) g_SunBlockerDraws[c].push_back( &caster );
+	}
+
 	// --- World mesh: bbox-test the pre-resolved caster set into this cascade's ExecuteIndirect arg buffer ---
 	m_WorldDrawCount[c] = 0;
 	m_WorldOpaqueDrawCount[c] = 0;
@@ -1564,6 +1604,24 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 					static_cast<UINT64>( m_WorldOpaqueDrawCount[c] ) * sizeof( D3D12GraphicsEngine::WorldDrawCommand ),
 					nullptr, 0 );
 			}
+		}
+	}
+
+	// --- SUN_BLOCKER shells: two-sided, no pixel shader, direct draws from the full world IB (never compacted) ---
+	if ( !g_SunBlockerDraws[c].empty() && m_CasterWorldTwoSidedPSO && vb && ib ) {
+		DX_ZONE( cmdList.Get(), "Sun Blockers" );
+		cmdList->SetPipelineState( m_CasterWorldTwoSidedPSO.Get() );
+		cmdList->SetGraphicsRootSignature( m_E->m_Pipelines.World.RootSig.Get() );
+		cmdList->SetGraphicsRoot32BitConstants( 0, 16, &m_CascadeViewProj[c], 0 );
+		const D3D12_VERTEX_BUFFER_VIEW vbv = { vb->GetGpuVirtualAddress(), vb->GetSizeInBytes(), sizeof( ExVertexStructGPU ) };
+		const D3D12_INDEX_BUFFER_VIEW  ibv = { ib->GetGpuVirtualAddress(), ib->GetSizeInBytes(), DXGI_FORMAT_R32_UINT };
+		cmdList->IASetVertexBuffers( 0, 1, &vbv );
+		cmdList->IASetIndexBuffer( &ibv );
+		for ( const ShadowWorldCaster* caster : g_SunBlockerDraws[c] ) {
+			// b6 MaterialCB as the indirect world command writes it (root parameter 10, five values)
+			const uint32_t material[5] = { 0xFFFFFFFFu, m_E->GetDefaultOrmSrvSlot(), caster->diffuseIdx, 0u, 0u };
+			cmdList->SetGraphicsRoot32BitConstants( 10, 5, material, 0 );
+			cmdList->DrawIndexedInstanced( caster->indexCount, 1, caster->startIndex, 0, 0 );
 		}
 	}
 
