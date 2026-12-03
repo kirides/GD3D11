@@ -965,6 +965,12 @@ void GothicAPI::OnSetWindow( HWND hWnd ) {
 
     OriginalGothicWndProc = GetWindowLongPtrA( hWnd, GWL_WNDPROC );
     SetWindowLongPtrA( hWnd, GWL_WNDPROC, reinterpret_cast<LONG>(GothicWndProc) );
+
+    if ( AutomationInput::IsActive() ) {
+        // The window is never activated during automation (AutomationInput::InstallEarly), so tell Gothic its
+        // app is active once; it then runs as if it had the foreground.
+        CallWindowProc( reinterpret_cast<WNDPROC>(OriginalGothicWndProc), hWnd, WM_ACTIVATEAPP, TRUE, 0 );
+    }
 }
 
 /** Returns the GraphicsState */
@@ -4229,6 +4235,10 @@ void GothicAPI::SendMessageToGameWindow( UINT msg, WPARAM wParam, LPARAM lParam 
 
 /** Message-Callback for the main window */
 LRESULT GothicAPI::OnWindowMessage( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam ) {
+    if ( AutomationInput::IsActive() ) {
+        long result;
+        if ( AutomationInput::FilterWindowMessage( msg, result ) ) return result;
+    }
     switch ( msg ) {
     case AutomationInput::WM_AUTOMATION:
         AutomationInput::Tick( true );

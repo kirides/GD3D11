@@ -8,6 +8,7 @@
 #include <string>
 #include "fpslimiter.h"
 #include "zCInput.h"
+#include "AutomationInput.h"
 
 BaseGraphicsEngine::BaseGraphicsEngine() :
     m_UIRenderer2D( std::make_unique<UIRenderer2D>( *this ) ),
@@ -28,7 +29,8 @@ bool BaseGraphicsEngine::UseUIRenderer2D() const {
 int BaseGraphicsEngine::ResolveFrameLimit() const {
     auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
 
-    int limit = (!m_IsWindowActive && settings.EnableInactiveFpsLock) ? 20 : settings.FpsLimit;
+    // An automation run is never the active window and must still run at full speed.
+    int limit = (!m_IsWindowActive && settings.EnableInactiveFpsLock && !AutomationInput::IsActive()) ? 20 : settings.FpsLimit;
 
     // Nothing about a paused game is worth rendering at full speed, and ZENGIN's paused loop has
     // no pacing of its own (see PausedFrameLimiterBeginFrame). Not optional - the runaway framerate
@@ -253,6 +255,16 @@ void BaseGraphicsEngine::RevealOutputWindow() {
 
     EnumWindows( EnumWindowsKillSplashProc, 0 );
 
+    if ( AutomationInput::IsActive() ) {
+        // Automation runs in the background: shown behind every other window, never activated, no DirectInput
+        // acquire (the automation devices need none) and no cursor clip.
+        ShowWindow( m_OutputWindow, SW_SHOWNOACTIVATE );
+        SetWindowPos( m_OutputWindow, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE );
+        m_IsWindowActive = false;
+        m_MonitorCheckPending = true;
+        return;
+    }
+
     ShowWindow( m_OutputWindow, SW_SHOW );
     ForceActivateOutputWindow();
 
@@ -311,6 +323,9 @@ void BaseGraphicsEngine::ApplyWindowStyle( WindowModes windowMode, RECT windowRe
     const LONG visibleBit = m_OutputWindowRevealed ? WS_VISIBLE : 0;
     if ( !m_OutputWindowRevealed ) {
         swpFlags = ( swpFlags & ~SWP_SHOWWINDOW ) | SWP_NOACTIVATE;
+    }
+    if ( AutomationInput::IsActive() ) {
+        swpFlags |= SWP_NOACTIVATE | SWP_NOZORDER;   // stays in the background
     }
 
     if ( windowMode == WindowModes::WINDOW_MODE_WINDOWED ) {
@@ -483,7 +498,7 @@ void BaseGraphicsEngine::UpdateClipCursor() {
     static RECT last_clipped_rect;
 
     // People use open settings window to navigate to other screens
-    if ( m_IsWindowActive && m_OutputWindowRevealed && !HasSettingsWindow() ) {
+    if ( m_IsWindowActive && m_OutputWindowRevealed && !HasSettingsWindow() && !AutomationInput::IsActive() ) {
         GetClientRect( m_OutputWindow, &rect );
         ClientToScreen( m_OutputWindow, reinterpret_cast<LPPOINT>(&rect) + 0 );
         ClientToScreen( m_OutputWindow, reinterpret_cast<LPPOINT>(&rect) + 1 );
@@ -511,6 +526,12 @@ LRESULT BaseGraphicsEngine::OnWindowMessage( HWND hWnd, UINT msg, WPARAM wParam,
             // Keep the window hidden until the first Present, whoever tries to show it (Gothic does).
             if ( !m_OutputWindowRevealed && hWnd == m_OutputWindow && lParam ) {
                 reinterpret_cast<WINDOWPOS*>( lParam )->flags &= ~SWP_SHOWWINDOW;
+            }
+            // Automation: nobody brings the window forward; it stays where RevealOutputWindow put it, at the bottom.
+            if ( AutomationInput::IsActive() && hWnd == m_OutputWindow && lParam ) {
+                auto* pos = reinterpret_cast<WINDOWPOS*>( lParam );
+                pos->flags |= SWP_NOACTIVATE;
+                if ( pos->hwndInsertAfter != HWND_BOTTOM ) pos->flags |= SWP_NOZORDER;
             }
             break;
         case WM_WINDOWPOSCHANGED:

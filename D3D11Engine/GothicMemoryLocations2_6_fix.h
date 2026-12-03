@@ -186,6 +186,12 @@ struct GothicMemoryLocations {
         static const unsigned int Offset_GameView = 0x30;
         static const unsigned int Offset_SingleStep = 0x11C;
         static const unsigned int DefineExternals_Ulfi = 0x006D4780;
+        static const unsigned int LoadGame = 0x006C65A0;      // void __thiscall (int slot, const zSTRING& world)
+        static const unsigned int LoadSavegame = 0x006C67D0;  // void __thiscall (int slot, int loadGlobals)
+    };
+
+    struct oCInformationManager {
+        static const unsigned int GetInformationManager = 0x0065F790;  // static oCInformationManager& __cdecl ()
     };
 
     struct oCNPC {

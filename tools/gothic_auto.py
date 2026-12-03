@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """Drive a real Gothic process running GD3D11: launch, navigate menus, change settings, take screenshots.
 
-Needs no DLL support. Input goes in through SendInput scancodes (Gothic reads DirectInput), engine hotkeys through
-PostMessage (NUMPAD7 = screenshot, needs [General] AllowNumpadKeys=1, which this tool sets). Settings are applied by
-editing UserSettings.ini before launch (and restored afterwards), so a settings change = one relaunch.
+Runs in the background: the game is launched with -GAUTOMATION, which makes GD3D11 keep its window behind
+everything, never activate it or take focus, never touch the real keyboard and mouse (keys go straight into
+Gothic's DirectInput through <System>/auto_keys.bin) and keep the game silent (-znosound -znomusic as well, unless
+--sound). Window messages (engine hotkeys, clicks) are posted, screenshots are taken from the window itself
+(PrintWindow), so nothing here needs focus or moves your mouse. Without the DLL's key block it falls back to SendInput,
+which does need the foreground. Settings are applied by editing UserSettings.ini before launch (and restored
+afterwards, Gothic.ini too), so a launch-only setting change = one relaunch.
 
 Examples (from the repo root):
   python tools/gothic_auto.py run --api D3D12 --wait 40 --steps "shot:menu"
   python tools/gothic_auto.py run --api Vulkan --set Display.VSync=0 --steps "key:enter;wait:5;shot:ingame"
   python tools/gothic_auto.py sweep --api D3D11,D3D12 --set-each "Shadows.EnableShadows=0|Shadows.EnableShadows=1" --steps "shot:x"
 
-Fast start (verified in the ZenGin source, oGameManager/ooBert/oGame): there is NO command-line save loading. Use
-  --new-game (-nomenu) [--world W.zen] [--time HH:MM]: skips the main menu, plays the intro (Esc skips), starts a new game.
+Fast start: --load-save N (-nomenu -GLOADSAVE:N; the DLL turns the new-game start into loading savegame slot N, which
+skips the intro and the new-game setup), or --new-game (-nomenu) [--world W.zen] [--time HH:MM]: skips the main menu,
+plays the intro (Esc skips), starts a new game. Either way the run waits for the game state "ingame" instead of --wait.
 
 Runtime changes, no restart, nothing saved (the game never writes UserSettings.ini; the tool loads a separate ini):
   set:Sec.Key=V[,Sec.Key=V]  (apply + reload shaders)  setfast:... (no reload)  reset (back to the launch settings)  reload (shaders)
@@ -22,7 +27,10 @@ Free camera (Gothic free-look, hero asleep; needs a loaded world):
 Step language (";" separated): beam:NAME|tp:ALIAS (teleport player to waypoint, then park him)  park:on|off  pos  waypoints (dump)
 The hero is immortal while -GAUTOMATION runs; a beam parks him (asleep: no AI or physics, hits don't move him), park:off undoes it.
   wait:SEC  key:NAME[+NAME] (game input)  wmkey:NAME (GD3D11 hotkey: f11, num0)  hold:NAME:SEC  text:STR  click:X,Y  shot:LABEL (window capture, png)  eshot:LABEL (engine NUMPAD7 jpg)
-  log:SUBSTRING (wait until Log.txt contains it, 120 s)  quit
+  log:SUBSTRING (wait until Log.txt contains it, 120 s)  state (print the game state)  quit
+Waiting on game state instead of sleeping: waitfor:COND[,SEC] (default 120 s), COND = ingame | dialog | nodialog |
+  choices (dialog waiting for a pick) | changed (anything in the dialog state differs from when the wait began) |
+  key=value[&key=value] over the 'state' fields (frame game world player loading paused dialog mode select choices sel info npc).
 Key names: enter esc space up down left right tab f1..f12 num0..num9 a..z 0..9 ctrl alt shift
 Output: tools/auto_out/<run>/ (screenshots, Log.txt copy). Env: G2_SYSTEM_PATH / G1_SYSTEM_PATH (--game g1|g2).
 """
@@ -92,7 +100,7 @@ if _wp_file.exists():
 
 
 class Game:
-    def __init__(self, game='g2', run_name=None):
+    def __init__(self, game='g2', run_name=None, sound=False):
         env = 'G2_SYSTEM_PATH' if game == 'g2' else 'G1_SYSTEM_PATH'
         if env not in os.environ:
             sys.exit(f'{env} is not set')
@@ -100,11 +108,14 @@ class Game:
         self.root = self.system.parent
         self.exe = self.system / ('Gothic2.exe' if game == 'g2' else 'Gothic.exe')
         self.ini = self.system / 'GD3D11' / 'UserSettings.ini'
+        self.gothic_ini = self.system / 'Gothic.ini'  # Gothic writes it on exit; the automation's muted sound must not stick
+        self.sound = sound
         self.out = Path(__file__).parent / 'auto_out' / (run_name or time.strftime('%Y%m%d_%H%M%S'))
         self.out.mkdir(parents=True, exist_ok=True)
         self.proc = None
         self.hwnd = 0
         self._ini_backup = None
+        self._gothic_ini_backup = None
         self._log_offset = 0
         self.keys = None
         self._rt_overrides = {}
@@ -112,6 +123,7 @@ class Game:
     # ---- settings -------------------------------------------------------------------------------------------
     def apply_settings(self, api, overrides):
         self._ini_backup = self.ini.read_bytes() if self.ini.exists() else None
+        self._gothic_ini_backup = self.gothic_ini.read_bytes() if self.gothic_ini.exists() else None
         _ini_set(self.ini, 'General', 'AllowNumpadKeys', 1)
         if api:
             _ini_set(self.ini, 'Display', 'GraphicsAPI', api)
@@ -124,11 +136,18 @@ class Game:
         if self._ini_backup is not None:
             self.ini.write_bytes(self._ini_backup)
             self._ini_backup = None
+        if self._gothic_ini_backup is not None:
+            self.gothic_ini.write_bytes(self._gothic_ini_backup)
+            self._gothic_ini_backup = None
 
     # ---- process / window -----------------------------------------------------------------------------------
     def launch(self, args=(), timeout=120):
         self._log_offset = self.log_path.stat().st_size if self.log_path.exists() else 0
-        self.proc = subprocess.Popen([str(self.exe), '-GAUTOMATION', *args], cwd=str(self.root))
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 4  # SW_SHOWNOACTIVATE: not even Gothic's first window takes the foreground
+        quiet = [] if self.sound else ['-znosound', '-znomusic']
+        self.proc = subprocess.Popen([str(self.exe), '-GAUTOMATION', *quiet, *args], cwd=str(self.root), startupinfo=si)
         t0 = time.time()
         while time.time() - t0 < timeout:
             if self.proc.poll() is not None:
@@ -238,8 +257,8 @@ class Game:
         self._press(name, False)
 
     def _press(self, name, down):
-        if down:
-            self.focus_if_needed()  # DirectInput reads the keyboard in the foreground only
+        if down and self.keys is None:
+            self.focus_if_needed()  # SendInput fallback: DirectInput reads the real keyboard in the foreground only
         if self.keys is not None:  # DirectInput code: scancode, +0x80 for extended keys
             self.keys[SC[name] | (0x80 if name in EXT else 0)] = 0x80 if down else 0  # mmap item assignment
         else:
@@ -265,6 +284,45 @@ class Game:
                     return line.split(' ', 1)[1] if ' ' in line else ''
             time.sleep(0.1)
         return 'ERR timeout (world not loaded? the tick runs in-game only)'
+
+    # ---- game state: wait on it instead of sleeping ---------------------------------------------------------------
+    def state(self):
+        """The DLL's 'state' line as a dict ({} while it can't answer yet, e.g. before the first frame)."""
+        r = self.cmd('state', timeout=5)
+        if not r.startswith('OK'):
+            return {}
+        return dict(kv.split('=', 1) for kv in r.split()[1:] if '=' in kv)
+
+    DIALOG_KEYS = ('dialog', 'mode', 'select', 'choices', 'info', 'npc')
+    CONDITIONS = {
+        'ingame': lambda s: s.get('game') == '1' and s.get('player') == '1' and s.get('world', '-') != '-'
+                            and s.get('loading') == '0' and s.get('paused') == '0',
+        'dialog': lambda s: s.get('dialog') == '1',
+        'nodialog': lambda s: s.get('dialog') == '0',
+        'choices': lambda s: s.get('dialog') == '1' and s.get('select') == '1' and s.get('choices', '0') != '0',
+    }
+
+    def waitfor(self, cond, timeout=120.0, poll=0.1):
+        """Poll the game state until cond holds; returns the state that satisfied it, or None on timeout."""
+        start = self.state()
+        if cond == 'changed':
+            ref = tuple(start.get(k) for k in self.DIALOG_KEYS)
+            test = lambda s: bool(s) and tuple(s.get(k) for k in self.DIALOG_KEYS) != ref
+        elif cond in self.CONDITIONS:
+            test = self.CONDITIONS[cond]
+        else:
+            want = [kv.split('=', 1) for kv in cond.split('&')]
+            test = lambda s: all(s.get(k) == v for k, v in want)
+        t0 = time.time()
+        s = start
+        while time.time() - t0 < timeout:
+            if s and test(s):
+                return s
+            if not self.alive():
+                raise RuntimeError(f'game died while waiting for {cond}')
+            time.sleep(poll)
+            s = self.state()
+        return None
 
     def beam(self, target, settle=2.5):
         """Teleport the player to a waypoint/freepoint/vob name, or an alias from tools/gothic_waypoints.json."""
@@ -343,6 +401,13 @@ class Game:
             self.key('space' if c == ' ' else c) if (c == ' ' or c in SC) else None
 
     def click(self, x, y):
+        if self.keys is not None:  # automation DLL: post the click, the real cursor stays where it is
+            self.refresh_window()
+            lp = (y & 0xFFFF) << 16 | (x & 0xFFFF)
+            for msg, wp in ((0x200, 0), (0x201, 1), (0x202, 0)):  # WM_MOUSEMOVE, WM_LBUTTONDOWN (MK_LBUTTON), WM_LBUTTONUP
+                u32.PostMessageW(self.hwnd, msg, wp, lp)
+                time.sleep(0.05)
+            return
         self.focus_if_needed()
         pt = wt.POINT(x, y)
         u32.ClientToScreen(self.hwnd, ctypes.byref(pt))
@@ -356,16 +421,40 @@ class Game:
 
     # ---- screenshots ----------------------------------------------------------------------------------------
     def grab(self, label):
-        """Capture the presented client area (what the player sees, ImGui included) from the desktop."""
-        from PIL import ImageGrab
-        self.focus_if_needed()
-        time.sleep(0.3)
+        """Capture the presented client area (what the player sees, ImGui included) from the window itself, even
+        while other windows cover it (PrintWindow, PW_RENDERFULLCONTENT). Falls back to the engine screenshot."""
+        from PIL import Image
+        self.refresh_window()
+        g32 = ctypes.windll.gdi32
         r = wt.RECT()
         u32.GetClientRect(self.hwnd, ctypes.byref(r))
-        tl = wt.POINT(0, 0)
-        u32.ClientToScreen(self.hwnd, ctypes.byref(tl))
+        w, h = r.right, r.bottom
         dst = self.out / f'{label}.png'
-        ImageGrab.grab(bbox=(tl.x, tl.y, tl.x + r.right, tl.y + r.bottom), all_screens=True).save(dst)
+        img = None
+        if w > 0 and h > 0:
+            wdc = u32.GetDC(self.hwnd)
+            mdc = g32.CreateCompatibleDC(wdc)
+            bmp = g32.CreateCompatibleBitmap(wdc, w, h)
+            old = g32.SelectObject(mdc, bmp)
+            ok = u32.PrintWindow(self.hwnd, mdc, 1 | 2)  # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+            g32.SelectObject(mdc, old)
+            if ok:
+                class BMI(ctypes.Structure):
+                    _fields_ = [('biSize', wt.DWORD), ('biWidth', wt.LONG), ('biHeight', wt.LONG), ('biPlanes', wt.WORD),
+                                ('biBitCount', wt.WORD), ('biCompression', wt.DWORD), ('biSizeImage', wt.DWORD),
+                                ('biXPelsPerMeter', wt.LONG), ('biYPelsPerMeter', wt.LONG), ('biClrUsed', wt.DWORD),
+                                ('biClrImportant', wt.DWORD)]
+                bmi = BMI(ctypes.sizeof(BMI), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)  # top-down BGRA
+                buf = ctypes.create_string_buffer(w * h * 4)
+                if g32.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bmi), 0) == h:
+                    img = Image.frombuffer('RGB', (w, h), buf.raw, 'raw', 'BGRX', 0, 1)
+            g32.DeleteObject(bmp)
+            g32.DeleteDC(mdc)
+            u32.ReleaseDC(self.hwnd, wdc)
+        if img is None or not img.getbbox():  # failed, or all black (nothing composed for the window)
+            print('  window capture failed or black; using the engine screenshot')
+            return self.eshot(label)
+        img.save(dst)
         print(f'  shot -> {dst}')
         return dst
 
@@ -420,6 +509,12 @@ class Game:
             elif cmd == 'shot': self.grab(arg or 'shot')
             elif cmd == 'eshot': self.eshot(arg or 'eshot')
             elif cmd == 'log': print('  found' if self.wait_log(arg) else '  TIMEOUT')
+            elif cmd == 'state': print('  ' + self.cmd('state'))
+            elif cmd == 'waitfor':
+                c, _, t = arg.partition(',')
+                t0 = time.time()
+                s = self.waitfor(c.strip(), float(t) if t else 120.0)
+                print(f'  {c}: ' + (f'after {time.time() - t0:.1f} s  ' + ' '.join(f'{k}={v}' for k, v in s.items()) if s else 'TIMEOUT'))
             elif cmd == 'quit': break
             else: sys.exit(f'unknown step {raw}')
 
@@ -432,12 +527,19 @@ class Game:
 
 
 def run_once(a, api, overrides, label=None):
-    g = Game(a.game, label)
+    g = Game(a.game, label, sound=a.sound)
     try:
         g.apply_settings(api, overrides)
         print(f'== launch api={api or "(ini)"} set={overrides} out={g.out}')
         g.launch(a.args.split())
-        time.sleep(a.wait)
+        if a.wait is not None:
+            time.sleep(a.wait)
+        elif '-nomenu' in a.args.split():
+            t0 = time.time()
+            s = g.waitfor('ingame', 300)
+            print(f'  in game after {time.time() - t0:.1f} s' if s else '  warning: not in game after 300 s')
+        else:
+            time.sleep(30)  # main menu: no game state to wait on yet
         g.steps(a.steps)
     finally:
         g.finish()
@@ -454,11 +556,21 @@ def main():
     p.add_argument('--new-game', action='store_true', help='-nomenu: skip MENU_MAIN, start a new game directly')
     p.add_argument('--world', default='', help='-3D:<world.zen> (with --new-game), no spaces, e.g. NewWorld\\NewWorld.zen')
     p.add_argument('--time', default='', help='-time:HH:MM initial in-game time (with --new-game)')
-    p.add_argument('--wait', type=float, default=30, help='seconds after the window appears before steps run')
+    p.add_argument('--load-save', type=int, default=None, metavar='SLOT',
+                   help='-nomenu -GLOADSAVE:SLOT: load savegame slot SLOT (Saves/savegameSLOT) instead of a new game')
+    p.add_argument('--sound', action='store_true', help='keep sound and music (default: silent)')
+    p.add_argument('--wait', type=float, default=None,
+                   help='seconds after the window appears before steps run (default: wait until in game with '
+                        '--new-game/--load-save, else 30)')
     p.add_argument('--steps', default='shot:menu')
     a = p.parse_args()
     extra = a.args.split()
-    if a.new_game or a.world or a.time:
+    if a.load_save is not None:
+        slot = Path(os.environ.get('G2_SYSTEM_PATH' if a.game == 'g2' else 'G1_SYSTEM_PATH', '.')).parent / 'Saves' / f'savegame{a.load_save}'
+        if not slot.exists():
+            sys.exit(f'no savegame in slot {a.load_save} ({slot})')
+        extra.append(f'-GLOADSAVE:{a.load_save}')
+    if a.new_game or a.world or a.time or a.load_save is not None:
         extra.append('-nomenu')
     if a.world: extra.append('-3D:' + a.world)
     if a.time: extra.append('-time:' + a.time)

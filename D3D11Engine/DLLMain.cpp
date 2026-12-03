@@ -15,6 +15,7 @@
 #include "InstructionSet.h"
 #include "D3D11GraphicsEngine.h"
 #include "CrashDump.h"
+#include "AutomationInput.h"
 
 #include <shlwapi.h>
 #include <psapi.h>
@@ -469,6 +470,9 @@ void InitializeEngine() {
 
     EnableCrashingOnCrashes();
     CrashDump::Install();
+
+    // -GAUTOMATION only (nothing otherwise): no window activation, -GLOADSAVE redirect
+    AutomationInput::InstallEarly();
 }
 
 static decltype(&ExitProcess) originalExitProcess = ExitProcess;

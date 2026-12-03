@@ -24,6 +24,9 @@ namespace AutomationInput {
         using GetDeviceStateFn = HRESULT( WINAPI* )(IDirectInputDevice7A*, DWORD, LPVOID);
         using GetDeviceDataFn = HRESULT( WINAPI* )(IDirectInputDevice7A*, DWORD, LPDIDEVICEOBJECTDATA, LPDWORD, DWORD);
 
+        using AcquireFn = HRESULT( WINAPI* )(IDirectInputDevice7A*);
+        constexpr int VtAcquire = 7;
+        constexpr int VtUnacquire = 8;
         constexpr int VtGetDeviceState = 9;
         constexpr int VtGetDeviceData = 10;
 
@@ -45,24 +48,58 @@ namespace AutomationInput {
                 pct( 0.50 ), pct( 0.95 ), pct( 0.99 ), v.back() );
         }
         BYTE g_LastSent[256] = {};            // what GetDeviceData has already reported as events
+        AcquireFn g_OrigAcquire = nullptr;
+        AcquireFn g_OrigUnacquire = nullptr;
         GetDeviceStateFn g_OrigState = nullptr;
         GetDeviceDataFn g_OrigData = nullptr;
 
+        // Gothic's keyboard and mouse share one vtable (dinput's device class) with every other DirectInput
+        // device, so the hooks look at which device they were called on. Gothic's keyboard and mouse never touch
+        // the real hardware during automation: Acquire is a no-op (no exclusive mouse, nothing grabbed, works
+        // without focus), the keyboard reads auto_keys.bin and the mouse stands still. Other devices pass through.
+        enum class Dev { Keyboard, Mouse, Other };
+        Dev Which( IDirectInputDevice7A* self ) {
+            if ( self == *reinterpret_cast<IDirectInputDevice7A**>(GothicMemoryLocations::GlobalObjects::DInput7DeviceKeyboard) ) return Dev::Keyboard;
+            if ( self == *reinterpret_cast<IDirectInputDevice7A**>(GothicMemoryLocations::GlobalObjects::DInput7DeviceMouse) ) return Dev::Mouse;
+            return Dev::Other;
+        }
+
+        HRESULT WINAPI HookedAcquire( IDirectInputDevice7A* self ) {
+            return Which( self ) == Dev::Other ? g_OrigAcquire( self ) : DI_OK;
+        }
+
+        HRESULT WINAPI HookedUnacquire( IDirectInputDevice7A* self ) {
+            return Which( self ) == Dev::Other ? g_OrigUnacquire( self ) : DI_OK;
+        }
+
         HRESULT WINAPI HookedGetDeviceState( IDirectInputDevice7A* self, DWORD cb, LPVOID data ) {
-            const HRESULT hr = g_OrigState( self, cb, data );
-            if ( SUCCEEDED( hr ) && cb == 256 && data ) {
+            const Dev dev = Which( self );
+            if ( dev == Dev::Other ) return g_OrigState( self, cb, data );
+            if ( !data ) return DIERR_INVALIDPARAM;
+            memset( data, 0, cb );
+            if ( dev == Dev::Keyboard && cb == 256 ) {
                 auto* state = static_cast<BYTE*>(data);
-                for ( int i = 0; i < 256; i++ ) state[i] |= g_Keys[i];
+                for ( int i = 0; i < 256; i++ ) state[i] = g_Keys[i];
+                state[0] = 0;  // DIK 0 carries the handshake, not a key
             }
-            return hr;
+            return DI_OK;
         }
 
         HRESULT WINAPI HookedGetDeviceData( IDirectInputDevice7A* self, DWORD cb, LPDIDEVICEOBJECTDATA rgdod, LPDWORD inOut, DWORD flags ) {
-            const DWORD capacity = (rgdod && inOut) ? *inOut : 0;
-            const HRESULT hr = g_OrigData( self, cb, rgdod, inOut, flags );
-            if ( FAILED( hr ) || !rgdod || !inOut || cb != sizeof( DIDEVICEOBJECTDATA ) ) return hr;
-            // Report synthetic key transitions as buffered events (a peek must not consume them).
-            for ( int i = 0; i < 256 && *inOut < capacity; i++ ) {
+            const Dev dev = Which( self );
+            if ( dev == Dev::Other ) return g_OrigData( self, cb, rgdod, inOut, flags );
+            if ( !inOut ) return DIERR_INVALIDPARAM;
+            const DWORD capacity = *inOut;
+            *inOut = 0;
+            if ( dev == Dev::Mouse ) return DI_OK;
+            if ( !rgdod ) {
+                // A flush (or count query): everything pending is consumed unless it is a peek.
+                if ( !(flags & DIGDD_PEEK) ) for ( int i = 1; i < 256; i++ ) g_LastSent[i] = g_Keys[i] & 0x80;
+                return DI_OK;
+            }
+            if ( cb != sizeof( DIDEVICEOBJECTDATA ) ) return DIERR_INVALIDPARAM;
+            // Synthetic key transitions as buffered events (a peek must not consume them).
+            for ( int i = 1; i < 256 && *inOut < capacity; i++ ) {
                 const BYTE now = g_Keys[i] & 0x80;
                 if ( now == (g_LastSent[i] & 0x80) ) continue;
                 DIDEVICEOBJECTDATA& e = rgdod[(*inOut)++];
@@ -72,7 +109,7 @@ namespace AutomationInput {
                 e.dwTimeStamp = GetTickCount();
                 if ( !(flags & DIGDD_PEEK) ) g_LastSent[i] = now;
             }
-            return hr;
+            return DI_OK;
         }
 
         template <typename Fn>
@@ -330,6 +367,34 @@ namespace AutomationInput {
                 vis, ray, hit.Position.x, hit.Position.y, hit.Position.z );
         }
 
+        /** "state": one line of key=value pairs the driver waits on (tools/gothic_auto.py waitfor:):
+            frame, game (session), world (zen name or -), player, loading (load/save screen), paused (in-game menu),
+            and the information manager (dialogs): dialog (open), mode (0 important, 1 info, 2 choice, 3 trade),
+            select (waiting for the player to pick), choices, sel (highlighted one), info (current oCInfo), npc. */
+        std::string StateText() {
+            oCGame* game = oCGame::GetGame();
+            const WorldInfo* world = Engine::GAPI->GetLoadedWorldInfo();
+            std::string out = std::format( "OK frame={} game={} world={} player={} loading={} paused={}", Engine::GAPI->GetFrameNumber(),
+                game ? 1 : 0, world && !world->WorldName.empty() ? world->WorldName : "-", oCGame::GetPlayer() ? 1 : 0,
+                Engine::GAPI->IsInSavingLoadingState() ? 1 : 0, Engine::GAPI->IsIngameMenuPaused() ? 1 : 0 );
+#ifdef AUTOMATION_HAS_BEAM
+            // oCInformationManager (ZenGin API layout, same in G1 and G2): DlgChoice +0x1C, Npc +0x20, Info +0x28,
+            // IsDone +0x2C, IsWaitingForSelection +0x40, Mode +0x54; zCViewDialogChoice: ChoiceSelected +0x100, Choices +0x104.
+            auto* im = reinterpret_cast<const BYTE*>(reinterpret_cast<void* ( __cdecl* )()>(
+                GothicMemoryLocations::oCInformationManager::GetInformationManager)());
+            auto field = [&]( unsigned offset ) { return *reinterpret_cast<const int*>(im + offset); };
+            const bool open = game && field( 0x2C ) == 0;
+            const BYTE* choice = *reinterpret_cast<BYTE* const*>(im + 0x1C);
+            const zCVob* npc = *reinterpret_cast<zCVob* const*>(im + 0x20);
+            out += std::format( " dialog={} mode={} select={} choices={} sel={} info={:08X} npc={}", open ? 1 : 0,
+                open ? field( 0x54 ) : -1, open ? field( 0x40 ) : 0,
+                open && choice ? *reinterpret_cast<const int*>(choice + 0x104) : 0,
+                open && choice ? *reinterpret_cast<const int*>(choice + 0x100) : -1,
+                open ? static_cast<unsigned>(field( 0x28 )) : 0u, open && npc ? npc->GetName() : std::string( "-" ) );
+#endif
+            return out;
+        }
+
         /** Loads the runtime ini over the live settings (the driver writes launch ini + overrides there). Never saves. */
         std::string ApplyRuntimeSettings( bool reloadShaders ) {
             if ( !Toolbox::FileExists( kRuntimeSettingsIni ) ) return std::string( "ERR " ) + kRuntimeSettingsIni + " missing";
@@ -357,6 +422,7 @@ namespace AutomationInput {
             }
             if ( cmd == "freecam" || cmd == "campos" || cmd == "lookat" || cmd == "camget" ) return ExecuteCamera( cmd, arg );
             if ( cmd == "pick" ) return ExecutePick( arg );
+            if ( cmd == "state" ) return StateText();
 #ifdef AUTOMATION_HAS_BEAM
             oCNPC* player = oCGame::GetPlayer();
             if ( !player ) return "ERR no player (world not loaded)";
@@ -408,6 +474,30 @@ namespace AutomationInput {
         }
     }
 
+    namespace {
+        HHOOK g_ActivationBlock = nullptr;
+
+        LRESULT CALLBACK ActivationBlockProc( int code, WPARAM wParam, LPARAM lParam ) {
+            if ( code == HCBT_ACTIVATE ) return 1;  // nonzero = refuse
+            return CallNextHookEx( g_ActivationBlock, code, wParam, lParam );
+        }
+
+#ifdef AUTOMATION_HAS_BEAM
+        using LoadGameFn = void( __fastcall* )( void* game, void* edx, int slot, const zSTRING& world );
+        using LoadSavegameFn = void( __fastcall* )( void* game, void* edx, int slot, int loadGlobals );
+        LoadGameFn g_OrigLoadGame = nullptr;
+        int g_LoadSaveSlot = -1;
+
+        void __fastcall HookedLoadGame( void* game, void* edx, int slot, const zSTRING& world ) {
+            const int load = g_LoadSaveSlot;
+            g_LoadSaveSlot = -1;  // once: later loads (a level change, a load from the menu) are the game's own
+            if ( load < 0 ) return g_OrigLoadGame( game, edx, slot, world );
+            Logging::Inf( "Automation: loading savegame slot {} instead of the new game (slot {}, world '{}')", load, slot, world.ToChar() );
+            reinterpret_cast<LoadSavegameFn>(GothicMemoryLocations::oCGame::LoadSavegame)( game, nullptr, load, 1 );
+        }
+#endif
+    }
+
     void Tick( bool force ) {
         if ( !g_Keys ) return;
         if ( !force ) {
@@ -446,10 +536,8 @@ namespace AutomationInput {
 
     void Init() {
 #ifndef BUILD_SPACER
-        std::string cmd = GetCommandLineA();
-        for ( auto& c : cmd ) c = static_cast<char>(toupper( static_cast<unsigned char>(c)) );
-        Logging::Inf( "Automation: Init, cmdline '{}'", cmd );
-        if ( cmd.find( "-GAUTOMATION" ) == std::string::npos ) return;
+        if ( !IsActive() ) return;
+        Logging::Inf( "Automation: Init, cmdline '{}'", GetCommandLineA() );
 
         // File-backed so the driver needs no shared object namespace: <exe dir>/auto_keys.bin, 256 bytes.
         char path[MAX_PATH];
@@ -469,18 +557,66 @@ namespace AutomationInput {
 
         // The keyboard device is created by the game after our DLL loads; wait for it, then patch its (class-shared) vtable.
         std::thread( [] {
+            auto device = []( unsigned int global ) { return *reinterpret_cast<IDirectInputDevice7A**>(global); };
             for ( int tries = 0; tries < 600; tries++ ) {
                 Sleep( 100 );
-                auto* dev = *reinterpret_cast<IDirectInputDevice7A**>(GothicMemoryLocations::GlobalObjects::DInput7DeviceKeyboard);
-                if ( !dev ) continue;
-                void** vtable = *reinterpret_cast<void***>(dev);
+                IDirectInputDevice7A* keyboard = device( GothicMemoryLocations::GlobalObjects::DInput7DeviceKeyboard );
+                if ( !keyboard ) continue;
+                void** vtable = *reinterpret_cast<void***>(keyboard);
+                PatchVtable( vtable, VtAcquire, &HookedAcquire, g_OrigAcquire );
+                PatchVtable( vtable, VtUnacquire, &HookedUnacquire, g_OrigUnacquire );
                 PatchVtable( vtable, VtGetDeviceState, &HookedGetDeviceState, g_OrigState );
                 PatchVtable( vtable, VtGetDeviceData, &HookedGetDeviceData, g_OrigData );
-                Logging::Inf( "Automation: DirectInput keyboard hooked" );
+                // Let go of the real devices in case Gothic acquired them before the hooks (an exclusive mouse).
+                g_OrigUnacquire( keyboard );
+                if ( IDirectInputDevice7A* mouse = device( GothicMemoryLocations::GlobalObjects::DInput7DeviceMouse ) ) g_OrigUnacquire( mouse );
+                Logging::Inf( "Automation: DirectInput keyboard and mouse replaced (no real input)" );
                 return;
             }
             Logging::Err( "Automation: keyboard device never appeared" );
         } ).detach();
 #endif
+    }
+
+    bool IsActive() {
+#if defined( BUILD_SPACER ) || defined( BUILD_SPACER_NET )
+        return false;
+#else
+        static const bool active = [] {
+            std::string cmd = GetCommandLineA();
+            for ( auto& c : cmd ) c = static_cast<char>(toupper( static_cast<unsigned char>(c) ));
+            return cmd.find( "-GAUTOMATION" ) != std::string::npos;
+        }();
+        return active;
+#endif
+    }
+
+    void InstallEarly() {
+        if ( !IsActive() ) return;
+        // Every window of this (Gothic's main) thread is refused activation, from its splash on: the game never
+        // takes the foreground or keyboard focus, whatever Gothic, the engine or a click on it asks for.
+        g_ActivationBlock = SetWindowsHookExA( WH_CBT, ActivationBlockProc, nullptr, GetCurrentThreadId() );
+        if ( !g_ActivationBlock ) Logging::Err( "Automation: activation block failed ({})", GetLastError() );
+#ifdef AUTOMATION_HAS_BEAM
+        // -GLOADSAVE:<slot>: the start of the new game that -nomenu begins loads that savegame instead.
+        std::string cmd = GetCommandLineA();
+        for ( auto& c : cmd ) c = static_cast<char>(toupper( static_cast<unsigned char>(c) ));
+        const size_t at = cmd.find( "-GLOADSAVE:" );
+        if ( at != std::string::npos ) {
+            g_LoadSaveSlot = atoi( cmd.c_str() + at + strlen( "-GLOADSAVE:" ) );
+            g_OrigLoadGame = reinterpret_cast<LoadGameFn>(GothicMemoryLocations::oCGame::LoadGame);
+            DetourAttachTyped( &g_OrigLoadGame, HookedLoadGame );
+        }
+#endif
+    }
+
+    bool FilterWindowMessage( unsigned msg, long& result ) {
+        switch ( msg ) {
+        case WM_MOUSEACTIVATE:
+            result = MA_NOACTIVATE;  // a click on the window doesn't bring it forward or take focus
+            return true;
+        default:
+            return false;
+        }
     }
 }
