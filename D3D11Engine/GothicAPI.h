@@ -260,8 +260,9 @@ struct MaterialInfo {
         /** World material named SUN_BLOCKER*: an untextured shell the level designers wrap around interiors to
             keep the sun out. Drawn like an MT_None surface, but its faces point either way (often one layer
             only), so it casts the sun from both sides: the cascades draw it without face culling and DDGI takes a
-            back-face hit on it as a wall, not as "probe inside". Like any non-MT_None material it stays
-            out of the rain map, the static-light far field and D3D11's point-light shadows. */
+            back-face hit on it as a wall, not as "probe inside". The rain/sky-visibility map draws
+            it two-sided too. Like any non-MT_None material it stays out of the static-light far field and D3D11's
+            point-light shadows. */
         MT_SunBlocker,
     };
 

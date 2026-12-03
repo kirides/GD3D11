@@ -124,6 +124,8 @@ public:
     // ...and their no-pixel-shader twins, for the leading opaque run of a partitioned caster command set.
     // Null when PSO creation failed, in which case the caller submits everything through the clipping PSO.
     Rhi::PipelineState* GetWorldCasterNoAlphaPSO() const;
+    /** CULL_NONE, no-PS world caster for MaterialInfo::MT_SunBlocker shells (null if it failed to build). */
+    Rhi::PipelineState* GetWorldCasterTwoSidedPSO() const { return m_CasterWorldTwoSidedPSO.Get(); }
     Rhi::PipelineState* GetVobIndirectCasterNoAlphaPSO() const;
     Rhi::PipelineState* GetVobAttachCasterPSO() const;
     Rhi::PipelineState* GetVobAttachCasterNoAlphaPSO() const;

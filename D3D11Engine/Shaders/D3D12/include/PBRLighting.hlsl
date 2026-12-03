@@ -697,7 +697,13 @@ float3 ComputeSunLightingPBR( float3 wpos, float3 N, float3 albedo, float vertLi
     // Indirect (ambient) term. The flat floor is D3D11's formula (PS_DS_AtmosphericScattering.hlsl litPixel)
     // and the whole ambient when the sky IBL is off; the IBL's scale arrives premultiplied in SkyIblIntensity
     // (see UploadSkyIblConstants), so it deliberately does not apply AmbientStrength.
-    float3 ambientSun = albedo * AmbientStrength * sunLum * shadowAO * ssao;
+    // Under cover (occlusion map) the flat term stops following the sun: the clock halves AmbientStrength after
+    // dusk and swaps the sun colour for the moon's, and neither reaches into a roofed room or a cave, which
+    // should read the same at noon and midnight. IndoorAmbientStrength is what an indoor world uses.
+    float geoVis = SampleSkyVisibility( wpos, N );
+    float flatAmbient = AmbientStrength * sunLum;
+    if ( geoVis >= 0.0 ) flatAmbient = lerp( IndoorAmbientStrength, flatAmbient, geoVis );
+    float3 ambientSun = albedo * flatAmbient * shadowAO * ssao;
     float skyVis = 0.0;
     [branch]
     if ( SkySpecularIndex != 0xFFFFFFFFu )
@@ -706,7 +712,6 @@ float3 ComputeSunLightingPBR( float3 wpos, float3 N, float3 albedo, float vertLi
         // of letting sky colour into caves and houses. Geometry from the occlusion map, capped by the baked
         // vertex light (NPCs, grass and decals pass vertLighting = 1, so the map is all they have).
         skyVis = lerp( 1.0, vertLighting, SkyOccStrength );
-        float geoVis = SampleSkyVisibility( wpos, N );
         if ( geoVis >= 0.0 ) skyVis = min( skyVis, geoVis );
         [branch]
         if ( skyVis > 0.0 )

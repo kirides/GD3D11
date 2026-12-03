@@ -476,6 +476,9 @@ void D3D12GraphicsEngine::UploadWetnessConstants() {
     cb.RainTime      = Engine::GAPI->GetTimeSeconds();   // same clock D3D11 feeds AC_Time (GSky.cpp)
     cb.RainShadowMapSize = static_cast<float>( kRainShadowMapSize );
     cb.WetLightReflections = std::max( 0.0f, Engine::GAPI->GetRendererState().RendererSettings.RainWetLightReflections );
+    // What AmbientStrength * sunLum is in an indoor world (D3D12ShadowMap::Prepare: unhalved ShadowStrength, white
+    // sun): the flat ambient a covered spot of an outdoor world takes, whatever the clock says.
+    cb.IndoorAmbientStrength = Engine::GAPI->GetRendererState().RendererSettings.ShadowStrength;
 
     // 0xFFFFFFFF on either index disables the effect in the shader. The rain map needs both its resources
     // AND a computed camera; the distortion texture is an optional asset (distortion2.dds).
@@ -612,6 +615,7 @@ namespace {
         UINT startIndex = 0;
         UINT NormalIdx = 0xFFFFFFFFu, OrmIdx = 0, DiffuseIdx = 0;   // b6 MaterialCB (PSShadowClip reads Diffuse)
         bool alphaTested = true;   // false => drawn by the no-pixel-shader caster PSO (see m_CasterWorldNoAlphaPSO)
+        bool twoSided = false;     // MT_SunBlocker shell: GetWorldCasterTwoSidedPSO (no PS, no face culling)
     };
     std::vector<RainShadowDraw> g_RainShadowDraws;
     D3D12VertexBuffer* g_RainShadowVb = nullptr;
@@ -735,8 +739,8 @@ void D3D12GraphicsEngine::PrepareRainShadowmap() {
     // the map is still the sky-visibility source for the IBL and for drying surfaces, so refresh it on a budget.
     const XMFLOAT3 camNow = Engine::GAPI->GetCameraPosition();
     if ( Engine::GAPI->GetRainFXWeight() <= 0.0f ) {
-        const bool wanted = ( state.RendererSettings.SkyIblIntensity > 0.0f && !Engine::GAPI->IsIndoorWorld() )
-            || Engine::GAPI->GetSceneWetness() > 0.0f;
+        // Outdoors it also tells the flat ambient which spots are under cover (ComputeSunLightingPBR), IBL or not.
+        const bool wanted = !Engine::GAPI->IsIndoorWorld() || Engine::GAPI->GetSceneWetness() > 0.0f;
         if ( !wanted ) return;
         const float dx = camNow.x - m_OcclusionMapCenter.x, dy = camNow.y - m_OcclusionMapCenter.y, dz = camNow.z - m_OcclusionMapCenter.z;
         const bool stale = !m_RainShadowViewProjValid || ++m_OcclusionMapAge >= kOcclusionMapRefreshFrames
@@ -837,6 +841,30 @@ void D3D12GraphicsEngine::PrepareRainShadowmap() {
 
     g_RainShadowVb = vb;
     g_RainShadowIb = ib;
+
+    // SUN_BLOCKER shells roof over interiors that often have no ceiling of their own. Like the sun cascades, the
+    // map draws them from both sides (the front-culling casters skipped every face pointing up), so neither rain
+    // nor the sky visibility read from this map (SampleSkyVisibility) gets in under them. Every section, CPU and
+    // GPU world alike: neither caster set holds them (MT_SunBlocker is not MT_None).
+    if ( m_ShadowMap.GetWorldCasterTwoSidedPSO() ) {
+        for ( auto& [x, row] : Engine::GAPI->GetWorldSections() ) {
+            for ( auto& [y, section] : row ) {
+                for ( auto const& [meshKey, mesh] : section.WorldMeshes ) {
+                    if ( !mesh || mesh->Indices.empty() || !meshKey.Info ) continue;
+                    if ( meshKey.Info->MaterialType != MaterialInfo::MT_SunBlocker ) continue;
+                    if ( !Engine::GAPI->IsWorldMeshVisibleInFrustum( mesh, m_RainShadowFrustum ) ) continue;
+                    RainShadowDraw d;
+                    d.indexCount = static_cast<UINT>( mesh->Indices.size() );
+                    d.startIndex = mesh->BaseIndexLocation;
+                    d.OrmIdx = GetDefaultOrmSrvSlot();
+                    d.DiffuseIdx = m_BlackTexture->GetSrvSlot();
+                    d.alphaTested = false;
+                    d.twoSided = true;
+                    g_RainShadowDraws.push_back( d );
+                }
+            }
+        }
+    }
 
     // GPU world: its casters are culled into the rain view on the GPU instead.
     if ( m_GpuWorldActive ) {
@@ -942,7 +970,8 @@ void D3D12GraphicsEngine::RecordRainShadowmap( D3D12CmdList& cmdList ) {
             m_GpuWorld->Draw( cmdList, D3D12GpuWorld::kViewRain, true );
         }
         for ( const RainShadowDraw& d : g_RainShadowDraws ) {
-            Rhi::PipelineState* wantPso = d.alphaTested ? clipPso : noAlphaPso;
+            Rhi::PipelineState* wantPso = d.twoSided ? m_ShadowMap.GetWorldCasterTwoSidedPSO()
+                : d.alphaTested ? clipPso : noAlphaPso;
             if ( wantPso != boundPso ) {
                 cmdList->SetPipelineState( wantPso );
                 boundPso = wantPso;

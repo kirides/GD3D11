@@ -38,7 +38,7 @@ cbuffer ShadowCB : register(SHADOWCB_REGISTER)
     // doubles as the sky-visibility map (SampleSkyVisibility) and is kept fresh while dry for it.
     float4x4 RainViewProj;
     float    SceneWetness;      float RainFxWeight;     float RainTime;   uint RainShadowIndex;
-    uint     DistortionIndex;   float RainShadowMapSize; float WetLightReflections; float _wetpad;
+    uint     DistortionIndex;   float RainShadowMapSize; float WetLightReflections; float IndoorAmbientStrength;
     // --- Screen-space AO / opaque-SSR-reprojection block, 80 bytes, written by UploadAoScreenConstants
     // (kAoReprojCbOffset). AoInvRes: 1/screen-size, which SampleScreenSpaceAO turns SV_Position into a mask
     // UV with. SsrPrevColorIndex/SsrPrevDepthIndex + SsrPrevViewProj: the previous-frame opaque scene
