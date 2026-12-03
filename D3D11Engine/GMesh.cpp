@@ -42,10 +42,16 @@ XRESULT GMesh::LoadMesh( const std::string& file, float scale ) {
 
     Logging::Inf( "Loading {} submeshes", std::to_string( s->mNumMeshes ) );
 
-    // Little helper for the case that the .mtl went wrong
-    if ( s->mNumMaterials <= 3 ) {
-        Logging::Wrn( "Mesh contains only {} materials! This may not be what the creator wanted, please check your.mtl-File and the mtllib-reference in the .obj-File. Remember to delete the cache-file after a change!",
-            s->mNumMaterials );
+    // Little helper for the case that the .mtl went wrong: then no submesh finds its texture. A single untextured
+    // submesh is a helper volume (unitSphere.obj, icoSphere.obj), which is how those are meant.
+    if ( s->mNumMeshes > 1 ) {
+        bool anyTexture = false;
+        for ( unsigned int i = 0; i < s->mNumMeshes && !anyTexture; i++ )
+            anyTexture = s->mMaterials[s->mMeshes[i]->mMaterialIndex]->GetTextureCount( aiTextureType::aiTextureType_DIFFUSE ) > 0;
+        if ( !anyTexture ) {
+            Logging::Wrn( "Mesh {} has {} submeshes but no diffuse textures: please check your .mtl file and the mtllib reference in the .obj file. Remember to delete the cache file after a change!",
+                file, s->mNumMeshes );
+        }
     }
 
     int startIndex = 0;

@@ -106,8 +106,10 @@ public:
         BaseGraphicsEngine* engine = Engine::GraphicsEngine;
         // TODO: Make Option checkable
         // Logging::Inf( "Reading Gothic-Config: {}", var );
-        if ( !engine ) {
-            Logging::Wrn( "ENGINE wasn't initialized yet! WTF! - Reading Gothic-Config: {}", var );
+        // Gothic reads a few options (PATCHVERSION, gameStarts) before the renderer exists, which is fine: only the
+        // fullscreen resolution below needs it, and without it that falls back to Gothic's own value.
+        if ( !engine && ( _stricmp( var, "zVidResFullscreenX" ) == 0 || _stricmp( var, "zVidResFullscreenY" ) == 0 ) ) {
+            Logging::Wrn( "Gothic read {} before the renderer existed; it gets the value from Gothic.ini.", var );
         }
 
         static bool once = false;
