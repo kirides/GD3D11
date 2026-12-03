@@ -362,29 +362,37 @@ ImGuiShim::~ImGuiShim()
     }
 }
 
-/** Non-interactive progress bar for the background shader compile (D3D12/Vulkan startup/reload precompile). It
-    stays hidden for the first moments, so a batch that is all cache hits never flashes. Does not make the ImGui
-    layer "active": no input is captured. */
+/** Slim, non-interactive progress readout in the top-right corner for the background shader compile and
+    pipeline build (D3D12/Vulkan). Stays hidden for the first moments, so a batch that is all cache hits never
+    flashes. Does not make the ImGui layer "active": no input is captured. */
 static void RenderShaderCompileProgress()
 {
-    const D3D12ShaderBackend::PrecompileStatus st = D3D12ShaderBackend::GetPrecompileStatus();
-    if ( !st.Active || st.Total == 0 || st.ElapsedMs < 300 ) return;
+    const D3D12ShaderBackend::PrecompileStatus shaders = D3D12ShaderBackend::GetPrecompileStatus();
+    const D3D12ShaderBackend::PipelineBuildStatus pipelines = D3D12ShaderBackend::GetPipelineBuildStatus();
+    const bool showShaders = shaders.Active && shaders.Total > 0 && shaders.ElapsedMs >= 300;
+    const bool showPipelines = pipelines.Active && pipelines.ElapsedMs >= 300;
+    if ( !showShaders && !showPipelines ) return;
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos( ImVec2( vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y - ImGui::GetFontSize() * 3.0f ),
-        ImGuiCond_Always, ImVec2( 0.5f, 1.0f ) );
-    ImGui::SetNextWindowBgAlpha( 0.75f );
+    const float margin = ImGui::GetFontSize() * 0.8f;
+    ImGui::SetNextWindowPos( ImVec2( vp->Pos.x + vp->Size.x - margin, vp->Pos.y + margin ), ImGuiCond_Always, ImVec2( 1.0f, 0.0f ) );
+    ImGui::SetNextWindowBgAlpha( 0.45f );
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize
         | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav
         | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
+    ImGui::PushStyleVar( ImGuiStyleVar_WindowPadding, ImVec2( margin * 0.6f, margin * 0.5f ) );
+    ImGui::PushStyleVar( ImGuiStyleVar_ItemSpacing, ImVec2( 0.0f, margin * 0.25f ) );
     if ( ImGui::Begin( "##ShaderCompileProgress", nullptr, flags ) ) {
-        ImGui::TextUnformatted( "Compiling shaders..." );
-        char label[48];
-        snprintf( label, sizeof( label ), "%u / %u", st.Done, st.Total );
-        ImGui::ProgressBar( static_cast<float>( st.Done ) / static_cast<float>( st.Total ),
-            ImVec2( ImGui::GetFontSize() * 20.0f, 0.0f ), label );
+        const float width = ImGui::GetFontSize() * 11.0f;
+        auto row = [&]( const char* what, uint32_t done, uint32_t total ) {
+            ImGui::Text( "%s  %u / %u", what, done, total );
+            ImGui::ProgressBar( static_cast<float>( done ) / static_cast<float>( total ), ImVec2( width, 3.0f ), "" );
+        };
+        if ( showShaders ) row( "Shaders", shaders.Done, shaders.Total );
+        if ( showPipelines ) row( "Pipelines", pipelines.Done, pipelines.Total );
     }
     ImGui::End();
+    ImGui::PopStyleVar( 2 );
 }
 
 void ImGuiShim::BuildFrameUI()

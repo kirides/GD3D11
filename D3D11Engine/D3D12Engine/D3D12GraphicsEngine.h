@@ -1,6 +1,8 @@
 #pragma once
 #include <D3D12MemAlloc.h>
 #include <atomic>
+#include <thread>
+#include <system_error>
 #include <deque>
 #include <mutex>
 
@@ -601,9 +603,16 @@ private:
     // the GPU or m_Pipelines directly, so calling it any number of times in a frame (a spammed ImGui button,
     // several settings toggles) is always safe and collapses to exactly one recompile pass.
     ShaderCategory m_PendingShaderReload = ShaderCategory::None;
-    // True while the worker threads compile ahead of a pending reload (ApplyPendingShaderReload waits for them
-    // without blocking the frame).
-    bool m_ReloadPrecompiling = false;
+    // A reload rebuilds the pipeline set as a copy on worker threads while the live one keeps rendering (see
+    // ApplyPendingShaderReload).
+    enum class ReloadStage { Idle, Building };
+    ReloadStage m_ReloadStage = ReloadStage::Idle;
+    std::unique_ptr<D3D12PipelineState> m_PendingPipelines;   // owned by the pipeline thread until m_PipelineBuildDone
+    std::thread m_PipelineBuildThread;
+    std::atomic<bool> m_PipelineBuildDone{ false };
+    bool m_PipelineBuildOk = false;
+    std::vector<std::string> m_PipelineFailedFatal, m_PipelineFailedOptional;
+    void FinishPipelineSwap();
     // Runs the coalesced request, if any: called once per frame from OnBeginFrame, at the same checkpoint
     // TriggerResize()'s pending resize is applied — after the previous frame's command list is
     // Closed+Executed+Presented (nothing is mid-recording) and before this frame's allocator Reset, so it is

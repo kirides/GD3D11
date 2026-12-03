@@ -113,6 +113,7 @@ void D3D12GraphicsEngine::OnSkeletalMeshInfoDestroyed( SkeletalMeshInfo* mesh ) 
 
 D3D12GraphicsEngine::~D3D12GraphicsEngine() {
     D3D12ShaderBackend::CancelPrecompile();   // join the shader workers before anything they could touch goes away
+    if ( m_PipelineBuildThread.joinable() ) m_PipelineBuildThread.join();
     // Pooled/transient render targets queue their releases, and both containers outlive the cleanup queue.
     m_TexturePool.Clear();
     m_AliasArena.Clear();
@@ -223,12 +224,11 @@ XRESULT D3D12GraphicsEngine::Init() {
         Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the render-graph aliasing arena." );
     }
     m_ShaderBackend.SetTarget( caps.Shaders );
-    // Compile everything a previous run used on all cores before the serial pipeline creation below asks for it
-    // one shader at a time (a no-op until a run has recorded the manifest).
-    if ( m_ShaderBackend.StartPrecompile( "startup", false,
-        D3D12ShaderBackend::SettingsKey( Engine::GAPI->GetRendererState().RendererSettings ) ) ) {
-        D3D12ShaderBackend::WaitForPrecompile();
-    }
+    // Compile everything a previous run used on all cores (a no-op until a run has recorded the manifest).
+    // The workers run ahead of / next to the serial pipeline creation below: a shader that is still being compiled
+    // is waited for, one nobody started yet is compiled by the pass that needs it.
+    m_ShaderBackend.StartPrecompile( "startup", false,
+        D3D12ShaderBackend::SettingsKey( Engine::GAPI->GetRendererState().RendererSettings ) );
     if ( !m_Pipelines.Init( m_Rhi.Get(), &m_ShaderBackend ) ) {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to init the pipeline-state module." );
         return XR_FAILED;
@@ -3690,62 +3690,83 @@ XRESULT D3D12GraphicsEngine::ReloadShaders( ShaderCategory categories ) {
 
 
 void D3D12GraphicsEngine::ApplyPendingShaderReload() {
-    if ( m_PendingShaderReload == ShaderCategory::None ) return;
-
-    // Compile what the reload needs (edited sources, the permutation of changed settings) on worker threads first,
-    // with the old shaders still rendering and a progress bar up; the GPU-idle swap below then only loads from the
-    // cache. Nothing to precompile (no manifest yet, or a shader that is not in it): the swap compiles inline.
-    if ( m_ReloadPrecompiling ) {
-        if ( D3D12ShaderBackend::GetPrecompileStatus().Active ) return;   // next frame
-        m_ReloadPrecompiling = false;
-    } else if ( m_ShaderBackend.StartPrecompile( "reload", true,
-        D3D12ShaderBackend::SettingsKey( Engine::GAPI->GetRendererState().RendererSettings ) ) ) {
-        m_ReloadPrecompiling = true;
+    // A reload never blocks the frame except for the short swap at the end:
+    //   - the manifest is replayed on worker threads (edited sources, the permutation of changed settings), and
+    //   - at the same time the whole pipeline set is rebuilt as a copy, its passes running concurrently; a pass
+    //     starts as soon as its own shaders are compiled (a shader that is still being compiled is waited for, one
+    //     nobody started yet is compiled by the pass itself), not after all of them;
+    //   - once the copy is complete (frame start, GPU idle) it replaces the live set, and the outside dependents
+    //     (shadow casters, indirect command signatures) are rebuilt from the cache.
+    if ( m_ReloadStage == ReloadStage::Building ) {
+        if ( !m_PipelineBuildDone.load( std::memory_order_acquire ) ) return;   // next frame
+        if ( m_PipelineBuildThread.joinable() ) m_PipelineBuildThread.join();
+        FinishPipelineSwap();
         return;
     }
-    // Clear immediately: whatever we're about to do covers everything requested up to this point, and any
-    // request that arrives *during* the reload (there can't be one — this runs synchronously on the same
-    // thread ImGui/the settings code calls ReloadShaders from, before the next frame even opens) must not
-    // be lost by an unrelated later clear.
+    if ( m_PendingShaderReload == ShaderCategory::None ) return;
+
+    // Clear now: the pipeline set built below covers everything requested up to this point; a request that
+    // arrives while it is being built starts the next reload once this one has swapped in.
     m_PendingShaderReload = ShaderCategory::None;
-
     Logging::Inf( "D3D12: reloading shaders..." );
-    Engine::GAPI->PrintMessageTimed( INT2( 30, 30 ), "Reloading shaders..." );
 
-    // Every current PSO/root-sig/blob must be provably unreferenced by the GPU before ReloadAll() releases
-    // and replaces it (D3D12PipelineState::Create*() destroys-then-recreates; destroying an object the GPU
-    // is still executing against is the corruption this whole path exists to avoid). The previous frame's
-    // command list is already Closed+Executed+Presented at this OnBeginFrame checkpoint, so this flush
-    // drains exactly the in-flight work — no different from what TriggerResize's OnResize already does here.
-    WaitForGpuIdle();
+    D3D12ShaderBackend::HoldSources( true );   // the pass threads read the same sources: keep them off VDFS
+    m_ShaderBackend.StartPrecompile( "reload", true,
+        D3D12ShaderBackend::SettingsKey( Engine::GAPI->GetRendererState().RendererSettings ) );   // false: nothing to replay
 
-    // Snapshot the fully-working pipeline state before touching anything. Every member is a ComPtr (or a
-    // container of them) or trivially-copyable, so this is a cheap AddRef pass, not a GPU operation — and it
-    // is what makes a partial/failed reload safe: if any FATAL pass fails to recompile below, every ComPtr
-    // this copy still holds is restored verbatim, so no draw call can ever observe a null "was working a
-    // second ago" PSO. Non-fatal (optional) passes are allowed to end up degraded on their own, same as a
-    // fresh Init() would leave them — every draw site for those already guards on the PSO existing.
-    D3D12PipelineState backup = m_Pipelines;
+    // Copy of the working set (every member is a ComPtr, a container of them or trivially copyable, so this is a
+    // cheap AddRef pass). The worker rebuilds the copy; a failed rebuild is simply dropped, the live set was never
+    // touched, so no draw call can ever observe a null "was working a second ago" PSO.
+    m_PendingPipelines = std::make_unique<D3D12PipelineState>( m_Pipelines );
+    m_PipelineBuildDone = false;
+    m_PipelineBuildOk = false;
+    m_PipelineFailedFatal.clear();
+    m_PipelineFailedOptional.clear();
+    D3D12ShaderBackend::BeginPipelineBuild();
+    m_ReloadStage = ReloadStage::Building;
+    const bool hdr = m_HdrOutputActive, scene = m_SceneEnabled;
+    const unsigned threads = std::clamp( std::thread::hardware_concurrency() / 2u, 2u, 8u );   // leave the game its cores
+    auto build = [this, hdr, scene, threads] {
+        m_PipelineBuildOk = m_PendingPipelines->ReloadAll( hdr, scene, m_PipelineFailedFatal, m_PipelineFailedOptional, threads );
+        m_PipelineBuildDone.store( true, std::memory_order_release );
+    };
+    try {
+        m_PipelineBuildThread = std::thread( build );
+    } catch ( const std::system_error& ) {
+        build();   // no thread to build on: do it here, as the reload always used to
+    }
+}
 
-    std::vector<std::string> failedFatal, failedOptional;
-    const bool ok = m_Pipelines.ReloadAll( m_HdrOutputActive, m_SceneEnabled, failedFatal, failedOptional );
+/** The end of a reload (frame start, the pipeline thread is joined): swaps the rebuilt pipeline set in. */
+void D3D12GraphicsEngine::FinishPipelineSwap() {
+    m_ReloadStage = ReloadStage::Idle;
+    D3D12ShaderBackend::EndPipelineBuild();
+    D3D12ShaderBackend::StopPrecompile();   // what is left of the batch only warms shaders nobody asked for yet
+    D3D12ShaderBackend::HoldSources( false );
+    std::unique_ptr<D3D12PipelineState> next = std::move( m_PendingPipelines );
 
-    if ( !ok ) {
-        m_Pipelines = backup;   // whole-state rollback — see ReloadAll's header comment for why this is safe
+    if ( !m_PipelineBuildOk || !next ) {
         std::string names;
-        for ( const auto& n : failedFatal ) { if ( !names.empty() ) names += ", "; names += n; }
+        for ( const auto& n : m_PipelineFailedFatal ) { if ( !names.empty() ) names += ", "; names += n; }
         Logging::Wrn( "D3D12: shader reload failed ({}) - keeping the previous, working shaders. Fix the shader source and reload again.",
                      names );
         Engine::GAPI->PrintMessageTimed( INT2( 30, 30 ), "Shader reload FAILED (" + names + ") - kept previous shaders." );
         return;
     }
 
-    if ( !failedOptional.empty() ) {
+    if ( !m_PipelineFailedOptional.empty() ) {
         std::string names;
-        for ( const auto& n : failedOptional ) { if ( !names.empty() ) names += ", "; names += n; }
+        for ( const auto& n : m_PipelineFailedOptional ) { if ( !names.empty() ) names += ", "; names += n; }
         Logging::Wrn( "D3D12: shader reload finished with degraded passes ({}) - those effects are disabled/simplified until fixed and reloaded again.",
                    names );
     }
+
+    // Every old PSO/root-sig/blob must be provably unreferenced by the GPU before the assignment releases it. The
+    // previous frame's command list is already Closed+Executed+Presented at this OnBeginFrame checkpoint, so this
+    // flush drains exactly the in-flight work.
+    WaitForGpuIdle();
+    next->VertexPullActive = m_Pipelines.VertexPullActive;   // a debug toggle may have flipped while it was being built
+    m_Pipelines = *next;
     RebuildRootSignatureDependents();
     D3D12ShaderBackend::LogAndResetCacheStats( "reload" );
     D3D12ShaderBackend::SaveManifest();

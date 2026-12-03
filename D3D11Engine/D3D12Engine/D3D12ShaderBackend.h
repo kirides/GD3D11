@@ -98,9 +98,29 @@ public:
     static void WaitForPrecompile();
     // Stops the running batch and joins its threads; engine teardown calls this.
     static void CancelPrecompile();
+    // Asks the running batch to stop after the shaders in progress, without waiting for it.
+    static void StopPrecompile();
     static PrecompileStatus GetPrecompileStatus();
     // Writes the manifest if it gained entries since it was last written (best effort).
     static void SaveManifest();
+
+    // While held, the sources a precompile batch read stay available to other threads after the batch ends (the
+    // pipeline build that follows it compiles the same shaders from the cache and must not go back to VDFS from a
+    // worker thread). Release when the whole reload is finished.
+    static void HoldSources( bool hold );
+
+    // The pipeline-creation stage that follows a precompile batch on a reload (the engine builds the new pipeline
+    // set on a worker thread and swaps it in). Progress for the overlay; steps are the engine's passes.
+    struct PipelineBuildStatus {
+        bool Active = false;
+        uint32_t Done = 0;
+        uint32_t Total = 0;
+        uint32_t ElapsedMs = 0;
+    };
+    static void BeginPipelineBuild();
+    static void PipelineBuildStep();      // one pass finished (any thread)
+    static void EndPipelineBuild();
+    static PipelineBuildStatus GetPipelineBuildStatus();
 
 private:
     bool CompileImpl( const std::string& fileName, const char* entryPoint, const char* target, ID3DBlob** ppCode,

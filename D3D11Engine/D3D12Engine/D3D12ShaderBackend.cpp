@@ -22,6 +22,8 @@
 #include "../RHI/ShaderNames.h"
 #include <mutex>
 #include <thread>
+#include <condition_variable>
+#include <memory>
 #include <system_error>
 #include <chrono>
 #include <unordered_map>
@@ -762,6 +764,44 @@ namespace {
     }
 }
 
+namespace {
+    // One compile per cache key at a time: when the precompile workers and the engine's own pipeline passes both
+    // want a shader, the second one waits for the first one's result (it then reads it from the cache) instead of
+    // running the same DXC compile again.
+    struct InFlight {
+        std::mutex Mutex;
+        std::condition_variable Done;
+        bool Finished = false;
+    };
+    std::mutex g_FlightMutex;
+    std::unordered_map<uint64_t, std::shared_ptr<InFlight>> g_Flights;
+
+    // Registers the calling thread as the compiler of `key`, or hands back the flight to wait for.
+    std::shared_ptr<InFlight> JoinFlight( uint64_t key, bool& leader ) {
+        std::lock_guard<std::mutex> lock( g_FlightMutex );
+        const auto it = g_Flights.find( key );
+        if ( it != g_Flights.end() ) { leader = false; return it->second; }
+        leader = true;
+        return g_Flights.emplace( key, std::make_shared<InFlight>() ).first->second;
+    }
+
+    void WaitFlight( InFlight& f ) {
+        std::unique_lock<std::mutex> lock( f.Mutex );
+        f.Done.wait( lock, [&] { return f.Finished; } );
+    }
+
+    // Leader side: wakes the waiters however the compile ends.
+    struct FlightLeader {
+        uint64_t Key;
+        std::shared_ptr<InFlight> Flight;
+        ~FlightLeader() {
+            { std::lock_guard<std::mutex> lock( g_FlightMutex ); g_Flights.erase( Key ); }
+            { std::lock_guard<std::mutex> lock( Flight->Mutex ); Flight->Finished = true; }
+            Flight->Done.notify_all();
+        }
+    };
+}
+
 bool D3D12ShaderBackend::CompileFromFile( const std::string& fileName, const char* entryPoint,
     const char* target, ID3DBlob** ppCode, const D3D_SHADER_MACRO* defines ) {
     return CompileImpl( fileName, entryPoint, target, ppCode, defines, nullptr );
@@ -800,15 +840,31 @@ bool D3D12ShaderBackend::CompileImpl( const std::string& fileName, const char* e
     // On-disk shader cache — see the notes above ShaderDeps.
     SqliteBlobStore& store = GetCacheStore( il );
     const uint64_t cacheKey = ComputeCacheKey( fileName, source, entryPoint, target, macros.data(), il );
-    if ( TryLoadCachedBlob( store, cacheKey, ppCode ) ) {
-        ++g_CacheHits;
+    // The precompile workers don't count: the engine's own pass over the same shaders does (no double counting).
+    bool loaded = TryLoadCachedBlob( store, cacheKey, ppCode );
+    if ( loaded ) {
+        if ( !t_Precompiling ) ++g_CacheHits;
     } else {
-        ++g_CacheMisses;
-        ShaderDeps deps;
-        if ( !CompileSource( source.data(), source.size(), fileName.c_str(), macros.data(), entryPoint, target, ppCode, &deps, il ) )
-            return false;
-        StoreCachedBlob( store, cacheKey, deps, *ppCode );
-        if ( outCompiled ) *outCompiled = true;
+        bool leader = false;
+        std::shared_ptr<InFlight> flight = JoinFlight( cacheKey, leader );
+        std::unique_ptr<FlightLeader> registered;
+        if ( leader ) {
+            registered.reset( new FlightLeader{ cacheKey, flight } );   // waiters wake when this goes out of scope
+        } else {
+            // Someone else is compiling exactly this: wait, then take their result from the cache.
+            WaitFlight( *flight );
+            loaded = TryLoadCachedBlob( store, cacheKey, ppCode );
+            if ( loaded && !t_Precompiling ) ++g_CacheHits;
+            // Their compile failed (or the cache is unavailable): do our own, unregistered.
+        }
+        if ( !loaded ) {
+            if ( !t_Precompiling ) ++g_CacheMisses;
+            ShaderDeps deps;
+            if ( !CompileSource( source.data(), source.size(), fileName.c_str(), macros.data(), entryPoint, target, ppCode, &deps, il ) )
+                return false;
+            StoreCachedBlob( store, cacheKey, deps, *ppCode );
+            if ( outCompiled ) *outCompiled = true;
+        }
     }
     if ( !t_Precompiling ) RecordCompile( il, fileName, entryPoint, target, callerDefines );
     ShaderNames::Register( ( *ppCode )->GetBufferPointer(), ( *ppCode )->GetBufferSize(), shaderName );
@@ -930,12 +986,21 @@ namespace {
         }
     }
 
+    std::atomic<bool> g_HoldSources{ false };
+
+    void DropOverlay() {
+        std::lock_guard<std::mutex> lock( g_OverlayMutex );
+        g_OverlayActive.store( false, std::memory_order_release );
+        g_Overlay.clear();
+    }
+
+    std::atomic<bool> g_PipeActive{ false };
+    std::atomic<uint32_t> g_PipeDone{ 0 }, g_PipeTotal{ 0 };
+    std::atomic<int64_t> g_PipeStartMs{ 0 };
+    std::atomic<uint32_t> g_PipeLastTotal{ 48 };   // what the previous build counted: the bar's guess for this one
+
     void FinishBatch() {
-        {
-            std::lock_guard<std::mutex> lock( g_OverlayMutex );
-            g_OverlayActive.store( false, std::memory_order_release );
-            g_Overlay.clear();
-        }
+        if ( !g_HoldSources.load() ) DropOverlay();
         const uint32_t done = g_Batch.Done.load(), total = g_Batch.Total.load();
         Logging::Inf( "D3D12 shader precompile ({}): {}/{} shaders ready, {} compiled, {} ms.{}", g_Batch.Reason.load(),
             done, total, g_Batch.Compiled.load(), static_cast<long long>( NowMs() - g_Batch.StartMs.load() ),
@@ -1093,4 +1158,41 @@ void D3D12ShaderBackend::SaveManifest() {
         std::lock_guard<std::mutex> lock( g_ManifestMutex );
         g_ManifestDirty = true;
     }
+}
+
+void D3D12ShaderBackend::HoldSources( bool hold ) {
+    g_HoldSources.store( hold );
+    if ( !hold && !g_Batch.Active.load() ) DropOverlay();
+}
+
+void D3D12ShaderBackend::BeginPipelineBuild() {
+    g_PipeDone = 0;
+    g_PipeTotal = g_PipeLastTotal.load();
+    g_PipeStartMs = NowMs();
+    g_PipeActive.store( true, std::memory_order_release );
+}
+
+void D3D12ShaderBackend::PipelineBuildStep() {
+    const uint32_t done = g_PipeDone.fetch_add( 1 ) + 1;
+    uint32_t total = g_PipeTotal.load();
+    while ( done > total && !g_PipeTotal.compare_exchange_weak( total, done ) ) {}   // the estimate was low
+}
+
+void D3D12ShaderBackend::EndPipelineBuild() {
+    if ( g_PipeDone.load() > 0 ) g_PipeLastTotal = g_PipeDone.load();
+    g_PipeActive.store( false, std::memory_order_release );
+}
+
+D3D12ShaderBackend::PipelineBuildStatus D3D12ShaderBackend::GetPipelineBuildStatus() {
+    PipelineBuildStatus st;
+    st.Active = g_PipeActive.load( std::memory_order_acquire );
+    if ( !st.Active ) return st;
+    st.Done = g_PipeDone.load();
+    st.Total = std::max( g_PipeTotal.load(), 1u );
+    st.ElapsedMs = static_cast<uint32_t>( std::max<int64_t>( 0, NowMs() - g_PipeStartMs.load() ) );
+    return st;
+}
+
+void D3D12ShaderBackend::StopPrecompile() {
+    g_Batch.Cancel.store( true );
 }
