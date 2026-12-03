@@ -711,10 +711,11 @@ float3 ComputeSunLightingPBR( float3 wpos, float3 N, float3 albedo, float vertLi
     // (see UploadSkyIblConstants), so it deliberately does not apply AmbientStrength.
     // Under cover (occlusion map) the flat term stops following the sun: the clock halves AmbientStrength after
     // dusk and swaps the sun colour for the moon's, and neither reaches into a roofed room or a cave, which
-    // should read the same at noon and midnight. IndoorAmbientStrength is what an indoor world uses.
+    // should read the same at noon and midnight. IndoorAmbientStrength is the night level, and cover never
+    // brightens a spot past the open sky around it.
     float geoVis = SampleSkyVisibility( wpos, N );
     float flatAmbient = AmbientStrength * sunLum;
-    if ( geoVis >= 0.0 ) flatAmbient = lerp( IndoorAmbientStrength, flatAmbient, geoVis );
+    if ( geoVis >= 0.0 ) flatAmbient = lerp( min( IndoorAmbientStrength, flatAmbient ), flatAmbient, geoVis );
     float3 ambientSun = albedo * flatAmbient * shadowAO * ssao;
     float skyVis = 0.0;
     [branch]
