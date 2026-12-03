@@ -6220,6 +6220,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "General", "DynamicWeather", to_string_locale_independent( s.DynamicWeather ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "WeatherVariety", float_to_string( s.WeatherVariety, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "WeatherBias", float_to_string( s.WeatherBias, 2 ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "General", "TimeOfDayColor", float_to_string( s.TimeOfDayColor, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "EnableHDR", to_string_locale_independent( s.EnableHDR ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "HDRToneMap", to_string_locale_independent( s.HDRToneMap ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "EnableBloom", to_string_locale_independent( s.EnableBloom ? TRUE : FALSE ).c_str(), ini.c_str() );
@@ -6499,6 +6500,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.DynamicWeather = GetPrivateProfileBoolA( "General", "DynamicWeather", ds.DynamicWeather, ini );
         s.WeatherVariety = std::clamp( GetPrivateProfileFloatA( "General", "WeatherVariety", ds.WeatherVariety, ini.c_str() ), 0.0f, 1.0f );
         s.WeatherBias = std::clamp( GetPrivateProfileFloatA( "General", "WeatherBias", ds.WeatherBias, ini.c_str() ), -1.0f, 1.0f );
+        s.TimeOfDayColor = std::clamp( GetPrivateProfileFloatA( "General", "TimeOfDayColor", ds.TimeOfDayColor, ini.c_str() ), 0.0f, 2.0f );
         s.AtmosphericScattering = GetPrivateProfileBoolA( "General", "AtmosphericScattering", ds.AtmosphericScattering, ini );
         s.EnableHDR = GetPrivateProfileBoolA( "General", "EnableHDR", ds.EnableHDR, ini );
         s.HDRToneMap = GothicRendererSettings::E_HDRToneMap( GetPrivateProfileIntA( "General", "HDRToneMap", ds.HDRToneMap, ini.c_str() ) );

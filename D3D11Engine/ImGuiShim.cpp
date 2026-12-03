@@ -1703,6 +1703,21 @@ void RenderAdvancedColumn1( GothicRendererSettings& settings, GothicAPI* gapi ) 
             ImGui::PopID();
         }
 
+        ImGui::SeparatorText( "Time of Day Color (D3D12)##AdvancedTimeOfDay" );
+        {
+            ImGui::PushID( "TimeOfDayColor" );
+            ImGui::SliderFloat( "Strength", &settings.TimeOfDayColor, 0.0f, 2.0f, "%.2f" );
+            if ( GSky* sky = Engine::GAPI->GetSky() ) {
+                const TimeOfDayGrade& g = sky->GetTimeOfDayGrade();
+                ImGui::Text( "Active: %s  (effective %.2f)", g.Active ? "yes" : "no", g.Strength );
+                ImGui::Text( "Sun height: %.3f  Sun: %.0f K", g.SunHeight, g.Kelvin );
+                ImGui::Text( "Sun tint: %.2f %.2f %.2f  x%.2f", g.SunTint.x, g.SunTint.y, g.SunTint.z, g.SunIntensityScale );
+                ImGui::Text( "Haze: %.2f toward %.2f %.2f %.2f", g.FogWeight, g.FogChroma.x, g.FogChroma.y, g.FogChroma.z );
+                ImGui::Text( "Sun glow: %.2f %.2f %.2f", g.SunGlow.x, g.SunGlow.y, g.SunGlow.z );
+            }
+            ImGui::PopID();
+        }
+
         ImGui::SeparatorText( "Depth of Field" );
         {
             ImGui::PushID( "DoFSettings" );

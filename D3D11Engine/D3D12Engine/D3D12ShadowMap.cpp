@@ -886,8 +886,18 @@ void D3D12ShadowMap::UploadSamplingConstants( bool sunUp ) {
 		cb.AmbientStrength = ambient;
 		cb.WorldAOStrength = 1.0f;
 	} else {
-		cb.SunColor = XMFLOAT3( set.SunLightColor.x, set.SunLightColor.y, set.SunLightColor.z );
-		cb.SunIntensity = sunUp ? sunStrength : 0.0f;   // no direct sun when it's below the horizon
+		// Warm at dawn and dusk, neutral midday (GSky::UpdateTimeOfDayGrade); the sky IBL's sun lobe uses the same
+		GSky* sky = Engine::GAPI->GetSky();
+		cb.SunColor = sky->GradeSunColor( XMFLOAT3( set.SunLightColor.x, set.SunLightColor.y, set.SunLightColor.z ) );
+		cb.SunIntensity = sunUp ? sunStrength * sky->GetTimeOfDayGrade().SunIntensityScale : 0.0f;   // no direct sun below the horizon
+		// The flat ambient (and the GI floor) is AmbientStrength * mean(linear SunColor): without this the warm
+		// tint alone pulled every shadowed surface down by up to half at dawn and dusk.
+		{
+			auto lin = []( float c ) { c = std::clamp( c, 0.0f, 1.0f ); return c <= 0.04045f ? c / 12.92f : std::pow( ( c + 0.055f ) / 1.055f, 2.4f ); };
+			const float baseMean = lin( set.SunLightColor.x ) + lin( set.SunLightColor.y ) + lin( set.SunLightColor.z );
+			const float gradedMean = lin( cb.SunColor.x ) + lin( cb.SunColor.y ) + lin( cb.SunColor.z );
+			if ( gradedMean > 1e-4f ) ambient *= std::min( 3.0f, baseMean / gradedMean );
+		}
 		const MoonLightInfo moon = Engine::GAPI->GetSky()->GetMoonLight();
 		if ( !sunUp && moon.IsMainLight ) {             // the moon is the directional light at night
 			cb.SunColor = moon.Tint;

@@ -259,8 +259,9 @@ void D3D12GraphicsEngine::RenderSkyIBL() {
         + ( set.RainSunLightStrength - set.SunLightStrength ) * Engine::GAPI->GetSky()->GetSunDimWeight( rain );
 
     p.SunDir = m_ShadowMap.GetSunDirWS();
-    p.SunColor = SrgbToLinear3( XMFLOAT3( set.SunLightColor.x, set.SunLightColor.y, set.SunLightColor.z ) );
-    p.SunIntensity = sunUp ? sunStrength : 0.0f;
+    const TimeOfDayGrade& tod = Engine::GAPI->GetSky()->GetTimeOfDayGrade();
+    p.SunColor = SrgbToLinear3( Engine::GAPI->GetSky()->GradeSunColor( XMFLOAT3( set.SunLightColor.x, set.SunLightColor.y, set.SunLightColor.z ) ) );
+    p.SunIntensity = sunUp ? sunStrength * tod.SunIntensityScale : 0.0f;
 
     // Gamma-encoded 0..1 sources. NOTHING is scaled here: every tint/fraction below is applied AFTER the sRGB
     // decode, because a factor applied to a gamma-encoded value lands as roughly its 2.2nd power in linear light
@@ -287,7 +288,19 @@ void D3D12GraphicsEngine::RenderSkyIBL() {
         haveZenith = ( zenithSrgb.x + zenithSrgb.y + zenithSrgb.z >= 0.01f );
     }
 
-    const XMFLOAT3 horizonLin = SrgbToLinear3( horizonSrgb );
+    XMFLOAT3 horizonLin = SrgbToLinear3( horizonSrgb );
+    // Time of day: the low sky takes on part of the haze's dawn/dusk warmth or blue-hour cool, so the ambient
+    // light follows the colour temperature too. Luminance is kept; inert at midday, indoors and on D3D11.
+    if ( tod.Active && tod.FogWeight > 0.0f ) {
+        XMFLOAT3 hue( tod.FogChroma.x * tod.FogChroma.x, tod.FogChroma.y * tod.FogChroma.y, tod.FogChroma.z * tod.FogChroma.z );
+        const float hueLum = 0.2126f * hue.x + 0.7152f * hue.y + 0.0722f * hue.z;
+        const float k = 0.5f * tod.FogWeight;
+        if ( hueLum > 1e-4f ) {
+            horizonLin = XMFLOAT3( horizonLin.x * ( 1.0f + ( hue.x / hueLum - 1.0f ) * k ),
+                                   horizonLin.y * ( 1.0f + ( hue.y / hueLum - 1.0f ) * k ),
+                                   horizonLin.z * ( 1.0f + ( hue.z / hueLum - 1.0f ) * k ) );
+        }
+    }
     const XMFLOAT3 zenithLin = haveZenith
         ? SrgbToLinear3( zenithSrgb )
         : XMFLOAT3( horizonLin.x * 0.55f, horizonLin.y * 0.75f, horizonLin.z );   // blue-shifted fallback

@@ -130,6 +130,8 @@ struct HeightfogConstantBuffer {
 
     float2 HF_ProjAB;
     float2 HF_JitterOffset;
+
+    float4 HF_SunGlow; // D3D12: rgb = time-of-day haze glow toward a low sun (GSky TimeOfDayGrade), 0 = off
 };
 
 // Fog constants for transparent surfaces that fog themselves (see Shaders/TransparencyFog.h).

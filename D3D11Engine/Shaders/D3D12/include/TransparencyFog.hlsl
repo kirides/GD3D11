@@ -35,6 +35,7 @@ struct HeightfogData {
     float Pad2;
     float2 ProjAB;
     float2 JitterOffset;
+    float4 SunGlow;
 };
 
 TransparencyFrameData LoadTransparencyFrame( uint index )
@@ -80,7 +81,8 @@ float3 ApplyTransparencyFog( TransparencyFrameData tf, uint mode, float3 color, 
     float darkness = 2.5;
     [branch]
     if ( atmo.AC_LightPos.y > 0.0 ) darkness -= atmo.AC_LightPos.y * 0.8;
-    return lerp( color, saturate( fogColor / darkness ), coverage );
+    float3 fogRgb = saturate( saturate( fogColor / darkness ) + TimeOfDaySunGlow( hf.SunGlow.rgb, atmo.AC_LightPos, worldPos - hf.CameraPosition ) );
+    return lerp( color, fogRgb, coverage );
 }
 
 // Final color of a transparent draw: DX7's gamma-space add for ADD, then self-fog. linearColor is the

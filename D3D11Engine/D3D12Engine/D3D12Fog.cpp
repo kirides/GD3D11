@@ -273,9 +273,13 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
                 zoomConsts->Density = settings.GodRayDensity;
                 zoomConsts->Center[0] = sunPosition.x / 2.0f + 0.5f;
                 zoomConsts->Center[1] = sunPosition.y / -2.0f + 0.5f;
-                zoomConsts->ColorMod[0] = settings.GodRayColorMod.x;
-                zoomConsts->ColorMod[1] = settings.GodRayColorMod.y;
-                zoomConsts->ColorMod[2] = settings.GodRayColorMod.z;
+                // Shafts carry the sun's time-of-day colour (warm at dawn and dusk)
+                const XMFLOAT3 rayColor = Engine::GAPI->GetSky()
+                    ? Engine::GAPI->GetSky()->GradeSunColor( XMFLOAT3( settings.GodRayColorMod.x, settings.GodRayColorMod.y, settings.GodRayColorMod.z ) )
+                    : XMFLOAT3( settings.GodRayColorMod.x, settings.GodRayColorMod.y, settings.GodRayColorMod.z );
+                zoomConsts->ColorMod[0] = rayColor.x;
+                zoomConsts->ColorMod[1] = rayColor.y;
+                zoomConsts->ColorMod[2] = rayColor.z;
 
                 // Fade the rays out as the sun leaves the screen, so they don't pop at the viewport edge.
                 if ( std::abs( zoomConsts->Center[0] - 0.5f ) > 0.5f )
@@ -398,7 +402,7 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
 
         float height = settings.FogHeight;
         GSky* weatherSky = Engine::GAPI->GetSky();
-        const XMFLOAT3 weatherFog = weatherSky ? weatherSky->GetWeatherFogColorMod( settings.FogColorMod ) : XMFLOAT3( settings.FogColorMod );
+        const XMFLOAT3 weatherFog = weatherSky ? weatherSky->GetGradedFogColorMod( settings.FogColorMod ) : XMFLOAT3( settings.FogColorMod );
         XMVECTOR color = XMLoadFloat3( &weatherFog );
 
         const float fnear = 15000.0f;
@@ -442,6 +446,12 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
         XMStoreFloat3( &fogColorMod, XMVectorLerpV( color, XMLoadFloat3( &settings.RainFogColor ),
             XMVectorReplicate( std::min( 1.0f, rain * 2.0f ) ) ) );
         cb.HF_FogColorMod = fogColorMod;
+        // Low-sun glow in the haze around the sun; a fog zone brings its own colour, so it fades out there
+        if ( weatherSky ) {
+            const XMFLOAT3 glow = weatherSky->GetTimeOfDayGrade().SunGlow;
+            const float keep = 1.0f - std::clamp( Engine::GAPI->GetFogOverride(), 0.0f, 1.0f );
+            cb.HF_SunGlow = float4( glow.x * keep, glow.y * keep, glow.z * keep, 0.0f );
+        }
         cb.HF_GlobalDensity = Toolbox::lerp( cb.HF_GlobalDensity, settings.RainFogDensity,
             std::max( rain, weatherSky ? weatherSky->GetWeatherFogDensityWeight() : 0.0f ) * fogDensityFactorRain );
 
