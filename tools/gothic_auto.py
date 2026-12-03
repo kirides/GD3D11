@@ -28,6 +28,7 @@ Step language (";" separated): beam:NAME|tp:ALIAS (teleport player to waypoint, 
 The hero is immortal while -GAUTOMATION runs; a beam parks him (asleep: no AI or physics, hits don't move him), park:off undoes it.
   wait:SEC  key:NAME[+NAME] (game input)  wmkey:NAME (GD3D11 hotkey: f11, num0)  hold:NAME:SEC  text:STR  click:X,Y  shot:LABEL (window capture, png)  eshot:LABEL (engine NUMPAD7 jpg)
   log:SUBSTRING (wait until Log.txt contains it, 120 s)  state (print the game state)  quit
+  pick:N (dialog: choose option N, 1-based)  dlgkey:NAME[+NAME] (keys straight into the dialog option list, which ignores key:)
 Waiting on game state instead of sleeping: waitfor:COND[,SEC] (default 120 s), COND = ingame | dialog | nodialog |
   choices (dialog waiting for a pick) | changed (the dialog state differs from when the wait began: opened/closed, next
   line, new options) | key=value[&key=value] over the 'state' fields (frame game world player loading paused dialog mode
@@ -536,6 +537,8 @@ class Game:
             elif cmd == 'eshot': self.eshot(arg or 'eshot')
             elif cmd == 'log': print('  found' if self.wait_log(arg) else '  TIMEOUT')
             elif cmd == 'state': print('  ' + self.cmd('state'))
+            elif cmd == 'pick': print('  ' + self.cmd('dlgpick ' + arg))
+            elif cmd == 'dlgkey': print('  ' + self.cmd('dlgkey ' + ' '.join(str(SC[n] | (0x80 if n in EXT else 0)) for n in arg.lower().split('+'))))
             elif cmd == 'waitfor':
                 c, _, t = arg.partition(',')
                 t0 = time.time()

@@ -399,13 +399,13 @@ namespace AutomationInput {
             const bool open = game && field( 0x2C ) == 0;
             const BYTE* choice = open ? *reinterpret_cast<BYTE* const*>(im + 0x1C) : nullptr;
             const zCVob* npc = *reinterpret_cast<zCVob* const*>(im + 0x20);
-            uint32_t list = 0;
+            uint32_t list = 0;  // 0: no option lines
             if ( choice ) {
                 // The text lines are created anew for every set of options: hash their addresses.
                 void* const* lines = *reinterpret_cast<void* const* const*>(choice + 0xAC);
                 const int count = std::clamp( *reinterpret_cast<const int*>(choice + 0xAC + 8), 0, 256 );
-                list = 2166136261u;
-                for ( int i = 0; lines && i < count; i++ ) list = (list ^ static_cast<uint32_t>(reinterpret_cast<uintptr_t>(lines[i]))) * 16777619u;
+                for ( int i = 0; lines && i < count; i++ )
+                    list = ((list ? list : 2166136261u) ^ static_cast<uint32_t>(reinterpret_cast<uintptr_t>(lines[i]))) * 16777619u;
             }
             out += std::format( " dialog={} mode={} select={} choices={} sel={} info={:08X} npc={} list={:08X}", open ? 1 : 0,
                 open ? field( 0x54 ) : -1, open ? field( 0x40 ) : 0,
@@ -415,6 +415,38 @@ namespace AutomationInput {
 #endif
             return NoSpacesInValues( " " + out ).substr( 1 );  // one token per value for the driver's key=value parsing
         }
+
+#ifdef AUTOMATION_HAS_BEAM
+        /** "dlgkey DIK [DIK...]" / "dlgpick N": keys straight into the dialog's option list (zCViewDialogChoice::
+            HandleEvent, what Gothic's input callback calls), since the list doesn't take the synthetic keyboard.
+            dlgpick N (1-based) moves the highlight to option N and confirms it. */
+        std::string ExecuteDialogKeys( const std::string& cmd, const std::string& arg ) {
+            auto* im = reinterpret_cast<BYTE*>(reinterpret_cast<void* ( __cdecl* )()>(
+                GothicMemoryLocations::oCInformationManager::GetInformationManager)());
+            BYTE* choice = *reinterpret_cast<BYTE**>(im + 0x1C);
+            if ( !oCGame::GetGame() || *reinterpret_cast<int*>(im + 0x2C) != 0 || !choice ) return "ERR no dialog open";
+            if ( *reinterpret_cast<int*>(im + 0x40) == 0 ) return "ERR the dialog isn't waiting for a choice";
+            // zCViewDialogChoice : zCViewPrint (0xEC bytes), zCInputCallback: HandleEvent is that base's first virtual.
+            BYTE* callback = choice + 0xEC;
+            auto send = [&]( int key ) {
+                using HandleEventFn = int( __fastcall* )( void*, void*, int );
+                reinterpret_cast<HandleEventFn>( ( *reinterpret_cast<void***>( callback ) )[0] )( callback, nullptr, key );
+            };
+            constexpr int kDown = 0xD0, kUp = 0xC8, kReturn = 0x1C;
+            if ( cmd == "dlgpick" ) {
+                const int n = atoi( arg.c_str() );
+                const int count = *reinterpret_cast<int*>(choice + 0x104);
+                if ( n < 1 || n > count ) return std::format( "ERR pick 1..{}", count );
+                const int sel = *reinterpret_cast<int*>(choice + 0x100);
+                for ( int i = sel; i < n - 1; i++ ) send( kDown );
+                for ( int i = sel; i > n - 1; i-- ) send( kUp );
+                send( kReturn );
+                return "OK";
+            }
+            for ( const auto& t : Split( arg ) ) send( static_cast<int>( strtol( t.c_str(), nullptr, 0 ) ) );
+            return "OK";
+        }
+#endif
 
         std::string StateText() {
             return std::format( "OK frame={} ", Engine::GAPI->GetFrameNumber() ) + StateFields();
@@ -461,6 +493,9 @@ namespace AutomationInput {
             if ( cmd == "freecam" || cmd == "campos" || cmd == "lookat" || cmd == "camget" ) return ExecuteCamera( cmd, arg );
             if ( cmd == "pick" ) return ExecutePick( arg );
             if ( cmd == "state" ) return StateText();
+#ifdef AUTOMATION_HAS_BEAM
+            if ( cmd == "dlgkey" || cmd == "dlgpick" ) return ExecuteDialogKeys( cmd, arg );
+#endif
 #ifdef AUTOMATION_HAS_BEAM
             oCNPC* player = oCGame::GetPlayer();
             if ( !player ) return "ERR no player (world not loaded)";
