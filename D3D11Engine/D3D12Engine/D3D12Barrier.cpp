@@ -92,14 +92,19 @@ namespace {
         }
     }
 
-    /** True if every sync bit is legal with every access bit. NO_ACCESS pairs only with SYNC_NONE (COMMON). */
+    /** True if each access bit has a sync bit that can perform it and each sync bit performs one of the accesses,
+        which is what the debug layer checks: a combined read state such as INDIRECT_ARGUMENT | SHADER_RESOURCE with
+        EXECUTE_INDIRECT | NON_PIXEL_SHADING is legal. NO_ACCESS pairs only with SYNC_NONE (COMMON). */
     constexpr bool SyncFitsAccess( D3D12_BARRIER_SYNC sync, D3D12_BARRIER_ACCESS access ) {
         if ( access == D3D12_BARRIER_ACCESS_NO_ACCESS ) return sync == D3D12_BARRIER_SYNC_NONE;
         if ( sync == D3D12_BARRIER_SYNC_NONE ) return false;
+        UINT covered = 0;
         for ( UINT bits = static_cast<UINT>( access ); bits != 0; bits &= bits - 1 ) {
-            if ( static_cast<UINT>( sync ) & ~CompatibleSync( bits & ( 0u - bits ) ) ) return false;
+            const UINT fits = CompatibleSync( bits & ( 0u - bits ) );
+            if ( ( static_cast<UINT>( sync ) & fits ) == 0 ) return false;
+            covered |= fits;
         }
-        return true;
+        return ( static_cast<UINT>( sync ) & ~covered ) == 0;
     }
 
     constexpr bool StateMapIsLegal() {
@@ -127,7 +132,7 @@ namespace {
     }
 
     /** The caller's hint, else the table's sync; SYNC_ALL when D3D12 would reject the pair. Combined legacy masks
-        (VB + SRV, depth read + SRV, SRV + copy source) OR rows whose scopes don't mix, and hints aren't checked. */
+        (VB + SRV, depth read + SRV, SRV + copy source) OR their rows, which keeps each access's own scope. */
     D3D12_BARRIER_SYNC LegalSync( D3D12_BARRIER_SYNC tableSync, D3D12_BARRIER_SYNC hint, D3D12_BARRIER_ACCESS access ) {
         if ( access == D3D12_BARRIER_ACCESS_NO_ACCESS ) return tableSync;   // COMMON: SYNC_NONE, never hinted
         const D3D12_BARRIER_SYNC sync = hint != kBarrierSyncUnspecified ? hint : tableSync;
