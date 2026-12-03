@@ -9758,7 +9758,7 @@ void D3D11GraphicsEngine::SaveScreenshot() {
     texDesc.MiscFlags = 0;
     texDesc.SampleDesc.Count = 1;
     texDesc.SampleDesc.Quality = 0;
-    texDesc.Usage = D3D11_USAGE_IMMUTABLE;
+    texDesc.Usage = D3D11_USAGE_DEFAULT; // IMMUTABLE needs initial data and can't be a CopyResource target
 
     wrl::ComPtr<ID3D11Texture2D> texture;
     LE( GetDevice()->CreateTexture2D( &texDesc, 0, texture.GetAddressOf() ) );
@@ -9813,15 +9813,15 @@ namespace UI::zFont {
         if ( camera ) farZ = camera->GetNearPlane() + 1.0f;
         else                       farZ = 1.0f;
 
-        vertices.resize( str.size() * 6 );
+        // Append (don't overwrite what the caller already has) and only emit quads for visible glyphs:
+        // spaces and newlines used to leave six zeroed/stale vertices behind, and '\n' even drew its glyph.
+        vertices.reserve( vertices.size() + str.size() * 6 );
         for ( size_t i = 0; i < str.size(); ++i ) {
             const unsigned char& c = str[i];
 
             auto topLeft = font->fontuv1[c];
             auto botRight = font->fontuv2[c];
             auto widthPx = static_cast<float>( font->width[c] ) * scale;
-
-            ExVertexStruct* vertex = &vertices[i * 6];
 
             const float widthf = static_cast<float>( widthPx );
             const float heightf = static_cast<float>( font->height ) * scale;
@@ -9830,7 +9830,11 @@ namespace UI::zFont {
             const float miny = static_cast<float>( ypos );
 
             // prepare for next glyph
-            if ( c == '\n' ) { ypos += heightf; xpos = x; } else if ( c == ' ' ) { xpos += widthPx; continue; } else { xpos += widthPx + SpaceBetweenChars; }
+            if ( c == '\n' ) { ypos += heightf; xpos = x; continue; } else if ( c == ' ' ) { xpos += widthPx; continue; } else { xpos += widthPx + SpaceBetweenChars; }
+
+            const size_t baseIdx = vertices.size();
+            vertices.resize( baseIdx + 6 );
+            ExVertexStruct* vertex = &vertices[baseIdx];
 
             const float maxx = (minx + widthf);
             const float maxy = (miny + heightf);

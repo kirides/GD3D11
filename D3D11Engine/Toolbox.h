@@ -104,7 +104,7 @@ namespace Toolbox {
     template<typename T>
     void RemoveDoubles( std::vector<T>& vector ) {
         std::sort( vector.begin(), vector.end() );
-        std::unique( vector.begin(), vector.end() );
+        vector.erase( std::unique( vector.begin(), vector.end() ), vector.end() );
     }
 
     FORCEINLINE
