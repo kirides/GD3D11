@@ -104,35 +104,38 @@ float ComputeVolumetricFog( float3 cameraToWorldPos, float3 posOriginal )
     return exp( -HF_GlobalDensity * w * fogInt );
 }
 
-// How open to the sky a point is, from the rain/sky occlusion map in ShadowCB (the same map
-// PBRLighting.hlsl's SampleSkyVisibility reads; no comparison sampler here, so the compare is done by hand).
-// 1 = open sky or no map, 0 = under a roof. A centre tap and a ring up a ~39 deg cone, like the lit passes.
-float FogSkyVisibility( float3 wpos )
+// How much of the air between the eye and a surface lies under open sky, from the rain/sky occlusion map in
+// ShadowCB (the map PBRLighting.hlsl's SampleSkyVisibility reads; no comparison sampler here, so the compare is
+// done by hand). 1 = open sky or no map, 0 = roofed. The haze is what gets fogged, so the test points sit in the
+// air along the view ray, never on the surface: a per-surface test on rock faces and foliage came out as hard
+// stair-stepped blocks, and a single test at the camera flipped the whole frame's fog at a doorway.
+float FogOpenAt( Texture2D occMap, float2 texel, float3 p, float zPerWorld )
+{
+    float4 clip = mul( float4( p, 1.0 ), RainViewProj );
+    float2 uv = clip.xy * float2( 0.5, -0.5 ) + 0.5;
+    if ( any( uv < 0.0 ) || any( uv > 1.0 ) || clip.z < 0.0 || clip.z > 1.0 ) return 1.0;
+    // normal-Z occluder depth: open where the point lies at or in front of the nearest caster. Bilinear PCF by hand.
+    float4 occ = occMap.GatherRed( SS_PointClamp, uv );   // (-,+) (+,+) (+,-) (-,-) texel order
+    float4 open = step( clip.z - 30.0 * zPerWorld, occ );
+    float2 f = frac( uv / texel - 0.5 );
+    return lerp( lerp( open.w, open.z, f.x ), lerp( open.x, open.y, f.x ), f.y );
+}
+
+float FogSkyVisibility( float3 cameraPos, float3 surfacePos )
 {
     [branch]
     if ( RainShadowIndex == 0xFFFFFFFFu ) return 1.0;
     Texture2D occMap = GD_HEAP( RainShadowIndex );
-    float4 clip = mul( float4( wpos + float3( 0.0, 20.0, 0.0 ), 1.0 ), RainViewProj );
-    float2 uv = clip.xy * float2( 0.5, -0.5 ) + 0.5;
-    if ( any( uv < 0.0 ) || any( uv > 1.0 ) || clip.z < 0.0 || clip.z > 1.0 ) return 1.0;
+    float w, h;
+    occMap.GetDimensions( w, h );
+    const float2 texel = float2( 1.0 / w, 1.0 / h );
+    const float zPerWorld = length( float3( RainViewProj._13, RainViewProj._23, RainViewProj._33 ) );
 
-    float2 uvPerWorld = 0.5 * float2( length( float3( RainViewProj._11, RainViewProj._21, RainViewProj._31 ) ),
-                                      length( float3( RainViewProj._12, RainViewProj._22, RainViewProj._32 ) ) );
-    float zPerWorld = length( float3( RainViewProj._13, RainViewProj._23, RainViewProj._33 ) );
-    const float bias = 30.0, radius = 450.0, cone = 0.8;
-
-    // normal-Z occluder depth: the receiver is open where it lies at or in front of the nearest caster
-    float center = clip.z - bias * zPerWorld <= occMap.SampleLevel( SS_PointClamp, uv, 0 ).r ? 1.0 : 0.0;
-    float ring = 0.0;
+    float open = 0.0;
     [unroll]
-    for ( uint d = 0; d < 8; ++d )
-    {
-        float a = d * ( 3.14159265 / 4.0 );
-        float2 tapUv = uv + float2( cos( a ), sin( a ) ) * ( radius * uvPerWorld );
-        float tapZ = clip.z - ( bias + radius * cone ) * zPerWorld;
-        ring += tapZ <= occMap.SampleLevel( SS_PointClamp, tapUv, 0 ).r ? 1.0 : 0.0;
-    }
-    return center * lerp( 1.0, ring / 8.0, 0.6 );   // the ring only takes sky away, as in SampleSkyVisibility
+    for ( uint k = 0; k < 6; ++k )
+        open += FogOpenAt( occMap, texel, lerp( cameraPos, surfacePos, ( k + 0.5 ) / 6.0 ), zPerWorld );
+    return open / 6.0;
 }
 
 float4 ComputeHeightFog( float2 texcoord )
@@ -163,10 +166,7 @@ float4 ComputeHeightFog( float2 texcoord )
 
     // Haze under a roof is not lit by the sky, so it must not follow the clock: covered pixels take the night
     // look (dim, blue-grey) at any hour. Fog Glow below still adds the probes' local light (torches) to it.
-    // Taken at the camera, not per fogged pixel: the map is coarse and holds only back faces, so a per-pixel
-    // test on rock faces and foliage came out as hard stair-stepped blocks of night colour. The haze between
-    // the eye and a surface is what is fogged, and it is roofed or open with the viewer.
-    float skyVis = FogSkyVisibility( HF_CameraPosition );
+    float skyVis = FogSkyVisibility( HF_CameraPosition, posOriginal );
     color = lerp( nightFogColor, color, skyVis );
     darknessFactor = lerp( 2.5f, darknessFactor, skyVis );
 
