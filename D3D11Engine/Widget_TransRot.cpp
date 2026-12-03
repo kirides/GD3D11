@@ -158,6 +158,7 @@ void Widget_TransRot::OnWindowMessage( HWND hWnd, UINT msg, WPARAM wParam, LPARA
 		ActiveWidget = ActiveSelection;
 		if ( ActiveWidget != WTR_None ) {
 			SetMouseVisibility( false );
+			GetMouseDelta();   // centres the cursor, so the first drag frame doesn't jump by its distance to the centre
 		}
 		break;
 

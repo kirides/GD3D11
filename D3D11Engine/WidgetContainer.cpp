@@ -2,6 +2,8 @@
 
 #include "Widget_TransRot.h"
 #include "WorldObjects.h"
+#include "Engine.h"
+#include "BaseGraphicsEngine.h"
 
 WidgetContainer::WidgetContainer() {
     Widgets.push_back( new Widget_TransRot( this ) );
@@ -11,8 +13,15 @@ WidgetContainer::~WidgetContainer() {
     Toolbox::DeleteElements( Widgets );
 }
 
+/** The widgets draw with D3D11 line primitives only (EditorLinePrimitive). Elsewhere they would be invisible yet
+    still grab clicks: a second click on a selected NPC or MOB hit the move gizmo inside its body. */
+static bool WidgetsUsable() {
+    return Engine::GraphicsEngine->GetBackendAPI() == EGraphicsEngineBackend::D3D11;
+}
+
 /** Renders the active widget */
 void WidgetContainer::Render() {
+    if ( !WidgetsUsable() ) return;
     for ( auto it = Widgets.cbegin(); it != Widgets.cend(); ++it ) {
         (*it)->RenderWidget();
     }
@@ -54,6 +63,7 @@ bool WidgetContainer::IsWidgetClicked() const {
 
 /** Called when the owning window got a message */
 void WidgetContainer::OnWindowMessage( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam ) {
+    if ( !WidgetsUsable() ) return;
     for ( auto it = Widgets.cbegin(); it != Widgets.cend(); ++it ) {
         (*it)->OnWindowMessage( hWnd, msg, wParam, lParam );
     }

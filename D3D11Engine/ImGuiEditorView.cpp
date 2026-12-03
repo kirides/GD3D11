@@ -555,6 +555,11 @@ void ImGuiEditorView::Update(float deltaTime) {
 
     bool ctrlHeld = io.KeyCtrl;
 
+    // Dragging the move gizmo: it warps the cursor every frame, which must neither pick nor fly the camera.
+    if (Widgets->IsWidgetClicked()) {
+        return;
+    }
+
     // Handle selection and placement modes
     if (Mode == EM_PLACE_VEGETATION) {
         // Acts like a paint brush: visualizes the brush and paints while LMB is
@@ -1281,7 +1286,8 @@ bool ImGuiEditorView::OnWindowMessage(HWND hWnd, unsigned int msg, WPARAM wParam
         break;
 
     case WM_LBUTTONUP:
-        if (!io.WantCaptureMouse && !MMovedAfterClick) {
+        // Releasing a gizmo drag (Widgets hears the release after this) keeps the selection it moved.
+        if (!io.WantCaptureMouse && !MMovedAfterClick && !Widgets->IsWidgetClicked()) {
             OnMouseClick(0);
         }
         MMovedAfterClick = false;
