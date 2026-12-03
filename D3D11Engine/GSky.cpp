@@ -15,8 +15,11 @@
 #include "zCBspTree.h"
 #include "corecrt_io.h"
 #include "SkyWeather.h"
+#include "Toolbox.h"
 
 #include <algorithm>
+#include <charconv>
+#include <map>
 #include <chrono>
 
 GSky::GSky() {
@@ -842,9 +845,28 @@ void GSky::UpdateTimeOfDayGrade() {
     const float low = 1.0f - Smoothstep( 0.05f, 0.35f, h );
     const float kelvin = SunKelvinAt( h ) - ( evening ? 250.0f * low : 0.0f );
     g.Kelvin = kelvin;
-    const XMFLOAT3 bb = KelvinLinear( kelvin );
+
+    // Configured day kinds (TimeOfDay.ini) replace the built-in hue inside their windows.
+    {
+        const float master = sc->GetMasterTime();
+        if ( DayKindLastMaster - master > 0.95f ) DayKindLocalDays++;
+        DayKindLastMaster = master;
+        const float dayCounter = GothicMemoryLocations::zCSkyController_Outdoor::Offset_DayCounter != 0
+            ? sc->GetDayCounter() : static_cast<float>( DayKindLocalDays );
+        // masterTime 0 is noon, so the calendar day (dayCounter + master rounded) turns over at midnight
+        const int day = static_cast<int>( std::floor( dayCounter + master + 0.5f ) );
+        g.CustomWeight = EvaluateDayKindTint( hour, day, g.CustomColor, g.DayKind );
+    }
+    const float cw = g.CustomWeight;
+    const XMFLOAT3 customSrgb = MaxNormalized( g.CustomColor );
+    const XMFLOAT3 customLin = MaxNormalized( XMFLOAT3( ToLinear( customSrgb.x ), ToLinear( customSrgb.y ), ToLinear( customSrgb.z ) ) );
+    auto blend = [cw]( const XMFLOAT3& a, const XMFLOAT3& b ) {
+        return XMFLOAT3( std::lerp( a.x, b.x, cw ), std::lerp( a.y, b.y, cw ), std::lerp( a.z, b.z, cw ) );
+    };
+
+    const XMFLOAT3 bb = MaxNormalized( blend( KelvinLinear( kelvin ), customLin ) );
     XMFLOAT3 tint( 1.0f + ( bb.x - 1.0f ) * s, 1.0f + ( bb.y - 1.0f ) * s, 1.0f + ( bb.z - 1.0f ) * s );
-    if ( !evening ) tint.y *= 1.0f - 0.08f * std::min( s, 1.0f ) * low;
+    if ( !evening ) tint.y *= 1.0f - 0.08f * std::min( s, 1.0f ) * low * ( 1.0f - cw );
     tint = MaxNormalized( XMFLOAT3( std::max( tint.x, 0.02f ), std::max( tint.y, 0.02f ), std::max( tint.z, 0.02f ) ) );
     g.SunTint = tint;
     // A deep orange tint keeps well under half the luminance of white. Give most of it back: the sun also
@@ -860,7 +882,7 @@ void GSky::UpdateTimeOfDayGrade() {
     // Hues are matched by channel mean, not luma: the haze is a veil over the scene, and a luma match turned
     // the bright lavender haze into a much darker brown one. The golden hue is also kept creamy (30% white);
     // the saturated colour belongs to the sun-side glow.
-    const XMFLOAT3 warm = ToSrgb3( KelvinLinear( kelvin - 500.0f ) );
+    const XMFLOAT3 warm = MaxNormalized( blend( ToSrgb3( KelvinLinear( kelvin - 500.0f ) ), customSrgb ) );
     const XMFLOAT3 goldHue = MeanNormalized( XMFLOAT3( std::lerp( warm.x, 1.0f, 0.3f ), std::lerp( warm.y, 1.0f, 0.3f ),
         std::lerp( warm.z, 1.0f, 0.3f ) ) );
     const XMFLOAT3 blueHue = MeanNormalized( XMFLOAT3( 0.50f, 0.68f, 1.0f ) );
@@ -871,12 +893,205 @@ void GSky::UpdateTimeOfDayGrade() {
             std::lerp( goldHue.z, blueHue.z, t ) ) );
         g.FogWeight = std::min( 0.85f, s * std::max( wGold, wBlue ) );
     }
+    // A configured window tints the haze at any hour, not only while the sun is low.
+    if ( cw > 0.0f ) {
+        const XMFLOAT3 customHue = MeanNormalized( XMFLOAT3( std::lerp( customSrgb.x, 1.0f, 0.3f ),
+            std::lerp( customSrgb.y, 1.0f, 0.3f ), std::lerp( customSrgb.z, 1.0f, 0.3f ) ) );
+        g.FogChroma = MeanNormalized( blend( g.FogChroma, customHue ) );
+        g.FogWeight = std::max( g.FogWeight, std::min( 0.85f, 0.5f * s * cw ) );
+    }
 
     // Haze toward a low sun glows in its colour (forward scattering), lingering a little after sunset.
     const float glow = 0.5f * s * Smoothstep( 0.40f, 0.02f, h ) * Smoothstep( -0.14f, -0.01f, h );
-    g.SunGlow = Scaled( MaxNormalized( ToSrgb3( KelvinLinear( kelvin - 700.0f ) ) ), glow );
+    g.SunGlow = Scaled( MaxNormalized( blend( ToSrgb3( KelvinLinear( kelvin - 700.0f ) ), customSrgb ) ), glow );
 
     ToDGrade = g;
+}
+
+/*  Moddable day kinds: System\GD3D11\ZENResources\<game>\TimeOfDay.ini (mods) or System\GD3D11\TimeOfDay.ini.
+    The section is the world name ([NEWWORLD], [OLDWORLD], [ADDONWORLD], ...) or [DEFAULT] for all others:
+
+        [NEWWORLD]
+        FadeMinutes=30            ; each window fades in and out over this long (default 30)
+        0.Weight=3                ; day kind 0 has no windows: a plain day with the built-in colours
+        1.Weight=1                ; day kind 1: "fiery" days
+        1.0430-0730=255,120,80    ; HHMM-HHMM=R,G,B (0..255, or RRGGBB hex)
+        1.1700-2000=255,90,60
+        2.1100-1500=200,215,255   ; day kind 2: a cold, steel-blue midday
+        2.2130-0300=120,140,255   ; windows may run past midnight
+
+    One kind is drawn per in-game day, weighted (Weight defaults to 1; 0 = only via GDX_SetTimeOfDayKind). Inside
+    a window its colour replaces the built-in hue of the sun, haze and glow; only the hue counts, so 255,255,255
+    gives a neutral, colourless stretch. The Time of Day Color strength, overcast and rain still apply. */
+namespace {
+    bool ParseHHMM( std::string_view s, float& hours ) {
+        if ( s.size() != 4 ) return false;
+        for ( char c : s ) if ( c < '0' || c > '9' ) return false;
+        const int hh = ( s[0] - '0' ) * 10 + ( s[1] - '0' ), mm = ( s[2] - '0' ) * 10 + ( s[3] - '0' );
+        if ( hh > 24 || mm > 59 || ( hh == 24 && mm != 0 ) ) return false;
+        hours = static_cast<float>( hh ) + static_cast<float>( mm ) / 60.0f;
+        return true;
+    }
+
+    std::string_view Trim( std::string_view s ) {
+        while ( !s.empty() && ( s.front() == ' ' || s.front() == '\t' ) ) s.remove_prefix( 1 );
+        while ( !s.empty() && ( s.back() == ' ' || s.back() == '\t' || s.back() == '\r' ) ) s.remove_suffix( 1 );
+        return s;
+    }
+
+    bool ParseColor( std::string_view s, XMFLOAT3& out ) {
+        s = Trim( s );
+        if ( const size_t semi = s.find( ';' ); semi != std::string_view::npos ) s = Trim( s.substr( 0, semi ) );
+        if ( !s.empty() && s.front() == '#' ) s.remove_prefix( 1 );
+        if ( s.size() == 6 && s.find( ',' ) == std::string_view::npos ) {
+            unsigned v = 0;
+            if ( std::from_chars( s.data(), s.data() + s.size(), v, 16 ).ec != std::errc() ) return false;
+            out = XMFLOAT3( ( ( v >> 16 ) & 0xFF ) / 255.0f, ( ( v >> 8 ) & 0xFF ) / 255.0f, ( v & 0xFF ) / 255.0f );
+            return true;
+        }
+        int c[3] = {};
+        for ( int i = 0; i < 3; i++ ) {
+            s = Trim( s );
+            const char* end = s.data() + s.size();
+            const auto r = std::from_chars( s.data(), end, c[i] );
+            if ( r.ec != std::errc() ) return false;
+            s.remove_prefix( r.ptr - s.data() );
+            s = Trim( s );
+            if ( i < 2 ) {
+                if ( s.empty() || s.front() != ',' ) return false;
+                s.remove_prefix( 1 );
+            }
+        }
+        out = XMFLOAT3( std::clamp( c[0], 0, 255 ) / 255.0f, std::clamp( c[1], 0, 255 ) / 255.0f, std::clamp( c[2], 0, 255 ) / 255.0f );
+        return true;
+    }
+
+    uint32_t HashDay( uint32_t x ) {
+        x ^= x >> 16; x *= 0x7FEB352DU; x ^= x >> 15; x *= 0x846CA68BU; x ^= x >> 16;
+        return x;
+    }
+
+    std::string UpperAscii( std::string s ) {
+        for ( char& c : s ) c = static_cast<char>( toupper( static_cast<unsigned char>( c ) ) );
+        return s;
+    }
+}
+
+void GSky::LoadTimeOfDayTints( const std::string& worldName, const std::vector<std::string>& iniPaths ) {
+    DayKinds.clear();
+    DayKindSource.clear();
+    DayKindFadeHours = 0.5f;
+    const std::string world = UpperAscii( worldName );
+    DayKindSeed = HashDay( static_cast<uint32_t>( std::hash<std::string>{}( world ) ) );
+
+    std::vector<char> buf( 32768 );
+    for ( const std::string& path : iniPaths ) {
+        if ( !Toolbox::FileExists( path ) ) continue;
+        std::string section;
+        DWORD len = 0;
+        for ( const std::string& candidate : { world, std::string( "DEFAULT" ) } ) {
+            if ( candidate.empty() ) continue;
+            len = GetPrivateProfileSectionA( candidate.c_str(), buf.data(), static_cast<DWORD>( buf.size() ), path.c_str() );
+            if ( len > 0 ) { section = candidate; break; }
+        }
+        if ( len == 0 ) continue;
+
+        std::map<int, TimeOfDayDayKind> kinds;
+        for ( const char* p = buf.data(); *p; p += strlen( p ) + 1 ) {
+            const std::string_view line = Trim( p );
+            if ( line.empty() || line.front() == ';' || line.front() == '#' ) continue;
+            const size_t eq = line.find( '=' );
+            if ( eq == std::string_view::npos ) continue;
+            const std::string_view key = Trim( line.substr( 0, eq ) ), value = Trim( line.substr( eq + 1 ) );
+
+            if ( _strnicmp( key.data(), "FadeMinutes", key.size() ) == 0 && key.size() == 11 ) {
+                float minutes = 30.0f;
+                if ( std::from_chars( value.data(), value.data() + value.size(), minutes ).ec == std::errc() )
+                    DayKindFadeHours = std::clamp( minutes, 0.0f, 240.0f ) / 60.0f;
+                continue;
+            }
+
+            const size_t dot = key.find( '.' );
+            int id = 0;
+            if ( dot == std::string_view::npos || std::from_chars( key.data(), key.data() + dot, id ).ec != std::errc() || id < 0 ) {
+                Logging::Wrn( "TimeOfDay.ini [{}]: ignoring '{}'", section, std::string( line ) );
+                continue;
+            }
+            TimeOfDayDayKind& kind = kinds[id];
+            kind.Id = id;
+            const std::string_view rest = key.substr( dot + 1 );
+            if ( rest.size() == 6 && _strnicmp( rest.data(), "Weight", 6 ) == 0 ) {
+                float w = 1.0f;
+                if ( std::from_chars( value.data(), value.data() + value.size(), w ).ec == std::errc() ) kind.Weight = std::max( w, 0.0f );
+                continue;
+            }
+            TimeOfDayTintWindow win;
+            const size_t dash = rest.find( '-' );
+            if ( dash == std::string_view::npos || !ParseHHMM( Trim( rest.substr( 0, dash ) ), win.StartHour )
+                || !ParseHHMM( Trim( rest.substr( dash + 1 ) ), win.EndHour ) || !ParseColor( value, win.Color ) ) {
+                Logging::Wrn( "TimeOfDay.ini [{}]: ignoring '{}' (expected N.HHMM-HHMM=R,G,B)", section, std::string( line ) );
+                continue;
+            }
+            kind.Windows.push_back( win );
+        }
+        for ( auto& [id, kind] : kinds ) DayKinds.push_back( std::move( kind ) );
+        DayKindSource = path + " [" + section + "]";
+        Logging::Inf( "Time of day: {} day kind(s) from {}", DayKinds.size(), DayKindSource );
+        return;
+    }
+}
+
+const TimeOfDayDayKind* GSky::GetDayKindForDay( int day ) const {
+    if ( DayKinds.empty() ) return nullptr;
+    if ( DayKindOverride >= 0 ) {
+        for ( const TimeOfDayDayKind& k : DayKinds ) if ( k.Id == DayKindOverride ) return &k;
+        return nullptr;
+    }
+    float total = 0.0f;
+    for ( const TimeOfDayDayKind& k : DayKinds ) total += k.Weight;
+    if ( total <= 0.0f ) return nullptr;
+    const float u = ( HashDay( static_cast<uint32_t>( day ) ^ DayKindSeed ) & 0xFFFFFF ) / 16777216.0f * total;
+    float acc = 0.0f;
+    for ( const TimeOfDayDayKind& k : DayKinds ) {
+        acc += k.Weight;
+        if ( u < acc && k.Weight > 0.0f ) return &k;
+    }
+    return nullptr;
+}
+
+float GSky::EvaluateDayKindTint( float hour, int day, XMFLOAT3& color, int& kindId ) const {
+    color = XMFLOAT3( 1.0f, 1.0f, 1.0f );
+    kindId = -1;
+    const TimeOfDayDayKind* today = GetDayKindForDay( day );
+    if ( today ) kindId = today->Id;
+    if ( DayKinds.empty() ) return 0.0f;
+
+    float weightSum = 0.0f, weightMax = 0.0f;
+    XMFLOAT3 acc( 0.0f, 0.0f, 0.0f );
+    // A window that runs past midnight belongs to the day it started on.
+    auto add = [&]( const TimeOfDayDayKind* kind, bool afterMidnight ) {
+        if ( !kind ) return;
+        for ( const TimeOfDayTintWindow& w : kind->Windows ) {
+            float len = w.EndHour - w.StartHour;
+            const bool wraps = len <= 0.0f;
+            if ( wraps ) len += 24.0f;
+            if ( afterMidnight && !wraps ) continue;
+            float into = afterMidnight ? hour + 24.0f - w.StartHour : hour - w.StartHour;
+            if ( !afterMidnight && wraps && hour < w.StartHour ) continue;   // that part is yesterday's
+            if ( into < 0.0f || into >= len ) continue;
+            const float fade = std::min( DayKindFadeHours, len * 0.5f );
+            const float k = fade > 0.0f ? Smoothstep( 0.0f, fade, into ) * Smoothstep( 0.0f, fade, len - into ) : 1.0f;
+            if ( k <= 0.0f ) continue;
+            acc = XMFLOAT3( acc.x + w.Color.x * k, acc.y + w.Color.y * k, acc.z + w.Color.z * k );
+            weightSum += k;
+            weightMax = std::max( weightMax, k );
+        }
+    };
+    add( today, false );
+    add( GetDayKindForDay( day - 1 ), true );
+    if ( weightSum <= 0.0f ) return 0.0f;
+    color = Scaled( acc, 1.0f / weightSum );
+    return weightMax;
 }
 
 XMFLOAT3 GSky::GetGradedFogColorMod( const XMFLOAT3& fogColorMod ) const {

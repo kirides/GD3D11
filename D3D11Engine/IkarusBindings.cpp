@@ -165,6 +165,11 @@ extern "C"
         if ( GSky* sky = Engine::GAPI->GetSky() ) sky->SetWeatherOverride( overcast );
     }
 
+    /** Forces a TimeOfDay.ini day kind by id for the current world; -1 = drawn per in-game day again. */
+    __declspec(dllexport) void __cdecl GDX_SetTimeOfDayKind( int kind ) {
+        if ( GSky* sky = Engine::GAPI->GetSky() ) sky->SetDayKindOverride( kind < 0 ? -1 : kind );
+    }
+
     /** Sets the weather bias (-1..1): negative is clearer, positive gloomier. */
     __declspec(dllexport) void __cdecl GDX_SetWeatherBias( float bias ) {
         Engine::GAPI->GetRendererState().RendererSettings.WeatherBias = std::clamp( bias, -1.0f, 1.0f );

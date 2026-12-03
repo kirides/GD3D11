@@ -73,7 +73,24 @@ struct TimeOfDayGrade {
     float Kelvin = 6500.0f;                     // sun colour temperature before the strength blend (debug)
     float Strength = 0.0f;                      // effective strength after setting, weather and rain (debug)
     float SunHeight = 0.0f;                     // sine of the sun's elevation (debug)
+    int DayKind = -1;                           // configured day kind in effect today, -1 = none (debug)
+    float CustomWeight = 0.0f;                  // how much a configured tint window replaces the built-in hue
+    XMFLOAT3 CustomColor = { 1.0f, 1.0f, 1.0f };// that window's colour, gamma space (debug)
     bool Active = false;
+};
+
+/** One "HHMM-HHMM=R,G,B" entry of a day kind in TimeOfDay.ini. Hours 0..24, End <= Start wraps past midnight. */
+struct TimeOfDayTintWindow {
+    float StartHour = 0.0f;
+    float EndHour = 0.0f;
+    XMFLOAT3 Color = { 1.0f, 1.0f, 1.0f };      // gamma space 0..1; only the hue is used
+};
+
+/** A day kind: the tint windows one in-game day follows. One kind is drawn per day, weighted. */
+struct TimeOfDayDayKind {
+    int Id = 0;
+    float Weight = 1.0f;
+    std::vector<TimeOfDayTintWindow> Windows;
 };
 
 class zCTexture;
@@ -183,6 +200,16 @@ public:
     void UpdateTimeOfDayGrade();
     const TimeOfDayGrade& GetTimeOfDayGrade() const { return ToDGrade; }
 
+    /** Loads the configured day kinds for a world from the first ini in iniPaths that has a [worldName] or
+        [DEFAULT] section (format: see GSky.cpp). Clears them when none does. */
+    void LoadTimeOfDayTints( const std::string& worldName, const std::vector<std::string>& iniPaths );
+
+    /** Forces a configured day kind by id (scripts, debugging); -1 = drawn per day again. */
+    void SetDayKindOverride( int id ) { DayKindOverride = id; }
+    int GetDayKindOverride() const { return DayKindOverride; }
+    const std::vector<TimeOfDayDayKind>& GetDayKinds() const { return DayKinds; }
+    const std::string& GetDayKindSource() const { return DayKindSource; }
+
     /** Weight (0.3 * overcast) for lerping the fog density toward the rain fog density. */
     float GetWeatherFogDensityWeight() const { return 0.3f * Overcast; }
 
@@ -238,6 +265,19 @@ protected:
     XMFLOAT3 WeatherTint = XMFLOAT3( 1, 1, 1 );
     WeatherDebugInfo WeatherDebug;
     TimeOfDayGrade ToDGrade;
+    std::vector<TimeOfDayDayKind> DayKinds;
+    std::string DayKindSource;          // "file [section]" the day kinds came from, empty = none
+    float DayKindFadeHours = 0.5f;
+    uint32_t DayKindSeed = 0;           // per world, so two worlds don't share a calendar
+    int DayKindOverride = -1;
+    float DayKindLastMaster = 0.0f;
+    int DayKindLocalDays = 0;           // own wrap count for builds without a dayCounter offset
+
+    /** The day kind drawn for a calendar day (or the forced one), nullptr if none. */
+    const TimeOfDayDayKind* GetDayKindForDay( int day ) const;
+
+    /** Blend of the configured windows at this hour: colour (gamma) out, weight 0..1 returned. */
+    float EvaluateDayKindTint( float hour, int day, XMFLOAT3& color, int& kindId ) const;
     bool WeatherSmoothingValid = false;
     int64_t WeatherLastTickNs = 0;
     float WeatherLastMaster = 0.0f;
