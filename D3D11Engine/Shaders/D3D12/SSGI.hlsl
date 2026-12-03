@@ -24,6 +24,7 @@ cbuffer SsgiCB : register( b1 )
     uint  FrameIndex;
     uint  Flags;           // bit 0: history valid, bit 1: last frame's color is valid
     float BlurStep;        // blur tap spacing, half-res pixels
+    float _pad0;           // FogColor may not straddle a 16-byte boundary
     float3 FogColor;       // the lit passes' linear distance fog (World.hlsl), sRGB
     float FogNear;
     float3 FogCamPos;

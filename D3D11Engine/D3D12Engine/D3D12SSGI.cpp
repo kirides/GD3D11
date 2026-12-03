@@ -40,9 +40,11 @@ namespace {
         float ProjA, ProjB, Radius, Thickness;
         UINT RayCount, StepCount, FrameIndex, Flags;
         float BlurStep;
+        float Pad0;         // SsgiCB's packing: FogColor (a float3) starts the next 16-byte register
         FogConstants Fog;   // the lit passes' linear distance fog, which the trace takes back out
     };
-    static_assert( sizeof( SsgiRootConstants ) == 27 * 4, "SsgiRootConstants must match SsgiCB in SSGI.hlsl" );
+    static_assert( sizeof( SsgiRootConstants ) == 28 * 4, "SsgiRootConstants must match SsgiCB in SSGI.hlsl" );
+    static_assert( offsetof( SsgiRootConstants, Fog ) == 80, "SsgiCB FogColor sits at c5.x" );
 }
 
 bool D3D12GraphicsEngine::CreateSsgiResources( INT2 renderSize ) {

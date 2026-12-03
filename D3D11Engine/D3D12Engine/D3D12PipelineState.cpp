@@ -3817,7 +3817,7 @@ bool D3D12PipelineState::CreateSsgi() {
 
     D3D12RootLayout& rs = Layout( "Ssgi" );
     rs.AddCBV( 0, D3D12_SHADER_VISIBILITY_ALL, 0, D3D12RootLayout::RootDataStatic );   // 0: b0 MotionCB
-    rs.AddConstants( 1, 27, D3D12_SHADER_VISIBILITY_ALL );                              // 1: b1 SsgiCB
+    rs.AddConstants( 1, 28, D3D12_SHADER_VISIBILITY_ALL );                              // 1: b1 SsgiCB
     rs.AddStaticSampler( D3D12RootLayout::SamplerPoint( 0, D3D12_SHADER_VISIBILITY_ALL ) );
     rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 1, D3D12_SHADER_VISIBILITY_ALL ) );
     if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )
