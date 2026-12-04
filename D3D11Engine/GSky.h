@@ -76,6 +76,8 @@ struct TimeOfDayGrade {
     int DayKind = -1;                           // configured day kind in effect today, -1 = none (debug)
     float CustomWeight = 0.0f;                  // how much a configured tint window replaces the built-in hue
     XMFLOAT3 CustomColor = { 1.0f, 1.0f, 1.0f };// that window's colour, gamma space (debug)
+    float CustomStrength = 1.0f;                // that window's strength (",S" after the colour)
+    float NightTintWeight = 0.0f;               // how far moonlight, night fog and night clouds move toward CustomColor
     bool Active = false;
 };
 
@@ -84,6 +86,7 @@ struct TimeOfDayTintWindow {
     float StartHour = 0.0f;
     float EndHour = 0.0f;
     XMFLOAT3 Color = { 1.0f, 1.0f, 1.0f };      // gamma space 0..1; only the hue is used
+    float Strength = 1.0f;                      // 0..4, optional 4th value: how hard the hue is pushed
 };
 
 /** A day kind: the tint windows one in-game day follows. One kind is drawn per day, weighted. */
@@ -196,6 +199,10 @@ public:
     /** Gamma-space sun colour with this frame's time-of-day tint (D3D12/Vulkan; unchanged elsewhere). */
     XMFLOAT3 GradeSunColor( const XMFLOAT3& sunColorSrgb ) const;
 
+    /** A night colour (moonlight, night fog, night clouds) moved toward a configured day kind's window colour,
+        brightness kept. Unchanged without an active window. */
+    XMFLOAT3 GradeNightColor( const XMFLOAT3& colorSrgb ) const;
+
     /** Per-frame time-of-day colour grade (called at the end of RenderSky). */
     void UpdateTimeOfDayGrade();
     const TimeOfDayGrade& GetTimeOfDayGrade() const { return ToDGrade; }
@@ -277,7 +284,7 @@ protected:
     const TimeOfDayDayKind* GetDayKindForDay( int day ) const;
 
     /** Blend of the configured windows at this hour: colour (gamma) out, weight 0..1 returned. */
-    float EvaluateDayKindTint( float hour, int day, XMFLOAT3& color, int& kindId ) const;
+    float EvaluateDayKindTint( float hour, int day, XMFLOAT3& color, float& strength, int& kindId ) const;
     bool WeatherSmoothingValid = false;
     int64_t WeatherLastTickNs = 0;
     float WeatherLastMaster = 0.0f;

@@ -44,6 +44,7 @@ cbuffer PFXBuffer : register( b0 )
     float2 HF_JitterOffset;
 
     float4 HF_SunGlow;         // rgb = time-of-day glow toward a low sun (0 = off), see GSky::UpdateTimeOfDayGrade
+    float4 HF_NightFog;        // rgb = open-sky night haze (day kinds may tint it), w = 1 when set
 };
 
 cbuffer FogCompositeCB : register( b2 )
@@ -179,7 +180,7 @@ float4 ComputeHeightFog( float2 texcoord )
     // Darken / lighten the fog based on the day/night cycle (values copied from the D3D11 composition shader).
     float3 nightFogColor = float3( 0.12f, 0.18f, 0.27f );
     float nightTimeBlend = saturate( -AC_LightPos.y * 4.0f );
-    color = lerp( color, nightFogColor, nightTimeBlend );
+    color = lerp( color, HF_NightFog.w > 0.5f ? HF_NightFog.rgb : nightFogColor, nightTimeBlend );
 
     float darknessFactor = 2.5f;
     // AC_LightPos is a cbuffer scalar (frame-uniform), not per-pixel data.

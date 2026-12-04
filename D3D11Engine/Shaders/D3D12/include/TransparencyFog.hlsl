@@ -36,6 +36,7 @@ struct HeightfogData {
     float2 ProjAB;
     float2 JitterOffset;
     float4 SunGlow;
+    float4 NightFog;
 };
 
 TransparencyFrameData LoadTransparencyFrame( uint index )
@@ -77,7 +78,7 @@ float3 ApplyTransparencyFog( TransparencyFrameData tf, uint mode, float3 color, 
 
     ConstantBuffer<AtmosphereData> atmo = GD_HEAP( tf.AtmosphereIndex );
     float3 fogColor = ApplyAtmosphericScatteringGround( atmo, rel, hf.FogColorMod, true );
-    fogColor = lerp( fogColor, float3( 0.12, 0.18, 0.27 ), saturate( -atmo.AC_LightPos.y * 4.0 ) );
+    fogColor = lerp( fogColor, hf.NightFog.w > 0.5 ? hf.NightFog.rgb : float3( 0.12, 0.18, 0.27 ), saturate( -atmo.AC_LightPos.y * 4.0 ) );
     float darkness = 2.5;
     [branch]
     if ( atmo.AC_LightPos.y > 0.0 ) darkness -= atmo.AC_LightPos.y * 0.8;
