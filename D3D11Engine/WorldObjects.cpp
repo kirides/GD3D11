@@ -14,6 +14,9 @@
 #include "MorphGpu.h"
 
 MeshVisualInfo::~MeshVisualInfo() {
+    // Backends that cache this pointer (D3D12's VOB arena retry list) must drop it before anything below
+    // or in the base class frees what they would read through it.
+    if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->OnMeshVisualInfoDestroyed( this );
     // Node attachments may be extracted on a worker thread (WorldConverter::ExtractNodeVisualAsync).
     // Never free the target out from under a running job.
     if ( !GetIsReady() ) {

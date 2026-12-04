@@ -112,6 +112,10 @@ void D3D12GraphicsEngine::OnMeshInfoDestroyed( MeshInfo* mesh ) {
 
 void D3D12GraphicsEngine::OnSkeletalMeshInfoDestroyed( SkeletalMeshInfo* mesh ) { m_SkelArena->Forget( mesh->ArenaSlot ); }
 
+void D3D12GraphicsEngine::OnMeshVisualInfoDestroyed( MeshVisualInfo* visual ) {
+    if ( m_VobArena ) m_VobArena->ForgetVisual( visual );
+}
+
 D3D12GraphicsEngine::~D3D12GraphicsEngine() {
     D3D12ShaderBackend::CancelPrecompile();   // join the shader workers before anything they could touch goes away
     if ( m_PipelineBuildThread.joinable() ) m_PipelineBuildThread.join();

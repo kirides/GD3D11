@@ -410,6 +410,10 @@ public:
     virtual void OnMeshInfoDestroyed( MeshInfo* mesh ) {}
     /** Same contract as OnMeshInfoDestroyed, for SkeletalMeshInfo::~SkeletalMeshInfo(). */
     virtual void OnSkeletalMeshInfoDestroyed( SkeletalMeshInfo* mesh ) {}
+    /** Called first thing in MeshVisualInfo::~MeshVisualInfo(), before its meshes are freed. Same contract as
+        OnMeshInfoDestroyed, for backends that keep raw MeshVisualInfo* pointers around (D3D12's VOB arena
+        retry list for visuals whose extraction hasn't finished yet). Any thread. */
+    virtual void OnMeshVisualInfoDestroyed( MeshVisualInfo* visual ) {}
 
     /** Reloads shaders */
     virtual XRESULT ReloadShaders( ShaderCategory categories = ShaderCategory::All ) { return XR_SUCCESS; }

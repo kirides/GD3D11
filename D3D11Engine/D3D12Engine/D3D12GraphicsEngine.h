@@ -310,6 +310,7 @@ public:
     // Purges the VOB arena's cache of this MeshInfo* before it's freed - see BaseGraphicsEngine's doc comment.
     void OnMeshInfoDestroyed( MeshInfo* mesh ) override;
     void OnSkeletalMeshInfoDestroyed( SkeletalMeshInfo* mesh ) override;
+    void OnMeshVisualInfoDestroyed( MeshVisualInfo* visual ) override;
     void OnLoadWorld() override;
     void OnVobsReset() override;
     void OnWorldMeshReset() override;
