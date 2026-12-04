@@ -80,6 +80,10 @@ public:
     bool OnVobLeft( const zCVob* vob, DirectX::XMFLOAT4* bakedSphere = nullptr );
     /** A bindless slot was freed; templates naming it stop drawing until the visual is re-resolved. */
     void OnSrvSlotFreed( UINT slot );
+    /** A MeshVisualInfo is being destroyed (~MeshVisualInfo, main thread). Every table visual built from it stops
+        drawing and forgets the pointer, so nothing reads it again and a new info at the same address can't be
+        mistaken for it. Its vobs leave through OnVobLeft. */
+    void ForgetVisual( const MeshVisualInfo* info );
     /** A MaterialInfo changed (per-material roughness): every ready visual is queued for a template re-resolve. */
     void InvalidateMaterials();
     /** Re-uploads every static VOB instance (their colors carry the static-light far field). */

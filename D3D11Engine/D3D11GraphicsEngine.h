@@ -596,6 +596,10 @@ protected:
     unsigned int m_TransparencyFogFrame = 0xFFFFFFFF;
     // DummyShadowCubemapTexture moved into ShadowMaps
     std::unique_ptr<D3D11ShadowMap> ShadowMaps;
+public:
+    void WaitForVobReaders() override;
+    void OnMaterialInfoDeleted() override { m_LastMaterialInfo = nullptr; }
+protected:
 
     /** Deferred renderer (GBuffer pass, lighting pass, shader selection) */
     std::unique_ptr<D3D11DeferredRenderer> DeferredRenderer;

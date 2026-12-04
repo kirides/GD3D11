@@ -237,6 +237,11 @@ public:
                 camera.SetFarPlane( 25000.0f );
             }
             HookedFunctions::OriginalFunctions.original_zCWorldRender( thisptr, camera );
+
+            // Dead effects found while rendering leave the world here, outside every loop of ours and outside
+            // the exception filter: a fault inside zCWorld::RemoveVob must not be swallowed with the BSP half
+            // updated.
+            Engine::GAPI->FlushPendingVobRemovals();
         }
     }
 
@@ -258,5 +263,17 @@ public:
 
     void RemoveVob( zCVob* vob ) {
         reinterpret_cast<void( __fastcall* )( zCWorld*, int, zCVob* )>( GothicMemoryLocations::zCWorld::RemoveVob )( this, 0, vob );
+    }
+
+    /** What ZenGin's own virtual RemoveVob call does for the game world: oCWorld::RemoveVob, which also clears
+        oCWorld's object lists before zCWorld::RemoveVob. Called through the patched entry, so other mods that
+        hook it (multiplayer clients tracking effect vobs) see the removal too. Only for the main world, which is
+        always an oCWorld in the game. */
+    void RemoveVobLikeEngine( zCVob* vob ) {
+#ifdef BUILD_SPACER
+        RemoveVob( vob );
+#else
+        reinterpret_cast<void( __fastcall* )( zCWorld*, int, zCVob* )>( GothicMemoryLocations::oCWorld::RemoveVob )( this, 0, vob );
+#endif
     }
 };

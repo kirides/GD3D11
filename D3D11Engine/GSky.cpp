@@ -192,19 +192,27 @@ void GSky::SetCustomCloudAndNightTexture( int idx, bool isNightTexture, bool isO
     }
 }
 
+void GSky::HoldZenTexture( zCTexture*& slot, zCTexture* texture ) {
+    if ( slot == texture ) return;
+    if ( texture ) zCObject_AddRef( texture );
+    zCTexture* old = std::exchange( slot, texture );
+    if ( old ) zCObject_Release( old );
+}
+
 /** Sets the custom sky texture */
 void GSky::SetCustomSkyTexture_ZenGin( bool isNightTexture, zCTexture* texture, bool isOldWorld ) {
     if ( !texture ) {
         if ( isNightTexture ) {
             XLE( Engine::GraphicsEngine->CreateTexture( NightTexture ) );
             XLE( NightTexture->Init( "system\\GD3D11\\Textures\\starsh.dds" ) );
-            NightTexture_Zen = nullptr;
+            HoldZenTexture( NightTexture_Zen, nullptr );
         } else {
             SetSkyTexture( isOldWorld ? ESkyTexture::ST_OldWorld : ESkyTexture::ST_NewWorld );
-            CloudTexture_Zen = nullptr;
+            HoldZenTexture( CloudTexture_Zen, nullptr );
         }
     } else {
-        (isNightTexture ? NightTexture_Zen : CloudTexture_Zen) = texture;
+        // Drawn every frame from now on, so it needs a reference of its own: the script's may be dropped.
+        HoldZenTexture( isNightTexture ? NightTexture_Zen : CloudTexture_Zen, texture );
         if ( !isNightTexture ) {
             Atmosphere.WaveLengths = isOldWorld ? float3( 0.54f, 0.56f, 0.60f ) : float3( 0.63f, 0.57f, 0.50f );
         }

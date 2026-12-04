@@ -26,6 +26,15 @@ public:
     /** Drops every entry built from this visual - Gothic frees it once we return */
     void OnVisualDeleted( zCVisual* visual );
 
+    /** True if a cached preview draws this shared skeletal visual info. */
+    bool UsesSkeletalVisualInfo( const BaseVisualInfo* info ) const;
+
+    /** Drops every cached preview drawing this skeletal visual info - it is deleted once we return. */
+    void OnSkeletalVisualInfoDeleted( const BaseVisualInfo* info );
+
+    /** World teardown: every visual info the previews borrow is deleted with it. */
+    void Reset();
+
     /** Draws the inventory for the given world */
     void DrawInventory( zCWorld* world, zCCamera& camera );
 

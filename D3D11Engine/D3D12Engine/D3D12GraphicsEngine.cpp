@@ -114,6 +114,9 @@ void D3D12GraphicsEngine::OnSkeletalMeshInfoDestroyed( SkeletalMeshInfo* mesh ) 
 
 void D3D12GraphicsEngine::OnMeshVisualInfoDestroyed( MeshVisualInfo* visual ) {
     if ( m_VobArena ) m_VobArena->ForgetVisual( visual );
+    // The GPU scene table and the RT BLAS cache key on the pointer too.
+    if ( m_GpuScene ) m_GpuScene->ForgetVisual( visual );
+    if ( m_RayTracing ) m_RayTracing->OnMeshVisualInfoDestroyed( visual );
 }
 
 D3D12GraphicsEngine::~D3D12GraphicsEngine() {
@@ -124,14 +127,18 @@ D3D12GraphicsEngine::~D3D12GraphicsEngine() {
     m_AliasArena.Clear();
     if ( m_SwapChainReady ) {
         WaitForGpuIdle();
-        // Force-run all remaining cleanups — the GPU is idle, so every deferral has expired.
-        std::deque<PendingCleanupJob> jobs;
-        {
-            std::lock_guard<std::mutex> lock( m_CleanupMutex );
-            jobs.swap( m_PendingCleanupJobs );
-        }
-        for ( auto& pending : jobs ) {
-            if ( pending.Job ) pending.Job();
+        // Force-run all remaining cleanups — the GPU is idle, so every deferral has expired. Until empty: a job
+        // can queue its next step (QueueSrvResourceForRelease).
+        for ( ;; ) {
+            std::deque<PendingCleanupJob> jobs;
+            {
+                std::lock_guard<std::mutex> lock( m_CleanupMutex );
+                jobs.swap( m_PendingCleanupJobs );
+            }
+            if ( jobs.empty() ) break;
+            for ( auto& pending : jobs ) {
+                if ( pending.Job ) pending.Job();
+            }
         }
     }
     m_CleanupClosed = true;
@@ -2006,11 +2013,22 @@ XRESULT D3D12GraphicsEngine::SetWindow( HWND hWnd ) {
 
 void D3D12GraphicsEngine::QueueSrvResourceForRelease( UINT slot, Microsoft::WRL::ComPtr<Rhi::Resource> resource )
 {
-    QueueCleanupJob( [this, slot, resource = std::move(resource)]() {
-        // Recycle the descriptor slot safely
-        this->FreeSrvSlot( slot );
+    // Two steps. The GPU scene and world tables keep naming this slot until they re-resolve, and frames
+    // recorded in between still sample it, so the deadline is the last frame that used it, not the frame the
+    // texture died in:
+    //  1. now: they learn the slot is retiring, and their next ProcessFeedback re-resolves every template /
+    //     material naming it (thread safe: a texture can die on a loader thread);
+    //  2. once the frame that queued this has retired, the job re-queues itself, so the slot is rewritten,
+    //     recycled and the resource dropped only after the frames that may still have named it retired too.
+    if ( m_GpuScene ) m_GpuScene->OnSrvSlotFreed( slot );
+    if ( m_GpuWorld ) m_GpuWorld->OnSrvSlotFreed( slot );
+    QueueCleanupJob( [this, slot, resource = std::move( resource )]() mutable {
+        QueueCleanupJob( [this, slot, resource = std::move( resource )]() {
+            // Recycle the descriptor slot safely
+            this->FreeSrvSlot( slot );
 
-        // The ComPtr 'resource' capture naturally dies here, releasing the ID3D12Resource;
+            // The ComPtr 'resource' capture naturally dies here, releasing the ID3D12Resource;
+        } );
     } );
 }
 

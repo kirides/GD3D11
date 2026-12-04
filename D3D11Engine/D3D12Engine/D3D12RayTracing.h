@@ -102,6 +102,9 @@ public:
     void OnLoadWorld();
     /** Any thread; applied at the next scene build or idle tick. */
     void OnMeshInfoDestroyed( const MeshInfo* mesh );
+    /** Same, for a MeshVisualInfo: its cached BLAS entry goes even if it never got geometry (an Empty entry has
+        no MeshToVisual link, so destroyed meshes alone would never evict it). */
+    void OnMeshVisualInfoDestroyed( const MeshVisualInfo* visual );
 
 private:
     struct Impl;

@@ -6551,6 +6551,10 @@ void XM_CALLCONV D3D11GraphicsEngine::DrawWorldAroundForWorldShadow( FXMVECTOR p
             static std::vector<SkeletalVobInfo*> _2;
             potentialCasters.reserve( 1024 );
             potentialCasters.clear();
+            // Static only for their capacity: never cleared, they grew by every visible light and skeletal vob
+            // every frame it rained (out of memory in a long session) and kept pointers to freed infos.
+            _1.clear();
+            _2.clear();
 
             LegacyRenderQueueProxy q( potentialCasters, _1, _2 );
             RndCullContext ctx;
@@ -6574,7 +6578,9 @@ void XM_CALLCONV D3D11GraphicsEngine::DrawWorldAroundForWorldShadow( FXMVECTOR p
             ctx.drawFlags.CullVobs = rs.DebugSettings.Culling.CullVobs;
             ctx.drawFlags.CollectIndoorVobs = true;
             ctx.drawFlags.CollectMobs = true;
-            ctx.drawFlags.CollectLights = true;
+            // The rain map needs no lights, and only the main camera pass may create light infos and shadow
+            // cubes (GothicAPI::CollectVisibleVobs).
+            ctx.drawFlags.CollectLights = false;
             Engine::GAPI->CollectVisibleVobs( ctx );
         }
 
@@ -9740,6 +9746,11 @@ XRESULT D3D11GraphicsEngine::OnVobRemovedFromWorld( zCVob* vob ) {
     DebugPointlight = nullptr;
 
     return XR_SUCCESS;
+}
+
+void D3D11GraphicsEngine::WaitForVobReaders() {
+    // ThreadedShadowCulling: the cascade cull jobs walk the leaf lists until DrawWorldShadow joins them.
+    if ( ShadowMaps ) ShadowMaps->WaitShadowCullingComplete();
 }
 
 void D3D11GraphicsEngine::OnVobBecameDynamic( zCVob* vob ) {

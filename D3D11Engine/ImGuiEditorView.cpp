@@ -1462,6 +1462,20 @@ GVegetationBox* ImGuiEditorView::TraceVegetationBoxes(const XMFLOAT3& wPos, cons
     return b;
 }
 
+void ImGuiEditorView::OnMaterialDeleted(const zCMaterial* mat) {
+    if (mat && Selection.SelectedMaterial == mat) {
+        Selection.Reset();
+        ShowVobSettingsDialog = false;
+    }
+}
+
+void ImGuiEditorView::OnMeshInfoDestroyed(const MeshInfo* mesh) {
+    if (mesh && Selection.SelectedMesh == mesh) {
+        Selection.Reset();
+        ShowVobSettingsDialog = false;
+    }
+}
+
 XRESULT ImGuiEditorView::OnVobRemovedFromWorld(zCVob* vob) {
     if (TracedSkeletalVobInfo && TracedSkeletalVobInfo->Vob == vob) {
         TracedSkeletalVobInfo = nullptr;

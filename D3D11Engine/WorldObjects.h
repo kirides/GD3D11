@@ -8,6 +8,7 @@
 #include "ConstantBufferStructs.h"
 #include "BaseShadowedPointLight.h"
 #include "GfxVertexBuffer.h"
+#include "LifetimeDebug.h"
 
 class zCMaterial;
 class zCPolygon;
@@ -116,6 +117,7 @@ struct MeshInfo {
     MeshInfo& operator=(const MeshInfo& other) = delete;
 
     virtual ~MeshInfo();
+    LIFETIME_TRACKED_DELETE
 
     /** Creates buffers for this mesh info */
     XRESULT Create( ExVertexStruct* vertices, unsigned int numVertices, VERTEX_INDEX* indices, unsigned int numIndices );
@@ -255,6 +257,7 @@ struct SkeletalMeshInfo {
     SkeletalMeshInfo& operator=(const SkeletalMeshInfo& other) = delete;
 
     ~SkeletalMeshInfo();
+    LIFETIME_TRACKED_DELETE
 
     std::unique_ptr<GfxVertexBuffer> MeshVertexBuffer;
     std::unique_ptr<GfxVertexBuffer> MeshIndexBuffer;
@@ -288,6 +291,7 @@ struct BaseVisualInfo {
     virtual ~BaseVisualInfo() {
         Meshes.clear();
     }
+    LIFETIME_TRACKED_DELETE
 
     std::map<zCMaterial*, std::vector<std::unique_ptr<MeshInfo>>> Meshes;
 
@@ -425,6 +429,7 @@ struct BaseVobInfo {
     BaseVobInfo& operator=(const BaseVobInfo& other) = delete;
     
     virtual ~BaseVobInfo() = default;
+    LIFETIME_TRACKED_DELETE
     /** Visual for this vob */
     BaseVisualInfo* VisualInfo;
 
@@ -549,6 +554,7 @@ struct VobLightInfo {
     VobLightInfo& operator=(const VobLightInfo& other) = delete;
 
     ~VobLightInfo() = default;
+    LIFETIME_TRACKED_DELETE
 
     /** Vob the data came from */
     zCVobLight* Vob;
@@ -687,5 +693,14 @@ struct TransparencyVobInfo {
     SkeletalVobInfo* skeletalVob;
     VobInfo* normalVob;
 };
+
+// LIFETIME_TRACKED_DELETE frees with the plain (not the aligned) operator delete.
+static_assert( alignof( MeshInfo ) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__ );
+static_assert( alignof( SkeletalMeshInfo ) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__ );
+static_assert( alignof( MeshVisualInfo ) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__ );
+static_assert( alignof( SkeletalMeshVisualInfo ) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__ );
+static_assert( alignof( VobInfo ) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__ );
+static_assert( alignof( SkeletalVobInfo ) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__ );
+static_assert( alignof( VobLightInfo ) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__ );
 
 #pragma warning( pop )

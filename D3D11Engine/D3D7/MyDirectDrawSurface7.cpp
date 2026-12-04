@@ -164,6 +164,9 @@ MyDirectDrawSurface7::~MyDirectDrawSurface7() {
         && Engine::GraphicsEngine->GetUIRenderer2D().HasPending() ) {
         Engine::GraphicsEngine->FlushUI2D();
     }
+    // D3D12's cascade jobs resolve materials through surfaces while the game thread may be caching textures
+    // in and out: join them before the texture they could be reading goes.
+    if ( EngineTexture && Engine::GAPI ) Engine::GAPI->WaitForVobReaders();
     delete EngineTexture;
 
     // The maps themselves belong to the shared cache — dropping our share is all that's needed, and

@@ -3,6 +3,7 @@
 #include "GothicAPI.h"
 #include "D3D11GraphicsEngine.h"
 #include "HookExceptionFilter.h"
+#include "LifetimeDebug.h"
 #include "ThreadPool.h"
 #include "ImGuiShim.h"
 #include "D3D12Engine/D3D12Device.h"
@@ -150,6 +151,7 @@ namespace Engine {
 
         Logging::Inf( "Loading modules for stacktracer" );
         InitCrashStackWalker();
+        LifetimeDebug::LogActiveSwitches();
 
         Logging::Inf( "Initializing GothicAPI" );
 

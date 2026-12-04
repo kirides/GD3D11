@@ -16,12 +16,45 @@ namespace MorphGpu {
         std::mutex s_Mutex;
 
         gtl::flat_hash_map<zCMorphMeshProto*, std::unique_ptr<Prototype>> s_Prototypes;
-        /** Prototypes displaced by a recycled zCMorphMeshProto address (see BuildPrototype). Kept alive
-            rather than freed so a Prototype* is stable for the session: the backends cache their uploaded
-            GPU tables under that pointer, and a reused address would silently alias them. Only ever grows on
-            a world change that recycles an address, i.e. essentially never. */
+        /** Prototypes displaced by a recycled zCMorphMeshProto address or retired as idle (see BuildPrototype and
+            TakeJobs). Not freed here: the backends cache their uploaded GPU tables under the Prototype pointer and
+            queued Jobs may still name it. TakeRetired hands them to the backend once no Job does. */
         std::vector<std::unique_ptr<Prototype>> s_Retired;
         size_t s_TableBytes = 0;
+        uint64_t s_Tick = 0;   // bumped by TakeJobs, i.e. once per frame
+        /** A prototype nobody registered for this many frames is retired: its proto has most likely been freed
+            (NPC streaming in multiplayer churns head meshes), and keeping every one would grow without bound. */
+        constexpr uint64_t kIdleTicks = 3600;
+
+        void Retire( gtl::flat_hash_map<zCMorphMeshProto*, std::unique_ptr<Prototype>>::iterator it ) {
+            Prototype* p = it->second.get();
+            s_TableBytes -= p->Positions.size() * sizeof( float3 ) + p->Indices.size() * sizeof( uint32_t );
+            s_Retired.push_back( std::move( it->second ) );
+            s_Prototypes.erase( it );
+        }
+
+        void RecordIdentity( Prototype& p, zCMorphMeshProto* protoObj ) {
+            p.IdRefMesh = protoObj->GetMorphRefMesh();
+            p.IdRefPos = protoObj->GetMorphRefMeshVertPos();
+            const int numAnis = protoObj->GetNumAnis();
+            p.IdAnis.clear();
+            p.IdAnis.reserve( numAnis > 0 ? numAnis : 0 );
+            for ( int i = 0; i < numAnis; i++ ) {
+                zCMorphMeshAni* ani = protoObj->GetAni( i );
+                p.IdAnis.emplace_back( ani, ani ? ani->GetVertPosMatrix() : nullptr );
+            }
+        }
+
+        bool IdentityMatches( const Prototype& p, zCMorphMeshProto* protoObj ) {
+            if ( p.IdRefMesh != protoObj->GetMorphRefMesh() || p.IdRefPos != protoObj->GetMorphRefMeshVertPos() ) return false;
+            const int numAnis = protoObj->GetNumAnis();
+            if ( numAnis < 0 || static_cast<size_t>( numAnis ) != p.IdAnis.size() ) return false;
+            for ( int i = 0; i < numAnis; i++ ) {
+                zCMorphMeshAni* ani = protoObj->GetAni( i );
+                if ( p.IdAnis[i].first != ani || p.IdAnis[i].second != ( ani ? ani->GetVertPosMatrix() : nullptr ) ) return false;
+            }
+            return true;
+        }
 
         std::vector<Job> s_Jobs;
         std::vector<ChannelRecord> s_Channels;
@@ -47,21 +80,23 @@ namespace MorphGpu {
 
             auto it = s_Prototypes.find( protoObj );
             if ( it != s_Prototypes.end() ) {
-                // Nothing frees these, but ZENGIN's resource manager can drop a .MMS prototype on a world
-                // change and hand the same ADDRESS back for a different one. Cheap identity re-check rather
-                // than trusting the pointer: a recycled entry would fold heads against another head's tables.
+                // ZENGIN frees .MMS prototypes (world changes, NPCs streaming out) and hands the same ADDRESS
+                // back for a different one - or for the same file loaded again, whose anis then live elsewhere.
+                // Identity re-check rather than trusting the pointer: a recycled entry would fold heads against
+                // another head's tables, or miss every ani and freeze the face.
                 Prototype* cached = it->second.get();
-                if ( !cached->Valid || cached->MeshNumVert == meshNumVert ) {
+                if ( cached->MeshNumVert == meshNumVert && IdentityMatches( *cached, protoObj ) ) {
+                    cached->LastUsed = s_Tick;
                     return cached;
                 }
-                s_TableBytes -= cached->Positions.size() * sizeof( float3 )
-                    + cached->Indices.size() * sizeof( uint32_t );
-                s_Retired.push_back( std::move( it->second ) );
-                s_Prototypes.erase( it );
+                Retire( it );
             }
 
             auto owned = std::make_unique<Prototype>();
             Prototype& p = *owned;
+            RecordIdentity( p, protoObj );
+            p.LastUsed = s_Tick;
+            p.MeshNumVert = meshNumVert;   // also for an invalid prototype: part of its identity check
             const char* name = protoObj->GetName() && protoObj->GetName()->ToChar()
                 ? protoObj->GetName()->ToChar() : "?";
 
@@ -72,7 +107,6 @@ namespace MorphGpu {
                 s_Prototypes.emplace( protoObj, std::move( owned ) );
                 return raw;   // Valid stays false
             }
-            p.MeshNumVert = meshNumVert;
 
             // --- Positions: the rest base first, then every ani's vertPosMatrix ---
             // A refShape ani's own block doubles as a rest base (CalcVertPositions adds
@@ -295,6 +329,16 @@ namespace MorphGpu {
 
     void TakeJobs( std::vector<Job>& outJobs, std::vector<ChannelRecord>& outChannels ) {
         std::scoped_lock lock( s_Mutex );
+        ++s_Tick;
+        // Idle prototypes go: their zCMorphMeshProto is most likely freed, and a later Register of a live one
+        // simply rebuilds it.
+        if ( ( s_Tick & 63u ) == 0u ) {
+            for ( auto it = s_Prototypes.begin(); it != s_Prototypes.end(); ) {
+                auto next = std::next( it );
+                if ( s_Tick - it->second->LastUsed > kIdleTicks ) Retire( it );
+                it = next;
+            }
+        }
         // Every queued mesh is alive here (Forget purged the dying ones), so clearing through the pointer is safe.
         for ( const Job& job : s_Jobs ) {
             job.Mesh->MorphFoldQueued = false;
@@ -313,4 +357,14 @@ namespace MorphGpu {
     }
 
     size_t ResidentTableBytes() { return s_TableBytes; }
+
+    void TakeRetired( std::vector<std::unique_ptr<Prototype>>& out ) {
+        std::scoped_lock lock( s_Mutex );
+        for ( auto it = s_Retired.begin(); it != s_Retired.end(); ) {
+            const Prototype* p = it->get();
+            if ( std::ranges::any_of( s_Jobs, [p]( const Job& job ) { return job.Proto == p; } ) ) { ++it; continue; }
+            out.push_back( std::move( *it ) );
+            it = s_Retired.erase( it );
+        }
+    }
 }

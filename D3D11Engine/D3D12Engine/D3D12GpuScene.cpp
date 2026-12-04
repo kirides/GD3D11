@@ -143,7 +143,9 @@ bool D3D12GpuScene::AnyAnimatedCasterIn( const Frustum& f ) const {
     for ( const uint32_t slot : m_MorphSlots ) {
         const VobInfo* vi = m_SlotVob[slot];
         if ( !vi || m_SlotState[slot] != kSlotLive ) continue;
-        auto* morph = reinterpret_cast<zCMorphMesh*>( m_Visuals[m_SlotVisual[slot]].Info->MorphMeshVisual );
+        const MeshVisualInfo* info = m_Visuals[m_SlotVisual[slot]].Info;
+        if ( !info || !info->MorphMeshVisual ) continue;   // forgotten (ForgetVisual)
+        auto* morph = reinterpret_cast<zCMorphMesh*>( info->MorphMeshVisual );
         if ( morph->GetNumAniChannels() > 0 && f.Intersects( vi->LastRenderBBox ) ) return true;
     }
     return false;
@@ -215,6 +217,24 @@ bool D3D12GpuScene::OnVobLeft( const zCVob* vob, XMFLOAT4* bakedSphere ) {
 void D3D12GpuScene::OnSrvSlotFreed( UINT slot ) {
     std::lock_guard<std::mutex> lock( m_FreedMutex );
     if ( m_Built ) m_FreedSlots.push_back( slot );
+}
+
+
+void D3D12GpuScene::ForgetVisual( const MeshVisualInfo* info ) {
+    if ( !info || !m_Built ) return;
+    for ( uint32_t v = 0; v < VisualCount(); ++v ) {
+        Visual& vis = m_Visuals[v];
+        // A MOB visual holds a registry reference on its info, so it can't be dying while it is in the table.
+        if ( vis.Info != info || vis.Mob ) continue;
+        vis.Info = nullptr;
+        // kVisualCpu is the state every path already skips (builds, caster refresh, slot-freed re-resolves);
+        // with no Info, WriteRecord uploads zero instances, so the GPU stops drawing it too.
+        for ( uint32_t t = 0; t < vis.TemplateCapacity; ++t ) m_Templates[vis.TemplateBase + t].Flags &= ~kTemplateReady;
+        vis.State = kVisualCpu;
+        vis.TemplateUsed = 0;
+        vis.CasterStale = false;
+        WriteRecord( v );
+    }
 }
 
 
@@ -769,7 +789,11 @@ void D3D12GpuScene::SnapshotMob( uint32_t m ) {
     for ( uint32_t i = 0; i < mob.SlotCount; ++i ) {
         const uint32_t slot = m_MobSlots[mob.SlotFirst + i];
         MobSlot& ms = m_MobSlotData[slot - m_FirstMobSlot];
-        if ( ms.Node >= bones.size() || nodes->Array[ms.Node]->NodeVisual != ms.NodeVisual ) {
+        // The snapshot's visual must still be the one its mesh was built from: a destroyed node visual has its
+        // info's Visual nulled (SharedVisualRegistry::Unregister), and a new one can reuse the address.
+        const MeshVisualInfo* partInfo = slot < m_SlotVisual.size() ? m_Visuals[m_SlotVisual[slot]].Info : nullptr;
+        if ( ms.Node >= bones.size() || nodes->Array[ms.Node]->NodeVisual != ms.NodeVisual
+            || !partInfo || partInfo->Visual != ms.NodeVisual ) {
             PinMob( m, true, true );   // its node meshes changed: the CPU path keeps it
             return;
         }
