@@ -108,6 +108,11 @@ struct GothicMemoryLocations {
     struct CGameManager {
         static const unsigned int ExitGame = 0x00425780;
 
+        // CGameManager::Done() - the final exit. Unless ZNOFASTEXIT is set it calls exit(0) right away, so the
+        // CRT destroys ZenGin's statics (zCClassDef among them) before ExitProcess. Every caller (MainProg, the
+        // fatal-error path at 0x00425F30) exits right after. Verified against Gothic2.exe 2.6 fix.
+        static const unsigned int Done = 0x004254E0;
+
         // CALL sysEvent inside CGameManager::Run()'s ingame do-while loop - the single
         // funnel point every loop iteration passes through (verified via Ghidra against
         // Gothic2.exe). Patched to wrap frame pacing around the whole iteration instead

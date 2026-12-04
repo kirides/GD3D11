@@ -58,6 +58,11 @@ namespace Engine {
     /** Creates the Global GAPI-Object */
     void CreateGothicAPI();
 
+    /** Called from the CGameManager::Done hook, the last point where ZenGin is fully alive: hands back every
+        reference we hold on engine objects (world, vobs, visuals). Must not wait for ExitProcess, which only
+        runs after the game's CRT has destroyed ZenGin's class-defs. */
+    void OnGameManagerDone();
+
     /** Called from the ExitProcess hook, before the loader detaches any DLL: tears everything down in order. */
     void OnProcessExit( UINT exitCode );
 
