@@ -1003,7 +1003,19 @@ m_TemplateCapacity = capacity;
 
     const UINT f = m_E.GetFrameIndex();
     uint8_t* const staging = m_StagingPtr[f];
-    UINT cursor = 0;
+    // BeginFrame and PrepareDraws both upload in the same frame, through the same staging slot. The copies only
+    // run when the GPU reaches them, so a second call that restarted at offset 0 overwrote the bytes the first
+    // call's copies were still going to read: records and instances landed with another visual's data (garbage
+    // InstanceBase/InstanceCount), and the next cull wrote out of bounds and hung the GPU. A burst of dirty
+    // visuals (a texture purge) in the frame a shader reload stalls is what made both calls carry data.
+    // Each call appends behind what this frame already staged.
+    const size_t frameNumber = Engine::GAPI->GetFrameNumber();
+    if ( m_StagingFrameIndex != f || m_StagingFrameNumber != frameNumber ) {
+        m_StagingFrameIndex = f;
+        m_StagingFrameNumber = frameNumber;
+        m_StagingCursor = 0;
+    }
+    UINT cursor = m_StagingCursor;
     bool table = false, records = false, templates = false;
     struct Copy { Rhi::Resource* Dst; UINT64 DstOffset; UINT SrcOffset; UINT Bytes; };
     static std::vector<Copy> copies;
@@ -1041,6 +1053,7 @@ m_TemplateCapacity = capacity;
         }
     }
     if ( copies.empty() ) return true;
+    m_StagingCursor = cursor;
 
     D3D12ResourceTransition pre[3], post[3];
     UINT nb = 0;
