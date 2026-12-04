@@ -902,9 +902,9 @@ void GSky::UpdateTimeOfDayGrade() {
         const float w = g.SkyHueWeight;
         skyHue = MaxNormalized( XMFLOAT3( kelvinLin.x * std::pow( std::max( t.x, 1e-3f ), w ),
             kelvinLin.y * std::pow( std::max( t.y, 1e-3f ), w ), kelvinLin.z * std::pow( std::max( t.z, 1e-3f ), w ) ) );
-        // Extinction dims the low sun a little too: a fourth root, so dusk turns moodier without the shadowed
-        // side going murky (the sun also feeds the bounce light).
-        g.SkyDim = std::lerp( 1.0f, std::pow( std::clamp( Luma( g.SkyTransmittance ), 0.01f, 1.0f ), 0.25f ), SkyCouplingWeight );
+        // No extra dimming from the extinction: the warmer tint already costs luminance (partly given back
+        // below), and dimming on top made every dusk shot duller in testing.
+        g.SkyDim = 1.0f;
     }
     const XMFLOAT3 bb = MaxNormalized( blend( skyHue, customLin ) );
     // A window's strength pushes the sun's hue harder, but only up to 1.6x: past that the weak channels hit
