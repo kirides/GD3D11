@@ -955,11 +955,13 @@ void GSky::UpdateTimeOfDayGrade() {
     // Sky coupling turns it into a golden glaze: it reaches higher into the golden hour, is stronger, and takes
     // the colour of the sunlight that made it through the air (the same transmittance that deepens the sun).
     const float c = SkyCouplingWeight;
-    const float glow = 0.5f * s * ( 1.0f + 1.0f * c ) * Smoothstep( std::lerp( 0.40f, 0.55f, c ), 0.02f, h )
+    const float glow = 0.5f * s * ( 1.0f + 1.0f * c ) * Smoothstep( std::lerp( 0.40f, 0.70f, c ), 0.02f, h )
         * Smoothstep( -0.14f, -0.01f, h );
-    XMFLOAT3 glowLin = KelvinLinear( kelvin - 700.0f );
+    // Amber, not red: after sunset the colour temperature drops below 1500 K and the glow went rose-magenta, so
+    // with coupling it stays at least ~1900 K and the transmittance is taken at the horizon at the lowest.
+    XMFLOAT3 glowLin = KelvinLinear( std::max( kelvin - 700.0f, std::lerp( 0.0f, 1900.0f, c ) ) );
     if ( g.SkyHueWeight > 0.0f ) {
-        const XMFLOAT3 t = MaxNormalized( g.SkyTransmittance );
+        const XMFLOAT3 t = MaxNormalized( ComputeSunTransmittance( std::max( h, 0.02f ), std::clamp( settings.SunExtinction, 0.5f, 8.0f ) ) );
         const float w = g.SkyHueWeight;
         glowLin = MaxNormalized( XMFLOAT3( glowLin.x * std::pow( std::max( t.x, 1e-3f ), w ),
             glowLin.y * std::pow( std::max( t.y, 1e-3f ), w ), glowLin.z * std::pow( std::max( t.z, 1e-3f ), w ) ) );
