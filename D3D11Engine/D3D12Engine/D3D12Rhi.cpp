@@ -8,8 +8,14 @@
 #include "D3D12EngineCommon.h"
 #include "../Toolbox.h"
 #include "../RHI/ShaderNames.h"
+#include "../RHI/GpuDebug.h"
 
+#include <psapi.h>
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -520,6 +526,110 @@ namespace {
         return serializeHr;
     }
 
+    // ---- Memory telemetry (-D3D12MEMLOG) ----------------------------------------------------------
+
+    /** Samples process memory and the allocator every 500 ms on its own thread, so world loading (no frames) is covered
+        too. Private bytes that move without the D3D12MA numbers moving are CPU-side, driver or debug-layer memory. */
+    class MemTelemetry {
+    public:
+        static constexpr UINT64 kBigAllocation = 16ull << 20;
+
+        void Start( D3D12MA::Allocator* allocator ) {
+            m_Allocator = allocator;
+            m_Thread = std::thread( [this] { Run(); } );
+        }
+        void Stop() {
+            if ( !m_Thread.joinable() ) return;
+            {
+                std::lock_guard<std::mutex> lock( m_Mutex );
+                m_Stop = true;
+            }
+            m_Wake.notify_all();
+            m_Thread.join();
+        }
+        void OnResource( D3D12_HEAP_TYPE heap, const D3D12_RESOURCE_DESC& desc, D3D12MA::Allocation* allocation ) {
+            const UINT64 bytes = allocation ? allocation->GetSize() : 0;
+            m_Resources.fetch_add( 1, std::memory_order_relaxed );
+            m_ResourceBytes.fetch_add( bytes, std::memory_order_relaxed );
+            if ( bytes >= kBigAllocation )
+                Logging::Inf( "D3D12 mem: {} MB {} on the {} heap ({}x{}x{}, format {}, {}).", bytes >> 20,
+                    desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER ? "buffer" : "texture", HeapName( heap ),
+                    desc.Width, desc.Height, desc.DepthOrArraySize, static_cast<int>( desc.Format ),
+                    allocation && allocation->GetHeap() ? "placed" : "committed" );
+        }
+        void OnPipeline() { m_Pipelines.fetch_add( 1, std::memory_order_relaxed ); }
+
+    private:
+        static const char* HeapName( D3D12_HEAP_TYPE heap ) {
+            switch ( heap ) {
+            case D3D12_HEAP_TYPE_DEFAULT: return "default";
+            case D3D12_HEAP_TYPE_UPLOAD: return "upload";
+            case D3D12_HEAP_TYPE_READBACK: return "readback";
+            case D3D12_HEAP_TYPE_GPU_UPLOAD: return "GPU upload";
+            default: return "custom";
+            }
+        }
+        /** Used address space and the largest free block below the process's highest address. */
+        static void AddressSpace( UINT64& used, UINT64& largestFree ) {
+            SYSTEM_INFO si = {};
+            GetSystemInfo( &si );
+            used = 0;
+            largestFree = 0;
+            auto p = static_cast<const uint8_t*>( si.lpMinimumApplicationAddress );
+            const auto end = static_cast<const uint8_t*>( si.lpMaximumApplicationAddress );
+            MEMORY_BASIC_INFORMATION mbi = {};
+            while ( p < end && VirtualQuery( p, &mbi, sizeof( mbi ) ) == sizeof( mbi ) ) {
+                if ( mbi.State == MEM_FREE ) largestFree = std::max<UINT64>( largestFree, mbi.RegionSize );
+                else used += mbi.RegionSize;
+                p = static_cast<const uint8_t*>( mbi.BaseAddress ) + mbi.RegionSize;
+            }
+        }
+        void Run() {
+            UINT64 lastPrivate = 0, lastUsed = 0, lastBlocks = 0;
+            for ( ;; ) {
+                {
+                    std::unique_lock<std::mutex> lock( m_Mutex );
+                    if ( m_Wake.wait_for( lock, std::chrono::milliseconds( 500 ), [this] { return m_Stop; } ) ) return;
+                }
+                PROCESS_MEMORY_COUNTERS_EX pmc = {};
+                pmc.cb = sizeof( pmc );
+                GetProcessMemoryInfo( GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>( &pmc ), sizeof( pmc ) );
+                UINT64 used = 0, largestFree = 0;
+                AddressSpace( used, largestFree );
+                D3D12MA::TotalStatistics stats = {};
+                m_Allocator->CalculateStatistics( &stats );
+                const UINT64 blocks = stats.Total.Stats.BlockBytes;
+                const uint32_t resources = m_Resources.exchange( 0, std::memory_order_relaxed );
+                const UINT64 resourceBytes = m_ResourceBytes.exchange( 0, std::memory_order_relaxed );
+                const uint32_t pipelines = m_Pipelines.exchange( 0, std::memory_order_relaxed );
+                auto moved = []( UINT64 a, UINT64 b ) { return ( a > b ? a - b : b - a ) >= ( 8ull << 20 ); };
+                if ( !moved( pmc.PrivateUsage, lastPrivate ) && !moved( used, lastUsed ) && !moved( blocks, lastBlocks )
+                    && resourceBytes < ( 8ull << 20 ) && pipelines == 0 )
+                    continue;
+                lastPrivate = pmc.PrivateUsage;
+                lastUsed = used;
+                lastBlocks = blocks;
+                auto mb = []( UINT64 v ) { return static_cast<unsigned>( v >> 20 ); };
+                const auto& h = stats.HeapType;
+                Logging::Inf( "D3D12 mem: private {} MB, VA used {} MB, largest free {} MB | D3D12MA blocks/allocs MB:"
+                    " default {}/{}, upload {}/{}, readback {}/{}, GPU upload {}/{} | +{} resources ({} MB), +{} pipelines",
+                    mb( pmc.PrivateUsage ), mb( used ), mb( largestFree ),
+                    mb( h[0].Stats.BlockBytes ), mb( h[0].Stats.AllocationBytes ), mb( h[1].Stats.BlockBytes ), mb( h[1].Stats.AllocationBytes ),
+                    mb( h[2].Stats.BlockBytes ), mb( h[2].Stats.AllocationBytes ), mb( h[4].Stats.BlockBytes ), mb( h[4].Stats.AllocationBytes ),
+                    resources, mb( resourceBytes ), pipelines );
+            }
+        }
+
+        D3D12MA::Allocator* m_Allocator = nullptr;
+        std::thread m_Thread;
+        std::mutex m_Mutex;
+        std::condition_variable m_Wake;
+        bool m_Stop = false;
+        std::atomic<uint32_t> m_Resources{ 0 };
+        std::atomic<UINT64> m_ResourceBytes{ 0 };
+        std::atomic<uint32_t> m_Pipelines{ 0 };
+    };
+
     // ---- Device ---------------------------------------------------------------------------------
 
     class DeviceImpl final : public Rhi::Device {
@@ -551,6 +661,11 @@ namespace {
             m_Caps.RootSignature11 = SerializeVersionedRootSignatureProc() != nullptr
                 && QueryHighestRootSignatureVersion( d ) >= D3D_ROOT_SIGNATURE_VERSION_1_1;
             m_Caps.GpuUploadHeap = m_Allocator->IsGPUUploadHeapSupported();
+            if ( GpuDebug::D3D12MemLog() ) {
+                m_MemLog = std::make_unique<MemTelemetry>();
+                m_MemLog->Start( m_Allocator.Get() );
+                Logging::Inf( "D3D12 mem: telemetry on (-D3D12MEMLOG)." );
+            }
             D3D12_FEATURE_DATA_ARCHITECTURE1 architecture = {};
             if ( SUCCEEDED( d->CheckFeatureSupport( D3D12_FEATURE_ARCHITECTURE1, &architecture, sizeof( architecture ) ) ) ) {
                 m_Caps.Integrated = architecture.UMA == TRUE;
@@ -616,6 +731,7 @@ namespace {
                     IID_PPV_ARGS( resource.GetAddressOf() ) );
             }
             if ( FAILED( hr ) ) return hr;
+            if ( m_MemLog ) m_MemLog->OnResource( heapType, *desc, allocation.Get() );
             *outResource = new ResourceImpl( std::move( resource ), std::move( allocation ) );
             return S_OK;
         }
@@ -735,6 +851,7 @@ namespace {
             ComPtr<ID3D12PipelineState> pso;
             const HRESULT hr = Native()->CreateGraphicsPipelineState( &n, IID_PPV_ARGS( pso.GetAddressOf() ) );
             if ( FAILED( hr ) ) return hr;
+            if ( m_MemLog ) m_MemLog->OnPipeline();
             NameFromShaders( pso.Get(), ShaderNames::Describe( n.VS.pShaderBytecode, n.VS.BytecodeLength, n.PS.pShaderBytecode, n.PS.BytecodeLength ) );
             *outPso = new PipelineStateImpl( std::move( pso ), n.pRootSignature );
             return hr;
@@ -749,6 +866,7 @@ namespace {
             ComPtr<ID3D12PipelineState> pso;
             const HRESULT hr = Native()->CreateComputePipelineState( &n, IID_PPV_ARGS( pso.GetAddressOf() ) );
             if ( FAILED( hr ) ) return hr;
+            if ( m_MemLog ) m_MemLog->OnPipeline();
             NameFromShaders( pso.Get(), ShaderNames::Lookup( n.CS.pShaderBytecode, n.CS.BytecodeLength ) );
             *outPso = new PipelineStateImpl( std::move( pso ), n.pRootSignature );
             return hr;
@@ -811,6 +929,7 @@ namespace {
         }
 
         ~DeviceImpl() override {
+            if ( m_MemLog ) m_MemLog->Stop();
             if ( !m_Allocator ) return;
             D3D12MA::TotalStatistics stats = {};
             m_Allocator->CalculateStatistics( &stats );
@@ -832,6 +951,7 @@ namespace {
         // The allocator is released before the device it allocates from.
         D3D12Device m_D3D;
         ComPtr<D3D12MA::Allocator> m_Allocator;
+        std::unique_ptr<MemTelemetry> m_MemLog;   // -D3D12MEMLOG; stopped before the allocator goes
         ComPtr<ID3D12Device10> m_Device10;   // CreatePlacedResource2; null without enhanced barriers
         ComPtr<ID3D12Device5> m_Device5;     // acceleration-structure prebuild info; null without ray queries
         ComPtr<Rhi::CommandQueue> m_DirectQueue;
