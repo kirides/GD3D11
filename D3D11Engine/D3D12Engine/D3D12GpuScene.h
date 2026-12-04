@@ -287,6 +287,10 @@ void MoveVisualToCpu( uint32_t v );
     static constexpr UINT kStagingBytes = 128 * 1024;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_Staging[kFrames];
     uint8_t* m_StagingPtr[kFrames] = {};
+    // UploadDirty's fill level of the current frame's staging slot (it runs more than once a frame).
+    UINT m_StagingCursor = 0;
+    UINT m_StagingFrameIndex = UINT_MAX;
+    size_t m_StagingFrameNumber = 0;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_Readback[kFrames];
     const uint32_t* m_ReadbackPtr[kFrames] = {};
     UINT m_ReadbackVisuals[kFrames] = {};   // visual count the copy into this slot covered, 0 = none

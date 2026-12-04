@@ -17,6 +17,7 @@
 #include "../WindAnimation.h"
 #include "../GMeshSimple.h"
 #include "../Toolbox.h"
+#include "../AutomationInput.h"
 #include <wincodec.h>
 
 #include "D3D12TracyDebug.h"
@@ -2817,7 +2818,11 @@ void D3D12GraphicsEngine::HandleDeviceRemoved( HRESULT removedReason, const char
     auto msg = std::format( "{} device removed at {} (reason: 0x{:08X}). See Log.txt for GPU breadcrumbs.",
         vulkan ? "Vulkan" : "D3D12", context, static_cast<uint32_t>( removedReason ) );
     Logging::Wrn( "{}", msg.c_str() );
-    MessageBoxA( NULL, msg.c_str(), vulkan ? "GD3D11 (Vulkan): Device Removed" : "GD3D11 (DX12): Device Removed", MB_OK );
+    // An automation run is unattended and its window never activates: a modal box would sit there invisibly, and
+    // its message loop would keep serving automation commands against the dead device (each answering OK) while
+    // exit() never runs. Log and leave instead, so the driver sees the process end.
+    if ( !AutomationInput::IsActive() )
+        MessageBoxA( NULL, msg.c_str(), vulkan ? "GD3D11 (Vulkan): Device Removed" : "GD3D11 (DX12): Device Removed", MB_OK );
     exit( removedReason );
 }
 
@@ -2920,7 +2925,7 @@ XRESULT D3D12GraphicsEngine::Present() {
         } else {
             auto msg = std::format( "D3D12 Present failed (0x{:08X})", r );
             Logging::Wrn( "D3D12 Present failed (0x{:x}).", r );
-            MessageBoxA( NULL, msg.c_str(), "GD3D11 (DX12): Error", MB_OK);
+            if ( !AutomationInput::IsActive() ) MessageBoxA( NULL, msg.c_str(), "GD3D11 (DX12): Error", MB_OK );
         }
         exit( hr );
         return XR_FAILED;
