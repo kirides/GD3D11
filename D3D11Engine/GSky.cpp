@@ -952,8 +952,19 @@ void GSky::UpdateTimeOfDayGrade() {
     }
 
     // Haze toward a low sun glows in its colour (forward scattering), lingering a little after sunset.
-    const float glow = 0.5f * s * Smoothstep( 0.40f, 0.02f, h ) * Smoothstep( -0.14f, -0.01f, h );
-    g.SunGlow = Scaled( MaxNormalized( blend( ToSrgb3( KelvinLinear( kelvin - 700.0f ) ), customSrgb ) ), glow );
+    // Sky coupling turns it into a golden glaze: it reaches higher into the golden hour, is stronger, and takes
+    // the colour of the sunlight that made it through the air (the same transmittance that deepens the sun).
+    const float c = SkyCouplingWeight;
+    const float glow = 0.5f * s * ( 1.0f + 1.0f * c ) * Smoothstep( std::lerp( 0.40f, 0.55f, c ), 0.02f, h )
+        * Smoothstep( -0.14f, -0.01f, h );
+    XMFLOAT3 glowLin = KelvinLinear( kelvin - 700.0f );
+    if ( g.SkyHueWeight > 0.0f ) {
+        const XMFLOAT3 t = MaxNormalized( g.SkyTransmittance );
+        const float w = g.SkyHueWeight;
+        glowLin = MaxNormalized( XMFLOAT3( glowLin.x * std::pow( std::max( t.x, 1e-3f ), w ),
+            glowLin.y * std::pow( std::max( t.y, 1e-3f ), w ), glowLin.z * std::pow( std::max( t.z, 1e-3f ), w ) ) );
+    }
+    g.SunGlow = Scaled( MaxNormalized( blend( ToSrgb3( glowLin ), customSrgb ) ), glow );
 
     ToDGrade = g;
 }
