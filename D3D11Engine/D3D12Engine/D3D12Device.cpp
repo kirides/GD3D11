@@ -382,10 +382,18 @@ bool D3D12Device::Init() {
 
     // Debug-layer messages otherwise only reach OutputDebugString; a CPU-side validation removal leaves DRED empty.
     ComPtr<ID3D12InfoQueue1> infoQueue;
-    if ( debugLayer && SUCCEEDED( m_Device.As( &infoQueue ) ) ) {
+    if ( debugLayer && FAILED( m_Device.As( &infoQueue ) ) ) {
+        // An older D3D12SDKLayers.dll (or one that doesn't match the Agility core) has no ID3D12InfoQueue1; say so,
+        // or a validation failure further on shows up only as a bare failed call here.
+        Logging::Wrn( "D3D12: the debug layer has no ID3D12InfoQueue1; its messages go to the debugger output only "
+            "(check that GD3D11\\D3D12\\d3d12SDKLayers.dll matches D3D12Core.dll)." );
+    }
+    if ( infoQueue ) {
         auto onMessage = []( D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID id, LPCSTR desc, void* ) {
-            if ( severity <= D3D12_MESSAGE_SEVERITY_ERROR )
+            if ( severity <= D3D12_MESSAGE_SEVERITY_ERROR ) {
                 Logging::Err( "D3D12 debug layer (#{}): {}", static_cast<int>( id ), desc ? desc : "" );
+                Logging::Flush();   // a validation error is often followed by a fail-fast that would lose the queued line
+            }
             };
         DWORD cookie = 0;
         if ( FAILED( infoQueue->RegisterMessageCallback( onMessage, D3D12_MESSAGE_CALLBACK_FLAG_NONE, nullptr, &cookie ) ) )

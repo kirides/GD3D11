@@ -694,7 +694,11 @@ namespace {
             ComPtr<ID3D12RootSignature> rootSig;
             hr = Native()->CreateRootSignature( 0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS( rootSig.GetAddressOf() ) );
             if ( FAILED( hr ) ) {
-                Logging::Wrn( "D3D12: CreateRootSignature failed for '{}'.", name );
+                // The HRESULT tells a rejected signature (E_INVALIDARG; the debug layer names the reason) from a device
+                // that is already gone (DXGI_ERROR_DEVICE_REMOVED, e.g. a TDR under GPU-based validation).
+                Logging::Wrn( "D3D12: CreateRootSignature failed for '{}' (0x{:08X}, device removed reason 0x{:08X}).", name,
+                    static_cast<uint32_t>( hr ), static_cast<uint32_t>( Native()->GetDeviceRemovedReason() ) );
+                Logging::Flush();
                 return hr;
             }
 #ifdef DEBUG_D3D11
