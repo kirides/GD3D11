@@ -32,6 +32,10 @@ struct GothicMemoryLocations {
         // skipped there (see CGameManager.h::Hook()).
         static const unsigned int RunLoopSysEventCallSite = 0x00424f50;
 
+        // CGameManager::Done() - the final exit; same fast-exit (ZNOFASTEXIT) structure as Gothic 2's.
+        // Verified against GothicMod.exe (base 1.08k build).
+        static const unsigned int Done = 0x00424850;
+
         // Not located in this binary yet - the texture-detail refresh/purge in
         // CGameManager::ApplySomeSettings() stays vanilla here (see CGameManager.h).
         static const unsigned int ApplySettingsTexMaxSizeCheck = 0x0;

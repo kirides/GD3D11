@@ -81,6 +81,11 @@ extern bool GMPModeActive;
 void zCObject_AddRef( void* o );
 void zCObject_Release( void* o );
 
+/** Called from the ExitProcess hook: the game's CRT has already run ZenGin's static destructors (zCClassDef
+    and its object lists are gone), so deleting a zCObject now crashes. From here on zCObject_Release leaves
+    the reference alone; the process is exiting, the leak is harmless. */
+void zCObject_DisableReleasesForExit();
+
 /** Writes a string of the D3D7-Call log */
 void DebugWrite_i( LPCSTR lpDebugMessage, void* thisptr );
 

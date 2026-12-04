@@ -10,6 +10,9 @@ extern bool CreatingThumbnail;
 typedef void( __thiscall * CGameManagerWrite_Savegame)(void*, int);
 CGameManagerWrite_Savegame original_CGameManagerWrite_Savegame;
 
+typedef void( __thiscall* CGameManagerDone_t )(void*);
+CGameManagerDone_t original_CGameManagerDone = nullptr;
+
 typedef void( __cdecl* CGameManagerRunLoop_sysEvent_t )();
 CGameManagerRunLoop_sysEvent_t original_CGameManagerRunLoop_sysEvent = nullptr;
 DWORD g_CGameManagerRunLoop_ReturnAddr = 0;
@@ -65,6 +68,7 @@ public:
      */
 
     static void Hook() {
+        HookDone();
 
 #if BUILD_GOTHIC_2_6_fix
 
@@ -120,6 +124,21 @@ public:
 
         PatchJMP( checkAddr, skipAddr );
         PatchAddr( checkAddr + 5, "\x90\x90\x90" );
+    }
+
+    /** CGameManager::Done() ends in exit(), whose static destructors tear down ZenGin's class-defs before our
+        ExitProcess hook runs. Releasing the last reference to an engine visual after that deletes it into freed
+        bookkeeping (AV in ~zCOBBox3D / zCClassDef::ObjectDeleted). So the world is released here instead. */
+    static void HookDone() {
+        if ( !GothicMemoryLocations::CGameManager::Done )
+            return;
+        original_CGameManagerDone = reinterpret_cast<CGameManagerDone_t>(GothicMemoryLocations::CGameManager::Done);
+        DetourAttachTyped( &original_CGameManagerDone, hooked_Done );
+    }
+
+    static void __fastcall hooked_Done( void* thisptr, void* /*edx*/ ) {
+        Engine::OnGameManagerDone();
+        original_CGameManagerDone( thisptr );
     }
 
     static void HookRunLoopFramePacing() {

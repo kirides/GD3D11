@@ -1,6 +1,13 @@
 #include "pch.h"
 
 #include <d3d9.h>
+#include <atomic>
+
+static std::atomic_bool s_zCObjectReleasesDisabled;
+
+void zCObject_DisableReleasesForExit() {
+    s_zCObjectReleasesDisabled.store( true );
+}
 
 void zCObject_AddRef( void* o ) {
     DWORD object = reinterpret_cast<DWORD>( o );
@@ -8,6 +15,7 @@ void zCObject_AddRef( void* o ) {
 }
 
 void zCObject_Release( void* o ) {
+    if ( s_zCObjectReleasesDisabled.load( std::memory_order_relaxed ) ) return;
     DWORD object = reinterpret_cast<DWORD>( o );
     if ( --( *reinterpret_cast<DWORD*>( object + 0x04 ) ) <= 0 )
         reinterpret_cast<void( __thiscall* )( DWORD, DWORD )>( *reinterpret_cast<DWORD*>( *reinterpret_cast<DWORD*>( object ) + 0x0C ) )( object, 1 );
