@@ -41,6 +41,9 @@
 #include "WorldMeshSection.h"
 #include "StaticLightFarField.h"
 #include "WorldTessOverrides.h"
+#include "RHI/GpuDebug.h"
+#include <chrono>
+#include <thread>
 
 extern MeshManager* s_MeshManager;
 
@@ -2438,6 +2441,26 @@ bool WorldConverter::UseWorkerExtraction() {
         && !Engine::GAPI->GetRendererState().RendererSettings.SynchronousMeshExtraction;
 }
 
+
+namespace {
+    /** -GSTRESSSLOWEXTRACT (debug/testing only, off by default): every background visual extraction job
+        sleeps before it starts, so visuals stay not-Ready for many frames. That widens every "visual is still
+        being extracted" window - most importantly a visual being destroyed (world/save load, vob removal)
+        while a backend still tracks it as pending, which is how a freed visual once crashed D3D12's
+        VOB arena retry list. Costs nothing without the switch beyond one cached bool. */
+    bool SlowExtractStress() {
+        static const bool s = [] {
+            const bool on = GpuDebug::CommandLineHas( "-GSTRESSSLOWEXTRACT" );
+            if ( on ) Logging::Wrn( "-GSTRESSSLOWEXTRACT: background visual extraction is artificially delayed (lifetime stress test)" );
+            return on;
+        }();
+        return s;
+    }
+    void StallExtractionForStress() {
+        if ( SlowExtractStress() ) std::this_thread::sleep_for( std::chrono::milliseconds( 20 ) );
+    }
+}
+
 /** Extracts a node-visual on a worker thread. See the header for the contract. */
 void WorldConverter::ExtractNodeVisualAsync( int index, zCModelNodeInst* node, gtl::flat_hash_map<int, std::vector<MeshVisualInfo*>>& attachments ) {
     ZoneScoped;
@@ -2496,6 +2519,7 @@ void WorldConverter::ExtractNodeVisualAsync( int index, zCModelNodeInst* node, g
     zCObject_AddRef( nodeVisual );
 
     auto task = Engine::WorkerThreadPool->enqueue( [pm, mi, isMMS, restSource]( const std::stop_token& token ) {
+        StallExtractionForStress();
         if ( token.stop_requested() ) {
             // Cancelled before a worker picked it up (world change / shutdown flush). Clear Visual so
             // the next frame notices the mismatch and re-extracts instead of rendering an empty
@@ -2579,6 +2603,7 @@ void WorldConverter::ExtractProgMeshProtoFromModelAsync( zCModel* model, MeshVis
 
     auto task = Engine::WorkerThreadPool->enqueue( [sources = std::move( sources ), meshInfo, visualName, model]
             ( const std::stop_token& token ) {
+        StallExtractionForStress();
         // Unlike ExtractNodeVisualAsync's job, 'meshInfo' lives in a long-lived map (GothicAPI::
         // ParticleEffectProgMeshes / StaticMeshVisuals) that only (re-)triggers extraction when no entry
         // exists yet - see Extract3DSMeshFromVisual2Async for why cancellation must not skip the work.
@@ -2616,6 +2641,7 @@ void WorldConverter::Extract3DSMeshFromVisual2Async( zCVisual* holdVisual, zCPro
     zCObject_AddRef( holdVisual );
 
     auto task = Engine::WorkerThreadPool->enqueue( [pm, meshInfo]( const std::stop_token& token ) {
+        StallExtractionForStress();
         // Unlike ExtractNodeVisualAsync's job, 'meshInfo' here is NOT about to be deleted by the caller -
         // it lives in a long-lived map (StaticMeshVisuals / ParticleEffectProgMeshes) that OnAddVob /
         // AddParticleEffect only (re-)triggers extraction for when no entry exists yet. Bailing out on
