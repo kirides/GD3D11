@@ -959,7 +959,8 @@ void GSky::UpdateTimeOfDayGrade() {
         * Smoothstep( -0.14f, -0.01f, h );
     // Amber, not red: after sunset the colour temperature drops below 1500 K and the glow went rose-magenta, so
     // with coupling it stays at least ~1900 K and the transmittance is taken at the horizon at the lowest.
-    XMFLOAT3 glowLin = KelvinLinear( std::max( kelvin - 700.0f, std::lerp( 0.0f, 1900.0f, c ) ) );
+    // It also stays gold once the sun is higher (07:00): capped at ~3400 K, where the plain curve went white.
+    XMFLOAT3 glowLin = KelvinLinear( std::clamp( kelvin - 700.0f, std::lerp( 0.0f, 1900.0f, c ), std::lerp( 20000.0f, 3400.0f, c ) ) );
     if ( g.SkyHueWeight > 0.0f ) {
         const XMFLOAT3 t = MaxNormalized( ComputeSunTransmittance( std::max( h, 0.02f ), std::clamp( settings.SunExtinction, 0.5f, 8.0f ) ) );
         const float w = g.SkyHueWeight;
