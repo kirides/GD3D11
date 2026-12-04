@@ -1721,7 +1721,8 @@ void RenderAdvancedColumn1( GothicRendererSettings& settings, GothicAPI* gapi ) 
                     ImGui::TextDisabled( "No TimeOfDay.ini day kinds for this world" );
                 } else {
                     ImGui::Text( "Day kinds: %d from %s", static_cast<int>( kinds.size() ), sky->GetDayKindSource().c_str() );
-                    ImGui::Text( "Today: kind %d, window weight %.2f", g.DayKind, g.CustomWeight );
+                    ImGui::Text( "Today: kind %d, window weight %.2f, strength %.2f, night %.2f", g.DayKind, g.CustomWeight,
+                        g.CustomStrength, g.NightTintWeight );
                     if ( g.CustomWeight > 0.0f ) {
                         ImGui::SameLine();
                         ImGui::ColorButton( "##DayKindColor", ImVec4( g.CustomColor.x, g.CustomColor.y, g.CustomColor.z, 1.0f ), ImGuiColorEditFlags_NoTooltip, ImVec2( 14, 14 ) );

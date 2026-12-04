@@ -451,6 +451,9 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
             const XMFLOAT3 glow = weatherSky->GetTimeOfDayGrade().SunGlow;
             const float keep = 1.0f - std::clamp( Engine::GAPI->GetFogOverride(), 0.0f, 1.0f );
             cb.HF_SunGlow = float4( glow.x * keep, glow.y * keep, glow.z * keep, 0.0f );
+            // Night haze under open sky; a configured day kind's night window tints it (covered haze keeps its own)
+            const XMFLOAT3 night = weatherSky->GradeNightColor( XMFLOAT3( 0.12f, 0.18f, 0.27f ) );
+            cb.HF_NightFog = float4( night.x, night.y, night.z, 1.0f );
         }
         cb.HF_GlobalDensity = Toolbox::lerp( cb.HF_GlobalDensity, settings.RainFogDensity,
             std::max( rain, weatherSky ? weatherSky->GetWeatherFogDensityWeight() : 0.0f ) * fogDensityFactorRain );

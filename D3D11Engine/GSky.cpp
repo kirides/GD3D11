@@ -507,8 +507,10 @@ MoonLightInfo GSky::GetMoonLight() {
 
     out.IsMainLight = moonVisibility > 0.001f;
     out.Intensity = kMoonLightStrength * moonVisibility;
+    out.Tint = GradeNightColor( out.Tint );   // a configured day kind's night window colours the moonlight
     out.LightColor = XMFLOAT3( out.Tint.x * out.Intensity, out.Tint.y * out.Intensity, out.Tint.z * out.Intensity );
-    out.NightFill = XMFLOAT3( kNightFillColor.x * night, kNightFillColor.y * night, kNightFillColor.z * night );
+    const XMFLOAT3 nightFill = GradeNightColor( kNightFillColor );
+    out.NightFill = XMFLOAT3( nightFill.x * night, nightFill.y * night, nightFill.z * night );
     // ZenGin's lightning flash (ADDSMOOTH on outdoor polys) rides the same outdoor fill, so every backend gets it
     if ( sc->IsLightningFlashing() ) {
         constexpr XMFLOAT3 kLightningFlash = { 0.55f, 0.60f, 0.70f };
@@ -562,7 +564,7 @@ void GSky::FillLowCloudConstants( LowCloudConstantBuffer& cb ) {
 
     cb.LC_DayColor = GradeSunColor( settings.LowCloudDayColor );   // lit by the low sun's colour at dawn and dusk
     cb.LC_RainColor = XMFLOAT3( 0.70f, 0.70f, 0.70f );
-    cb.LC_NightColor = XMFLOAT3( 0.50f, 0.55f, 0.55f );
+    cb.LC_NightColor = GradeNightColor( XMFLOAT3( 0.50f, 0.55f, 0.55f ) );
     // Clear days thin the clouds only while the weather model runs; otherwise density is the user's
     cb.LC_Density = settings.LowCloudDensity * ( IsWeatherActive() ? 0.6f + 1.6f * GetOvercast() : 1.0f );
     cb.LC_Overcast = GetOvercast();
@@ -855,9 +857,13 @@ void GSky::UpdateTimeOfDayGrade() {
             ? sc->GetDayCounter() : static_cast<float>( DayKindLocalDays );
         // masterTime 0 is noon, so the calendar day (dayCounter + master rounded) turns over at midnight
         const int day = static_cast<int>( std::floor( dayCounter + master + 0.5f ) );
-        g.CustomWeight = EvaluateDayKindTint( hour, day, g.CustomColor, g.DayKind );
+        g.CustomWeight = EvaluateDayKindTint( hour, day, g.CustomColor, g.CustomStrength, g.DayKind );
     }
     const float cw = g.CustomWeight;
+    const float cs = g.CustomStrength;
+    // Night has no sun or golden haze to recolour: the moonlight, night fog and night clouds take the window's
+    // colour instead (GradeNightColor). Strength 1 moves them about 60% of the way.
+    g.NightTintWeight = std::min( 1.0f, 0.6f * s * cw * cs );
     const XMFLOAT3 customSrgb = MaxNormalized( g.CustomColor );
     const XMFLOAT3 customLin = MaxNormalized( XMFLOAT3( ToLinear( customSrgb.x ), ToLinear( customSrgb.y ), ToLinear( customSrgb.z ) ) );
     auto blend = [cw]( const XMFLOAT3& a, const XMFLOAT3& b ) {
@@ -865,9 +871,15 @@ void GSky::UpdateTimeOfDayGrade() {
     };
 
     const XMFLOAT3 bb = MaxNormalized( blend( KelvinLinear( kelvin ), customLin ) );
-    XMFLOAT3 tint( 1.0f + ( bb.x - 1.0f ) * s, 1.0f + ( bb.y - 1.0f ) * s, 1.0f + ( bb.z - 1.0f ) * s );
+    // A window's strength pushes the sun's hue harder, but only up to 1.6x: past that the weak channels hit
+    // the floor and small bright sunlit surfaces clipped to pure red. Higher strengths still drive the haze
+    // and the night colours.
+    const float sunS = s * std::lerp( 1.0f, std::min( cs, 1.6f ), cw );
+    XMFLOAT3 tint( 1.0f + ( bb.x - 1.0f ) * sunS, 1.0f + ( bb.y - 1.0f ) * sunS, 1.0f + ( bb.z - 1.0f ) * sunS );
     if ( !evening ) tint.y *= 1.0f - 0.08f * std::min( s, 1.0f ) * low * ( 1.0f - cw );
-    tint = MaxNormalized( XMFLOAT3( std::max( tint.x, 0.02f ), std::max( tint.y, 0.02f ), std::max( tint.z, 0.02f ) ) );
+    // Keep every channel at least ~10% of the brightest so a lit surface never collapses to one primary.
+    const float floorC = std::lerp( 0.02f, 0.10f, cw );
+    tint = MaxNormalized( XMFLOAT3( std::max( tint.x, floorC ), std::max( tint.y, floorC ), std::max( tint.z, floorC ) ) );
     g.SunTint = tint;
     // A deep orange tint keeps well under half the luminance of white. Give most of it back: the sun also
     // feeds the bounce light (sky-IBL ground, SSGI, DDGI), and without this the shadowed side went murky.
@@ -894,11 +906,13 @@ void GSky::UpdateTimeOfDayGrade() {
         g.FogWeight = std::min( 0.85f, s * std::max( wGold, wBlue ) );
     }
     // A configured window tints the haze at any hour, not only while the sun is low.
+    // Strength above 1 also keeps more of the window's saturation in the haze.
     if ( cw > 0.0f ) {
-        const XMFLOAT3 customHue = MeanNormalized( XMFLOAT3( std::lerp( customSrgb.x, 1.0f, 0.3f ),
-            std::lerp( customSrgb.y, 1.0f, 0.3f ), std::lerp( customSrgb.z, 1.0f, 0.3f ) ) );
+        const float cream = 0.3f / std::max( cs, 1.0f );
+        const XMFLOAT3 customHue = MeanNormalized( XMFLOAT3( std::lerp( customSrgb.x, 1.0f, cream ),
+            std::lerp( customSrgb.y, 1.0f, cream ), std::lerp( customSrgb.z, 1.0f, cream ) ) );
         g.FogChroma = MeanNormalized( blend( g.FogChroma, customHue ) );
-        g.FogWeight = std::max( g.FogWeight, std::min( 0.85f, 0.5f * s * cw ) );
+        g.FogWeight = std::max( g.FogWeight, std::min( 0.9f, 0.5f * s * cw * cs ) );
     }
 
     // Haze toward a low sun glows in its colour (forward scattering), lingering a little after sunset.
@@ -915,14 +929,16 @@ void GSky::UpdateTimeOfDayGrade() {
         FadeMinutes=30            ; each window fades in and out over this long (default 30)
         0.Weight=3                ; day kind 0 has no windows: a plain day with the built-in colours
         1.Weight=1                ; day kind 1: "fiery" days
-        1.0430-0730=255,120,80    ; HHMM-HHMM=R,G,B (0..255, or RRGGBB hex)
-        1.1700-2000=255,90,60
-        2.1100-1500=200,215,255   ; day kind 2: a cold, steel-blue midday
+        1.0430-0730=255,120,80    ; HHMM-HHMM=R,G,B[,strength] (0..255, or RRGGBB hex)
+        1.1700-2000=255,90,60,1.5
+        2.1100-1500=200,215,255,2 ; day kind 2: a cold, steel-blue midday
         2.2130-0300=120,140,255   ; windows may run past midnight
 
     One kind is drawn per in-game day, weighted (Weight defaults to 1; 0 = only via GDX_SetTimeOfDayKind). Inside
-    a window its colour replaces the built-in hue of the sun, haze and glow; only the hue counts, so 255,255,255
-    gives a neutral, colourless stretch. The Time of Day Color strength, overcast and rain still apply. */
+    a window its colour replaces the built-in hue of the sun, haze and glow, and at night it colours the moonlight,
+    the open-sky night haze and the night clouds. Only the hue counts, so 255,255,255 gives a neutral, colourless
+    stretch. The optional strength (0..4, default 1) pushes it harder: sun hue, haze weight and saturation, and how
+    far the night colours move. The Time of Day Color strength, overcast and rain still apply. */
 namespace {
     bool ParseHHMM( std::string_view s, float& hours ) {
         if ( s.size() != 4 ) return false;
@@ -939,15 +955,32 @@ namespace {
         return s;
     }
 
-    bool ParseColor( std::string_view s, XMFLOAT3& out ) {
+    /** "R,G,B[,S]" or "RRGGBB[,S]" / "#RRGGBB[,S]"; S = strength, default 1. */
+    bool ParseColor( std::string_view s, XMFLOAT3& out, float& strength ) {
         s = Trim( s );
+        strength = 1.0f;
         if ( const size_t semi = s.find( ';' ); semi != std::string_view::npos ) s = Trim( s.substr( 0, semi ) );
         if ( !s.empty() && s.front() == '#' ) s.remove_prefix( 1 );
-        if ( s.size() == 6 && s.find( ',' ) == std::string_view::npos ) {
-            unsigned v = 0;
-            if ( std::from_chars( s.data(), s.data() + s.size(), v, 16 ).ec != std::errc() ) return false;
-            out = XMFLOAT3( ( ( v >> 16 ) & 0xFF ) / 255.0f, ( ( v >> 8 ) & 0xFF ) / 255.0f, ( v & 0xFF ) / 255.0f );
+        auto parseStrength = [&]( std::string_view rest ) {
+            rest = Trim( rest );
+            if ( rest.empty() ) return true;
+            if ( rest.front() != ',' ) return false;
+            rest = Trim( rest.substr( 1 ) );
+            float v = 1.0f;
+            const auto r = std::from_chars( rest.data(), rest.data() + rest.size(), v );
+            if ( r.ec != std::errc() || !Trim( std::string_view( r.ptr, rest.data() + rest.size() - r.ptr ) ).empty() ) return false;
+            strength = std::clamp( v, 0.0f, 4.0f );
             return true;
+        };
+        const size_t comma = s.find( ',' );
+        const std::string_view head = Trim( s.substr( 0, comma ) );
+        if ( head.size() == 6 && ( comma == std::string_view::npos || s.find( ',', comma + 1 ) == std::string_view::npos ) ) {
+            unsigned v = 0;
+            const auto r = std::from_chars( head.data(), head.data() + head.size(), v, 16 );
+            if ( r.ec == std::errc() && r.ptr == head.data() + head.size() ) {
+                out = XMFLOAT3( ( ( v >> 16 ) & 0xFF ) / 255.0f, ( ( v >> 8 ) & 0xFF ) / 255.0f, ( v & 0xFF ) / 255.0f );
+                return comma == std::string_view::npos || parseStrength( s.substr( comma ) );
+            }
         }
         int c[3] = {};
         for ( int i = 0; i < 3; i++ ) {
@@ -963,7 +996,7 @@ namespace {
             }
         }
         out = XMFLOAT3( std::clamp( c[0], 0, 255 ) / 255.0f, std::clamp( c[1], 0, 255 ) / 255.0f, std::clamp( c[2], 0, 255 ) / 255.0f );
-        return true;
+        return parseStrength( s );
     }
 
     uint32_t HashDay( uint32_t x ) {
@@ -1028,8 +1061,8 @@ void GSky::LoadTimeOfDayTints( const std::string& worldName, const std::vector<s
             TimeOfDayTintWindow win;
             const size_t dash = rest.find( '-' );
             if ( dash == std::string_view::npos || !ParseHHMM( Trim( rest.substr( 0, dash ) ), win.StartHour )
-                || !ParseHHMM( Trim( rest.substr( dash + 1 ) ), win.EndHour ) || !ParseColor( value, win.Color ) ) {
-                Logging::Wrn( "TimeOfDay.ini [{}]: ignoring '{}' (expected N.HHMM-HHMM=R,G,B)", section, std::string( line ) );
+                || !ParseHHMM( Trim( rest.substr( dash + 1 ) ), win.EndHour ) || !ParseColor( value, win.Color, win.Strength ) ) {
+                Logging::Wrn( "TimeOfDay.ini [{}]: ignoring '{}' (expected N.HHMM-HHMM=R,G,B[,strength])", section, std::string( line ) );
                 continue;
             }
             kind.Windows.push_back( win );
@@ -1059,14 +1092,15 @@ const TimeOfDayDayKind* GSky::GetDayKindForDay( int day ) const {
     return nullptr;
 }
 
-float GSky::EvaluateDayKindTint( float hour, int day, XMFLOAT3& color, int& kindId ) const {
+float GSky::EvaluateDayKindTint( float hour, int day, XMFLOAT3& color, float& strength, int& kindId ) const {
     color = XMFLOAT3( 1.0f, 1.0f, 1.0f );
+    strength = 1.0f;
     kindId = -1;
     const TimeOfDayDayKind* today = GetDayKindForDay( day );
     if ( today ) kindId = today->Id;
     if ( DayKinds.empty() ) return 0.0f;
 
-    float weightSum = 0.0f, weightMax = 0.0f;
+    float weightSum = 0.0f, weightMax = 0.0f, strengthAcc = 0.0f;
     XMFLOAT3 acc( 0.0f, 0.0f, 0.0f );
     // A window that runs past midnight belongs to the day it started on.
     auto add = [&]( const TimeOfDayDayKind* kind, bool afterMidnight ) {
@@ -1083,6 +1117,7 @@ float GSky::EvaluateDayKindTint( float hour, int day, XMFLOAT3& color, int& kind
             const float k = fade > 0.0f ? Smoothstep( 0.0f, fade, into ) * Smoothstep( 0.0f, fade, len - into ) : 1.0f;
             if ( k <= 0.0f ) continue;
             acc = XMFLOAT3( acc.x + w.Color.x * k, acc.y + w.Color.y * k, acc.z + w.Color.z * k );
+            strengthAcc += w.Strength * k;
             weightSum += k;
             weightMax = std::max( weightMax, k );
         }
@@ -1091,6 +1126,7 @@ float GSky::EvaluateDayKindTint( float hour, int day, XMFLOAT3& color, int& kind
     add( GetDayKindForDay( day - 1 ), true );
     if ( weightSum <= 0.0f ) return 0.0f;
     color = Scaled( acc, 1.0f / weightSum );
+    strength = strengthAcc / weightSum;
     return weightMax;
 }
 
@@ -1102,6 +1138,14 @@ XMFLOAT3 GSky::GetGradedFogColorMod( const XMFLOAT3& fogColorMod ) const {
     return XMFLOAT3( Saturate( std::lerp( w.x, ToDGrade.FogChroma.x * lum, k ) ),
         Saturate( std::lerp( w.y, ToDGrade.FogChroma.y * lum, k ) ),
         Saturate( std::lerp( w.z, ToDGrade.FogChroma.z * lum, k ) ) );
+}
+
+XMFLOAT3 GSky::GradeNightColor( const XMFLOAT3& c ) const {
+    const float k = ToDGrade.Active ? ToDGrade.NightTintWeight : 0.0f;
+    if ( k <= 0.0f ) return c;
+    const XMFLOAT3 target = Scaled( MeanNormalized( MaxNormalized( ToDGrade.CustomColor ) ), Mean( c ) );
+    return XMFLOAT3( std::max( 0.0f, std::lerp( c.x, target.x, k ) ), std::max( 0.0f, std::lerp( c.y, target.y, k ) ),
+        std::max( 0.0f, std::lerp( c.z, target.z, k ) ) );
 }
 
 XMFLOAT3 GSky::GradeSunColor( const XMFLOAT3& c ) const {
