@@ -9,6 +9,7 @@
 class D3D12GraphicsEngine;
 class zCVob;
 struct MeshInfo;
+struct MeshVisualInfo;
 
 /** D3D12 inline ray tracing (RayQuery): one scene per frame, traced by the water reflections
     (Shaders/D3D12/WaterRT.hlsl) and the sun / point-light shadow mask (Shaders/D3D12/RtShadows.hlsl).

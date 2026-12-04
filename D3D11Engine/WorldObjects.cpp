@@ -13,6 +13,7 @@
 #include "SharedVisualRegistry.h"
 #include "WorldConverter.h"
 #include "MorphGpu.h"
+#include "ImGuiShim.h"
 
 MeshVisualInfo::~MeshVisualInfo() {
     // Backends that cache this pointer (D3D12's VOB arena retry list) must drop it before anything below
