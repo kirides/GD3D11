@@ -133,6 +133,8 @@ struct HeightfogConstantBuffer {
 
     float4 HF_SunGlow; // D3D12: rgb = time-of-day haze glow toward a low sun (GSky TimeOfDayGrade), 0 = off
     float4 HF_NightFog; // D3D12: rgb = open-sky night haze colour (day-kind tinted), w = 1 valid / 0 = shader default
+    float4 HF_SkyHaze; // D3D12: x = how far the haze takes the scattering sky's colour (0 = off), y = Mie g, z = 1 / dome horizon luma
+    float4 HF_HazeGrade; // D3D12: rgb = time-of-day / day-kind haze hue, w = its weight (GSky TimeOfDayGrade FogChroma/FogWeight)
 };
 
 // Fog constants for transparent surfaces that fog themselves (see Shaders/TransparencyFog.h).

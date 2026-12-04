@@ -78,6 +78,9 @@ struct TimeOfDayGrade {
     XMFLOAT3 CustomColor = { 1.0f, 1.0f, 1.0f };// that window's colour, gamma space (debug)
     float CustomStrength = 1.0f;                // that window's strength (",S" after the colour)
     float NightTintWeight = 0.0f;               // how far moonlight, night fog and night clouds move toward CustomColor
+    XMFLOAT3 SkyTransmittance = { 1.0f, 1.0f, 1.0f }; // sun light through the scattering sky, relative to a zenith sun (debug)
+    float SkyHueWeight = 0.0f;                  // how much of the sun's hue comes from SkyTransmittance (debug)
+    float SkyDim = 1.0f;                        // sun intensity factor from the extinction (debug)
     bool Active = false;
 };
 
@@ -203,6 +206,26 @@ public:
         brightness kept. Unchanged without an active window. */
     XMFLOAT3 GradeNightColor( const XMFLOAT3& colorSrgb ) const;
 
+    /** Linear colour of sunlight after crossing the scattering atmosphere toward the sun (the same optical depth the
+        sky dome's in-scatter uses), divided by that of a sun at the zenith so midday stays SunLightColor.
+        extinction multiplies the air mass. */
+    XMFLOAT3 ComputeSunTransmittance( float sunHeight, float extinction ) const;
+
+    /** 0..1: how far the sun, haze, sky light and water follow the scattering sky this frame (SkyCoupling).
+        0 on D3D11, indoors and with the atmospheric-scattering sky off. Set in UpdateTimeOfDayGrade. */
+    float GetSkyCoupling() const { return SkyCouplingWeight; }
+
+    /** CPU port of the dome's AC_ScatterSkyDirection (Shaders/D3D12/include/AtmosphericScattering.hlsl), times
+        the 2.0 Sky.hlsl applies: linear sky radiance seen along dir, before clouds and stars. */
+    XMFLOAT3 EvaluateSkyRadiance( const XMFLOAT3& dir, float mieG ) const;
+
+    /** Mean luminance of the clear dome just above the horizon, all around (EvaluateSkyRadiance, haze Mie g).
+        The sky-coupled haze is brighter than its base toward the sun and darker away from it, by the ratio to this. */
+    float GetSkyHorizonLuma() const { return SkyHorizonLuma; }
+
+    /** Softened Mie asymmetry for haze and sky light: the dome's own g is the sun disc, far too tight for air. */
+    static constexpr float kHazeMieG = 0.75f;
+
     /** Per-frame time-of-day colour grade (called at the end of RenderSky). */
     void UpdateTimeOfDayGrade();
     const TimeOfDayGrade& GetTimeOfDayGrade() const { return ToDGrade; }
@@ -272,6 +295,8 @@ protected:
     XMFLOAT3 WeatherTint = XMFLOAT3( 1, 1, 1 );
     WeatherDebugInfo WeatherDebug;
     TimeOfDayGrade ToDGrade;
+    float SkyCouplingWeight = 0.0f;
+    float SkyHorizonLuma = 0.0f;
     std::vector<TimeOfDayDayKind> DayKinds;
     std::string DayKindSource;          // "file [section]" the day kinds came from, empty = none
     float DayKindFadeHours = 0.5f;

@@ -521,6 +521,13 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
             "Colour temperature that follows the sun: red-orange light and haze at sunrise and sunset,\n"
             "neutral white at midday, a cool blue hour after dusk. Clouds and rain mute it; interiors\n"
             "never follow it. 0 = off." );
+        ImGui::BeginDisabled( !settings.AtmosphericScattering );
+        SliderFloatRow( "Sky-Driven Lighting", "##SkyCoupling", &settings.SkyCoupling, 0.0f, 1.0f, "%.2f",
+            "Lets the atmospheric sky drive the rest of the scene: the sun takes the colour of the light\n"
+            "that makes it through the air (with Time of Day Color), distant haze takes the colour of the\n"
+            "sky behind it, sky light keeps the sky's dusk colours, and water reflects the live sky and the\n"
+            "sun's real colour. Needs Atmospheric Scattering. 0 = off." );
+        ImGui::EndDisabled();
     }
 
     ImText( "Specular Highlights", ImVec2( LabelWidth, 0 ) );

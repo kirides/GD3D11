@@ -45,6 +45,8 @@ cbuffer PFXBuffer : register( b0 )
 
     float4 HF_SunGlow;         // rgb = time-of-day glow toward a low sun (0 = off), see GSky::UpdateTimeOfDayGrade
     float4 HF_NightFog;        // rgb = open-sky night haze (day kinds may tint it), w = 1 when set
+    float4 HF_SkyHaze;         // x = sky-coupled haze weight (0 = off), y = Mie g, z = 1 / dome horizon luma
+    float4 HF_HazeGrade;       // rgb = time-of-day haze hue, w = its weight
 };
 
 cbuffer FogCompositeCB : register( b2 )
@@ -205,6 +207,8 @@ float4 ComputeHeightFog( float2 texcoord )
     float maxFogOpacity = 0.85f;
 
     float3 fogRgb = saturate( color / darknessFactor );
+    // The haze takes the colour of the sky behind it, so distant land dissolves into the same sky the dome draws.
+    fogRgb = SkyCoupledHaze( GetAtmosphere(), fogRgb, posOriginal - HF_CameraPosition, HF_SkyHaze, HF_HazeGrade, skyVis );
     // Dawn and dusk: haze toward a low sun forward-scatters its warm light. Covered haze sees no sun.
     fogRgb = saturate( fogRgb + TimeOfDaySunGlow( HF_SunGlow.rgb, AC_LightPos, posOriginal - HF_CameraPosition ) * skyVis );
 

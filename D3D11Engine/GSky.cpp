@@ -828,6 +828,19 @@ void GSky::UpdateTimeOfDayGrade() {
 
     zCSkyController_Outdoor* sc = ( oCGame::GetGame() && oCGame::GetGame()->_zCSession_world )
         ? oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor() : nullptr;
+    // The scattering sky drives the rest of the scene only where it is the sky actually drawn.
+    SkyCouplingWeight = ( Engine::IsModernBackend() && sc && !Engine::GAPI->IsIndoorWorld() && settings.AtmosphericScattering )
+        ? std::clamp( settings.SkyCoupling, 0.0f, 1.0f ) : 0.0f;
+    SkyHorizonLuma = 0.0f;
+    if ( SkyCouplingWeight > 0.0f ) {
+        const float mieG = std::copysign( std::min( std::fabs( AtmosphereCB.AC_g ), kHazeMieG ), AtmosphereCB.AC_g );
+        constexpr int kDirs = 8;
+        for ( int i = 0; i < kDirs; i++ ) {
+            const float az = i * ( XM_2PI / kDirs );
+            const XMFLOAT3 c = EvaluateSkyRadiance( XMFLOAT3( std::cos( az ), 0.04f, std::sin( az ) ), mieG );
+            SkyHorizonLuma += Luma( c ) * ( 1.0f / kDirs );
+        }
+    }
     // D3D11 keeps its look; interiors never follow the clock.
     if ( !Engine::IsModernBackend() || !sc || Engine::GAPI->IsIndoorWorld() || settings.TimeOfDayColor <= 0.0f ) {
         ToDGrade = g;
@@ -870,7 +883,25 @@ void GSky::UpdateTimeOfDayGrade() {
         return XMFLOAT3( std::lerp( a.x, b.x, cw ), std::lerp( a.y, b.y, cw ), std::lerp( a.z, b.z, cw ) );
     };
 
-    const XMFLOAT3 bb = MaxNormalized( blend( KelvinLinear( kelvin ), customLin ) );
+    // Sky coupling: the sun's colour is the light the scattering sky lets through, the same optical depth that
+    // reddens the dome's in-scatter around it, so the sun and the sky it lights agree, and overcast haze dims
+    // it. Only for skies that scatter blue the most: a world whose wavelengths make the sky red (the Valley of
+    // Mines) would get a cyan sunset, so there the hand-tuned colour temperature stays.
+    const XMFLOAT3 kelvinLin = KelvinLinear( kelvin );
+    XMFLOAT3 skyHue = kelvinLin;
+    {
+        const float ext = std::clamp( settings.SunExtinction, 0.5f, 8.0f );
+        g.SkyTransmittance = ComputeSunTransmittance( h, ext );
+        const float3 wl = AtmosphereCB.AC_Wavelength;
+        g.SkyHueWeight = SkyCouplingWeight * Smoothstep( 0.0f, 0.06f, wl.x - wl.z );
+        const XMFLOAT3 t = MaxNormalized( g.SkyTransmittance );
+        skyHue = XMFLOAT3( std::lerp( kelvinLin.x, t.x, g.SkyHueWeight ), std::lerp( kelvinLin.y, t.y, g.SkyHueWeight ),
+            std::lerp( kelvinLin.z, t.z, g.SkyHueWeight ) );
+        // Extinction dims the low sun too. Square root: half-physical, so dusk turns moody without the
+        // shadowed side going black (the sun also feeds the bounce light).
+        g.SkyDim = std::lerp( 1.0f, std::sqrt( std::clamp( Luma( g.SkyTransmittance ), 0.0f, 1.0f ) ), SkyCouplingWeight );
+    }
+    const XMFLOAT3 bb = MaxNormalized( blend( skyHue, customLin ) );
     // A window's strength pushes the sun's hue harder, but only up to 1.6x: past that the weak channels hit
     // the floor and small bright sunlit surfaces clipped to pure red. Higher strengths still drive the haze
     // and the night colours.
@@ -883,7 +914,7 @@ void GSky::UpdateTimeOfDayGrade() {
     g.SunTint = tint;
     // A deep orange tint keeps well under half the luminance of white. Give most of it back: the sun also
     // feeds the bounce light (sky-IBL ground, SSGI, DDGI), and without this the shadowed side went murky.
-    g.SunIntensityScale = std::min( 2.0f, std::lerp( 1.0f, 1.0f / std::max( Luma( tint ), 0.05f ), 0.85f ) );
+    g.SunIntensityScale = std::min( 2.0f, std::lerp( 1.0f, 1.0f / std::max( Luma( tint ), 0.05f ), 0.85f ) ) * g.SkyDim;
 
     // --- Haze --------------------------------------------------------------------------------------------
     // Golden haze while the sun is low, then a cool blue hour that hands over to the height fog's own night
@@ -920,6 +951,74 @@ void GSky::UpdateTimeOfDayGrade() {
     g.SunGlow = Scaled( MaxNormalized( blend( ToSrgb3( KelvinLinear( kelvin - 700.0f ) ), customSrgb ) ), glow );
 
     ToDGrade = g;
+}
+
+XMFLOAT3 GSky::EvaluateSkyRadiance( const XMFLOAT3& dirIn, float mieG ) const {
+    const AtmosphereConstantBuffer& a = AtmosphereCB;
+    if ( a.AC_nSamples <= 0 || a.AC_Wavelength.x <= 0.0f || a.AC_CameraHeight >= a.AC_OuterRadius ) return XMFLOAT3( 0.0f, 0.0f, 0.0f );
+    const XMVECTOR cam = XMVectorSet( a.AC_CameraPos.x, a.AC_CameraPos.y, a.AC_CameraPos.z, 0.0f );
+    const XMVECTOR light = XMVectorSet( a.AC_LightPos.x, a.AC_LightPos.y, a.AC_LightPos.z, 0.0f );
+    const XMVECTOR dir = XMVector3Normalize( XMLoadFloat3( &dirIn ) );
+    if ( XMVectorGetY( dir ) < -0.26f ) return XMFLOAT3( 0.0f, 0.0f, 0.0f );
+
+    // Far hit of the view ray with the outer shell
+    const float b = XMVectorGetX( XMVector3Dot( cam, dir ) );
+    const float c = XMVectorGetX( XMVector3Dot( cam, cam ) ) - a.AC_OuterRadius * a.AC_OuterRadius;
+    const float farDist = -b + std::sqrt( std::max( b * b - c, 0.0f ) );
+    const XMVECTOR vPos = cam + dir * farDist;
+
+    const float startHeight = XMVectorGetX( XMVector3Length( cam ) );
+    const float startDepth = std::exp( a.AC_RayleighOverScaleDepth * ( a.AC_InnerRadius - a.AC_CameraHeight ) );
+    const float startOffset = startDepth * AC_Escale( XMVectorGetX( XMVector3Dot( dir, cam ) ) / startHeight, a.AC_RayleighScaleDepth );
+
+    const float sampleLength = farDist / a.AC_fSamples;
+    const float scaledLength = sampleLength * a.AC_Scale;
+    const XMVECTOR sampleRay = dir * sampleLength;
+    XMVECTOR samplePoint = cam + sampleRay * 0.5f;
+    const float3 wl = a.AC_Wavelength;
+    const float invWl[3] = { 1.0f / ( wl.x * wl.x * wl.x * wl.x ), 1.0f / ( wl.y * wl.y * wl.y * wl.y ), 1.0f / ( wl.z * wl.z * wl.z * wl.z ) };
+
+    float front[3] = { 0.0f, 0.0f, 0.0f };
+    for ( int i = 0; i < a.AC_nSamples; i++ ) {
+        const float height = XMVectorGetX( XMVector3Length( samplePoint ) );
+        const float depth = std::exp( a.AC_RayleighOverScaleDepth * ( a.AC_InnerRadius - height ) );
+        const float lightAngle = XMVectorGetX( XMVector3Dot( light, samplePoint ) ) / height;
+        const float cameraAngle = XMVectorGetX( XMVector3Dot( dir, samplePoint ) ) / height;
+        const float scatter = startOffset + depth * ( AC_Escale( lightAngle, a.AC_RayleighScaleDepth ) - AC_Escale( cameraAngle, a.AC_RayleighScaleDepth ) );
+        for ( int ch = 0; ch < 3; ch++ )
+            front[ch] += std::exp( -scatter * ( invWl[ch] * a.AC_Kr4PI + a.AC_Km4PI ) ) * depth * scaledLength;
+        samplePoint += sampleRay;
+    }
+
+    const XMVECTOR toCam = cam - vPos;
+    const float fCos = XMVectorGetX( XMVector3Dot( light, toCam ) / XMVector3Length( toCam ) );
+    const float fCos2 = fCos * fCos;
+    const float rayleighPhase = AC_getRayleighPhase( fCos2 );
+    const float miePhase = AC_getMiePhase( fCos, fCos2, mieG, mieG * mieG );
+    XMFLOAT3 out;
+    float* o = &out.x;
+    for ( int ch = 0; ch < 3; ch++ )
+        o[ch] = 2.0f * ( rayleighPhase * front[ch] * invWl[ch] * a.AC_KrESun + miePhase * front[ch] * a.AC_KmESun * 2.0f );
+    return out;
+}
+
+XMFLOAT3 GSky::ComputeSunTransmittance( float sunHeight, float extinction ) const {
+    // O'Neil's out-scattering toward the light from the camera (AtmosphericScattering.hlsl's fLightAngle term):
+    // optical depth = density at the camera * Escale(cos of the sun's zenith angle), times the 4 pi K terms.
+    // Escale is a fit that only holds to a little below the horizon, so the angle is clamped there.
+    const AtmosphereConstantBuffer& a = AtmosphereCB;
+    if ( a.AC_RayleighScaleDepth <= 0.0f || a.AC_Wavelength.x <= 0.0f ) return XMFLOAT3( 1.0f, 1.0f, 1.0f );
+    const float depth = std::exp( a.AC_RayleighOverScaleDepth * ( a.AC_InnerRadius - a.AC_CameraHeight ) );
+    const float3 wl = a.AC_Wavelength;
+    const float kmClear = Atmosphere.Km * 4.0f * XM_PI;   // RenderSky raises Km with the overcast
+    const float odSun = depth * AC_Escale( std::clamp( sunHeight, -0.05f, 1.0f ), a.AC_RayleighScaleDepth ) * extinction;
+    const float odZenith = depth * AC_Escale( 1.0f, a.AC_RayleighScaleDepth ) * extinction;
+    // Relative to a zenith sun in a CLEAR sky, so overcast haze still dims the sun at midday
+    auto channel = [&]( float w ) {
+        const float rayleigh = a.AC_Kr4PI / ( w * w * w * w );
+        return std::exp( -odSun * ( rayleigh + a.AC_Km4PI ) + odZenith * ( rayleigh + kmClear ) );
+    };
+    return XMFLOAT3( std::min( channel( wl.x ), 1.0f ), std::min( channel( wl.y ), 1.0f ), std::min( channel( wl.z ), 1.0f ) );
 }
 
 /*  Moddable day kinds: System\GD3D11\ZENResources\<game>\TimeOfDay.ini (mods) or System\GD3D11\TimeOfDay.ini.

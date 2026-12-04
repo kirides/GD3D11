@@ -41,7 +41,7 @@ cbuffer SkyRadianceCB : register( b0 )
     float3 SunDirWS;       float SunLobeIntensity;  // direction TOWARD the sun; aureole brightness
     float3 SunColor;       float FaceSize;          // linear sun colour; mip-0 face resolution
     float  AtmoBlend;      float Overcast;          // 1 = take the dome's scattering; rain desaturation
-    float  AtmoMieG;       float _radPad;           // softened Mie asymmetry (the dome's own peak is the sun)
+    float  AtmoMieG;       float AtmoDusk;          // softened Mie asymmetry; sky coupling 0..1 (dome drives dusk too)
 };
 
 // The dome's AtmosphereConstantBuffer (m_SkyCB). Only read when AtmoBlend > 0.
@@ -167,7 +167,10 @@ void CSSkyRadiance( uint3 tid : SV_DispatchThreadID, uint gi : SV_GroupIndex )
         float atmoLum = gs_AtmoLum[0];
         atmoScale = gs_GradLum[0] / max( atmoLum, 1e-8 );
         // Hand dusk over to Gothic's own sky palette by sun height; the luminance guard only catches an empty dome.
-        atmoWeight = AtmoBlend * smoothstep( 0.05, 0.3, AtmoCB.AC_LightPos.y ) * smoothstep( 1e-7, 1e-5, atmoLum / 64.0 );
+        // Sky coupling keeps the dome's hue into the low sun and the first minutes after sunset, so the shadowed
+        // side takes the sky's dusk colour (the brightness still follows Gothic's gradient).
+        float lo = lerp( 0.05, -0.05, AtmoDusk ), hi = lerp( 0.3, 0.1, AtmoDusk );
+        atmoWeight = AtmoBlend * smoothstep( lo, hi, AtmoCB.AC_LightPos.y ) * smoothstep( 1e-7, 1e-5, atmoLum / 64.0 );
     }
 
     uint size = (uint)FaceSize;
