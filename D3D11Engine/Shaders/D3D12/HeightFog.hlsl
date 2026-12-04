@@ -165,7 +165,7 @@ float FogRaySkyVisibility( float3 cameraPos, float3 surfacePos )
     return open / 6.0;
 }
 
-float4 ComputeHeightFog( float2 texcoord )
+float4 ComputeHeightFog( float2 texcoord, out float3 glaze )
 {
     Texture2D depthTex = GD_HEAP( HFC_DepthIndex );
 
@@ -210,7 +210,11 @@ float4 ComputeHeightFog( float2 texcoord )
     // The haze follows the sky behind it: brighter toward a low sun, darker and shifted away from it.
     fogRgb = SkyCoupledHaze( GetAtmosphere(), fogRgb, posOriginal - HF_CameraPosition, HF_SkyHaze, HF_SkyMeanInv, skyVis );
     // Dawn and dusk: haze toward a low sun forward-scatters its warm light. Covered haze sees no sun.
-    fogRgb = saturate( fogRgb + TimeOfDaySunGlow( HF_SunGlow.rgb, AC_LightPos, posOriginal - HF_CameraPosition ) * skyVis );
+    float3 sunGlow = TimeOfDaySunGlow( HF_SunGlow.rgb, AC_LightPos, posOriginal - HF_CameraPosition ) * skyVis;
+    fogRgb = saturate( fogRgb + sunGlow );
+    // Sky coupling: the glow is also in-scattered sunlight ADDED over the scene (see PSComposite), so thin haze in
+    // front of dark trees reads as a golden glaze rather than a khaki mix of gold fog and green leaves.
+    glaze = sunGlow * HF_SkyHaze.x;
 
     return float4( fogRgb, saturate( fog ) * maxFogOpacity );
 }
@@ -237,9 +241,12 @@ float4 PSComposite( VS_OUT i ) : SV_TARGET
     // across the draw, so these branches cost nothing.
     if ( HFC_Flags & FOGFLAG_HEIGHTFOG )
     {
-        float4 fog = ComputeHeightFog( i.uv );
+        float3 glaze;
+        float4 fog = ComputeHeightFog( i.uv, glaze );
         rgb = fog.rgb * fog.a;   // premultiplied — see the file header
         alpha = fog.a;
+        // Golden glaze: light, so the scene behind is not dimmed; a floor of haze lets it show over near ground too
+        rgb += glaze * 0.6 * max( fog.a, 0.25 );
         // Fog Glow: the haze picks up the probes' local light (torches, spells, bounce). Added light, so the
         // scene behind is not dimmed; a thin floor of haze keeps it visible where Gothic's fog is near zero.
         [branch] if ( DdgiIrradianceIndex != 0u && GiFogGlow > 0.0 )

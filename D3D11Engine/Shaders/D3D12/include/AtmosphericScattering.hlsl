@@ -274,7 +274,7 @@ float3 SkyCoupledHaze( AtmosphereData a, float3 fogRgb, float3 viewVec, float4 s
 
     // Brightness only: the dome's hue away from the sun is a grey-green that dulled the graded dusk haze. Toward
     // the sun the haze may glow up to 2x (forward scattering); away from it it only sinks a little.
-    float brightness = clamp( dot( sky, kLuma ) * skyHaze.z, 0.85, 2.0 );
+    float brightness = clamp( dot( sky, kLuma ) * skyHaze.z, 0.95, 2.0 );
     // The glow keeps the haze's own (graded, warm at dusk) hue, pushed a little toward its brightest channel
     float3 glowHue = fogRgb / max( max( fogRgb.r, max( fogRgb.g, fogRgb.b ) ), 1e-4 );
     float3 lit = fogRgb * lerp( 1.0, brightness, lerp( 0.6, 1.0, glowHue ) );
