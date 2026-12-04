@@ -454,17 +454,14 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
             // Night haze under open sky; a configured day kind's night window tints it (covered haze keeps its own)
             const XMFLOAT3 night = weatherSky->GradeNightColor( XMFLOAT3( 0.12f, 0.18f, 0.27f ) );
             cb.HF_NightFog = float4( night.x, night.y, night.z, 1.0f );
-            // Sky-coupled haze: hue from the dome toward the horizon. A fog zone and rain bring their own colour.
-            // 0.8 at full coupling keeps a little of the world's FogColorMod character.
+            // Sky-coupled haze: the dome modulates it by view direction. A fog zone and rain bring their own colour.
             const float couple = weatherSky->GetSkyCoupling();
-            const float horizonLuma = weatherSky->GetSkyHorizonLuma();
-            if ( couple > 0.0f && horizonLuma > 1e-5f ) {
+            const XMFLOAT3 mean = weatherSky->GetSkyHorizonColor();
+            if ( couple > 0.0f && std::min( { mean.x, mean.y, mean.z } ) > 1e-5f ) {
                 const float atmoG = weatherSky->GetAtmosphereCB().AC_g;
-                cb.HF_SkyHaze = float4( 0.8f * couple * keep * ( 1.0f - std::min( 1.0f, Engine::GAPI->GetRainFXWeight() * 2.0f ) ),
-                    std::copysign( std::min( std::fabs( atmoG ), GSky::kHazeMieG ), atmoG ), 1.0f / horizonLuma, 0.0f );
-                const TimeOfDayGrade& tod = weatherSky->GetTimeOfDayGrade();
-                cb.HF_HazeGrade = tod.Active ? float4( tod.FogChroma.x, tod.FogChroma.y, tod.FogChroma.z, tod.FogWeight )
-                                             : float4( 1.0f, 1.0f, 1.0f, 0.0f );
+                cb.HF_SkyHaze = float4( couple * keep * ( 1.0f - std::min( 1.0f, Engine::GAPI->GetRainFXWeight() * 2.0f ) ),
+                    std::copysign( std::min( std::fabs( atmoG ), GSky::kHazeMieG ), atmoG ), 1.0f / weatherSky->GetSkyHorizonLuma(), 0.0f );
+                cb.HF_SkyMeanInv = float4( 1.0f / mean.x, 1.0f / mean.y, 1.0f / mean.z, 0.0f );
             }
         }
         cb.HF_GlobalDensity = Toolbox::lerp( cb.HF_GlobalDensity, settings.RainFogDensity,

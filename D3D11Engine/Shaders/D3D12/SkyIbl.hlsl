@@ -167,9 +167,9 @@ void CSSkyRadiance( uint3 tid : SV_DispatchThreadID, uint gi : SV_GroupIndex )
         float atmoLum = gs_AtmoLum[0];
         atmoScale = gs_GradLum[0] / max( atmoLum, 1e-8 );
         // Hand dusk over to Gothic's own sky palette by sun height; the luminance guard only catches an empty dome.
-        // Sky coupling keeps the dome's hue into the low sun and the first minutes after sunset, so the shadowed
-        // side takes the sky's dusk colour (the brightness still follows Gothic's gradient).
-        float lo = lerp( 0.05, -0.05, AtmoDusk ), hi = lerp( 0.3, 0.1, AtmoDusk );
+        // Sky coupling keeps the dome's hue a little further toward the low sun. Only a little: the dome is much
+        // bluer than Gothic's warm dusk palette, and handing dusk to it fully greyed the shadowed side.
+        float lo = lerp( 0.05, 0.02, AtmoDusk ), hi = lerp( 0.3, 0.2, AtmoDusk );
         atmoWeight = AtmoBlend * smoothstep( lo, hi, AtmoCB.AC_LightPos.y ) * smoothstep( 1e-7, 1e-5, atmoLum / 64.0 );
     }
 

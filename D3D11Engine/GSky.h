@@ -219,9 +219,10 @@ public:
         the 2.0 Sky.hlsl applies: linear sky radiance seen along dir, before clouds and stars. */
     XMFLOAT3 EvaluateSkyRadiance( const XMFLOAT3& dir, float mieG ) const;
 
-    /** Mean luminance of the clear dome just above the horizon, all around (EvaluateSkyRadiance, haze Mie g).
-        The sky-coupled haze is brighter than its base toward the sun and darker away from it, by the ratio to this. */
+    /** Mean colour (and its luminance) of the clear dome just above the horizon, all around (EvaluateSkyRadiance,
+        haze Mie g). The sky-coupled haze is modulated by the dome in the view direction relative to this. */
     float GetSkyHorizonLuma() const { return SkyHorizonLuma; }
+    XMFLOAT3 GetSkyHorizonColor() const { return SkyHorizonColor; }
 
     /** Softened Mie asymmetry for haze and sky light: the dome's own g is the sun disc, far too tight for air. */
     static constexpr float kHazeMieG = 0.75f;
@@ -297,6 +298,7 @@ protected:
     TimeOfDayGrade ToDGrade;
     float SkyCouplingWeight = 0.0f;
     float SkyHorizonLuma = 0.0f;
+    XMFLOAT3 SkyHorizonColor = { 0.0f, 0.0f, 0.0f };
     std::vector<TimeOfDayDayKind> DayKinds;
     std::string DayKindSource;          // "file [section]" the day kinds came from, empty = none
     float DayKindFadeHours = 0.5f;

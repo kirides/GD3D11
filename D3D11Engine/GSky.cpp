@@ -832,14 +832,16 @@ void GSky::UpdateTimeOfDayGrade() {
     SkyCouplingWeight = ( Engine::IsModernBackend() && sc && !Engine::GAPI->IsIndoorWorld() && settings.AtmosphericScattering )
         ? std::clamp( settings.SkyCoupling, 0.0f, 1.0f ) : 0.0f;
     SkyHorizonLuma = 0.0f;
+    SkyHorizonColor = XMFLOAT3( 0.0f, 0.0f, 0.0f );
     if ( SkyCouplingWeight > 0.0f ) {
         const float mieG = std::copysign( std::min( std::fabs( AtmosphereCB.AC_g ), kHazeMieG ), AtmosphereCB.AC_g );
         constexpr int kDirs = 8;
         for ( int i = 0; i < kDirs; i++ ) {
             const float az = i * ( XM_2PI / kDirs );
             const XMFLOAT3 c = EvaluateSkyRadiance( XMFLOAT3( std::cos( az ), 0.04f, std::sin( az ) ), mieG );
-            SkyHorizonLuma += Luma( c ) * ( 1.0f / kDirs );
+            SkyHorizonColor = XMFLOAT3( SkyHorizonColor.x + c.x / kDirs, SkyHorizonColor.y + c.y / kDirs, SkyHorizonColor.z + c.z / kDirs );
         }
+        SkyHorizonLuma = Luma( SkyHorizonColor );
     }
     // D3D11 keeps its look; interiors never follow the clock.
     if ( !Engine::IsModernBackend() || !sc || Engine::GAPI->IsIndoorWorld() || settings.TimeOfDayColor <= 0.0f ) {
@@ -883,10 +885,12 @@ void GSky::UpdateTimeOfDayGrade() {
         return XMFLOAT3( std::lerp( a.x, b.x, cw ), std::lerp( a.y, b.y, cw ), std::lerp( a.z, b.z, cw ) );
     };
 
-    // Sky coupling: the sun's colour is the light the scattering sky lets through, the same optical depth that
-    // reddens the dome's in-scatter around it, so the sun and the sky it lights agree, and overcast haze dims
-    // it. Only for skies that scatter blue the most: a world whose wavelengths make the sky red (the Valley of
-    // Mines) would get a cyan sunset, so there the hand-tuned colour temperature stays.
+    // Sky coupling: the light the scattering sky lets through toward the sun (the same optical depth that
+    // reddens the dome's in-scatter around it) filters the colour temperature on top, so a low sun deepens with
+    // the air it crosses and the world's own atmosphere shows in its light. Multiplied rather than blended: the
+    // plain dome is far less warm than the tuned Kelvin curve and replacing it made dawn and dusk grey. Only for
+    // skies that scatter blue the most: a world whose wavelengths make the sky red (the Valley of Mines) would
+    // turn its sun cyan, so there the colour temperature stays alone.
     const XMFLOAT3 kelvinLin = KelvinLinear( kelvin );
     XMFLOAT3 skyHue = kelvinLin;
     {
@@ -895,11 +899,12 @@ void GSky::UpdateTimeOfDayGrade() {
         const float3 wl = AtmosphereCB.AC_Wavelength;
         g.SkyHueWeight = SkyCouplingWeight * Smoothstep( 0.0f, 0.06f, wl.x - wl.z );
         const XMFLOAT3 t = MaxNormalized( g.SkyTransmittance );
-        skyHue = XMFLOAT3( std::lerp( kelvinLin.x, t.x, g.SkyHueWeight ), std::lerp( kelvinLin.y, t.y, g.SkyHueWeight ),
-            std::lerp( kelvinLin.z, t.z, g.SkyHueWeight ) );
-        // Extinction dims the low sun too. Square root: half-physical, so dusk turns moody without the
-        // shadowed side going black (the sun also feeds the bounce light).
-        g.SkyDim = std::lerp( 1.0f, std::sqrt( std::clamp( Luma( g.SkyTransmittance ), 0.0f, 1.0f ) ), SkyCouplingWeight );
+        const float w = g.SkyHueWeight;
+        skyHue = MaxNormalized( XMFLOAT3( kelvinLin.x * std::pow( std::max( t.x, 1e-3f ), w ),
+            kelvinLin.y * std::pow( std::max( t.y, 1e-3f ), w ), kelvinLin.z * std::pow( std::max( t.z, 1e-3f ), w ) ) );
+        // Extinction dims the low sun a little too: a fourth root, so dusk turns moodier without the shadowed
+        // side going murky (the sun also feeds the bounce light).
+        g.SkyDim = std::lerp( 1.0f, std::pow( std::clamp( Luma( g.SkyTransmittance ), 0.01f, 1.0f ), 0.25f ), SkyCouplingWeight );
     }
     const XMFLOAT3 bb = MaxNormalized( blend( skyHue, customLin ) );
     // A window's strength pushes the sun's hue harder, but only up to 1.6x: past that the weak channels hit

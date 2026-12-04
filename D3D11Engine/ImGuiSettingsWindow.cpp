@@ -523,10 +523,9 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
             "never follow it. 0 = off." );
         ImGui::BeginDisabled( !settings.AtmosphericScattering );
         SliderFloatRow( "Sky-Driven Lighting", "##SkyCoupling", &settings.SkyCoupling, 0.0f, 1.0f, "%.2f",
-            "Lets the atmospheric sky drive the rest of the scene: the sun takes the colour of the light\n"
-            "that makes it through the air (with Time of Day Color), distant haze takes the colour of the\n"
-            "sky behind it, sky light keeps the sky's dusk colours, and water reflects the live sky and the\n"
-            "sun's real colour. Needs Atmospheric Scattering. 0 = off." );
+            "Lets the atmospheric sky drive the rest of the scene: a low sun deepens with the air it\n"
+            "crosses (with Time of Day Color), haze glows toward the sun and sinks away from it, and water\n"
+            "reflects the live sky and the sun's real colour. "Needs Atmospheric Scattering. 0 = off." );
         ImGui::EndDisabled();
     }
 

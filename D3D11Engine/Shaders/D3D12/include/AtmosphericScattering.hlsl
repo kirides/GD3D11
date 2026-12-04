@@ -250,14 +250,14 @@ float3 AC_ScatterSkyDirection( AtmosphereData a, float3 dir, float mieG )
     return AC_ScatterSkyShell( a, a.AC_CameraPos + dir * t, mieG );
 }
 
-// Sky-coupled haze (GSky::GetSkyCoupling, D3D12 height fog and transparency fog). The haze takes its hue from the
-// dome's radiance just above the horizon in the view direction, so far land fades into the sky drawn behind it
-// and the haze is warm toward a low sun and cool away from it. Its brightness stays the tuned fog's, only scaled
-// by how much brighter or darker the sky is in this direction than all around (skyHaze.z = 1 / that mean), so
-// the look stays dark rather than washed out. Fades out below the horizon, where the night fog takes over.
-//   skyHaze:   x = weight (0 = off), y = Mie g, z = 1 / mean horizon luma
-//   hazeGrade: rgb = time-of-day / day-kind haze hue, w = its weight (applied on top, as the CPU grades the fog)
-float3 SkyCoupledHaze( AtmosphereData a, float3 fogRgb, float3 viewVec, float4 skyHaze, float4 hazeGrade, float openSky )
+// Sky-coupled haze (GSky::GetSkyCoupling, D3D12 height fog and transparency fog). The haze keeps its tuned colour
+// (world fog, time of day, day kinds) and the dome only modulates it by direction: the dome's radiance just above
+// the horizon in the view direction, relative to its mean all around. So the haze glows toward a low sun, sinks
+// and shifts hue away from it, and follows the sky the dome draws without taking over its (much bluer, paler)
+// colour. Fades out below the horizon, where the night fog takes over.
+//   skyHaze:    x = weight (0 = off), y = Mie g, z = 1 / mean horizon luma
+//   skyMeanInv: rgb = 1 / mean horizon colour
+float3 SkyCoupledHaze( AtmosphereData a, float3 fogRgb, float3 viewVec, float4 skyHaze, float4 skyMeanInv, float openSky )
 {
     [branch]
     if ( skyHaze.x <= 0.0 )
@@ -271,15 +271,11 @@ float3 SkyCoupledHaze( AtmosphereData a, float3 fogRgb, float3 viewVec, float4 s
     float3 dir = normalize( viewVec );
     dir = normalize( float3( dir.x, max( dir.y, 0.04 ), dir.z ) );
     float3 sky = AC_ScatterSkyDirection( a, dir, skyHaze.y ) * 2.0;   // the 2.0 Sky.hlsl applies
-    // Sky.hlsl's overcast veil, so the haze greys with the sky it matches
-    sky = lerp( sky, dot( sky, kLuma ) * a.AC_Weather.yzw, 0.5 * a.AC_Weather.x * saturate( a.AC_LightPos.y ) );
 
-    float skyLuma = max( dot( sky, kLuma ), 1e-5 );
-    float3 chroma = sky / skyLuma;
-    float3 grade = hazeGrade.rgb / max( dot( hazeGrade.rgb, kLuma ), 1e-4 );
-    chroma = lerp( chroma, grade, saturate( hazeGrade.w ) );
-    float brightness = clamp( skyLuma * skyHaze.z, 0.6, 1.8 );
-    return lerp( fogRgb, saturate( chroma * dot( fogRgb, kLuma ) * brightness ), w );
+    float3 ratio = sky * skyMeanInv.rgb;
+    float brightness = clamp( dot( sky, kLuma ) * skyHaze.z, 0.6, 1.8 );
+    float3 hueShift = clamp( lerp( 1.0, ratio / max( dot( ratio, kLuma ), 1e-4 ), 0.6 ), 0.75, 1.35 );
+    return lerp( fogRgb, saturate( fogRgb * hueShift * brightness ), w );
 }
 
 // Camera OUTSIDE the atmosphere shell. Differs from the above by starting the march at the ray's entry point
