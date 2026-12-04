@@ -216,7 +216,7 @@ float4 ComputeHeightFog( float2 texcoord, out float3 glaze )
     // front of dark trees reads as a golden glaze rather than a khaki mix of gold fog and green leaves.
     // Only through air: the floor that lets it show over thin haze fades in with distance, so near trees and roofs
     // in front of the sun are not painted orange (the fog coverage below already rises with distance itself).
-    float glazeCover = max( saturate( fog ) * maxFogOpacity, 0.25 * smoothstep( 1500.0, 15000.0, length( posOriginal - HF_CameraPosition ) ) );
+    float glazeCover = max( saturate( fog ) * maxFogOpacity, 0.35 * smoothstep( 1000.0, 10000.0, length( posOriginal - HF_CameraPosition ) ) );
     glaze = sunGlow * HF_SkyHaze.x * glazeCover;
 
     return float4( fogRgb, saturate( fog ) * maxFogOpacity );
@@ -249,7 +249,7 @@ float4 PSComposite( VS_OUT i ) : SV_TARGET
         rgb = fog.rgb * fog.a;   // premultiplied — see the file header
         alpha = fog.a;
         // Golden glaze: light, so the scene behind is not dimmed; a floor of haze lets it show over near ground too
-        rgb += glaze * 0.6;
+        rgb += glaze * 1.1;
         // Fog Glow: the haze picks up the probes' local light (torches, spells, bounce). Added light, so the
         // scene behind is not dimmed; a thin floor of haze keeps it visible where Gothic's fog is near zero.
         [branch] if ( DdgiIrradianceIndex != 0u && GiFogGlow > 0.0 )
