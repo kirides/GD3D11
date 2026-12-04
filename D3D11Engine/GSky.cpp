@@ -871,10 +871,15 @@ void GSky::UpdateTimeOfDayGrade() {
     };
 
     const XMFLOAT3 bb = MaxNormalized( blend( KelvinLinear( kelvin ), customLin ) );
-    const float sunS = s * std::lerp( 1.0f, cs, cw );   // a window's strength pushes the sun's hue harder
+    // A window's strength pushes the sun's hue harder, but only up to 1.6x: past that the weak channels hit
+    // the floor and small bright sunlit surfaces clipped to pure red. Higher strengths still drive the haze
+    // and the night colours.
+    const float sunS = s * std::lerp( 1.0f, std::min( cs, 1.6f ), cw );
     XMFLOAT3 tint( 1.0f + ( bb.x - 1.0f ) * sunS, 1.0f + ( bb.y - 1.0f ) * sunS, 1.0f + ( bb.z - 1.0f ) * sunS );
     if ( !evening ) tint.y *= 1.0f - 0.08f * std::min( s, 1.0f ) * low * ( 1.0f - cw );
-    tint = MaxNormalized( XMFLOAT3( std::max( tint.x, 0.02f ), std::max( tint.y, 0.02f ), std::max( tint.z, 0.02f ) ) );
+    // Keep every channel at least ~10% of the brightest so a lit surface never collapses to one primary.
+    const float floorC = std::lerp( 0.02f, 0.10f, cw );
+    tint = MaxNormalized( XMFLOAT3( std::max( tint.x, floorC ), std::max( tint.y, floorC ), std::max( tint.z, floorC ) ) );
     g.SunTint = tint;
     // A deep orange tint keeps well under half the luminance of white. Give most of it back: the sun also
     // feeds the bounce light (sky-IBL ground, SSGI, DDGI), and without this the shadowed side went murky.
