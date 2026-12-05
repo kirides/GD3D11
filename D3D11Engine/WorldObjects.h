@@ -9,6 +9,7 @@
 #include "BaseShadowedPointLight.h"
 #include "GfxVertexBuffer.h"
 #include "LifetimeDebug.h"
+#include "EngineLifetime.h"
 
 class zCMaterial;
 class zCPolygon;
@@ -310,6 +311,10 @@ struct BaseVisualInfo {
     /** Name of this visual */
     std::string VisualName;
 
+    /** Set by GothicAPI::RetireVisualInfo: off every map, deletion pending in EngineLifetime's retire queue. A
+        holder that kept this pointer across frames still reads valid memory, but Visual may be dead. */
+    bool Retired = false;
+
     /** False while a worker thread is still filling Meshes (and, on MeshVisualInfo, MeshesByTexture) in -
         WorldConverter::ExtractNodeVisualAsync/Extract3DSMeshFromVisual2Async, AsyncVisualExtractor. Draw/
         update sites must skip a visual entirely until this flips back to true - reading the containers
@@ -440,6 +445,15 @@ struct BaseVobInfo {
 
     /** Vob the data came from */
     zCVob* Vob;
+
+    /** The vob's lifetime handle (EngineLifetime): stale once the engine destroyed the vob. */
+    EngineLifetime::Handle VobHandle;
+    /** Set by GothicAPI::RetireVobInfo: removed from every list, deletion pending. */
+    bool Retired = false;
+
+    /** True while Vob may be dereferenced: not retired and the engine has not destroyed the vob. For code that
+        kept this pointer across frames (caches, jobs); the per-frame lists only ever hold live wrappers. */
+    bool IsVobAlive() const { return !Retired && EngineLifetime::Resolve( VobHandle ) != nullptr; }
 };
 
 struct WorldMeshSectionInfo;
@@ -563,6 +577,11 @@ struct VobLightInfo {
 
     /** Vob the data came from */
     zCVobLight* Vob;
+
+    /** See BaseVobInfo::VobHandle / Retired / IsVobAlive. */
+    EngineLifetime::Handle VobHandle;
+    bool Retired = false;
+    bool IsVobAlive() const { return !Retired && EngineLifetime::Resolve( VobHandle ) != nullptr; }
 
     /** Flag to see if this vob was drawn in the current render pass. Used to collect the same vob only once. Cleared immediately. */
     std::atomic<size_t> VisibleInRenderPass;

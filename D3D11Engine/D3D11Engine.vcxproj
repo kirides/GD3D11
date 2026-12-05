@@ -1146,6 +1146,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="MorphGpu.h" />
     <ClInclude Include="AsyncVisualExtractor.h" />
     <ClInclude Include="LifetimeDebug.h" />
+    <ClInclude Include="EngineLifetime.h" />
     <ClInclude Include="SharedVisualRegistry.h" />
     <ClInclude Include="MeshModifier.h" />
     <ClInclude Include="oCGame.h" />
@@ -1552,6 +1553,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D12Engine\D3D12HeapCheck.cpp" />
     <ClCompile Include="AsyncVisualExtractor.cpp" />
     <ClCompile Include="LifetimeDebug.cpp" />
+    <ClCompile Include="EngineLifetime.cpp" />
     <ClCompile Include="SqliteBlobStore.cpp" />
     <ClCompile Include="D3D11PFX_HeightFog.cpp" />
     <ClCompile Include="D3D12Engine\D3D12RenderTarget.cpp" />

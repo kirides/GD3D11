@@ -1761,8 +1761,11 @@ UINT D3D12RayTracing::PixelScene() { return m->PixelScene(); }
 
 void D3D12RayTracing::OnLoadWorld() {
     {
+        // ReleaseCaches drops every entry these name; left queued, they would be matched by address against
+        // the new world's meshes and visuals, which can reuse the freed addresses.
         std::lock_guard<std::mutex> lock( m->DestroyedMutex );
         m->DestroyedMeshes.clear();
+        m->DestroyedVisuals.clear();
     }
     m->ReleaseCaches();
     m->Vobs.Reset();

@@ -4,6 +4,7 @@
 #include "D3D11GraphicsEngine.h"
 #include "HookExceptionFilter.h"
 #include "LifetimeDebug.h"
+#include "EngineLifetime.h"
 #include "ThreadPool.h"
 #include "ImGuiShim.h"
 #include "D3D12Engine/D3D12Device.h"
@@ -70,6 +71,9 @@ namespace Engine {
     bool IsVulkanRequested() {
         return ReadRequestedGraphicsAPI() == GothicRendererSettings::GRAPHICS_API_VULKAN;
     }
+
+    /** The graphics engine's EngineLifetime listener (see CreateGraphicsEngine). */
+    static uint64_t s_GraphicsEngineLifetimeSub = 0;
 
     /** Creates main graphics engine */
     void CreateGraphicsEngine() {
@@ -140,6 +144,16 @@ namespace Engine {
             XLE( GraphicsEngine->Init() );
         }
 
+        // Backstop for every backend cache keyed by a vob's address (point-light slots, baked shadow casters, the
+        // GPU scene table, the editor selection): whatever GothicAPI decided about the vob's world, a vob the
+        // engine destroys is dropped from all of them. OnVobRemovedFromWorld matches by pointer only and is
+        // idempotent, so the usual call from GothicAPI before this one is harmless.
+        s_GraphicsEngineLifetimeSub = EngineLifetime::Subscribe( EngineLifetime::Kind::Vob, 100, "GraphicsEngine",
+            []( EngineLifetime::Event event, void* object, EngineLifetime::Handle, void* ) {
+                if ( event == EngineLifetime::Event::Destroyed && GraphicsEngine )
+                    GraphicsEngine->OnVobRemovedFromWorld( static_cast<zCVob*>( object ) );
+            } );
+
         // Create threadpool
         RenderingThreadPool = new ThreadPool(L"GD3D11-Render");
         WorkerThreadPool = new ThreadPool(L"GD3D11-Worker");
@@ -191,6 +205,8 @@ namespace Engine {
             d3d12Device = static_cast<D3D12GraphicsEngine*>( GraphicsEngine )->GetD3DDevice();
         }
 
+        EngineLifetime::Unsubscribe( s_GraphicsEngineLifetimeSub );
+        s_GraphicsEngineLifetimeSub = 0;
         SAFE_DELETE( GraphicsEngine );
 
         if ( d3d12Device ) {

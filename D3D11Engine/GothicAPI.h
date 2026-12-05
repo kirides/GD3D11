@@ -471,6 +471,20 @@ public:
     /** -GLIFETIMECHECK: logs freed, duplicated or orphaned entries in our containers and NULLs in the engine's
         BSP leaf vob lists. */
     void ValidateLifetimes();
+    /** Registers GothicAPI's engine-object handlers with EngineLifetime (the hooks raise events, not calls). */
+    void SubscribeLifetimeListeners();
+    /** The only way a vob or light wrapper dies outside a full reset: marked Retired, deleted by
+        EngineLifetime's retire queue once no frame that could still read it is in flight. */
+    void RetireVobInfo( BaseVobInfo* info );
+    void RetireVobLightInfo( VobLightInfo* info );
+    /** Visual infos. The skeletal overload joins the info's extraction and defers the delete like the vob
+        infos; the mesh overload joins a background extraction still reading the engine visual and deletes at
+        once (see its definition for why it is not deferred). */
+    /** World teardown barrier: no worker reads a wrapper, the GPU has finished every submitted frame, and the
+        retire queue is empty. Everything the old world owns can then be freed or reused at once. */
+    void WaitUntilWorldResourcesUnused();
+    void RetireVisualInfo( MeshVisualInfo* info );
+    void RetireVisualInfo( SkeletalMeshVisualInfo* info );
 
     /** Takes an effect (.PFX) or decal (.TGA) vob out of ParticleEffectVobs / DecalVobs. Address compare only. */
     void UnlinkEffectVob( zCVob* vob );

@@ -1,6 +1,7 @@
 #pragma once
 #include "pch.h"
 #include "HookedFunctions.h"
+#include "EngineLifetime.h"
 #include "zCPolygon.h"
 #include "Engine.h"
 #include "GothicAPI.h"
@@ -193,8 +194,8 @@ public:
     static void __fastcall Hooked_Destructor( zCParticleFX* thisptr, void* unknwn ) {
         hook_infunc
 
-            // Notify the world
-            Engine::GAPI->OnParticleFXDeleted( thisptr );
+            // Notify the world (GothicAPI::OnParticleFXDeleted is the first listener)
+            EngineLifetime::Notify( EngineLifetime::Kind::ParticleFX, EngineLifetime::Event::Destroyed, thisptr );
 
         hook_outfunc
 
