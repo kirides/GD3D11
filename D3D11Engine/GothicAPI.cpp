@@ -29,6 +29,7 @@
 #include "GSky.h"
 #include "GInventory.h"
 #include "LifetimeDebug.h"
+#include "EngineLifetime.h"
 
 #define DIRECTINPUT_VERSION 0x0700
 #include <bit>
@@ -178,6 +179,8 @@ GothicAPI::GothicAPI() : State( std::make_unique<GothicAPIState>() ) {
 
     MainThreadID = GetCurrentThreadId();
 
+    SubscribeLifetimeListeners();
+
     _canRain = false;
     _canClearVobsByVisual = false;
 
@@ -222,7 +225,36 @@ bool GothicAPI::AreSunShadowsFullyOccluded() const {
 }
 
 GothicAPI::~GothicAPI() {
+    // Engine objects can still die after this (exit teardown): nothing may call back into a deleted GothicAPI.
+    EngineLifetime::ClearListeners();
+    EngineLifetime::FlushRetired();
     SAFE_DELETE( WrappedWorldMesh );
+}
+
+void GothicAPI::SubscribeLifetimeListeners() {
+    using namespace EngineLifetime;
+    // Order 0: GothicAPI's own bookkeeping runs before any backend or tool listener (later phases subscribe
+    // those with higher orders), exactly as the hooks called these handlers directly before.
+    Subscribe( Kind::Vob, 0, "GothicAPI", [this]( Event event, void* object, Handle, void* context ) {
+        zCVob* vob = static_cast<zCVob*>( object );
+        OnRemovedVob( vob, static_cast<zCWorld*>( context ) );
+        if ( event == Event::Destroyed ) OnVobDestroyed( vob );
+    } );
+    Subscribe( Kind::Visual, 0, "GothicAPI", [this]( Event, void* object, Handle, void* ) {
+        OnVisualDeleted( static_cast<zCVisual*>( object ) );
+    } );
+    Subscribe( Kind::Material, 0, "GothicAPI", [this]( Event, void* object, Handle, void* ) {
+        OnMaterialDeleted( static_cast<zCMaterial*>( object ) );
+    } );
+    Subscribe( Kind::ParticleFX, 0, "GothicAPI", [this]( Event, void* object, Handle, void* ) {
+        OnParticleFXDeleted( static_cast<zCParticleFX*>( object ) );
+    } );
+    Subscribe( Kind::QuadMark, 0, "GothicAPI", [this]( Event, void* object, Handle, void* ) {
+        RemoveQuadMark( static_cast<zCQuadMark*>( object ) );
+    } );
+    Subscribe( Kind::Flash, 0, "GothicAPI", [this]( Event, void* object, Handle, void* ) {
+        RemoveFlash( static_cast<zCFlash*>( object ) );
+    } );
 }
 
 void GothicAPI::PrepareShutdown() {
@@ -709,6 +741,20 @@ void GothicAPI::ValidateLifetimes() {
         if ( bad( li ) ) { report( "VobLightMap holds a freed VobLightInfo", li ); continue; }
         if ( li->Vob != light ) report( "VobLightMap entry names another light", li );
     }
+
+    // Every vob we hold a wrapper for must still be tracked by the lifetime registry: its slot goes stale the
+    // moment the engine destroys the vob, so a miss here is a wrapper that outlived its vob.
+    auto tracked = []( const zCVob* vob ) {
+        return static_cast<bool>( EngineLifetime::Find( EngineLifetime::Kind::Vob, vob ) );
+    };
+    for ( const zCVob* vob : State->RegisteredVobs )
+        if ( !tracked( vob ) ) report( "RegisteredVobs holds a vob the engine destroyed", vob );
+    for ( auto& [vob, vi] : State->VobMap )
+        if ( !tracked( vob ) ) report( "VobMap holds a vob the engine destroyed", vob );
+    for ( auto& [vob, svi] : State->SkeletalVobMap )
+        if ( !tracked( vob ) ) report( "SkeletalVobMap holds a vob the engine destroyed", vob );
+    for ( auto& [light, li] : State->VobLightMap )
+        if ( !tracked( light ) ) report( "VobLightMap holds a light the engine destroyed", light );
     for ( auto& [key, mvi] : State->StaticMeshVisuals )
         if ( bad( mvi ) ) report( "StaticMeshVisuals holds a freed MeshVisualInfo", mvi );
     for ( auto& [key, smvi] : State->SkeletalMeshVisuals )
@@ -790,6 +836,9 @@ void GothicAPI::OnWorldUpdate() {
 
     // Debug-only provocation and validation (LifetimeDebug.h). Here because nothing of ours is mid-iteration.
     RunLifetimeDebug();
+
+    // Deferred destruction that is now old enough (EngineLifetime::Retire). Same reason for being here.
+    EngineLifetime::FrameBoundary( FrameNumber );
 
     if ( GetStaticLightFarField().NeedsRebake() ) BakeStaticLightFarField();
 
@@ -2810,6 +2859,7 @@ void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
     // Appends to DynamicallyAddedVobs and the leaf lists the cascade cull jobs may be walking.
     WaitForVobReaders();
     State->RegisteredVobs.insert( vob );
+    EngineLifetime::Track( EngineLifetime::Kind::Vob, vob );
 
     zCClassDef* classDef = reinterpret_cast<zCObject*>(vob->GetVisual())->_GetClassDef();
     const char* className = classDef->className.ToChar();
@@ -5726,6 +5776,7 @@ void GothicAPI::BuildBspVobMapCacheHelper( zCBspBase* base ) {
                 VobLightInfo* vi = new VobLightInfo;
                 vi->Vob = vob;
                 State->VobLightMap[vob] = vi;
+                EngineLifetime::Track( EngineLifetime::Kind::Vob, vob );
                 if ( vob->IsIndoorVob() ) {
                     vi->IsIndoorVob = true;
                 }
@@ -7880,6 +7931,7 @@ static void CollectLeafVobs(
                     nvi->IsPFXVobLight = PFXVobLight;
                     nvi->UpdateShadows = true;
                     vit = VobLightMap.emplace( vob, nvi ).first;
+                    EngineLifetime::Track( EngineLifetime::Kind::Vob, vob );
 
                     // Create shadow-buffers for these lights since it was dynamically added to the world.
                     // PFX lights (candles/torches/campfires) get one too - they used to be excluded here

@@ -2,6 +2,7 @@
 #include "Engine.h"
 #include "GothicAPI.h"
 #include "HookedFunctions.h"
+#include "EngineLifetime.h"
 #include "zSTRING.h"
 
 class zCVisual {
@@ -23,8 +24,8 @@ public:
     static void __fastcall Hooked_Destructor( zCVisual* thisptr, void* unknwn ) {
         hook_infunc
 
-            // Notify the world
-            Engine::GAPI->OnVisualDeleted( thisptr );
+            // Notify the world (GothicAPI::OnVisualDeleted is the first listener)
+            EngineLifetime::Notify( EngineLifetime::Kind::Visual, EngineLifetime::Event::Destroyed, thisptr );
 
         hook_outfunc
 
