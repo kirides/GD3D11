@@ -15,6 +15,15 @@ inline constexpr float UnitsPerMetre = 100.0f; // Gothic world units are centime
 inline constexpr float RepeatTime = 256.0f;    // s: the dispersion is quantised so the animation loops
 inline constexpr int MaxCascades = 4;
 
+// The coast swell (include/WaterSurf.hlsl, ShoreField::SwellAt) runs on an accumulated phase, not on time / period: its period
+// follows the swell height, and with time / period every change of the height would jump the waves by time * d(1 / period),
+// hundreds of cycles into a session. The phase wraps after this many cycles; the shaders hash the wave index modulo it and
+// the wave sets turn a whole number of times per wrap, so the wrap is seamless. Keep SWELL_PHASE_WRAP in WaterSurf.hlsl in step.
+inline constexpr int SwellPhaseWrap = 4096;
+inline constexpr float SwellSetRate = 6.2831853f * 769.0f / SwellPhaseWrap;   // rad per cycle, ~1.18
+/** Seconds between two coast swell crests for a swell height (world units). The CPU twin of WaterSurfAt's period. */
+inline float SwellPeriod( float swellHeight ) { return 7.0f * std::max( 900.0f, swellHeight * 12.0f ) / 900.0f; }
+
 struct SeaState {
     float windSpeed = 8.0f;      // U10, m / s
     float fetch = 60000.0f;      // m
@@ -84,8 +93,12 @@ public:
     /** Sea state the weather asks for (rain 2, thunderstorm 3); Refresh uses the rougher of it and the setting. */
     void SetWeatherSeaState( float level ) { m_WeatherSea = level; }
     float WeatherSeaState() const { return m_WeatherSea; }
-    /** Crest-to-trough height (world units) of the swell the coast simulation runs in near land, from this sea's wave height. */
+    /** Crest-to-trough height (world units) of the swell the coast simulation runs in near land, from this sea's wave height.
+        Eases towards the new sea's height when the spectrum is rebuilt, so the coast swell doesn't step with the weather. */
     float SwellHeight() const { return m_SwellHeight; }
+    /** The coast swell's clock in cycles, [0, SwellPhaseWrap): advances by game time / SwellPeriod( SwellHeight() ), so a
+        changing swell height changes its speed, never its position. Runs whether or not the sea is simulated. */
+    float SwellPhase() const { return static_cast<float>( m_SwellPhase ); }
 
     /** Displacement (world units) of the surface point whose rest position is (x, z); the weights (WaveWeightsForShore) calm
         the long and the short waves towards the shore. */
@@ -98,6 +111,7 @@ private:
     void BuildModes();
     void EvolveModes();
     float MeasureSignificantHeight() const;
+    void AdvanceSwell( float gameDt );
 
     bool m_Active = false;
     int m_Quality = -1;
@@ -109,10 +123,13 @@ private:
     double m_Seconds = 0.0;
     float m_Drift = 0.0f;
     float m_WeatherSea = 0.0f;
-    float m_SwellHeight = 22.0f;
+    float m_SwellHeight = 22.0f;        // eased towards m_SwellTarget
+    float m_SwellTarget = 22.0f;        // from the spectrum (MeasureSignificantHeight), 22 while the sea isn't simulated
+    double m_SwellPhase = 0.0;          // cycles, wrapped to SwellPhaseWrap
     float m_Wrapped = 0.0f;
     float m_LastGameMs = 0.0f;   // zCTimer total time (ms) at the last Refresh
     bool m_HaveLast = false;
+    bool m_HaveSwell = false;
 };
 
 Surface& GetSurface();

@@ -68,22 +68,30 @@ struct WaterSurf
     float  swellHeight;  // world units; the tessellated sea displaces by it, flat water only tilts its normal
 };
 
-// swellHeight: crest-to-trough height of the sea's swell (world units); longer waves carry the bigger ones in at the same speed
-WaterSurf WaterSurfAt( WaterShore shore, float2 xz, float time, bool isOcean, float swellHeight )
+// The ocean swell's clock wraps after this many cycles (OceanFFT::SwellPhaseWrap); wave indices are hashed modulo it and
+// the wave sets turn 769 times per wrap (OceanFFT::SwellSetRate), so the wrap is seamless
+#define SWELL_PHASE_WRAP 4096
+static const float SWELL_SET_RATE = 6.2831853f * 769.0f / SWELL_PHASE_WRAP;
+
+// swellHeight: crest-to-trough height of the sea's swell (world units); longer waves carry the bigger ones in at the same speed.
+// swellPhase: the ocean swell's clock in cycles (OceanFFT::Surface::SwellPhase), integrated on the CPU at the period of the
+// current height: time / period would jump the crests whenever the height (and so the period) changes. Lakes run on time.
+WaterSurf WaterSurfAt( WaterShore shore, float2 xz, float time, float swellPhase, bool isOcean, float swellHeight )
 {
     float wavelength = isOcean ? max( 900.0f, swellHeight * 12.0f ) : 260.0f;
     float period = isOcean ? 7.0f * wavelength / 900.0f : 3.2f;
     // Phase falls toward the shore as time goes on, so crests run in; the stagger keeps them from arriving
     // along the whole coast at once
     float stagger = WaterFoamNoise( xz / 2600.0f + 3.1f ) * 0.9f + WaterFoamNoise( xz / 700.0f - 5.7f ) * 0.18f;
-    float phase = shore.distance / wavelength + time / period + stagger;
+    float phase = shore.distance / wavelength + ( isOcean ? swellPhase : time / period ) + stagger;
     float waveIndex = floor( phase );
+    int waveId = (int)waveIndex & ( SWELL_PHASE_WRAP - 1 );   // a wave keeps its id across the clock's wrap
 
     WaterSurf surf;
     surf.cycle = phase - waveIndex;
     surf.age = surf.cycle * period;
-    float waveSet = 0.5f + 0.5f * sin( waveIndex * 1.3f );   // sets of bigger and smaller waves
-    surf.strength = lerp( 0.5f, 1.0f, saturate( WaterFoamHash( int2( (int)waveIndex, 17 ) ).x * 0.6f + waveSet * 0.4f ) );
+    float waveSet = 0.5f + 0.5f * sin( waveId * 1.3f );   // sets of bigger and smaller waves
+    surf.strength = lerp( 0.5f, 1.0f, saturate( WaterFoamHash( int2( waveId, 17 ) ).x * 0.6f + waveSet * 0.4f ) );
 
     float breakDepth = ( isOcean ? max( 95.0f, 1.28f * swellHeight ) : 22.0f ) * lerp( 0.75f, 1.15f, surf.strength );
     surf.breaking = 1.0f - smoothstep( breakDepth * 0.8f, breakDepth, shore.depth );
@@ -98,7 +106,7 @@ WaterSurf WaterSurfAt( WaterShore shore, float2 xz, float time, bool isOcean, fl
     // Swell: rounded crest at cycle 0, a gentle back and a steeper shoreward face (a skewed cosine, smooth everywhere).
     // It takes over from the open sea near the coast (OceanShoreWeights), flattens once broken, and comes in segments.
     const float kSkew = 0.55f;
-    float swellSet = 0.72f + 0.28f * sin( phase * 1.18f + 1.0f );
+    float swellSet = 0.72f + 0.28f * sin( phase * SWELL_SET_RATE + 1.0f );
     float skewed = 6.2831853f * ( surf.cycle - kSkew * ( 1.0f - cos( 6.2831853f * surf.cycle ) ) / 6.2831853f );
     float heightPerCycle = -3.14159265f * sin( skewed ) * ( 1.0f - kSkew * sin( 6.2831853f * surf.cycle ) );
     float profile = 0.5f * cos( skewed );

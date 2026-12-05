@@ -26,9 +26,9 @@ public:
         optionally the (unnormalised) seaward direction. Far from any shore (30000, 5000, no direction) outside the field. */
     void Sample( float x, float z, float& distance, float& depth, float* seaward = nullptr ) const;
 
-    /** Height (world units) of the coast swell over the sea at (x, z); swellHeight is its crest-to-trough height. The CPU twin
-        of WaterSurfAt's swellHeight in include/WaterSurf.hlsl; keep both in step. */
-    float SwellAt( float x, float z, float timeSeconds, float swellHeight ) const;
+    /** Height (world units) of the coast swell over the sea at (x, z); swellPhase and swellHeight are OceanFFT::Surface's
+        SwellPhase() and SwellHeight(). The CPU twin of WaterSurfAt's swellHeight in include/WaterSurf.hlsl; keep both in step. */
+    float SwellAt( float x, float z, float timeSeconds, float swellPhase, float swellHeight ) const;
 
 private:
     std::unique_ptr<GfxTexture> Texture;
