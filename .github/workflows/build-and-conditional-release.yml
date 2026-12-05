@@ -18,6 +18,14 @@ on:
   workflow_dispatch:
 
 jobs:
+  engine-pointers:
+    name: no new raw engine pointers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check renderer code for new raw ZenGin pointers (tools/check_engine_pointers.py)
+        run: python3 tools/check_engine_pointers.py
+
   build:
     name: build (${{ matrix.configuration }})
     runs-on: windows-2025-vs2026
