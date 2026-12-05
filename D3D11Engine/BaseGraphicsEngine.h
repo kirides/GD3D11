@@ -227,6 +227,11 @@ public:
     /** Blocks until the GPU has finished all submitted work. D3D11 tracks object lifetimes itself. */
     virtual void WaitForGpuIdle() {}
 
+    /** Runs now every deferred GPU-resource release that only waited for already-submitted frames. Call right
+        after WaitForGpuIdle() (world changes). Releases queued for the frame still being recorded stay queued.
+        Returns how many ran. */
+    virtual size_t DrainDeferredReleases() { return 0; }
+
     /** Called to set the current viewport */
     virtual XRESULT SetViewport( const ViewportInfo& viewportInfo ) PURE;
 

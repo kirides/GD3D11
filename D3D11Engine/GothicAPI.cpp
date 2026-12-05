@@ -1290,6 +1290,29 @@ State->WorldSections.clear();
     // Clear inventory too?
 }
 
+void GothicAPI::WaitForWorldResourcesIdle( const char* where, bool joinWorkers ) {
+    const auto start = std::chrono::steady_clock::now();
+    // Worker jobs read visual infos, vob wrappers and engine objects: joined first, so none of them still holds
+    // something the retire jobs below free.
+    if ( joinWorkers && Engine::WorkerThreadPool ) Engine::WorkerThreadPool->clearAndFlush();
+
+    // Every frame the GPU may still be running (up to kBackBufferCount on D3D12/Vulkan) finishes before anything
+    // of the old world goes. The backend's own deferred releases for those frames are due now too. D3D11
+    // refcounts its resources and has nothing to wait for.
+    size_t gpuReleases = 0;
+    if ( Engine::GraphicsEngine ) {
+        Engine::GraphicsEngine->WaitForGpuIdle();
+        gpuReleases = Engine::GraphicsEngine->DrainDeferredReleases();
+    }
+
+    // The retire delay exists only for frames and jobs in flight; both are done.
+    const size_t retired = EngineLifetime::FlushRetired();
+
+    const auto ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - start ).count();
+    Logging::Inf( "World change barrier ({}): GPU idle, {} deferred GPU release(s), {} retired object(s), {:.1f} ms",
+        where, gpuReleases, retired, ms );
+}
+
 void GothicAPI::ReloadVobs() {
     ResetVobs();
     OnWorldLoaded();
@@ -1316,10 +1339,11 @@ void GothicAPI::ResetVobs() {
     // Previews borrow SkeletalMeshVisuals entries, which are all deleted below.
     Inventory->Reset();
 
-    // Wrappers retired by earlier removals go now, while what their destructors touch (node attachments,
-    // the shared visual registry, light shadow buffers) still exists. Workers were flushed just above.
-    EngineLifetime::FlushRetired();
-    
+    // Waits for every submitted GPU frame, then runs what was retired by earlier removals, while what their
+    // destructors touch (node attachments, the shared visual registry, light shadow buffers) still exists.
+    // Workers were joined just above. Nothing below is deleted under a frame the GPU still runs.
+    WaitForWorldResourcesIdle( "ResetVobs", false );
+
     // Delete light vobs, those depend on world sections and load stuff in the background.
     // by deleting them first we block the thread until the destructor finished
     for ( auto const& it : State->VobLightMap ) {
@@ -1462,6 +1486,11 @@ void GothicAPI::OnLoadWorld( const std::string& levelName, int loadMode ) {
             // Initial load
             LoadedWorldInfo->WorldName = name;
         }
+
+        // The caches and the GPU scene below go away under the old world's last frames otherwise. On a save load
+        // this also frees what the old world retired while Gothic disposed it (death hooks after ResetVobs'
+        // barrier), before any of the new world's work is queued; a startup load never ran ResetVobs at all.
+        WaitForWorldResourcesIdle( "OnLoadWorld", true );
 
         extern MeshManager* s_MeshManager;
         s_MeshManager->DropCaches();

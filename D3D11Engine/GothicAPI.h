@@ -926,6 +926,12 @@ public:
     /** Resets the object, like at level load */
     void ResetWorld();
 
+    /** World-change barrier: optionally joins the worker pools, waits until the GPU has finished every submitted
+        frame, runs the backend's deferred releases those frames held back, then runs every queued retire job.
+        After it nothing of ours that was retired or released is still in use, so the world can be torn down or
+        a new one start clean. Main thread, top-level point only. */
+    void WaitForWorldResourcesIdle( const char* where, bool joinWorkers );
+
     /** Unhooks the window and frees the world, ahead of deleting the engine. Main thread, pools still alive. */
     void PrepareShutdown();
 

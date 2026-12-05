@@ -237,16 +237,18 @@ namespace EngineLifetime {
         for ( auto& fn : due ) fn();
     }
 
-    void FlushRetired() {
+    size_t FlushRetired() {
         Registry& r = R();
+        size_t ran = 0;
         for ( ;; ) {
             std::deque<Registry::Retired> all;
             {
                 std::scoped_lock lock( r.RetireMutex );
-                if ( r.RetireQueue.empty() ) return;
+                if ( r.RetireQueue.empty() ) return ran;
                 all.swap( r.RetireQueue );
             }
             for ( auto& e : all ) e.Fn();
+            ran += all.size();
         }
     }
 }

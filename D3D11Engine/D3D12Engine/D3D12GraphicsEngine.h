@@ -529,6 +529,7 @@ private:
     bool AcquireBackBufferRTVs();     // (re)fetch swapchain buffers + build their RTVs
     bool ResizeSwapChain( INT2 size );
     void WaitForGpuIdle() override;   // full CPU/GPU flush (used on resize / teardown)
+    size_t DrainDeferredReleases() override;   // after WaitForGpuIdle: runs the cleanups of every submitted frame
     void MoveToNextFrame( UINT64 currentFenceValue, uint64_t submittedOrdinal );   // advance, wait for next allocator
 
     /** CPU-blocks on m_Fence reaching `value`, but bounded + diagnosed instead of WaitForSingleObject(INFINITE).

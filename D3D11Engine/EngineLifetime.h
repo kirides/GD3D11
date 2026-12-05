@@ -74,8 +74,9 @@ namespace EngineLifetime {
     /** Call once per frame from a top-level point (nothing of ours mid-iteration). Runs the retired work that is
         due. Main thread. */
     void FrameBoundary( uint64_t frameNumber );
-    /** Runs every queued retire job now (world reset, shutdown: the caller has joined workers and the GPU). */
-    void FlushRetired();
+    /** Runs every queued retire job now (world reset, shutdown: the caller has joined workers and the GPU, see
+        GothicAPI::WaitForWorldResourcesIdle). Returns how many ran. */
+    size_t FlushRetired();
 
     const char* KindName( Kind kind );
 }

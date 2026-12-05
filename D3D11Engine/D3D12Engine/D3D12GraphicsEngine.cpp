@@ -3087,6 +3087,35 @@ void D3D12GraphicsEngine::WaitForGpuIdle() {
 }
 
 
+size_t D3D12GraphicsEngine::DrainDeferredReleases() {
+    // The caller just ran WaitForGpuIdle(), so every frame up to the last submitted one has finished on the GPU.
+    // Jobs filed under the still-open frame's ordinal (m_CleanupFrameOrdinal) may be referenced by the list being
+    // recorded right now and keep waiting for its fence. Until nothing due is left: a job can queue its next step.
+    size_t ran = 0;
+    for ( ;; ) {
+        std::vector<std::move_only_function<void()>> jobs;
+        {
+            std::lock_guard<std::mutex> lock( m_CleanupMutex );
+            const uint64_t openOrdinal = m_CleanupFrameOrdinal;
+            for ( auto it = m_PendingCleanupJobs.begin(); it != m_PendingCleanupJobs.end(); ) {
+                if ( it->FrameOrdinal < openOrdinal ) {
+                    jobs.emplace_back( std::move( it->Job ) );
+                    it = m_PendingCleanupJobs.erase( it );
+                } else {
+                    ++it;
+                }
+            }
+        }
+        if ( jobs.empty() ) break;
+        for ( auto& job : jobs ) {
+            if ( job ) job();
+        }
+        ran += jobs.size();
+    }
+    return ran;
+}
+
+
 void D3D12GraphicsEngine::FlushCommandListSync() {
     // Closes + submits whatever is currently recorded in m_CmdList and blocks until the GPU has consumed
     // it, then Resets the SAME per-frame allocator/list so recording can continue. This is NOT the normal
