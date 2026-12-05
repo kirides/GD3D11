@@ -1,6 +1,7 @@
 #pragma once
 #include "GothicAPI.h"
 #include "HookedFunctions.h"
+#include "EngineLifetime.h"
 #include "zCArray.h"
 #include "zCObject.h"
 #include "zCPolygon.h"
@@ -125,9 +126,8 @@ public:
     static void __fastcall Hooked_Destructor( zCVob* thisptr, void* unknwn ) {
         hook_infunc
 
-            // Notify the world. We are doing this here for safety so nothing possibly deleted remains in our world.
-            Engine::GAPI->OnRemovedVob( thisptr, thisptr->GetHomeWorld() );
-            Engine::GAPI->OnVobDestroyed( thisptr );
+            // Every listener (GothicAPI first: OnRemovedVob, then OnVobDestroyed) drops what it holds of the vob.
+            EngineLifetime::Notify( EngineLifetime::Kind::Vob, EngineLifetime::Event::Destroyed, thisptr, thisptr->GetHomeWorld() );
 
         hook_outfunc
 

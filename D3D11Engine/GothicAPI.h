@@ -471,6 +471,8 @@ public:
     /** -GLIFETIMECHECK: logs freed, duplicated or orphaned entries in our containers and NULLs in the engine's
         BSP leaf vob lists. */
     void ValidateLifetimes();
+    /** Registers GothicAPI's engine-object handlers with EngineLifetime (the hooks raise events, not calls). */
+    void SubscribeLifetimeListeners();
 
     /** Takes an effect (.PFX) or decal (.TGA) vob out of ParticleEffectVobs / DecalVobs. Address compare only. */
     void UnlinkEffectVob( zCVob* vob );

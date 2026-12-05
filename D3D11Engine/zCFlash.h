@@ -2,6 +2,7 @@
 #include "Engine.h"
 #include "GothicAPI.h"
 #include "HookedFunctions.h"
+#include "EngineLifetime.h"
 #include "zCPolyStrip.h"
 
 class zCFlash {
@@ -28,7 +29,8 @@ public:
 
         hook_infunc
 
-            Engine::GAPI->RemoveFlash( thisptr );
+            // After the engine destructor: listeners use the address only (GothicAPI::RemoveFlash)
+            EngineLifetime::Notify( EngineLifetime::Kind::Flash, EngineLifetime::Event::Destroyed, thisptr );
 
         hook_outfunc
     }
