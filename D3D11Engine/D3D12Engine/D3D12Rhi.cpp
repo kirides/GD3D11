@@ -294,6 +294,17 @@ namespace {
         ComPtr<ID3D12GraphicsCommandList4> m_List4;   // non-null only with ray queries
     };
 
+    // ---- Memory telemetry counters (-D3D12MEMLOG; untouched otherwise) --------------------------
+
+    struct MemLogCounters {
+        bool On = false;
+        std::atomic<uint32_t> Submits{ 0 };
+        std::atomic<uint32_t> CommandLists{ 0 };
+        std::atomic<uint32_t> Allocators{ 0 };
+        std::atomic<uint32_t> SlowestSubmitUs{ 0 };   // longest ExecuteCommandLists call: GBV does its patching there
+    };
+    MemLogCounters g_MemLog;
+
     // ---- Queue ----------------------------------------------------------------------------------
 
     class CommandQueueImpl final : public Rhi::CommandQueue {
@@ -302,10 +313,21 @@ namespace {
         void ExecuteCommandLists( UINT count, Rhi::CommandList* const* lists ) override {
             constexpr UINT kMaxLists = 16;
             ID3D12CommandList* native[kMaxLists];
+            LARGE_INTEGER start = {};
+            if ( g_MemLog.On ) QueryPerformanceCounter( &start );
             for ( UINT offset = 0; offset < count; offset += kMaxLists ) {
                 const UINT n = std::min( count - offset, kMaxLists );
                 for ( UINT i = 0; i < n; ++i ) native[i] = D3D12Rhi::Native( lists[offset + i] );
                 m_Queue->ExecuteCommandLists( n, native );
+            }
+            if ( g_MemLog.On ) {
+                LARGE_INTEGER end = {}, freq = {};
+                QueryPerformanceCounter( &end );
+                QueryPerformanceFrequency( &freq );
+                const uint32_t us = static_cast<uint32_t>( ( end.QuadPart - start.QuadPart ) * 1000000 / freq.QuadPart );
+                g_MemLog.Submits.fetch_add( 1, std::memory_order_relaxed );
+                uint32_t prev = g_MemLog.SlowestSubmitUs.load( std::memory_order_relaxed );
+                while ( us > prev && !g_MemLog.SlowestSubmitUs.compare_exchange_weak( prev, us, std::memory_order_relaxed ) ) {}
             }
         }
         HRESULT Signal( Rhi::Fence* fence, UINT64 value ) override { return m_Queue->Signal( D3D12Rhi::Native( fence ), value ); }
@@ -602,9 +624,13 @@ namespace {
                 const uint32_t resources = m_Resources.exchange( 0, std::memory_order_relaxed );
                 const UINT64 resourceBytes = m_ResourceBytes.exchange( 0, std::memory_order_relaxed );
                 const uint32_t pipelines = m_Pipelines.exchange( 0, std::memory_order_relaxed );
+                const uint32_t submits = g_MemLog.Submits.exchange( 0, std::memory_order_relaxed );
+                const uint32_t lists = g_MemLog.CommandLists.exchange( 0, std::memory_order_relaxed );
+                const uint32_t allocators = g_MemLog.Allocators.exchange( 0, std::memory_order_relaxed );
+                const uint32_t slowestUs = g_MemLog.SlowestSubmitUs.exchange( 0, std::memory_order_relaxed );
                 auto moved = []( UINT64 a, UINT64 b ) { return ( a > b ? a - b : b - a ) >= ( 8ull << 20 ); };
                 if ( !moved( pmc.PrivateUsage, lastPrivate ) && !moved( used, lastUsed ) && !moved( blocks, lastBlocks )
-                    && resourceBytes < ( 8ull << 20 ) && pipelines == 0 )
+                    && resourceBytes < ( 8ull << 20 ) && pipelines == 0 && lists == 0 && allocators == 0 && slowestUs < 50000 )
                     continue;
                 lastPrivate = pmc.PrivateUsage;
                 lastUsed = used;
@@ -612,11 +638,12 @@ namespace {
                 auto mb = []( UINT64 v ) { return static_cast<unsigned>( v >> 20 ); };
                 const auto& h = stats.HeapType;
                 Logging::Inf( "D3D12 mem: private {} MB, VA used {} MB, largest free {} MB | D3D12MA blocks/allocs MB:"
-                    " default {}/{}, upload {}/{}, readback {}/{}, GPU upload {}/{} | +{} resources ({} MB), +{} pipelines",
+                    " default {}/{}, upload {}/{}, readback {}/{}, GPU upload {}/{} | +{} resources ({} MB), +{} pipelines,"
+                    " +{} command lists, +{} allocators | {} submits, slowest {:.1f} ms",
                     mb( pmc.PrivateUsage ), mb( used ), mb( largestFree ),
                     mb( h[0].Stats.BlockBytes ), mb( h[0].Stats.AllocationBytes ), mb( h[1].Stats.BlockBytes ), mb( h[1].Stats.AllocationBytes ),
                     mb( h[2].Stats.BlockBytes ), mb( h[2].Stats.AllocationBytes ), mb( h[4].Stats.BlockBytes ), mb( h[4].Stats.AllocationBytes ),
-                    resources, mb( resourceBytes ), pipelines );
+                    resources, mb( resourceBytes ), pipelines, lists, allocators, submits, slowestUs / 1000.0 );
             }
         }
 
@@ -662,6 +689,7 @@ namespace {
                 && QueryHighestRootSignatureVersion( d ) >= D3D_ROOT_SIGNATURE_VERSION_1_1;
             m_Caps.GpuUploadHeap = m_Allocator->IsGPUUploadHeapSupported();
             if ( GpuDebug::D3D12MemLog() ) {
+                g_MemLog.On = true;
                 m_MemLog = std::make_unique<MemTelemetry>();
                 m_MemLog->Start( m_Allocator.Get() );
                 Logging::Inf( "D3D12 mem: telemetry on (-D3D12MEMLOG)." );
@@ -886,6 +914,7 @@ namespace {
         HRESULT CreateCommandAllocator( D3D12_COMMAND_LIST_TYPE type, Rhi::CommandAllocator** outAllocator ) override {
             ComPtr<ID3D12CommandAllocator> allocator;
             const HRESULT hr = Native()->CreateCommandAllocator( type, IID_PPV_ARGS( allocator.GetAddressOf() ) );
+            if ( g_MemLog.On ) g_MemLog.Allocators.fetch_add( 1, std::memory_order_relaxed );
             if ( SUCCEEDED( hr ) ) *outAllocator = new CommandAllocatorImpl( std::move( allocator ) );
             return hr;
         }
@@ -894,6 +923,7 @@ namespace {
             ComPtr<ID3D12GraphicsCommandList> list;
             const HRESULT hr = Native()->CreateCommandList( 0, type, D3D12Rhi::Native( allocator ), D3D12Rhi::Native( initialState ),
                 IID_PPV_ARGS( list.GetAddressOf() ) );
+            if ( g_MemLog.On ) g_MemLog.CommandLists.fetch_add( 1, std::memory_order_relaxed );
             if ( SUCCEEDED( hr ) ) *outList = new CommandListImpl( std::move( list ), m_Caps.EnhancedBarriers, m_Caps.RayQuery );
             return hr;
         }

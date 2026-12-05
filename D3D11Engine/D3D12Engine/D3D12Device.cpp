@@ -412,13 +412,15 @@ bool D3D12Device::Init() {
 
     // Lean GBV, part two: unguarded patches validate the same accesses with smaller patched shaders (they report a
     // bad access instead of also skipping it, so the GPU may still fault right after the message), and fewer
-    // retained messages per command list. Patching stays lazy (no front-loaded PSO patching).
+    // retained messages per command list. Patching stays lazy unless -D3D12GBVFRONTLOAD.
     if ( gbv && !GpuDebug::D3D12GbvFull() ) {
         ComPtr<ID3D12DebugDevice1> debugDevice;
         D3D12_DEBUG_DEVICE_GPU_BASED_VALIDATION_SETTINGS gbvSettings = {};
         gbvSettings.MaxMessagesPerCommandList = 64;
         gbvSettings.DefaultShaderPatchMode = D3D12_GPU_BASED_VALIDATION_SHADER_PATCH_MODE_UNGUARDED_VALIDATION;
-        gbvSettings.PipelineStateCreateFlags = D3D12_GPU_BASED_VALIDATION_PIPELINE_STATE_CREATE_FLAG_NONE;
+        gbvSettings.PipelineStateCreateFlags = GpuDebug::D3D12GbvFrontLoad()
+            ? D3D12_GPU_BASED_VALIDATION_PIPELINE_STATE_CREATE_FLAG_FRONT_LOAD_CREATE_UNGUARDED_VALIDATION_SHADERS
+            : D3D12_GPU_BASED_VALIDATION_PIPELINE_STATE_CREATE_FLAG_NONE;
         if ( FAILED( m_Device.As( &debugDevice ) )
             || FAILED( debugDevice->SetDebugParameter( D3D12_DEBUG_DEVICE_PARAMETER_GPU_BASED_VALIDATION_SETTINGS,
                 &gbvSettings, sizeof( gbvSettings ) ) ) )
