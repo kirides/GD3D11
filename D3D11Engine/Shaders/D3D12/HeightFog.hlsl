@@ -45,8 +45,8 @@ cbuffer PFXBuffer : register( b0 )
 
     float4 HF_SunGlow;         // rgb = time-of-day glow toward a low sun (0 = off), see GSky::UpdateTimeOfDayGrade
     float4 HF_NightFog;        // rgb = open-sky night haze (day kinds may tint it), w = 1 when set
-    float4 HF_SkyHaze;         // x = sky-coupled haze weight (0 = off), y = Mie g, z = 1 / dome horizon luma, w = glaze azimuth lift
-    float4 HF_SkyMeanInv;      // rgb = 1 / mean dome colour just above the horizon, w = glaze gain
+    float4 HF_SkyHaze;         // x = sky-coupled haze weight (0 = off), y = Mie g, z = 1 / dome horizon luma
+    float4 HF_Glaze;           // golden glaze: x = azimuth lift, y = gain, z = haze floor start distance, w = floor coverage
 };
 
 cbuffer FogCompositeCB : register( b2 )
@@ -208,7 +208,7 @@ float4 ComputeHeightFog( float2 texcoord, out float3 glaze )
 
     float3 fogRgb = saturate( color / darknessFactor );
     // The haze follows the sky behind it: brighter toward a low sun, darker and shifted away from it.
-    fogRgb = SkyCoupledHaze( GetAtmosphere(), fogRgb, posOriginal - HF_CameraPosition, HF_SkyHaze, HF_SkyMeanInv, skyVis );
+    fogRgb = SkyCoupledHaze( GetAtmosphere(), fogRgb, posOriginal - HF_CameraPosition, HF_SkyHaze, skyVis );
     // Dawn and dusk: haze toward a low sun forward-scatters its warm light. Covered haze sees no sun.
     float3 sunGlow = TimeOfDaySunGlow( HF_SunGlow.rgb, AC_LightPos, posOriginal - HF_CameraPosition ) * skyVis;
     fogRgb = saturate( fogRgb + sunGlow );
@@ -216,10 +216,12 @@ float4 ComputeHeightFog( float2 texcoord, out float3 glaze )
     // front of dark trees reads as a golden glaze rather than a khaki mix of gold fog and green leaves.
     // Only through air: the floor that lets it show over thin haze fades in with distance, so near trees and roofs
     // in front of the sun are not painted orange (the fog coverage below already rises with distance itself).
-    float glazeCover = max( saturate( fog ) * maxFogOpacity, 0.3 * smoothstep( 2500.0, 12000.0, length( posOriginal - HF_CameraPosition ) ) );
-    // A higher sun (07:00) still lights the haze band under it: there the lobe follows the sun's azimuth.
+    float glazeCover = max( saturate( fog ) * maxFogOpacity,
+        HF_Glaze.w * smoothstep( HF_Glaze.z, HF_Glaze.z + 9500.0, length( posOriginal - HF_CameraPosition ) ) );
+    // A higher sun (07:00) still lights the haze band along the horizon under it: there the lobe follows the
+    // sun's azimuth, fading out upward so it does not stand in the sky as a column.
     float3 glazeGlow = sunGlow;
-    [branch] if ( HF_SkyHaze.w > 0.0 )
+    [branch] if ( HF_Glaze.x > 0.0 )
     {
         float3 v = posOriginal - HF_CameraPosition;
         float3 flatSun = float3( AC_LightPos.x, 0.0, AC_LightPos.z );
@@ -227,10 +229,11 @@ float4 ComputeHeightFog( float2 texcoord, out float3 glaze )
         [branch] if ( dot( flatSun, flatSun ) > 1e-6 && dot( flatView, flatView ) > 1e-6 )
         {
             float3 azGlow = TimeOfDaySunGlow( HF_SunGlow.rgb, normalize( flatSun ), flatView ) * skyVis;
-            glazeGlow = max( sunGlow, azGlow * HF_SkyHaze.w );
+            float band = 1.0 - smoothstep( 0.0, 0.25, normalize( v ).y );
+            glazeGlow = max( sunGlow, azGlow * ( HF_Glaze.x * band ) );
         }
     }
-    glaze = glazeGlow * ( HF_SkyHaze.x * HF_SkyMeanInv.w ) * glazeCover;
+    glaze = glazeGlow * ( HF_SkyHaze.x * HF_Glaze.y ) * glazeCover;
 
     return float4( fogRgb, saturate( fog ) * maxFogOpacity );
 }

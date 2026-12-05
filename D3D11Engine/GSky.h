@@ -83,6 +83,8 @@ struct TimeOfDayGrade {
     float SkyDim = 1.0f;                        // sun intensity factor from the extinction (debug)
     float GlazeLift = 0.0f;                     // sky coupling: how much the glaze follows the sun's azimuth, not its direction
     float GlazeGain = 1.0f;                     // sky coupling: glaze strength (mornings run a little stronger)
+    float GlazeFloorStart = 2500.0f;            // sky coupling: distance where the glaze's haze floor starts
+    float GlazeFloor = 0.3f;                    // sky coupling: that floor's coverage
     bool Active = false;
 };
 

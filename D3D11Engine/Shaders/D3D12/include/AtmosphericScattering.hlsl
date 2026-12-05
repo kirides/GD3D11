@@ -256,8 +256,7 @@ float3 AC_ScatterSkyDirection( AtmosphereData a, float3 dir, float mieG )
 // and shifts hue away from it, and follows the sky the dome draws without taking over its (much bluer, paler)
 // colour. Fades out below the horizon, where the night fog takes over.
 //   skyHaze:    x = weight (0 = off), y = Mie g, z = 1 / mean horizon luma
-//   skyMeanInv: rgb = 1 / mean horizon colour (reserved; the hue is no longer taken from the dome)
-float3 SkyCoupledHaze( AtmosphereData a, float3 fogRgb, float3 viewVec, float4 skyHaze, float4 skyMeanInv, float openSky )
+float3 SkyCoupledHaze( AtmosphereData a, float3 fogRgb, float3 viewVec, float4 skyHaze, float openSky )
 {
     [branch]
     if ( skyHaze.x <= 0.0 )

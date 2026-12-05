@@ -959,8 +959,9 @@ void GSky::UpdateTimeOfDayGrade() {
         * Smoothstep( -0.14f, -0.01f, h );
     // Amber, not red: after sunset the colour temperature drops below 1500 K and the glow went rose-magenta, so
     // with coupling it stays at least ~1900 K and the transmittance is taken at the horizon at the lowest.
-    // It also stays gold once the sun is higher (07:00): capped at ~3400 K, where the plain curve went white.
-    XMFLOAT3 glowLin = KelvinLinear( std::clamp( kelvin - 700.0f, std::lerp( 0.0f, 1900.0f, c ), std::lerp( 20000.0f, 3400.0f, c ) ) );
+    // It also stays gold once the sun is higher (07:00): capped at ~2700 K. At 3400 K it was a pale peach that
+    // read as a grey-white haze over the bright morning sky.
+    XMFLOAT3 glowLin = KelvinLinear( std::clamp( kelvin - 700.0f, std::lerp( 0.0f, 1900.0f, c ), std::lerp( 20000.0f, 2700.0f, c ) ) );
     if ( g.SkyHueWeight > 0.0f ) {
         const XMFLOAT3 t = MaxNormalized( ComputeSunTransmittance( std::max( h, 0.02f ), std::clamp( settings.SunExtinction, 0.5f, 8.0f ) ) );
         const float w = g.SkyHueWeight;
@@ -970,10 +971,14 @@ void GSky::UpdateTimeOfDayGrade() {
     g.SunGlow = Scaled( MaxNormalized( blend( ToSrgb3( glowLin ), customSrgb ) ), glow );
     // Once the sun has climbed (07:00) the glow lobe around it passes over the horizon, so the glaze faded although
     // the haze band under the sun still forward-scatters its light along the long, flat path. The glaze lobe then
-    // follows the sun's azimuth instead of its direction. Morning air also holds more mist and dew than the dry
-    // evening air, so the morning glaze is a little stronger.
+    // follows the sun's azimuth instead of its direction, in the haze band along the horizon. Morning air also holds
+    // more mist and dew than the dry evening air, so the morning glaze is stronger and starts nearer: the evening
+    // keeps the farther floor that stopped mid-distance trees under a low sun turning into a flat amber column.
+    const float morning = evening ? 0.0f : c;
     g.GlazeLift = c * Smoothstep( 0.12f, 0.40f, h );
-    g.GlazeGain = evening ? 1.0f : std::lerp( 1.0f, 1.35f, c );
+    g.GlazeGain = std::lerp( 1.0f, 1.375f, morning );
+    g.GlazeFloorStart = std::lerp( 2500.0f, 1000.0f, morning );
+    g.GlazeFloor = std::lerp( 0.30f, 0.35f, morning );
 
     ToDGrade = g;
 }

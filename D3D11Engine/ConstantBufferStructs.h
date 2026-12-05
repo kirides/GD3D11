@@ -133,8 +133,8 @@ struct HeightfogConstantBuffer {
 
     float4 HF_SunGlow; // D3D12: rgb = time-of-day haze glow toward a low sun (GSky TimeOfDayGrade), 0 = off
     float4 HF_NightFog; // D3D12: rgb = open-sky night haze colour (day-kind tinted), w = 1 valid / 0 = shader default
-    float4 HF_SkyHaze; // D3D12: x = how far the haze takes the scattering sky's colour (0 = off), y = Mie g, z = 1 / dome horizon luma, w = glaze azimuth lift
-    float4 HF_SkyMeanInv; // D3D12: rgb = 1 / the dome's mean colour just above the horizon (sky-coupled haze), w = glaze gain
+    float4 HF_SkyHaze; // D3D12: x = how far the haze takes the scattering sky's colour (0 = off), y = Mie g, z = 1 / dome horizon luma
+    float4 HF_Glaze; // D3D12 sky coupling golden glaze: x = azimuth lift, y = gain, z = haze floor start distance, w = floor coverage
 };
 
 // Fog constants for transparent surfaces that fog themselves (see Shaders/TransparencyFog.h).

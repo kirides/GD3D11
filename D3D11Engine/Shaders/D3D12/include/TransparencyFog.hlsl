@@ -38,7 +38,7 @@ struct HeightfogData {
     float4 SunGlow;
     float4 NightFog;
     float4 SkyHaze;
-    float4 SkyMeanInv;
+    float4 Glaze;
 };
 
 TransparencyFrameData LoadTransparencyFrame( uint index )
@@ -84,7 +84,7 @@ float3 ApplyTransparencyFog( TransparencyFrameData tf, uint mode, float3 color, 
     float darkness = 2.5;
     [branch]
     if ( atmo.AC_LightPos.y > 0.0 ) darkness -= atmo.AC_LightPos.y * 0.8;
-    float3 fogRgb = SkyCoupledHaze( atmo, saturate( fogColor / darkness ), worldPos - hf.CameraPosition, hf.SkyHaze, hf.SkyMeanInv, 1.0 );
+    float3 fogRgb = SkyCoupledHaze( atmo, saturate( fogColor / darkness ), worldPos - hf.CameraPosition, hf.SkyHaze, 1.0 );
     fogRgb = saturate( fogRgb + TimeOfDaySunGlow( hf.SunGlow.rgb, atmo.AC_LightPos, worldPos - hf.CameraPosition ) );
     return lerp( color, fogRgb, coverage );
 }

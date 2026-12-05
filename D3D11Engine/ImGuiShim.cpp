@@ -1721,7 +1721,8 @@ void RenderAdvancedColumn1( GothicRendererSettings& settings, GothicAPI* gapi ) 
                 ImGui::Text( "Sky coupling: %.2f  horizon luma %.3f", sky->GetSkyCoupling(), sky->GetSkyHorizonLuma() );
                 ImGui::Text( "Transmittance: %.2f %.2f %.2f  hue weight %.2f  dim x%.2f", g.SkyTransmittance.x, g.SkyTransmittance.y,
                     g.SkyTransmittance.z, g.SkyHueWeight, g.SkyDim );
-                ImGui::Text( "Glaze: azimuth lift %.2f  gain x%.2f", g.GlazeLift, g.GlazeGain );
+                ImGui::Text( "Glaze: azimuth lift %.2f  gain x%.2f  floor %.2f from %.0f", g.GlazeLift, g.GlazeGain, g.GlazeFloor,
+                    g.GlazeFloorStart );
 
                 // Moddable day kinds (TimeOfDay.ini)
                 const auto& kinds = sky->GetDayKinds();
