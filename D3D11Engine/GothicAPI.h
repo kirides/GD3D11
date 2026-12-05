@@ -477,8 +477,9 @@ public:
         EngineLifetime's retire queue once no frame that could still read it is in flight. */
     void RetireVobInfo( BaseVobInfo* info );
     void RetireVobLightInfo( VobLightInfo* info );
-    /** Visual infos die the same way. The mesh overload first joins a background extraction still reading the
-        engine visual (which dies right after this returns) and tells the backends at once. */
+    /** Visual infos. The skeletal overload joins the info's extraction and defers the delete like the vob
+        infos; the mesh overload joins a background extraction still reading the engine visual and deletes at
+        once (see its definition for why it is not deferred). */
     void RetireVisualInfo( MeshVisualInfo* info );
     void RetireVisualInfo( SkeletalMeshVisualInfo* info );
 
