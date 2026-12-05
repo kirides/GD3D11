@@ -176,6 +176,7 @@ private:
     // Visuals QueueVisual() saw while their background extraction was still running. Retried once per
     // frame - see RetryNotYetReady().
     std::vector<MeshVisualInfo*> m_NotYetReady;
+    size_t m_DroppedPending = 0;   // ForgetVisual hits since the last Reset (logged there)
 
     bool m_AllocFailed = false;            // logged once; stops us retrying a doomed allocation every frame
 };

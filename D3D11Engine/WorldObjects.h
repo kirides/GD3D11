@@ -339,6 +339,11 @@ struct MeshVisualInfo : public BaseVisualInfo {
     /** Out of line because it releases RestVisual back to the SharedVisualRegistry. */
     ~MeshVisualInfo() override;
 
+    /** -GSTRESSPOISONVISUALS (testing only): a deleted MeshVisualInfo is filled with 0xDD and never handed back to
+        the heap, so any later read through a stale pointer faults at once instead of only when the memory happens
+        to be reused. Otherwise the plain global delete. */
+    static void operator delete( void* p, size_t size );
+
     /** Starts a new frame for this mesh */
     void StartNewFrame() {
         Instances.clear();

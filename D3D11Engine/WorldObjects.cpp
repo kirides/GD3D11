@@ -12,6 +12,7 @@
 #include "SharedVisualRegistry.h"
 #include "WorldConverter.h"
 #include "MorphGpu.h"
+#include "RHI/GpuDebug.h"
 
 MeshVisualInfo::~MeshVisualInfo() {
     // Backends that cache this pointer (D3D12's VOB arena retry list) must drop it before anything below
@@ -31,6 +32,21 @@ MeshVisualInfo::~MeshVisualInfo() {
         zCObject_Release( MorphMeshVisual );
     }
     delete FullMesh;
+}
+
+void MeshVisualInfo::operator delete( void* p, size_t size ) {
+    static const bool poison = [] {
+        const bool on = GpuDebug::CommandLineHas( "-GSTRESSPOISONVISUALS" );
+        if ( on ) Logging::Wrn( "-GSTRESSPOISONVISUALS: deleted MeshVisualInfos are poisoned and leaked (lifetime stress test)" );
+        return on;
+    }();
+    if ( !p ) return;
+    if ( poison ) {
+        // Leaked on purpose: memory that is never reused keeps the poison, so a stale reader can't get lucky.
+        memset( p, 0xDD, size );
+        return;
+    }
+    ::operator delete( p, size );
 }
 
 SkeletalVobInfo::~SkeletalVobInfo() {

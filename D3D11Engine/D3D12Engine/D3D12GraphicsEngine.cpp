@@ -114,6 +114,7 @@ void D3D12GraphicsEngine::OnSkeletalMeshInfoDestroyed( SkeletalMeshInfo* mesh ) 
 
 void D3D12GraphicsEngine::OnMeshVisualInfoDestroyed( MeshVisualInfo* visual ) {
     if ( m_VobArena ) m_VobArena->ForgetVisual( visual );
+    if ( m_GpuScene ) m_GpuScene->ForgetVisual( visual );
 }
 
 D3D12GraphicsEngine::~D3D12GraphicsEngine() {
