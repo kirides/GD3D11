@@ -274,9 +274,19 @@ void Surface::EvolveModes() {
 }
 
 void Surface::Refresh( int simulation, float seaState, float windAngleDeg, float waveScale, float choppiness, int maxQuality ) {
+    // One clock for the CPU waves and every backend simulation: the game's zCTimer, so the sea stands still while the
+    // game is paused (menu, loading) and follows its time scale. Advances once per timer tick however often this runs.
+    float gameDt = 0.0f;
+    const float gameMs = Engine::GAPI->GetTotalTime();
+    if ( m_HaveLast && gameMs > m_LastGameMs ) gameDt = std::max( Engine::GAPI->GetFrameTimeSec(), 0.0f );
+    m_LastGameMs = gameMs;
+    m_HaveLast = true;
+
     if ( simulation <= 0 ) {
         m_Active = false;
         m_Quality = -1;
+        m_SwellTarget = 22.0f;   // what the shaders use for the unsimulated sea
+        AdvanceSwell( gameDt );
         return;
     }
     const int quality = std::min( simulation - 1, maxQuality );
@@ -301,20 +311,28 @@ void Surface::Refresh( int simulation, float seaState, float windAngleDeg, float
         ++m_Generation;
         BuildModes();
         // The coast swell: about this sea's significant wave height, kept between gentle and what still reads as a wave
-        m_SwellHeight = std::clamp( 0.7f * MeasureSignificantHeight() * UnitsPerMetre, 22.0f, 180.0f );
+        m_SwellTarget = std::clamp( 0.7f * MeasureSignificantHeight() * UnitsPerMetre, 22.0f, 180.0f );
     }
+    AdvanceSwell( gameDt );
 
-    // One clock for the CPU waves and every backend simulation: the game's zCTimer, so the sea stands still while the
-    // game is paused (menu, loading) and follows its time scale. Advances once per timer tick however often this runs.
-    float dt = 0.0f;
-    const float gameMs = Engine::GAPI->GetTotalTime();
-    if ( m_HaveLast && gameMs > m_LastGameMs ) dt = std::clamp( Engine::GAPI->GetFrameTimeSec(), 0.0f, 0.1f );
-    m_LastGameMs = gameMs;
-    m_HaveLast = true;
-    m_Seconds += dt;
+    m_Seconds += std::min( gameDt, 0.1f );
     m_Wrapped = static_cast<float>( std::fmod( m_Seconds, static_cast<double>( RepeatTime ) ) );
     EvolveModes();
     m_Active = true;
+}
+
+void Surface::AdvanceSwell( float gameDt ) {
+    // A long hitch or a big time scale still moves the swell by its game time; only a broken timer is held back
+    const float dt = std::min( gameDt, 1.0f );
+    if ( !m_HaveSwell ) {
+        m_SwellHeight = m_SwellTarget;   // the first sea of the session starts at its height
+        m_HaveSwell = true;
+    } else {
+        // The weather sea rebuilds the spectrum in steps of a tenth of a sea state: glide over them in a few seconds
+        m_SwellHeight += ( m_SwellTarget - m_SwellHeight ) * ( 1.0f - std::exp( -dt / 6.0f ) );
+    }
+    // Integrate the phase at the current period: a new height changes how fast the crests come in, not where they are
+    m_SwellPhase = std::fmod( m_SwellPhase + dt / SwellPeriod( m_SwellHeight ), static_cast<double>( SwellPhaseWrap ) );
 }
 
 float Surface::MeasureSignificantHeight() const {

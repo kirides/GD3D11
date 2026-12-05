@@ -201,7 +201,7 @@ void UpdateWaterBob( VobWaterBob& bob, float totalTimeMs, int waveMode, bool tes
         float d[3], longWeight, detailWeight;
         OceanFFT::WaveWeightsForShore( depth, distance, longWeight, detailWeight );
         sea.Displacement( pos.x, pos.z, longWeight, detailWeight, d );
-        if ( field ) d[1] += field->SwellAt( pos.x, pos.z, Engine::GAPI->GetTimeSeconds(), sea.SwellHeight() );
+        if ( field ) d[1] += field->SwellAt( pos.x, pos.z, Engine::GAPI->GetTimeSeconds(), sea.SwellPhase(), sea.SwellHeight() );
         offset = XMFLOAT3( d[0], d[1], d[2] );
     } else if ( tessellated && waveMode == GothicRendererSettings::WATER_WAVES_D3D11 ) {
         // Gerstner depends on the xz position only, and the tessellated surface evaluates it per point rather than per corner
