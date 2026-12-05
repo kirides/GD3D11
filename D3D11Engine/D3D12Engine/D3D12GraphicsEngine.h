@@ -307,10 +307,12 @@ public:
     XRESULT OnVobRemovedFromWorld( zCVob* vob ) override;
     void OnVobBecameDynamic( zCVob* vob ) override;
     void OnVobMoved( zCVob* vob ) override;
-    // Purges the VOB arena's cache of this MeshInfo* before it's freed - see BaseGraphicsEngine's doc comment.
-    void OnMeshInfoDestroyed( MeshInfo* mesh ) override;
-    void OnSkeletalMeshInfoDestroyed( SkeletalMeshInfo* mesh ) override;
-    void OnMeshVisualInfoDestroyed( MeshVisualInfo* visual ) override;
+    // EngineLifetime listeners (any thread): drop every cache entry keyed by the dying object's address before
+    // it is freed - the VOB arena, attachment/skeletal arenas, GpuScene, ray tracing and VisPick.
+    void OnMeshInfoDestroyed( MeshInfo* mesh );
+    void OnSkeletalMeshInfoDestroyed( SkeletalMeshInfo* mesh );
+    void OnMeshVisualInfoDestroyed( MeshVisualInfo* visual );
+    std::vector<uint64_t> m_LifetimeSubs;   // unsubscribed first thing in the destructor
     void OnLoadWorld() override;
     void OnVobsReset() override;
     void WaitForVobReaders() override { m_ShadowMap.WaitCascadeJobs(); }

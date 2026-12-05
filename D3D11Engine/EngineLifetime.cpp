@@ -86,6 +86,9 @@ namespace EngineLifetime {
         case Kind::ParticleFX: return "ParticleFX";
         case Kind::QuadMark: return "QuadMark";
         case Kind::Flash: return "Flash";
+        case Kind::MeshInfo: return "MeshInfo";
+        case Kind::SkeletalMeshInfo: return "SkeletalMeshInfo";
+        case Kind::MeshVisualInfo: return "MeshVisualInfo";
         default: return "?";
         }
     }

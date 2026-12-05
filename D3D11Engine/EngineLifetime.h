@@ -15,10 +15,14 @@
     handles and the backends onto listeners.
 
     Threading: every function is thread safe. Listeners run on the thread that raised the event (in practice the
-    main thread), outside the registry's lock, so they may re-enter the registry (a listener can cause further
+    main thread; the renderer kinds may also raise from worker threads), outside the registry's lock, so they may re-enter the registry (a listener can cause further
     destructions). Subscribe at startup, before the engine hooks are attached. */
 namespace EngineLifetime {
-    enum class Kind : uint8_t { Vob, Visual, Material, ParticleFX, QuadMark, Flash, Count };
+    /** Engine kinds first; then the renderer's own converted objects, which only raise Destroyed (from their
+        destructors, on any thread, before any member is freed) so that backend caches keyed by their address
+        can drop them. Nothing tracks those, so their handle is always null. */
+    enum class Kind : uint8_t { Vob, Visual, Material, ParticleFX, QuadMark, Flash,
+                                MeshInfo, SkeletalMeshInfo, MeshVisualInfo, Count };
 
     enum class Event : uint8_t {
         /** The object left its world (oCWorld::RemoveFromLists). It is still alive and may be added again;

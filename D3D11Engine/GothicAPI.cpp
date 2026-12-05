@@ -269,12 +269,13 @@ void GothicAPI::RetireVisualInfo( MeshVisualInfo* info ) {
     // delay, which hung D3D12 after save reloads (2 of 5 stress runs). So they are told here, exactly as the
     // destructors would, and only the memory waits for the frames in flight. The destructors notify again;
     // every handler is idempotent for an entry it already dropped.
-    if ( Engine::GraphicsEngine ) {
-        Engine::GraphicsEngine->OnMeshVisualInfoDestroyed( info );
+    {
+        using namespace EngineLifetime;
+        Notify( Kind::MeshVisualInfo, Event::Destroyed, info );
         for ( auto const& [material, meshes] : info->Meshes ) {
-            for ( auto const& mesh : meshes ) if ( mesh ) Engine::GraphicsEngine->OnMeshInfoDestroyed( mesh.get() );
+            for ( auto const& mesh : meshes ) if ( mesh ) Notify( Kind::MeshInfo, Event::Destroyed, mesh.get() );
         }
-        if ( info->FullMesh ) Engine::GraphicsEngine->OnMeshInfoDestroyed( info->FullMesh );
+        if ( info->FullMesh ) Notify( Kind::MeshInfo, Event::Destroyed, info->FullMesh );
     }
     EngineLifetime::Retire( [info] { delete info; } );
 }
