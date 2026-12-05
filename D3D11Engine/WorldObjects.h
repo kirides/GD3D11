@@ -315,6 +315,13 @@ struct BaseVisualInfo {
         holder that kept this pointer across frames still reads valid memory, but Visual may be dead. */
     bool Retired = false;
 
+    /** Handle of the engine visual this info was converted from (the map key), set where the info is filed.
+        Null for infos that are not keyed by a tracked visual (skeletal infos keyed by name, inventory copies).
+        A stale handle on a map entry means the visual died without OnVisualDeleted removing the entry, and a new
+        visual at the same address must not inherit it. */
+    EngineLifetime::Handle VisualHandle;
+    bool IsVisualAlive() const { return !Retired && EngineLifetime::Resolve( VisualHandle ) != nullptr; }
+
     /** False while a worker thread is still filling Meshes (and, on MeshVisualInfo, MeshesByTexture) in -
         WorldConverter::ExtractNodeVisualAsync/Extract3DSMeshFromVisual2Async, AsyncVisualExtractor. Draw/
         update sites must skip a visual entirely until this flips back to true - reading the containers

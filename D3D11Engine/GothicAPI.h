@@ -394,6 +394,7 @@ class MyDirectDrawSurface7;
 class GVegetationBox;
 class ShoreField;
 class zCMorphMesh;
+class zCProgMeshProto;
 class zCDecal;
 struct GothicAPIState;
 
@@ -461,6 +462,9 @@ public:
     MeshVisualInfo* GetOrCreateProgMeshVisual( zCVisual* visual, bool morphMesh );
     /** A zCModel without softskin flattened into one static mesh (node attachments at bind pose), as inventories draw it. */
     MeshVisualInfo* GetOrCreateFlattenedModelVisual( zCVisual* model );
+    /** The StaticMeshVisuals entry for `key`, or null. An entry whose visual handle is stale (the visual died and
+        a new one lives at the address) is dropped like a deleted visual and reported, so it reads as a miss. */
+    MeshVisualInfo* FindStaticMeshVisual( zCProgMeshProto* key );
 
     /** Called when a VOB got removed from the world. tearDownLight=false is for vobs that are merely
         being hidden (zCVobLight can be enabled/disabled at will, reusing the same zCVob* both times)
@@ -472,9 +476,12 @@ public:
     /** OnRemovedVob's second half: drops the vob's VobInfo/SkeletalVobInfo from every list that holds it and
         frees them. Only compares the vob's address, so it is safe for a vob that may already be gone. */
     void UnlinkVob( zCVob* vob );
+    /** Unlinks vobs whose VobInfo lost its visual (VisualInfo already cleared), by address. */
+    void UnlinkOrphanedVobs( const std::vector<zCVob*>& orphanedVobs );
 
-    /** Joins background readers of our vob containers (BaseGraphicsEngine::WaitForVobReaders) before they change.
-        A no-op off the game thread. */
+    /** The reader gate (EngineLifetime::QuiesceReaders): joins background readers of our vob containers before
+        they change, if any are running. A no-op off the game thread. Engine deaths and removals pass it inside
+        EngineLifetime::Notify already; call it before any other change to a container the jobs walk. */
     void WaitForVobReaders();
 
     /** Debug provocation and validation switched on from the command line (LifetimeDebug.h). Once per frame. */
@@ -868,8 +875,6 @@ public:
     /** Moves the given vob from a BSP-Node to the dynamic vob list */
     void MoveVobFromBspToDynamic( VobInfo* vob );
     void MoveVobFromBspToDynamic( SkeletalVobInfo* vob );
-
-    std::vector<LeafVobEntry>::iterator MoveVobFromBspToDynamic( VobInfo* vob, std::vector<LeafVobEntry>* source );
 
     /** Collects vobs using gothics BSP-Tree */
     void CollectVisibleVobs(
