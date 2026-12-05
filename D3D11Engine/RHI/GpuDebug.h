@@ -45,7 +45,10 @@ namespace GpuDebug {
             if ( at == std::string::npos ) return parts;
             size_t i = at + strlen( "-D3D12GBVPASSES=" );
             std::string value;
-            if ( i < line.size() && line[i] == '"' ) {
+            if ( at > 0 && line[at - 1] == '"' ) {   // the whole argument quoted: "-D3D12GBVPASSES=a b"
+                const size_t end = line.find( '"', i );
+                value = line.substr( i, end == std::string::npos ? std::string::npos : end - i );
+            } else if ( i < line.size() && line[i] == '"' ) {   // only the value quoted: -D3D12GBVPASSES="a b"
                 const size_t end = line.find( '"', i + 1 );
                 value = line.substr( i + 1, end == std::string::npos ? std::string::npos : end - i - 1 );
             } else {
