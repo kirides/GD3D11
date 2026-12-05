@@ -26,24 +26,23 @@ namespace {
     enum : UINT { kRootConsts, kRootMotion, kRootSrv0, kRootUav = kRootSrv0 + 8 };
 
 
-    // A hit point inside the visual's bbox of one of these instances wins; otherwise the nearest box.
-    const zCVob* NearestInstance( const zTBBox3D& localBox, const zCVob* const* vobs, size_t count, const DirectX::XMFLOAT3& p ) {
+    // Squared distance of p from the visual's bbox placed at the vob: 0 inside.
+    float BoxDistanceSq( const zTBBox3D& localBox, const zCVob* vob, const DirectX::XMFLOAT3& p ) {
         using namespace DirectX;
-        const zCVob* best = nullptr;
-        float bestDist = FLT_MAX;
-        for ( size_t i = 0; i < count; ++i ) {
-            const zCVob* vob = vobs[i];
-            if ( !vob ) continue;
-            const XMMATRIX world = XMMatrixTranspose( XMLoadFloat4x4( const_cast<zCVob*>( vob )->GetWorldMatrixPtr() ) );
-            XMFLOAT3 local;
-            XMStoreFloat3( &local, XMVector3TransformCoord( XMLoadFloat3( &p ), XMMatrixInverse( nullptr, world ) ) );
-            const float dx = std::max( std::max( localBox.Min.x - local.x, local.x - localBox.Max.x ), 0.0f );
-            const float dy = std::max( std::max( localBox.Min.y - local.y, local.y - localBox.Max.y ), 0.0f );
-            const float dz = std::max( std::max( localBox.Min.z - local.z, local.z - localBox.Max.z ), 0.0f );
-            const float d = dx * dx + dy * dy + dz * dz;
-            if ( d < bestDist ) { bestDist = d; best = vob; }
-        }
-        return best;
+        const XMMATRIX world = XMMatrixTranspose( XMLoadFloat4x4( const_cast<zCVob*>( vob )->GetWorldMatrixPtr() ) );
+        XMFLOAT3 local;
+        XMStoreFloat3( &local, XMVector3TransformCoord( XMLoadFloat3( &p ), XMMatrixInverse( nullptr, world ) ) );
+        const float dx = std::max( std::max( localBox.Min.x - local.x, local.x - localBox.Max.x ), 0.0f );
+        const float dy = std::max( std::max( localBox.Min.y - local.y, local.y - localBox.Max.y ), 0.0f );
+        const float dz = std::max( std::max( localBox.Min.z - local.z, local.z - localBox.Max.z ), 0.0f );
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    bool IsVegetationBox( const GVegetationBox* box ) {
+        if ( !box ) return false;
+        for ( GVegetationBox* b : Engine::GAPI->GetVegetationBoxes() )
+            if ( b == box ) return true;
+        return false;
     }
 }
 
@@ -53,7 +52,42 @@ bool D3D12VisPick::Pick( int x, int y, VisPickHit& out ) {
     m_RequestY = y;
     m_RequestTime = GetTickCount64();
     out = m_Latest;
+    Revalidate( out );
     return true;
+}
+
+void D3D12VisPick::Revalidate( VisPickHit& hit ) const {
+    // m_Latest was resolved at the start of the frame; the game and the editor may have destroyed what it names
+    // since. Whatever is gone drops out, the position stays.
+    if ( !hit.Valid ) return;
+    bool gone = false;
+    switch ( hit.Kind ) {
+    case VisPickHit::EKind::Vob:
+        gone = !m_LatestVob || Engine::GAPI->GetVobByVob( const_cast<zCVob*>( m_LatestVob ) ) != hit.Vob;
+        break;
+    case VisPickHit::EKind::Skeletal:
+        gone = !m_LatestVob || Engine::GAPI->GetSkeletalVobByVob( const_cast<zCVob*>( m_LatestVob ) ) != hit.SkeletalVob;
+        break;
+    case VisPickHit::EKind::Vegetation:
+        gone = !IsVegetationBox( hit.VegetationBox );
+        break;
+    default:
+        break;
+    }
+    if ( m_LatestEpoch != m_Epoch.load( std::memory_order_relaxed ) ) {
+        hit.Mesh = nullptr;
+        hit.Material = nullptr;
+        if ( hit.Kind == VisPickHit::EKind::WorldMesh ) gone = true;
+    }
+    if ( gone ) {
+        hit.Kind = VisPickHit::EKind::None;
+        hit.Mesh = nullptr;
+        hit.Material = nullptr;
+        hit.Vob = nullptr;
+        hit.SkeletalVob = nullptr;
+        hit.VegetationBox = nullptr;
+        hit.HasTriangle = false;
+    }
 }
 
 void D3D12VisPick::BeginFrame() {
@@ -71,6 +105,7 @@ void D3D12VisPick::BeginFrame() {
         }
     }
     f.Pending = false;
+    f.Epoch = m_Epoch.load( std::memory_order_relaxed );
     f.Skel.clear();
     f.Attach.clear();
     f.AttachOwners.clear();
@@ -102,7 +137,8 @@ void D3D12VisPick::RecordVobs() {
 }
 
 void D3D12VisPick::RecordSkeletal( SkeletalVobInfo* vob, zCMaterial* material, bool alpha ) {
-    m_Frames[E.m_FrameIndex % m_Frames.size()].Skel.push_back( { vob, material, alpha } );
+    // The owner is the key Resolve looks the skeletal vob up by again: vob itself may be gone by then.
+    m_Frames[E.m_FrameIndex % m_Frames.size()].Skel.push_back( { vob, material, alpha, vob ? vob->Vob : nullptr } );
 }
 
 void D3D12VisPick::FinishSkeletal() {
@@ -211,6 +247,9 @@ void D3D12VisPick::Dispatch() {
 }
 
 void D3D12VisPick::Resolve( Frame& f, const uint32_t raw[12] ) {
+    // The frame recorded these frames ago. Its meshes and materials only count if nothing was destroyed since.
+    const uint32_t epoch = m_Epoch.load( std::memory_order_relaxed );
+    const bool meshesLive = f.Epoch == epoch;
     VisPickHit hit;
     hit.Valid = true;
     hit.X = f.X;
@@ -243,9 +282,13 @@ void D3D12VisPick::Resolve( Frame& f, const uint32_t raw[12] ) {
         break;
     case EVisKind::Skeletal:
         if ( index < f.Skel.size() ) {
-            hit.Kind = VisPickHit::EKind::Skeletal;
-            hit.SkeletalVob = f.Skel[index].Vob;
-            hit.Material = f.Skel[index].Material;
+            // Only while the same SkeletalVobInfo is still registered for the same vob.
+            const SkelRec& r = f.Skel[index];
+            if ( r.Owner && r.Vob && Engine::GAPI->GetSkeletalVobByVob( const_cast<zCVob*>( r.Owner ) ) == r.Vob ) {
+                hit.Kind = VisPickHit::EKind::Skeletal;
+                hit.SkeletalVob = r.Vob;
+                if ( meshesLive ) hit.Material = r.Material;
+            }
         }
         break;
     case EVisKind::Attach:
@@ -255,26 +298,26 @@ void D3D12VisPick::Resolve( Frame& f, const uint32_t raw[12] ) {
             if ( SkeletalVobInfo* skel = owner ? Engine::GAPI->GetSkeletalVobByVob( const_cast<zCVob*>( owner ) ) : nullptr ) {
                 hit.Kind = VisPickHit::EKind::Skeletal;
                 hit.SkeletalVob = skel;
-                hit.Mesh = a.Mesh;
-                hit.Material = a.Material;
+                if ( meshesLive ) {
+                    hit.Mesh = a.Mesh;
+                    hit.Material = a.Material;
+                }
             }
         }
         break;
     case EVisKind::Grass:
-        if ( index < f.Grass.size() ) {
-            // Only if the box still exists: the editor may have deleted it since.
-            for ( GVegetationBox* box : Engine::GAPI->GetVegetationBoxes() ) {
-                if ( box != f.Grass[index] ) continue;
-                hit.Kind = VisPickHit::EKind::Vegetation;
-                hit.VegetationBox = box;
-                break;
-            }
+        // Only if the box still exists: the editor may have deleted it since.
+        if ( index < f.Grass.size() && IsVegetationBox( f.Grass[index] ) ) {
+            hit.Kind = VisPickHit::EKind::Vegetation;
+            hit.VegetationBox = f.Grass[index];
         }
         break;
     default:
         break;
     }
     m_Latest = hit;
+    m_LatestEpoch = epoch;
+    m_LatestVob = hit.Vob ? hit.Vob->Vob : hit.SkeletalVob ? hit.SkeletalVob->Vob : nullptr;
 }
 
 void D3D12VisPick::ResolveWorld( const uint32_t v[3], VisPickHit& hit ) const {
@@ -299,16 +342,29 @@ void D3D12VisPick::ResolveWorld( const uint32_t v[3], VisPickHit& hit ) const {
     }
 }
 
-void D3D12VisPick::ResolveVob( MeshVisualInfo* visual, const zCVob* const* candidates, size_t count,
+void D3D12VisPick::ResolveVob( const MeshVisualInfo* visual, const zCVob* const* candidates, size_t count,
     uint32_t startIndex, VisPickHit& hit ) const {
+    // `visual` and `candidates` may name objects destroyed since the record: neither is followed. A candidate
+    // counts only while GothicAPI still has a VobInfo for it (so the zCVob is alive) and that VobInfo still
+    // shows the recorded visual (so the visual is alive: it is the VobInfo's own).
     if ( !visual ) return;
-    const zCVob* vob = NearestInstance( visual->BBox, candidates, count, hit.Position );
-    VobInfo* info = vob ? Engine::GAPI->GetVobByVob( const_cast<zCVob*>( vob ) ) : nullptr;
+    VobInfo* info = nullptr;
+    MeshVisualInfo* live = nullptr;
+    float bestDist = FLT_MAX;
+    for ( size_t i = 0; i < count; ++i ) {
+        const zCVob* vob = candidates[i];
+        VobInfo* vi = vob ? Engine::GAPI->GetVobByVob( const_cast<zCVob*>( vob ) ) : nullptr;
+        if ( !vi || !vi->VisualInfo || static_cast<const MeshVisualInfo*>( vi->VisualInfo ) != visual ) continue;
+        // A hit point inside the visual's bbox of one of these instances wins; otherwise the nearest box.
+        MeshVisualInfo* mvi = static_cast<MeshVisualInfo*>( vi->VisualInfo );
+        const float d = BoxDistanceSq( mvi->BBox, vob, hit.Position );
+        if ( d < bestDist ) { bestDist = d; info = vi; live = mvi; }
+    }
     if ( !info ) return;
     hit.Kind = VisPickHit::EKind::Vob;
     hit.Vob = info;
     // The material: the sub-mesh whose arena range holds the command's first index.
-    for ( auto& [material, meshes] : visual->Meshes ) {
+    for ( auto& [material, meshes] : live->Meshes ) {
         for ( auto& mesh : meshes ) {
             const D3D12VobArena::Range* r = E.m_VobArena ? E.m_VobArena->Find( mesh.get() ) : nullptr;
             if ( !r ) continue;
