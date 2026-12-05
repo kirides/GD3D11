@@ -90,6 +90,10 @@ namespace GpuDebug {
         VMA block/allocation bytes and budget usage per memory heap, live RHI objects and resource bytes by heap type,
         pending/held deferred destructions and the debug name tables. For finding leaks across world loads. */
     inline bool VkMemLog() { static const bool s = CommandLineHas( "-VKMEMLOG" ); return s; }
+    /** Vulkan: root-signature lowering report. Logs every root signature's parameters (kind, size, visibility, pushed
+        or uniform buffer, push offset, push bytes used vs. the device limit) and, once per distinct shader stage, every
+        root-constant block a pipeline still reads as a uniform buffer with the SPIR-V rewrite's reason. */
+    inline bool VkLowerLog() { static const bool s = CommandLineHas( "-VKLOWERLOG" ); return s; }
     inline bool D3D12MemLog() { static const bool s = CommandLineHas( "-D3D12MEMLOG" ); return s; }
     /** D3D12: timestamp queries around the main passes, averages logged every few seconds (D3D12GpuTimers). */
     inline bool GpuTimers() { static const bool s = CommandLineHas( "-GPUTIMERS" ); return s; }

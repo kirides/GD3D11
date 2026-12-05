@@ -3,6 +3,7 @@
 // engine dependencies, so tools/spirv_push_test can run it over the real shaders under spirv-val.
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -503,12 +504,14 @@ namespace SpirvPatch {
     /** Lowers each of `blocks` the module reads to push constants. A module gets one push-constant block: with two
         or more present they become members of one; otherwise LowerUniformToPushConstant. */
     inline std::vector<LowerResult> LowerUniformsToPushConstant( std::vector<uint32_t>& code, const std::vector<PushBlock>& blocks,
-        const char** why = nullptr ) {
+        const char** why = nullptr, std::vector<const char*>* whyEach = nullptr ) {
         using namespace detail;
         std::vector<LowerResult> results( blocks.size(), LowerResult::Absent );
+        if ( whyEach ) whyEach->assign( blocks.size(), nullptr );
         Module m;
         if ( !Parse( code, m ) ) {
             if ( why ) *why = "not a SPIR-V module";
+            if ( whyEach ) whyEach->assign( blocks.size(), "not a SPIR-V module" );
             results.assign( blocks.size(), LowerResult::Unsupported );
             return results;
         }
@@ -525,6 +528,7 @@ namespace SpirvPatch {
                 }
             }
         }
+        const char* mergeWhy = nullptr;
         if ( present.size() >= 2 ) {
             const char* reason = "";
             if ( MergeIntoPushConstant( code, m, blocks, present, reason ) ) {
@@ -532,10 +536,19 @@ namespace SpirvPatch {
                 return results;
             }
             if ( why ) *why = reason;
+            mergeWhy = reason;
         }
         // One at a time: the first that lowers takes the module's push-constant block, the rest stay uniform buffers.
-        for ( size_t i : present )
-            results[i] = LowerUniformToPushConstant( code, blocks[i].Binding, blocks[i].Offset, blocks[i].RangeSize, why );
+        for ( size_t i : present ) {
+            const char* reason = "";
+            results[i] = LowerUniformToPushConstant( code, blocks[i].Binding, blocks[i].Offset, blocks[i].RangeSize, &reason );
+            if ( results[i] == LowerResult::Unsupported ) {
+                // A block left out because an earlier one took the push-constant block failed the merge.
+                if ( mergeWhy && std::strcmp( reason, "the module already has a push-constant block" ) == 0 ) reason = mergeWhy;
+                if ( why ) *why = reason;
+                if ( whyEach ) ( *whyEach )[i] = reason;
+            }
+        }
         return results;
     }
 }

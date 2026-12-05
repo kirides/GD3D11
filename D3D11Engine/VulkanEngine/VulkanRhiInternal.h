@@ -113,6 +113,14 @@ namespace VulkanRhi {
         uint32_t Writes = 0;     // descriptors those pushes wrote
         uint32_t Scopes = 0;     // vkCmdBeginRendering calls
         uint32_t PushConstants = 0;   // vkCmdPushConstants calls
+        uint32_t PushConstantBytes = 0;
+        uint32_t ConstUploads = 0;        // root constants copied to the upload ring for a uniform-buffer read
+        uint32_t ConstUploadBytes = 0;
+        uint32_t WritesConstUbo = 0;      // push-descriptor writes by kind: root constants read as uniform buffers,
+        uint32_t WritesRootCbv = 0;       // root CBVs, root SRV/UAVs, descriptor table slots
+        uint32_t WritesRootBuffer = 0;
+        uint32_t WritesTable = 0;
+        uint32_t DgcUboFallbacks = 0;     // ExecuteIndirects replayed because a shader reads a token's constants as a UBO
         uint32_t Generated = 0;       // ExecuteIndirect calls run as device-generated commands
         int64_t IndirectTicks = 0;     // QPC ticks inside ExecuteIndirect, CPU replay included
         int64_t DrawTicks = 0;         // inside direct draws and dispatches
@@ -273,6 +281,7 @@ namespace VulkanRhi {
         uint32_t m_ConstDwords = 0;
         uint32_t m_PushDescriptorCount = 0;
         uint32_t m_PushConstantParams = 0;   // parameters with a push-constant range
+        std::string m_Name;                  // debug name, for the -VKLOWERLOG report
         VkDescriptorSetLayout m_PushLayout = VK_NULL_HANDLE;
         VkPipelineLayout m_Layout = VK_NULL_HANDLE;
         std::vector<VkSampler> m_StaticSamplers;

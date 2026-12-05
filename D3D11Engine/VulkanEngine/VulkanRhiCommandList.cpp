@@ -565,6 +565,7 @@ namespace VulkanRhi {
                 if ( p.PushOffset != RootSignatureImpl::kNoPush ) {
                     vkCmdPushConstants( m_Cmd, rs->m_Layout, p.PushCmdStages, p.PushOffset, p.ConstDwords * 4, &b.Consts[p.ConstOffset] );
                     ++m_Stats.PushConstants;
+                    m_Stats.PushConstantBytes += p.ConstDwords * 4;
                     if ( !( b.Pso->m_UboFallback & ( 1u << i ) ) ) break;
                 }
                 const VkDeviceSize size = ( p.ConstDwords * 4 + 15 ) & ~15u;
@@ -573,8 +574,11 @@ namespace VulkanRhi {
                     if ( !m_Allocator->AllocateUpload( size, uboAlign, b.ConstBuffer[i], b.ConstOffset[i], cpu ) ) return false;
                     std::memcpy( cpu, &b.Consts[p.ConstOffset], p.ConstDwords * 4 );
                     b.ConstDirty[i] = false;
+                    ++m_Stats.ConstUploads;
+                    m_Stats.ConstUploadBytes += static_cast<uint32_t>( size );
                 }
                 write( p.Binding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER );
+                ++m_Stats.WritesConstUbo;
                 buffers[n++] = { b.ConstBuffer[i], b.ConstOffset[i], size };
                 break;
             }
@@ -588,9 +592,11 @@ namespace VulkanRhi {
                     if ( !nullDescriptors ) { warnOnce( "a draw left a root buffer parameter unbound" ); break; }
                     write( p.Binding, p.Type );
                     buffers[n++] = { VK_NULL_HANDLE, 0, VK_WHOLE_SIZE };
+                    ++( p.Kind == D3D12_ROOT_PARAMETER_TYPE_CBV ? m_Stats.WritesRootCbv : m_Stats.WritesRootBuffer );
                     break;
                 }
                 write( p.Binding, p.Type );
+                ++( p.Kind == D3D12_ROOT_PARAMETER_TYPE_CBV ? m_Stats.WritesRootCbv : m_Stats.WritesRootBuffer );
                 VkDeviceSize range = r->m_Size > offset ? r->m_Size - offset : 0;
                 if ( p.Type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ) range = std::min<VkDeviceSize>( range, 65536 );
                 buffers[n++] = { r->m_Buffer, offset, range };
@@ -606,6 +612,7 @@ namespace VulkanRhi {
                         const bool bound = d && d->Type == Descriptor::Kind::UniformBuffer;
                         if ( !bound && !nullDescriptors ) { warnOnce( "a CBV table slot is empty" ); continue; }
                         write( slot.Binding, slot.Type );
+                        ++m_Stats.WritesTable;
                         buffers[n++] = bound ? VkDescriptorBufferInfo{ d->Buffer, d->Offset, d->Range ? d->Range : VK_WHOLE_SIZE }
                                              : VkDescriptorBufferInfo{ VK_NULL_HANDLE, 0, VK_WHOLE_SIZE };
                         continue;
@@ -615,6 +622,7 @@ namespace VulkanRhi {
                     VkImageView view = ( d && d->Type == want ) ? d->View : VK_NULL_HANDLE;
                     if ( !view && !nullDescriptors ) { warnOnce( "a texture table slot is empty or of the wrong type" ); continue; }
                     write( slot.Binding, slot.Type );
+                    ++m_Stats.WritesTable;
                     // A null view (empty slot, null descriptors on) ignores the layout, and `d` may be null then.
                     const VkImageLayout layout = storage ? VK_IMAGE_LAYOUT_GENERAL : view ? SampledLayout( *d ) : VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
                     images[n++] = { VK_NULL_HANDLE, view, layout };
@@ -836,6 +844,7 @@ namespace VulkanRhi {
         // Tokens only write push constants. A stage that still reads one of them as a uniform buffer (a block the
         // SPIR-V rewrite couldn't lower) would draw with stale values: replay those on the CPU instead.
         if ( m_Gfx.Pso->m_UboFallback & s.m_ConstantParams ) {
+            ++m_Stats.DgcUboFallbacks;
             if ( !m_LoggedDgcFallback ) {
                 m_LoggedDgcFallback = true;
                 Logging::Inf( "Vulkan: ExecuteIndirect replays on the CPU where a shader reads its root constants as uniform buffers "
