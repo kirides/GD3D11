@@ -2,6 +2,7 @@
 #include <cctype>
 #include <cstring>
 #include <string>
+#include <vector>
 
 /** Command-line switches for GPU fault hunting (D3D12 and Vulkan). All off by default; each costs GPU time. */
 namespace GpuDebug {
@@ -31,6 +32,52 @@ namespace GpuDebug {
     /** D3D12: -D3D12GBVSTATE is lean -D3D12GBV plus resource-state tracking (barrier checks), still with unguarded
         patches. Sits between lean and full in address space. */
     inline bool D3D12GbvState() { static const bool s = CommandLineHas( "-D3D12GBVSTATE" ); return s; }
+    /** D3D12: -D3D12GBVPASSES="GPU scene,Visibility buffer" validates only inside GPU scopes whose name contains one
+        of the comma-separated parts (case-insensitive); everything else records unpatched. Patching costs 20-30 MB of
+        address space per pipeline, so this is what makes -D3D12GBVSTATE / -D3D12GBVFULL fit in the 32-bit game. */
+    inline const std::vector<std::string>& D3D12GbvPasses() {
+        static const std::vector<std::string> s_parts = [] {
+            std::vector<std::string> parts;
+            const std::string line = GetCommandLineA();
+            std::string upper = line;
+            for ( char& c : upper ) c = static_cast<char>( toupper( static_cast<unsigned char>( c ) ) );
+            const size_t at = upper.find( "-D3D12GBVPASSES=" );
+            if ( at == std::string::npos ) return parts;
+            size_t i = at + strlen( "-D3D12GBVPASSES=" );
+            std::string value;
+            if ( i < line.size() && line[i] == '"' ) {
+                const size_t end = line.find( '"', i + 1 );
+                value = line.substr( i + 1, end == std::string::npos ? std::string::npos : end - i - 1 );
+            } else {
+                const size_t end = line.find_first_of( " \t", i );
+                value = line.substr( i, end == std::string::npos ? std::string::npos : end - i );
+            }
+            size_t start = 0;
+            while ( start <= value.size() ) {
+                size_t comma = value.find( ',', start );
+                if ( comma == std::string::npos ) comma = value.size();
+                std::string part = value.substr( start, comma - start );
+                while ( !part.empty() && part.front() == ' ' ) part.erase( part.begin() );
+                while ( !part.empty() && part.back() == ' ' ) part.pop_back();
+                for ( char& c : part ) c = static_cast<char>( tolower( static_cast<unsigned char>( c ) ) );
+                if ( !part.empty() ) parts.push_back( part );
+                start = comma + 1;
+            }
+            return parts;
+        }();
+        return s_parts;
+    }
+    /** True when the GPU scope `name` is one -D3D12GBVPASSES selects. */
+    inline bool D3D12GbvPassSelected( const wchar_t* name, size_t length ) {
+        const auto& parts = D3D12GbvPasses();
+        if ( parts.empty() || !name ) return false;
+        std::string lower( length, ' ' );
+        for ( size_t i = 0; i < length; ++i )
+            lower[i] = name[i] < 128 ? static_cast<char>( tolower( static_cast<int>( name[i] ) ) ) : '?';
+        for ( const std::string& part : parts )
+            if ( lower.find( part ) != std::string::npos ) return true;
+        return false;
+    }
     /** D3D12, with lean -D3D12GBV: patch every pipeline's shaders when it is created instead of on first use. */
     inline bool D3D12GbvFrontLoad() { static const bool s = CommandLineHas( "-D3D12GBVFRONTLOAD" ); return s; }
     /** D3D12: memory telemetry. Every 500 ms one log line (when anything moved) with the process's private bytes, used

@@ -125,13 +125,20 @@ namespace {
         CommandListImpl( ComPtr<ID3D12GraphicsCommandList> list, bool enhancedBarriers, bool rayQuery ) : m_List( std::move( list ) ) {
             if ( enhancedBarriers ) m_List.As( &m_List7 );   // stays null on a runtime without the interface
             if ( rayQuery ) m_List.As( &m_List4 );
+            if ( !GpuDebug::D3D12GbvPasses().empty() ) m_List.As( &m_GbvDebug );   // null without the debug layer
         }
 
         HRESULT Close() override { return m_List->Close(); }
         HRESULT Reset( Rhi::CommandAllocator* allocator, Rhi::PipelineState* initialState ) override {
             m_Pso = static_cast<PipelineStateImpl*>( initialState );
             m_GfxRootSig = nullptr;
-            return m_List->Reset( D3D12Rhi::Native( allocator ), D3D12Rhi::Native( initialState ) );
+            const HRESULT hr = m_List->Reset( D3D12Rhi::Native( allocator ), D3D12Rhi::Native( initialState ) );
+            if ( m_GbvDebug ) {
+                m_GbvScopes.clear();
+                m_GbvSelectedDepth = 0;
+                SetGbvPatchMode( false );
+            }
+            return hr;
         }
         void SetName( LPCWSTR name ) override { m_List->SetName( name ); }
 
@@ -253,8 +260,28 @@ namespace {
 
         void BeginEvent( const wchar_t* wide, UINT wideLength, const char* ) override {
             BeginDXMarker( m_List.Get(), wide, wideLength );
+            if ( m_GbvDebug ) {
+                const bool selected = GpuDebug::D3D12GbvPassSelected( wide, wideLength );
+                m_GbvScopes.push_back( selected );
+                if ( selected && m_GbvSelectedDepth++ == 0 ) SetGbvPatchMode( true );
+            }
         }
-        void EndEvent() override { EndDXMarker( m_List.Get() ); }
+        void EndEvent() override {
+            EndDXMarker( m_List.Get() );
+            if ( m_GbvDebug && !m_GbvScopes.empty() ) {   // a scope opened on an earlier recording is not ours
+                const bool selected = m_GbvScopes.back();
+                m_GbvScopes.pop_back();
+                if ( selected && m_GbvSelectedDepth > 0 && --m_GbvSelectedDepth == 0 ) SetGbvPatchMode( false );
+            }
+        }
+        /** -D3D12GBVPASSES: draws and dispatches recorded inside a selected scope are validated, the rest are not. */
+        void SetGbvPatchMode( bool selected ) {
+            D3D12_DEBUG_COMMAND_LIST_GPU_BASED_VALIDATION_SETTINGS settings = {};
+            settings.ShaderPatchMode = !selected ? D3D12_GPU_BASED_VALIDATION_SHADER_PATCH_MODE_NONE
+                : GpuDebug::D3D12GbvFull() ? D3D12_GPU_BASED_VALIDATION_SHADER_PATCH_MODE_GUARDED_VALIDATION
+                : D3D12_GPU_BASED_VALIDATION_SHADER_PATCH_MODE_UNGUARDED_VALIDATION;
+            m_GbvDebug->SetDebugParameter( D3D12_DEBUG_COMMAND_LIST_PARAMETER_GPU_BASED_VALIDATION_SETTINGS, &settings, sizeof( settings ) );
+        }
 
         void BuildRaytracingAccelerationStructure( const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC& desc,
             UINT numPostbuildInfo, const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC* postbuildInfo ) override {
@@ -291,6 +318,9 @@ namespace {
         PipelineStateImpl* m_Pso = nullptr;             // last bound, for the debug root-signature check
         ID3D12RootSignature* m_GfxRootSig = nullptr;
         ComPtr<ID3D12GraphicsCommandList7> m_List7;   // non-null only with enhanced barriers
+        ComPtr<ID3D12DebugCommandList1> m_GbvDebug;      // non-null only with -D3D12GBVPASSES and the debug layer
+        std::vector<bool> m_GbvScopes;                   // per open scope: selected by -D3D12GBVPASSES
+        UINT m_GbvSelectedDepth = 0;
         ComPtr<ID3D12GraphicsCommandList4> m_List4;   // non-null only with ray queries
     };
 

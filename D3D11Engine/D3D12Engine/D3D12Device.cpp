@@ -416,11 +416,14 @@ bool D3D12Device::Init() {
     // Lean GBV, part two: unguarded patches validate the same accesses with smaller patched shaders (they report a
     // bad access instead of also skipping it, so the GPU may still fault right after the message), and fewer
     // retained messages per command list. Patching stays lazy unless -D3D12GBVFRONTLOAD.
-    if ( gbv && !GpuDebug::D3D12GbvFull() ) {
+    // -D3D12GBVPASSES: nothing is patched by default; command lists switch it on inside the selected GPU scopes.
+    const bool passes = !GpuDebug::D3D12GbvPasses().empty();
+    if ( gbv && ( passes || !GpuDebug::D3D12GbvFull() ) ) {
         ComPtr<ID3D12DebugDevice1> debugDevice;
         D3D12_DEBUG_DEVICE_GPU_BASED_VALIDATION_SETTINGS gbvSettings = {};
-        gbvSettings.MaxMessagesPerCommandList = 64;
-        gbvSettings.DefaultShaderPatchMode = D3D12_GPU_BASED_VALIDATION_SHADER_PATCH_MODE_UNGUARDED_VALIDATION;
+        gbvSettings.MaxMessagesPerCommandList = passes && GpuDebug::D3D12GbvFull() ? 256 : 64;
+        gbvSettings.DefaultShaderPatchMode = passes ? D3D12_GPU_BASED_VALIDATION_SHADER_PATCH_MODE_NONE
+            : D3D12_GPU_BASED_VALIDATION_SHADER_PATCH_MODE_UNGUARDED_VALIDATION;
         gbvSettings.PipelineStateCreateFlags = GpuDebug::D3D12GbvFrontLoad()
             ? D3D12_GPU_BASED_VALIDATION_PIPELINE_STATE_CREATE_FLAG_FRONT_LOAD_CREATE_UNGUARDED_VALIDATION_SHADERS
             : D3D12_GPU_BASED_VALIDATION_PIPELINE_STATE_CREATE_FLAG_NONE;
@@ -428,6 +431,11 @@ bool D3D12Device::Init() {
             || FAILED( debugDevice->SetDebugParameter( D3D12_DEBUG_DEVICE_PARAMETER_GPU_BASED_VALIDATION_SETTINGS,
                 &gbvSettings, sizeof( gbvSettings ) ) ) )
             Logging::Wrn( "D3D12: -D3D12GBV: could not select unguarded shader patching; GBV keeps its default mode." );
+        if ( passes ) {
+            std::string list;
+            for ( const std::string& part : GpuDebug::D3D12GbvPasses() ) list += ( list.empty() ? "" : ", " ) + part;
+            Logging::Wrn( "D3D12: -D3D12GBVPASSES: validating only GPU scopes containing: {}.", list );
+        }
     }
 
     m_LayeredRenderingSupported = DeviceSupportsLayeredRendering( m_Device.Get() );
