@@ -81,6 +81,8 @@ struct TimeOfDayGrade {
     XMFLOAT3 SkyTransmittance = { 1.0f, 1.0f, 1.0f }; // sun light through the scattering sky, relative to a zenith sun (debug)
     float SkyHueWeight = 0.0f;                  // how much of the sun's hue comes from SkyTransmittance (debug)
     float SkyDim = 1.0f;                        // sun intensity factor from the extinction (debug)
+    float GlazeLift = 0.0f;                     // sky coupling: how much the glaze follows the sun's azimuth, not its direction
+    float GlazeGain = 1.0f;                     // sky coupling: glaze strength (mornings run a little stronger)
     bool Active = false;
 };
 

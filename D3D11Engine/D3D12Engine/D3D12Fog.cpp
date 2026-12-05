@@ -460,8 +460,8 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
             if ( couple > 0.0f && std::min( { mean.x, mean.y, mean.z } ) > 1e-5f ) {
                 const float atmoG = weatherSky->GetAtmosphereCB().AC_g;
                 cb.HF_SkyHaze = float4( couple * keep * ( 1.0f - std::min( 1.0f, Engine::GAPI->GetRainFXWeight() * 2.0f ) ),
-                    std::copysign( std::min( std::fabs( atmoG ), GSky::kHazeMieG ), atmoG ), 1.0f / weatherSky->GetSkyHorizonLuma(), 0.0f );
-                cb.HF_SkyMeanInv = float4( 1.0f / mean.x, 1.0f / mean.y, 1.0f / mean.z, 0.0f );
+                    std::copysign( std::min( std::fabs( atmoG ), GSky::kHazeMieG ), atmoG ), 1.0f / weatherSky->GetSkyHorizonLuma(), weatherSky->GetTimeOfDayGrade().GlazeLift );
+                cb.HF_SkyMeanInv = float4( 1.0f / mean.x, 1.0f / mean.y, 1.0f / mean.z, weatherSky->GetTimeOfDayGrade().GlazeGain );
             }
         }
         cb.HF_GlobalDensity = Toolbox::lerp( cb.HF_GlobalDensity, settings.RainFogDensity,

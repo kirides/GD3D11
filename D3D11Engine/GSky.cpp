@@ -968,6 +968,12 @@ void GSky::UpdateTimeOfDayGrade() {
             glowLin.y * std::pow( std::max( t.y, 1e-3f ), w ), glowLin.z * std::pow( std::max( t.z, 1e-3f ), w ) ) );
     }
     g.SunGlow = Scaled( MaxNormalized( blend( ToSrgb3( glowLin ), customSrgb ) ), glow );
+    // Once the sun has climbed (07:00) the glow lobe around it passes over the horizon, so the glaze faded although
+    // the haze band under the sun still forward-scatters its light along the long, flat path. The glaze lobe then
+    // follows the sun's azimuth instead of its direction. Morning air also holds more mist and dew than the dry
+    // evening air, so the morning glaze is a little stronger.
+    g.GlazeLift = c * Smoothstep( 0.12f, 0.40f, h );
+    g.GlazeGain = evening ? 1.0f : std::lerp( 1.0f, 1.35f, c );
 
     ToDGrade = g;
 }

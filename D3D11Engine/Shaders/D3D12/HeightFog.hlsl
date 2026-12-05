@@ -45,8 +45,8 @@ cbuffer PFXBuffer : register( b0 )
 
     float4 HF_SunGlow;         // rgb = time-of-day glow toward a low sun (0 = off), see GSky::UpdateTimeOfDayGrade
     float4 HF_NightFog;        // rgb = open-sky night haze (day kinds may tint it), w = 1 when set
-    float4 HF_SkyHaze;         // x = sky-coupled haze weight (0 = off), y = Mie g, z = 1 / dome horizon luma
-    float4 HF_SkyMeanInv;      // rgb = 1 / mean dome colour just above the horizon
+    float4 HF_SkyHaze;         // x = sky-coupled haze weight (0 = off), y = Mie g, z = 1 / dome horizon luma, w = glaze azimuth lift
+    float4 HF_SkyMeanInv;      // rgb = 1 / mean dome colour just above the horizon, w = glaze gain
 };
 
 cbuffer FogCompositeCB : register( b2 )
@@ -217,7 +217,20 @@ float4 ComputeHeightFog( float2 texcoord, out float3 glaze )
     // Only through air: the floor that lets it show over thin haze fades in with distance, so near trees and roofs
     // in front of the sun are not painted orange (the fog coverage below already rises with distance itself).
     float glazeCover = max( saturate( fog ) * maxFogOpacity, 0.3 * smoothstep( 2500.0, 12000.0, length( posOriginal - HF_CameraPosition ) ) );
-    glaze = sunGlow * HF_SkyHaze.x * glazeCover;
+    // A higher sun (07:00) still lights the haze band under it: there the lobe follows the sun's azimuth.
+    float3 glazeGlow = sunGlow;
+    [branch] if ( HF_SkyHaze.w > 0.0 )
+    {
+        float3 v = posOriginal - HF_CameraPosition;
+        float3 flatSun = float3( AC_LightPos.x, 0.0, AC_LightPos.z );
+        float3 flatView = float3( v.x, 0.0, v.z );
+        [branch] if ( dot( flatSun, flatSun ) > 1e-6 && dot( flatView, flatView ) > 1e-6 )
+        {
+            float3 azGlow = TimeOfDaySunGlow( HF_SunGlow.rgb, normalize( flatSun ), flatView ) * skyVis;
+            glazeGlow = max( sunGlow, azGlow * HF_SkyHaze.w );
+        }
+    }
+    glaze = glazeGlow * ( HF_SkyHaze.x * HF_SkyMeanInv.w ) * glazeCover;
 
     return float4( fogRgb, saturate( fog ) * maxFogOpacity );
 }
