@@ -246,6 +246,17 @@ void GothicAPI::RetireVobLightInfo( VobLightInfo* info ) {
     EngineLifetime::Retire( [info] { delete info; } );
 }
 
+void GothicAPI::WaitUntilWorldResourcesUnused() {
+    // Cull and extraction jobs read VobInfo/VisualInfo pointers.
+    WaitForVobReaders();
+    // Pending UI item draws hold raw mesh pointers.
+    if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->FlushUI2D();
+    // Every submitted frame and upload done: what the retire queue holds is no longer read by the GPU, and
+    // neither is anything the caller frees after this. D3D11 tracks this itself (no-op there).
+    if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->WaitForGpuIdle();
+    EngineLifetime::FlushRetired();
+}
+
 void GothicAPI::RetireVisualInfo( MeshVisualInfo* info ) {
     if ( !info ) return;
     info->Retired = true;
@@ -1326,9 +1337,11 @@ void GothicAPI::ResetVobs() {
     // Previews borrow SkeletalMeshVisuals entries, which are all deleted below.
     Inventory->Reset();
 
-    // Wrappers retired by earlier removals go now, while what their destructors touch (node attachments,
-    // the shared visual registry, light shadow buffers) still exists. Workers were flushed just above.
-    EngineLifetime::FlushRetired();
+    // Below, every visual info, mesh and wrapper of the old world is deleted at once. Frames still on the GPU
+    // may read their buffers, and the retire queue still holds wrappers whose destructors touch what goes
+    // below (node attachments, the shared visual registry, light shadow buffers): wait for both first.
+    // Workers were flushed just above.
+    WaitUntilWorldResourcesUnused();
     
     // Delete light vobs, those depend on world sections and load stuff in the background.
     // by deleting them first we block the thread until the destructor finished
@@ -1473,6 +1486,9 @@ void GothicAPI::OnLoadWorld( const std::string& levelName, int loadMode ) {
             LoadedWorldInfo->WorldName = name;
         }
 
+        // The backends reset their caches next (D3D12 refills its VOB arena from offset 0), so nothing the old
+        // world submitted may still be running and nothing retired may still be waiting to tell them it died.
+        WaitUntilWorldResourcesUnused();
         extern MeshManager* s_MeshManager;
         s_MeshManager->DropCaches();
         Engine::GraphicsEngine->OnLoadWorld();

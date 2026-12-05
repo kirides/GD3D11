@@ -480,6 +480,9 @@ public:
     /** Visual infos. The skeletal overload joins the info's extraction and defers the delete like the vob
         infos; the mesh overload joins a background extraction still reading the engine visual and deletes at
         once (see its definition for why it is not deferred). */
+    /** World teardown barrier: no worker reads a wrapper, the GPU has finished every submitted frame, and the
+        retire queue is empty. Everything the old world owns can then be freed or reused at once. */
+    void WaitUntilWorldResourcesUnused();
     void RetireVisualInfo( MeshVisualInfo* info );
     void RetireVisualInfo( SkeletalMeshVisualInfo* info );
 
