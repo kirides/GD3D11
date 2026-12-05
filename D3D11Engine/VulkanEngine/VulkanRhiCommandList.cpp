@@ -139,6 +139,7 @@ namespace VulkanRhi {
             bool PsoDirty = true;
             bool HeapDirty = true;
             uint32_t DirtyParams = ~0u;   // root parameters to re-push; push descriptors update incrementally
+            bool SetPushed = false;       // set 0 pushed since the root signature was set (it holds the static samplers)
             uint32_t Consts[kMaxConstDwords] = {};
             bool ConstDirty[kMaxParams] = {};
             VkBuffer ConstBuffer[kMaxParams] = {};
@@ -357,6 +358,7 @@ namespace VulkanRhi {
         }
         b.RootSig = r;
         b.DirtyParams = ~0u;   // a new set layout leaves every push descriptor undefined
+        b.SetPushed = false;
         b.HeapDirty = true;
         for ( uint32_t i = 0; i < kMaxParams; ++i ) {
             b.ConstDirty[i] = true;
@@ -557,6 +559,24 @@ namespace VulkanRhi {
             }
         };
 
+        // A root constant's uniform-buffer copy: uploaded when its data changed, then written to its binding.
+        auto writeConstUbo = [&]( uint32_t i ) -> bool {
+            const RootSignatureImpl::Param& p = rs->m_Params[i];
+            const VkDeviceSize size = ( p.ConstDwords * 4 + 15 ) & ~15u;
+            if ( b.ConstDirty[i] || !b.ConstBuffer[i] ) {
+                void* cpu = nullptr;
+                if ( !m_Allocator->AllocateUpload( size, uboAlign, b.ConstBuffer[i], b.ConstOffset[i], cpu ) ) return false;
+                std::memcpy( cpu, &b.Consts[p.ConstOffset], p.ConstDwords * 4 );
+                b.ConstDirty[i] = false;
+                ++m_Stats.ConstUploads;
+                m_Stats.ConstUploadBytes += static_cast<uint32_t>( size );
+            }
+            write( p.Binding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER );
+            ++m_Stats.WritesConstUbo;
+            buffers[n++] = { b.ConstBuffer[i], b.ConstOffset[i], size };
+            return true;
+        };
+
         for ( uint32_t i = 0; i < rs->m_Params.size() && i < kMaxParams && n < kMaxWrites; ++i ) {
             if ( !( b.DirtyParams & ( 1u << i ) ) ) continue;
             const RootSignatureImpl::Param& p = rs->m_Params[i];
@@ -568,18 +588,7 @@ namespace VulkanRhi {
                     m_Stats.PushConstantBytes += p.ConstDwords * 4;
                     if ( !( b.Pso->m_UboFallback & ( 1u << i ) ) ) break;
                 }
-                const VkDeviceSize size = ( p.ConstDwords * 4 + 15 ) & ~15u;
-                if ( b.ConstDirty[i] || !b.ConstBuffer[i] ) {
-                    void* cpu = nullptr;
-                    if ( !m_Allocator->AllocateUpload( size, uboAlign, b.ConstBuffer[i], b.ConstOffset[i], cpu ) ) return false;
-                    std::memcpy( cpu, &b.Consts[p.ConstOffset], p.ConstDwords * 4 );
-                    b.ConstDirty[i] = false;
-                    ++m_Stats.ConstUploads;
-                    m_Stats.ConstUploadBytes += static_cast<uint32_t>( size );
-                }
-                write( p.Binding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER );
-                ++m_Stats.WritesConstUbo;
-                buffers[n++] = { b.ConstBuffer[i], b.ConstOffset[i], size };
+                if ( !writeConstUbo( i ) ) return false;
                 break;
             }
             case D3D12_ROOT_PARAMETER_TYPE_CBV:
@@ -632,7 +641,18 @@ namespace VulkanRhi {
                 break;
             }
         }
+        // Set 0 counts as bound only once something was pushed into it with this layout, and the pipeline's static
+        // samplers live there. A signature whose root constants are all push constants may have nothing else to
+        // write: push the first constant's uniform copy once, so the set is bound (VUID-vkCmdDraw-None-08600).
+        if ( !n && !b.SetPushed ) {
+            for ( uint32_t i = 0; i < rs->m_Params.size() && i < kMaxParams; ++i ) {
+                if ( rs->m_Params[i].Kind != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS ) continue;
+                if ( !writeConstUbo( i ) ) return false;
+                break;
+            }
+        }
         if ( n ) {
+            b.SetPushed = true;
             {
                 TickScope timer( m_Stats.PushTicks );
                 vkCmdPushDescriptorSetKHR( m_Cmd, point, rs->m_Layout, 0, n, writes );
