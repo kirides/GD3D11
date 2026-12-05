@@ -127,7 +127,7 @@ enum EBspTreeCollectFlags : unsigned int {
  *  whose removal path was missed skips (and drops) the entry instead of reading freed memory, and a recycled
  *  address can't pass for the dead vob. */
 struct VobRef {
-    zCVob* Vob = nullptr;
+    zCVob* Vob = nullptr;   // engine-ptr: managed (only used after Get() resolved Handle, or as an address)
     EngineLifetime::Handle Handle;
 
     VobRef() = default;
