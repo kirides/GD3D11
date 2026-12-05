@@ -656,7 +656,13 @@ bool D3D12GpuScene::Build( Rhi::CmdList& cmd ) {
     // One-off upload of everything through a temporary buffer, released once this frame retires.
     const UINT64 tableBytes = static_cast<UINT64>( SlotCount() ) * kInstanceBytes;
     const UINT64 recordBytes = static_cast<UINT64>( VisualCount() ) * sizeof( Record );
-    const UINT64 templateBytes = static_cast<UINT64>( m_Templates.size() ) * sizeof( Template );
+    // The whole template capacity, spare tail zeroed (Flags 0 = skipped): TemplateCount() takes in a visual's fresh
+    // range in the spare capacity at once, but its templates reach the GPU only when UploadDirty gets to them, and
+    // that stops at the staging budget. Until then CSBuildArgs reads the tail as it is. Buffer memory is not
+    // zeroed (placed/suballocated, and after a world reload it holds the old world's data), so an unwritten
+    // template could carry a READY flag and a garbage VisualIndex -> out-of-range root-descriptor reads, GPU hang.
+    const UINT64 templateBytes = static_cast<UINT64>( m_TemplateCapacity ) * sizeof( Template );
+    const UINT64 templateUsedBytes = static_cast<UINT64>( m_Templates.size() ) * sizeof( Template );
     ComPtr<Rhi::Resource> upload;
     const D3D12_RESOURCE_DESC ud = BufferDesc( tableBytes + recordBytes + templateBytes, false );
     if ( FAILED( m_E.GetRhi()->CreateResource( D3D12_HEAP_TYPE_UPLOAD, &ud, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, upload.GetAddressOf() ) ) )
@@ -666,7 +672,8 @@ bool D3D12GpuScene::Build( Rhi::CmdList& cmd ) {
     if ( FAILED( upload->Map( 0, &noRead, reinterpret_cast<void**>( &p ) ) ) ) return false;
     for ( uint32_t slot = 0; slot < SlotCount(); ++slot ) WriteInstance( slot, p + static_cast<UINT64>( slot ) * kInstanceBytes );
     memcpy( p + tableBytes, m_RecordsCpu.data(), recordBytes );
-    if ( templateBytes ) memcpy( p + tableBytes + recordBytes, m_Templates.data(), templateBytes );
+    if ( templateUsedBytes ) memcpy( p + tableBytes + recordBytes, m_Templates.data(), templateUsedBytes );
+    if ( templateBytes > templateUsedBytes ) memset( p + tableBytes + recordBytes + templateUsedBytes, 0, templateBytes - templateUsedBytes );
     upload->Unmap( 0, nullptr );
 
     if ( tableBytes ) cmd.CopyBufferRegion( m_Table.Get(), 0, upload.Get(), 0, tableBytes );
@@ -971,7 +978,9 @@ bool D3D12GpuScene::UploadDirty( Rhi::CmdList& cmd ) {
         UINT64 casterArgsStride = 0;
         const D3D12_RESOURCE_DESC td = BufferDesc( static_cast<UINT64>( capacity ) * sizeof( Template ), false );
         const D3D12_RESOURCE_DESC ad = BufferDesc( static_cast<UINT64>( capacity ) * 2u * sizeof( D3D12GraphicsEngine::VobDrawCommand ), true );
-        const UINT64 bytes = static_cast<UINT64>( m_Templates.size() ) * sizeof( Template );
+        // Whole capacity, spare tail zeroed: see Build() - the tail is read before UploadDirty fills it.
+        const UINT64 usedBytes = static_cast<UINT64>( m_Templates.size() ) * sizeof( Template );
+        const UINT64 bytes = static_cast<UINT64>( capacity ) * sizeof( Template );
         const D3D12_RESOURCE_DESC ud = BufferDesc( bytes, false );
         if ( FAILED( rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, templates.GetAddressOf() ) )
             || FAILED( rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &ad, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, args.GetAddressOf() ) )
@@ -985,7 +994,8 @@ bool D3D12GpuScene::UploadDirty( Rhi::CmdList& cmd ) {
         void* p = nullptr;
         D3D12_RANGE noRead = { 0, 0 };
         if ( FAILED( upload->Map( 0, &noRead, &p ) ) ) return false;
-        memcpy( p, m_Templates.data(), bytes );
+        memcpy( p, m_Templates.data(), usedBytes );
+        memset( static_cast<uint8_t*>( p ) + usedBytes, 0, bytes - usedBytes );
         upload->Unmap( 0, nullptr );
         cmd.CopyBufferRegion( templates.Get(), 0, upload.Get(), 0, bytes );
         cmd.TransitionBarrier( templates.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE );
