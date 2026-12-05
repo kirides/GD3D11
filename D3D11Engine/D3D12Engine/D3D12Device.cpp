@@ -343,7 +343,20 @@ bool D3D12Device::Init() {
     ComPtr<ID3D12Debug1> debug1;
     if ( debugLayer && debug && SUCCEEDED( debug.As( &debug1 ) ) ) {
         debug1->SetEnableGPUBasedValidation( gbv ? TRUE : FALSE );   // REALLY expensive; only for hard crashes
-        if ( gbv ) Logging::Wrn( "D3D12: -D3D12GBV: GPU-based validation on; expect a large slowdown." );
+        if ( gbv ) {
+            // The game is a 32-bit process: full GBV (per-subresource state tracking, guarded shader patches) ran it
+            // out of address space while the world loaded (E_OUTOFMEMORY, then a fail-fast inside d3d12SDKLayers).
+            // Default to the lean mode; -D3D12GBVFULL keeps state tracking. The patch mode is set on the device below.
+            const bool full = GpuDebug::D3D12GbvFull();
+            const bool stateTracking = full || GpuDebug::D3D12GbvState();
+            ComPtr<ID3D12Debug3> debug3;
+            if ( !stateTracking && SUCCEEDED( debug.As( &debug3 ) ) )
+                debug3->SetGPUBasedValidationFlags( D3D12_GPU_BASED_VALIDATION_FLAGS_DISABLE_STATE_TRACKING );
+            Logging::Wrn( "D3D12: -D3D12GBV: GPU-based validation on ({}); expect a large slowdown.",
+                full ? "full"
+                : stateTracking ? "state: resource-state tracking, unguarded shader patches"
+                : "lean: no resource-state tracking, unguarded shader patches; -D3D12GBVSTATE adds state tracking, -D3D12GBVFULL for full" );
+        }
     } else if ( gbv ) {
         Logging::Wrn( "D3D12: -D3D12GBV requested but the debug layer is unavailable (D3D12SDKLayers.dll missing?)." );
     }
@@ -382,14 +395,47 @@ bool D3D12Device::Init() {
 
     // Debug-layer messages otherwise only reach OutputDebugString; a CPU-side validation removal leaves DRED empty.
     ComPtr<ID3D12InfoQueue1> infoQueue;
-    if ( debugLayer && SUCCEEDED( m_Device.As( &infoQueue ) ) ) {
+    if ( debugLayer && FAILED( m_Device.As( &infoQueue ) ) ) {
+        // An older D3D12SDKLayers.dll (or one that doesn't match the Agility core) has no ID3D12InfoQueue1; say so,
+        // or a validation failure further on shows up only as a bare failed call here.
+        Logging::Wrn( "D3D12: the debug layer has no ID3D12InfoQueue1; its messages go to the debugger output only "
+            "(check that GD3D11\\D3D12\\d3d12SDKLayers.dll matches D3D12Core.dll)." );
+    }
+    if ( infoQueue ) {
         auto onMessage = []( D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY severity, D3D12_MESSAGE_ID id, LPCSTR desc, void* ) {
-            if ( severity <= D3D12_MESSAGE_SEVERITY_ERROR )
+            if ( severity <= D3D12_MESSAGE_SEVERITY_ERROR ) {
                 Logging::Err( "D3D12 debug layer (#{}): {}", static_cast<int>( id ), desc ? desc : "" );
+                Logging::Flush();   // a validation error is often followed by a fail-fast that would lose the queued line
+            }
             };
         DWORD cookie = 0;
         if ( FAILED( infoQueue->RegisterMessageCallback( onMessage, D3D12_MESSAGE_CALLBACK_FLAG_NONE, nullptr, &cookie ) ) )
             Logging::Wrn( "D3D12: could not route debug-layer messages to Log.txt." );
+    }
+
+    // Lean GBV, part two: unguarded patches validate the same accesses with smaller patched shaders (they report a
+    // bad access instead of also skipping it, so the GPU may still fault right after the message), and fewer
+    // retained messages per command list. Patching stays lazy unless -D3D12GBVFRONTLOAD.
+    // -D3D12GBVPASSES: nothing is patched by default; command lists switch it on inside the selected GPU scopes.
+    const bool passes = !GpuDebug::D3D12GbvPasses().empty();
+    if ( gbv && ( passes || !GpuDebug::D3D12GbvFull() ) ) {
+        ComPtr<ID3D12DebugDevice1> debugDevice;
+        D3D12_DEBUG_DEVICE_GPU_BASED_VALIDATION_SETTINGS gbvSettings = {};
+        gbvSettings.MaxMessagesPerCommandList = passes && GpuDebug::D3D12GbvFull() ? 256 : 64;
+        gbvSettings.DefaultShaderPatchMode = passes ? D3D12_GPU_BASED_VALIDATION_SHADER_PATCH_MODE_NONE
+            : D3D12_GPU_BASED_VALIDATION_SHADER_PATCH_MODE_UNGUARDED_VALIDATION;
+        gbvSettings.PipelineStateCreateFlags = GpuDebug::D3D12GbvFrontLoad()
+            ? D3D12_GPU_BASED_VALIDATION_PIPELINE_STATE_CREATE_FLAG_FRONT_LOAD_CREATE_UNGUARDED_VALIDATION_SHADERS
+            : D3D12_GPU_BASED_VALIDATION_PIPELINE_STATE_CREATE_FLAG_NONE;
+        if ( FAILED( m_Device.As( &debugDevice ) )
+            || FAILED( debugDevice->SetDebugParameter( D3D12_DEBUG_DEVICE_PARAMETER_GPU_BASED_VALIDATION_SETTINGS,
+                &gbvSettings, sizeof( gbvSettings ) ) ) )
+            Logging::Wrn( "D3D12: -D3D12GBV: could not select unguarded shader patching; GBV keeps its default mode." );
+        if ( passes ) {
+            std::string list;
+            for ( const std::string& part : GpuDebug::D3D12GbvPasses() ) list += ( list.empty() ? "" : ", " ) + part;
+            Logging::Wrn( "D3D12: -D3D12GBVPASSES: validating only GPU scopes containing: {}.", list );
+        }
     }
 
     m_LayeredRenderingSupported = DeviceSupportsLayeredRendering( m_Device.Get() );
