@@ -26,6 +26,7 @@ struct PointLightSlotSelector::Lookup {
     struct RangeState {
         uint32_t lastSeen = 0;
         float    shadowRange = 0.0f;
+        uint32_t offSince = 0;   // sweep frame the light was first seen switched off; 0 = on
     };
     gtl::flat_hash_map<const zCVob*, RangeState> Stationary;
 
@@ -49,6 +50,10 @@ namespace {
     // Entries in the per-light range cache are dropped once their light has been out of the dome this long.
     constexpr uint32_t kRangeCacheSweepFrames = 1024;
     constexpr uint32_t kRangeCacheMaxUnseen = 600;
+    /** A switched-off light keeps its candidacy (and so its slot and cached bake) this long, so a flicker or a
+        quick toggle costs nothing; past it the light leaves the candidate set and the dome release frees its
+        cube. A street lamp that is off all day therefore holds no shadow map. About 5 s at 60 fps. */
+    constexpr uint32_t kSwitchedOffRetentionFrames = 300;
     // Overlay slots are released a little past the horizon they are acquired at, so a light sitting on
     // Config::MidDist cannot pick one up and drop it on alternating frames.
     constexpr float kOverlayReleaseSlack = 1.1f;
@@ -343,6 +348,8 @@ void PointLightSlotSelector::BuildCandidates( std::vector<Candidate>& out ) {
     for ( const auto& [vob, info] : Engine::GAPI->GetVobLightMap() ) {
         if ( !info || !info->Vob ) continue;
         if ( info->IsStaticVobLight && dropStaticLights ) continue;
+        // Out of the world (oCWorld::DisableVob): in no leaf, lights nothing - no candidate, so its slot goes.
+        if ( !info->InWorld ) continue;
 
         const XMFLOAT3 pos = info->Vob->GetPositionWorld();
         const float distSq = XMVectorGetX( XMVector3LengthSq( XMVectorSubtract( XMLoadFloat3( &pos ), camPos ) ) );
@@ -350,6 +357,12 @@ void PointLightSlotSelector::BuildCandidates( std::vector<Candidate>& out ) {
 
         Lookup::RangeState& st = m_Lookup->Stationary[info->Vob];
         st.lastSeen = m_SweepFrame;
+        if ( info->Vob->IsEnabled() ) {
+            st.offSince = 0;
+        } else {
+            if ( !st.offSince ) st.offSince = m_SweepFrame ? m_SweepFrame : 1;
+            if ( m_SweepFrame - st.offSince > kSwitchedOffRetentionFrames ) continue;   // long off: let the cube go
+        }
         const float snapped = std::ceil( info->Vob->GetLightRange() / kShadowRangeQuantum ) * kShadowRangeQuantum;
         if ( snapped > st.shadowRange ) st.shadowRange = snapped;
         if ( st.shadowRange <= 0.0f ) continue;   // a zero-range light has no cube to render

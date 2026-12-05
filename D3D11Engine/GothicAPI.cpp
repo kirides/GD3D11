@@ -2777,6 +2777,12 @@ void GothicAPI::OnRemovedVob( zCVob* vob, zCWorld* world, bool tearDownLight ) {
     // fail), the map must never keep a VobLightInfo whose zCVobLight is about to be freed.
     // Before the RegisteredVobs early-out: a zCVobLight has no visual, so OnAddVob never registers it.
     VobLightInfo* dyingLight = nullptr;
+    if ( !tearDownLight ) {
+        // Disabled, not destroyed: the info stays for the light's return, but it is out of every leaf, so the
+        // shadow slot selectors must let its cube go (see VobLightInfo::InWorld).
+        if ( auto lit = State->VobLightMap.find( static_cast<zCVobLight*>(vob) ); lit != State->VobLightMap.end() )
+            lit->second->InWorld = false;
+    }
     if ( tearDownLight ) {
         if ( auto lit = State->VobLightMap.find( static_cast<zCVobLight*>(vob) ); lit != State->VobLightMap.end() ) {
             dyingLight = lit->second;
@@ -3034,6 +3040,9 @@ void GothicAPI::OnSetVisual( zCVob* vob ) {
 
 /** Called when a VOB got added to the BSP-Tree */
 void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
+    // A kept light coming back (oCWorld::EnableVob): it may compete for a shadow slot again.
+    if ( auto lit = State->VobLightMap.find( static_cast<zCVobLight*>(vob) ); lit != State->VobLightMap.end() )
+        lit->second->InWorld = true;
     if ( !vob->GetVisual() ) return; // Don't need it if we can't render it
 #ifdef BUILD_SPACER
     if ( strncmp( vob->GetVisual()->GetObjectName(), "INVISIBLE_", strlen( "INVISIBLE_" ) ) == 0 )
@@ -8167,6 +8176,7 @@ static void CollectLeafVobs(
             // light instead of once per (light, leaf) pair is pure profit. Safe because a leaf with
             // clipResult==CONTAINS holds the light's centre inside the frustum anyway, so the test
             // it skips could not have rejected the light either.
+            vi->InWorld = true;   // it is in this leaf's list, so back in the world (see VobLightInfo::InWorld)
             if ( !visitor->Visit( vi ) ) continue;
 
 

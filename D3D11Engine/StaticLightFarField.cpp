@@ -401,7 +401,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
     // Static level lights: never moved, not carried, not a PFX
     std::vector<VobLightInfo*> lightInfos;
     for ( auto& [vob, info] : Engine::GAPI->GetVobLightMap() ) {
-        if ( !info || !vob || info->IsPFXVobLight || !vob->IsStatic() || !vob->IsEnabled() || vob->GetVobParent() ) continue;
+        if ( !info || !vob || !info->InWorld || info->IsPFXVobLight || !vob->IsStatic() || !vob->IsEnabled() || vob->GetVobParent() ) continue;
         const float range = vob->GetLightRange();
         if ( range <= 1.0f ) continue;
         const DWORD c = vob->GetLightColor();
@@ -825,7 +825,7 @@ bool StaticLightFarField::NeedsRebake() {
                 zCVobLight* vob = l.Vob;
                 const XMFLOAT3 p = vob->GetPositionWorld();
                 // Not the range: range animations change it every frame
-                changed = !vob->IsEnabled() || std::abs( p.x - l.Pos.x ) > 1.0f || std::abs( p.y - l.Pos.y ) > 1.0f
+                changed = !it->second->InWorld || !vob->IsEnabled() || std::abs( p.x - l.Pos.x ) > 1.0f || std::abs( p.y - l.Pos.y ) > 1.0f
                     || std::abs( p.z - l.Pos.z ) > 1.0f;
                 // Until the re-bake it shades as a normal light; the stale bake still holds it
                 if ( changed ) it->second->FarFieldBaked = false;
