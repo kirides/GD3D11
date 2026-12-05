@@ -128,6 +128,20 @@ namespace VulkanRhi {
         int64_t Start;
     };
 
+    /** Live RHI objects and resource bytes, for the -VKMEMLOG telemetry: one relaxed atomic per create/destroy. */
+    enum class Live : uint32_t { Resource, View, DescriptorHeap, RootSignature, Pipeline, CommandSignature, Heap, Fence,
+        CommandAllocator, CommandList, Count };
+    inline std::array<std::atomic<int32_t>, static_cast<size_t>( Live::Count )> g_Live{};
+    /** Bytes of live resource wrappers by heap: default, upload, readback, GPU upload, placed (heaps). */
+    inline std::array<std::atomic<int64_t>, 5> g_LiveBytes{};
+    inline void CountLive( Live kind, int32_t delta ) { g_Live[static_cast<size_t>( kind )].fetch_add( delta, std::memory_order_relaxed ); }
+    template<Live K> struct LiveTag {
+        LiveTag() { CountLive( K, 1 ); }
+        LiveTag( const LiveTag& ) { CountLive( K, 1 ); }
+        LiveTag& operator=( const LiveTag& ) { return *this; }
+        ~LiveTag() { CountLive( K, -1 ); }
+    };
+
     // ---- Objects ----------------------------------------------------------------------------------
 
     class ResourceImpl final : public Rhi::Resource {
@@ -154,6 +168,14 @@ namespace VulkanRhi {
         void SetHostMirror( ResourceImpl* source, UINT64 srcOffset, UINT64 dstOffset, UINT64 size );
         /** Host bytes behind `offset` per that copy, and how many follow; false if no mirror covers it. */
         bool MirroredHostPointer( UINT64 offset, const uint8_t*& outData, UINT64& outAvailable );
+        /** Adds the allocation's size to the -VKMEMLOG live bytes of its heap type. */
+        void TrackBytes( VmaAllocator allocator, D3D12_HEAP_TYPE heap ) {
+            VmaAllocationInfo info = {};
+            vmaGetAllocationInfo( allocator, m_Allocation, &info );
+            m_LiveSlot = heap == D3D12_HEAP_TYPE_UPLOAD ? 1u : heap == D3D12_HEAP_TYPE_READBACK ? 2u : heap == D3D12_HEAP_TYPE_GPU_UPLOAD ? 3u : 0u;
+            m_LiveBytes = static_cast<int64_t>( info.size );
+            g_LiveBytes[m_LiveSlot].fetch_add( m_LiveBytes, std::memory_order_relaxed );
+        }
 
         DeviceImpl* m_Device;
         D3D12_RESOURCE_DESC m_Desc = {};
@@ -185,6 +207,10 @@ namespace VulkanRhi {
         UINT64 m_MirrorSrcOffset = 0;
         UINT64 m_MirrorDstOffset = 0;
         UINT64 m_MirrorSize = 0;
+        LiveTag<Live::Resource> m_LiveTag;
+    public:
+        int64_t m_LiveBytes = 0;     // added to g_LiveBytes[m_LiveSlot] at creation, taken off on release
+        uint32_t m_LiveSlot = 0;
     };
 
     class DescriptorHeapImpl final : public Rhi::DescriptorHeap {
@@ -213,6 +239,7 @@ namespace VulkanRhi {
         uint32_t m_Id = 0;
         VkDescriptorPool m_Pool = VK_NULL_HANDLE;   // shader-visible CBV_SRV_UAV heaps only
         VkDescriptorSet m_Set = VK_NULL_HANDLE;
+        LiveTag<Live::DescriptorHeap> m_LiveTag;
     };
 
     /** Root signature lowered to a push-descriptor set (set 0) plus the bindless heap (set 1). */
@@ -249,6 +276,7 @@ namespace VulkanRhi {
         VkDescriptorSetLayout m_PushLayout = VK_NULL_HANDLE;
         VkPipelineLayout m_Layout = VK_NULL_HANDLE;
         std::vector<VkSampler> m_StaticSamplers;
+        LiveTag<Live::RootSignature> m_LiveTag;
     };
 
     class PipelineStateImpl final : public Rhi::PipelineState {
@@ -292,6 +320,7 @@ namespace VulkanRhi {
         Dynamic m_Dynamic;
         /** Set for graphics PSOs: the device-wide pipeline this PSO shares (see DeviceImpl::AcquireSharedPipeline). */
         struct SharedPipeline* m_Shared = nullptr;
+        LiveTag<Live::Pipeline> m_LiveTag;
     };
 
     /** A graphics VkPipeline and the PSOs using it; lives in DeviceImpl's map, keyed by everything baked into it. */
@@ -313,6 +342,7 @@ namespace VulkanRhi {
         /** Push-constant and draw tokens for signatures made of per-draw constants plus one draw; else null (replayed). */
         VkIndirectCommandsLayoutEXT m_Generated = VK_NULL_HANDLE;
         uint32_t m_ConstantParams = 0;   // root parameters its CONSTANT arguments write
+        LiveTag<Live::CommandSignature> m_LiveTag;
     };
 
     /** Placement heap for aliased render targets: one VMA allocation the placed images bind into. */
@@ -323,6 +353,7 @@ namespace VulkanRhi {
         DeviceImpl* m_Device;
         VmaAllocation m_Allocation = VK_NULL_HANDLE;
         UINT64 m_Size = 0;
+        LiveTag<Live::Heap> m_LiveTag;
     };
 
     /** D3D12 fence semantics over a timeline semaphore. D3D12 may signal the same (or a lower) value twice,
@@ -352,6 +383,8 @@ namespace VulkanRhi {
         uint64_t m_NextInternal = 0;
         const QueueImpl* m_SignalQueue = nullptr;   // guarded by m_Mutex
         bool m_MultiQueue = false;
+
+        LiveTag<Live::Fence> m_LiveTag;
 
     private:
         void Poll() const;   // caller holds m_Mutex
@@ -400,6 +433,7 @@ namespace VulkanRhi {
         static constexpr size_t kMaxPreprocessChunks = 8;
         std::vector<PreprocessChunk> m_Preprocess;
         bool m_LoggedPreprocessCap = false;
+        LiveTag<Live::CommandAllocator> m_LiveTag;
     };
 
     class CommandListImpl;
@@ -606,6 +640,8 @@ namespace VulkanRhi {
         void ReleaseHeldGarbageLocked();   // caller holds m_GarbageMutex
         void LoadPipelineCache();
         void SavePipelineCache();
+        void MemLogRun();   // -VKMEMLOG sampling thread
+        void MemLogStop();
 
         VulkanDevice m_Vk;
         VmaAllocator m_Allocator = VK_NULL_HANDLE;
@@ -678,6 +714,12 @@ namespace VulkanRhi {
         int64_t m_LastPresentTicks = 0;
         uint32_t m_FrameSamples = 0;
         std::array<float, kStatsPresents> m_FrameMs{};   // present-to-present intervals of this stats window
+
+        // -VKMEMLOG: a thread samples process memory, VMA and the live counters every second.
+        std::thread m_MemLogThread;
+        std::mutex m_MemLogMutex;
+        std::condition_variable m_MemLogWake;
+        bool m_MemLogStop = false;
         friend class DescriptorHeapImpl;
     };
 

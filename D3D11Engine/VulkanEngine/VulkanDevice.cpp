@@ -6,6 +6,7 @@
 #include <dxgi1_6.h>
 #include <algorithm>
 #include <map>
+#include <unordered_set>
 #include <memory>
 #include <vector>
 
@@ -138,6 +139,19 @@ namespace {
     std::unordered_map<uint64_t, std::string> s_ObjectNames;   // handle -> last debug name
     uint32_t s_BindingSeq = 0;
     constexpr size_t kMaxBindings = 200000;
+    size_t s_NamePruneAt = 16384;   // s_ObjectNames size that triggers the next prune
+
+    /** Names are only read for handles a binding entry still points at; drop the rest once the table has doubled, or
+        every destroyed buffer and image would keep its name forever (tens of thousands per world load). Caller holds
+        s_BindingMutex. */
+    void PruneObjectNamesLocked() {
+        if ( s_ObjectNames.size() < s_NamePruneAt ) return;
+        std::unordered_set<uint64_t> referenced;
+        referenced.reserve( s_Bindings.size() );
+        for ( const auto& [base, b] : s_Bindings ) referenced.insert( b.Handle );
+        std::erase_if( s_ObjectNames, [&]( const auto& e ) { return !referenced.contains( e.first ); } );
+        s_NamePruneAt = std::max<size_t>( 16384, s_ObjectNames.size() * 2 );
+    }
 
     VKAPI_ATTR VkBool32 VKAPI_CALL AddressBindingCallback( VkDebugUtilsMessageSeverityFlagBitsEXT,
         VkDebugUtilsMessageTypeFlagsEXT type, const VkDebugUtilsMessengerCallbackDataEXT* data, void* ) {
@@ -1057,7 +1071,14 @@ void VulkanDevice::SetObjectName( VkObjectType type, uint64_t handle, const char
     if ( m_Caps.AddressBindingReport ) {
         std::lock_guard<std::mutex> lock( s_BindingMutex );
         s_ObjectNames[handle] = name;
+        PruneObjectNamesLocked();
     }
+}
+
+void VulkanDevice::DebugTableSizes( size_t& bindings, size_t& names ) {
+    std::lock_guard<std::mutex> lock( s_BindingMutex );
+    bindings = s_Bindings.size();
+    names = s_ObjectNames.size();
 }
 
 std::string VulkanDevice::GetObjectName( uint64_t handle ) const {

@@ -242,6 +242,7 @@ namespace VulkanRhi {
         uint32_t m_ListMarker = DeviceImpl::kNoMarker;   // whole-list breadcrumb, so device loss names the submit
         RecordStats m_Stats;   // handed to the device at Close
         std::vector<uint8_t> m_ReplayScratch;   // ExecuteIndirect commands copied out of host memory; grows only
+        LiveTag<Live::CommandList> m_LiveTag;
         bool m_InIndirect = false;     // draws replayed by ExecuteIndirect count as its time
         int64_t m_UntimedTicks = 0;
         bool m_LoggedIndirect = false;
