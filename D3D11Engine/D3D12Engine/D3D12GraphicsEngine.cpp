@@ -100,6 +100,17 @@ D3D12GraphicsEngine::D3D12GraphicsEngine( Rhi::Backend api ) : m_Api( api ), m_V
     m_PointShadows.Attach( *this );
     m_Ocean = std::make_unique<D3D12Ocean>();
     m_Ocean->Attach( *this );
+
+    // Order 100: after GothicAPI's own bookkeeping (order 0), like the vob-death listener in Engine.cpp.
+    using namespace EngineLifetime;
+    m_LifetimeSubs = {
+        Subscribe( Kind::MeshInfo, 100, "D3D12", [this]( Event e, void* o, Handle, void* ) {
+            if ( e == Event::Destroyed ) OnMeshInfoDestroyed( static_cast<MeshInfo*>( o ) ); } ),
+        Subscribe( Kind::SkeletalMeshInfo, 100, "D3D12", [this]( Event e, void* o, Handle, void* ) {
+            if ( e == Event::Destroyed ) OnSkeletalMeshInfoDestroyed( static_cast<SkeletalMeshInfo*>( o ) ); } ),
+        Subscribe( Kind::MeshVisualInfo, 100, "D3D12", [this]( Event e, void* o, Handle, void* ) {
+            if ( e == Event::Destroyed ) OnMeshVisualInfoDestroyed( static_cast<MeshVisualInfo*>( o ) ); } ),
+    };
 }
 
 void D3D12GraphicsEngine::OnInventoryVisualUsed( MeshVisualInfo* visual ) { m_VobArena->QueueVisual( visual ); }
@@ -125,6 +136,10 @@ void D3D12GraphicsEngine::OnMeshVisualInfoDestroyed( MeshVisualInfo* visual ) {
 }
 
 D3D12GraphicsEngine::~D3D12GraphicsEngine() {
+    // Before anything the listeners reach goes away. Infos freed from here on (the engine's own teardown, the
+    // world reset that follows) have no D3D12 cache left to drop.
+    for ( uint64_t id : m_LifetimeSubs ) EngineLifetime::Unsubscribe( id );
+    m_LifetimeSubs.clear();
     D3D12ShaderBackend::CancelPrecompile();   // join the shader workers before anything they could touch goes away
     if ( m_PipelineBuildThread.joinable() ) m_PipelineBuildThread.join();
     // Pooled/transient render targets queue their releases, and both containers outlive the cleanup queue.

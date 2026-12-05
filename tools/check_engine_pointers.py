@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Fails when renderer code gains a new raw pointer to a ZenGin object that it keeps beyond a call.
+
+Engine objects (zC*/oC*) die whenever the game decides; a raw pointer kept in a renderer struct or container is
+how every use-after-free in this project started. New code keeps an EngineLifetime::Handle, or a wrapper
+(VobInfo, MeshVisualInfo, ...) whose lifetime GothicAPI manages, instead. See EngineLifetime.h.
+
+What counts: in renderer headers (D3D11Engine/**/*.h, without the engine-binding headers that describe the game's
+own classes), a member-like declaration of a zC*/oC* pointer, or a container whose element or key type is one.
+The existing ones are listed in tools/engine_pointer_baseline.txt; only lines that are not in it fail.
+
+Usage:  python tools/check_engine_pointers.py            check (exit 1 on new raw engine pointers)
+        python tools/check_engine_pointers.py --update   rewrite the baseline from the current tree
+                                                          (only for a reviewed, deliberate exception)
+"""
+import argparse
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, "D3D11Engine")
+BASELINE = os.path.join(ROOT, "tools", "engine_pointer_baseline.txt")
+
+# Headers that bind the game's own classes (their members ARE engine memory) and generated/third-party code.
+SKIP_FILE = re.compile(r"^(z[A-Z]\w*|o[A-Z]\w*|GothicMemoryLocations\w*|HookedFunctions|Gothic_XTypes|zTypes)\.h$")
+SKIP_DIR = {"imgui", "Shaders", "lib", "include", "packages", "x64", "Release", "Debug"}
+
+ENGINE_T = r"(?:z|o)C[A-Z]\w*"
+# `zCVob* Vob;`, `const zCVob* Vob = nullptr;`, `zCVob* Vob{};`
+MEMBER = re.compile(r"^\s*(?:const\s+)?" + ENGINE_T + r"\s*\*\s*(?:const\s+)?\w+\s*(?:=\s*[^;()]*|\{\s*\})?;")
+# `std::vector<zCVob*> Vobs;`, `flat_hash_map<zCVob*, VobInfo*> Map;`, `std::set<zCMaterial*>`
+CONTAINER = re.compile(r"<\s*(?:const\s+)?" + ENGINE_T + r"\s*\*")
+
+
+def normalize(line):
+    line = line.split("//")[0]
+    return re.sub(r"\s+", " ", line).strip()
+
+
+def scan():
+    found = set()
+    for dirpath, dirnames, filenames in os.walk(SRC):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIR]
+        for name in filenames:
+            if not name.endswith(".h") or SKIP_FILE.match(name):
+                continue
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    code = normalize(line)
+                    if not code or code.startswith(("*", "/*")):
+                        continue
+                    if MEMBER.match(code) or (CONTAINER.search(code) and code.endswith(";") and "(" not in code):
+                        found.add(f"{rel}: {code}")
+    return found
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--update", action="store_true")
+    args = ap.parse_args()
+
+    current = scan()
+    if args.update:
+        with open(BASELINE, "w", encoding="utf-8", newline="\n") as f:
+            f.write("# Raw ZenGin pointers kept by renderer code before EngineLifetime. Do not add to this list:\n")
+            f.write("# keep an EngineLifetime::Handle or a GothicAPI-managed wrapper instead (tools/check_engine_pointers.py).\n")
+            for entry in sorted(current):
+                f.write(entry + "\n")
+        print(f"baseline: {len(current)} entries")
+        return 0
+
+    baseline = set()
+    if os.path.exists(BASELINE):
+        with open(BASELINE, encoding="utf-8") as f:
+            baseline = {l.rstrip("\n") for l in f if l.strip() and not l.startswith("#")}
+
+    new = sorted(current - baseline)
+    if new:
+        print("New raw ZenGin pointers in renderer code (keep an EngineLifetime::Handle or a managed wrapper instead):")
+        for entry in new:
+            print("  " + entry)
+        return 1
+    gone = len(baseline - current)
+    print(f"ok: {len(current)} known raw engine pointers, none new" + (f" ({gone} baseline entries no longer present)" if gone else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

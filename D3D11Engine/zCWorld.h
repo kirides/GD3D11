@@ -1,6 +1,7 @@
 #pragma once
 #include "pch.h"
 #include "HookedFunctions.h"
+#include "EngineLifetime.h"
 #include "Engine.h"
 #include "GothicAPI.h"
 #include "BaseGraphicsEngine.h"
@@ -108,8 +109,8 @@ public:
     static void __fastcall hooked_oCWorldRemoveFromLists( zCWorld* thisptr, zCVob* vob ) {
         hook_infunc
 
-            // Remove it
-            Engine::GAPI->OnRemovedVob( vob, thisptr );
+            // Remove it (GothicAPI::OnRemovedVob is the first listener)
+            EngineLifetime::Notify( EngineLifetime::Kind::Vob, EngineLifetime::Event::RemovedFromWorld, vob, thisptr );
 
         hook_outfunc
             

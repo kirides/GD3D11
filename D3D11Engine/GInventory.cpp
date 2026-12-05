@@ -104,6 +104,22 @@ void GInventory::OnSkeletalVisualInfoDeleted( const BaseVisualInfo* info ) {
     }
 }
 
+void GInventory::OnStaticVisualInfoDeleted( const BaseVisualInfo* info ) {
+    if ( !info ) return;
+    bool any = false;
+    for ( auto it = StaticVobs.begin(); it != StaticVobs.end(); ) {
+        if ( !it->second || it->second->VisualInfo != info ) { ++it; continue; }
+        if ( !any ) Engine::GraphicsEngine->FlushUI2D();   // pending UI item draws hold raw mesh pointers
+        any = true;
+        // The slot shows nothing until the next add: DrawInventory must not reach the freed info, and D3D12's
+        // DrawVobSingle would queue its meshes into the VOB arena again (OnInventoryVisualUsed).
+        for ( auto cur = CurrentVobs.begin(); cur != CurrentVobs.end(); ) {
+            cur = (cur->second.Info == it->second.get()) ? CurrentVobs.erase( cur ) : std::next( cur );
+        }
+        it = StaticVobs.erase( it );
+    }
+}
+
 void GInventory::Reset() {
     if ( !SkeletalVobs.empty() || !StaticVobs.empty() ) Engine::GraphicsEngine->FlushUI2D();
     CurrentVobs.clear();

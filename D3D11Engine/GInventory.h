@@ -32,6 +32,11 @@ public:
     /** Drops every cached preview drawing this skeletal visual info - it is deleted once we return. */
     void OnSkeletalVisualInfoDeleted( const BaseVisualInfo* info );
 
+    /** Drops every static preview drawing this static visual info - it is deleted once we return. Unlike the
+        skeletal previews these borrow GothicAPI's StaticMeshVisuals entry, which dies with its zCProgMeshProto
+        while the preview slot may still hold it. */
+    void OnStaticVisualInfoDeleted( const BaseVisualInfo* info );
+
     /** World teardown: every visual info the previews borrow is deleted with it. */
     void Reset();
 

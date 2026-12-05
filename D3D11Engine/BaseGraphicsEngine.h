@@ -409,18 +409,8 @@ public:
         real move, so anything acting on it should coalesce to at most once per frame. */
     virtual void OnVobMoved( zCVob* vob ) {}
 
-    /** Called from MeshInfo::~MeshInfo(), right before its buffers/CPU vectors are torn down. A MeshInfo can
-        be freed independently of any world (re)load - e.g. a shared MeshVisualInfo's last VOB reference
-        dropping via SharedVisualRegistry::Release() - so any backend that caches raw MeshInfo* pointers
-        outside the mesh's own owner (D3D12's VOB arena mega-buffer) MUST use this to drop them; otherwise a
-        later pass walking that cache dereferences freed memory. No-op by default (D3D11 keeps no such cache). */
-    virtual void OnMeshInfoDestroyed( MeshInfo* mesh ) {}
-    /** Same contract as OnMeshInfoDestroyed, for SkeletalMeshInfo::~SkeletalMeshInfo(). */
-    virtual void OnSkeletalMeshInfoDestroyed( SkeletalMeshInfo* mesh ) {}
-    /** Called first thing in MeshVisualInfo::~MeshVisualInfo(), before its meshes are freed. Same contract as
-        OnMeshInfoDestroyed, for backends that keep raw MeshVisualInfo* pointers around (D3D12's VOB arena
-        retry list for visuals whose extraction hasn't finished yet). Any thread. */
-    virtual void OnMeshVisualInfoDestroyed( MeshVisualInfo* visual ) {}
+    // MeshInfo, SkeletalMeshInfo and MeshVisualInfo deaths reach backend caches through EngineLifetime
+    // (Kind::MeshInfo, SkeletalMeshInfo, MeshVisualInfo): a backend that keeps their addresses subscribes.
 
     /** Reloads shaders */
     virtual XRESULT ReloadShaders( ShaderCategory categories = ShaderCategory::All ) { return XR_SUCCESS; }

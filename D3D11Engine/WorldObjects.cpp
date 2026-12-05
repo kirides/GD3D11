@@ -19,7 +19,7 @@
 MeshVisualInfo::~MeshVisualInfo() {
     // Backends that cache this pointer (D3D12's VOB arena retry list) must drop it before anything below
     // or in the base class frees what they would read through it.
-    if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->OnMeshVisualInfoDestroyed( this );
+    EngineLifetime::Notify( EngineLifetime::Kind::MeshVisualInfo, EngineLifetime::Event::Destroyed, this );
     // Node attachments may be extracted on a worker thread (WorldConverter::ExtractNodeVisualAsync).
     // Never free the target out from under a running job.
     if ( !GetIsReady() ) {
@@ -126,7 +126,7 @@ MeshInfo::~MeshInfo() {
 
     // Drop any raw MeshInfo* a backend cached outside this object's own owner (D3D12's VOB arena
     // mega-buffer) BEFORE Vertices/Indices below are torn down - see OnMeshInfoDestroyed's comment.
-    if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->OnMeshInfoDestroyed( this );
+    EngineLifetime::Notify( EngineLifetime::Kind::MeshInfo, EngineLifetime::Event::Destroyed, this );
     if ( Engine::ImGuiHandle ) Engine::ImGuiHandle->OnMeshInfoDestroyed( this );   // the editor's selection
     // Queued morph-fold jobs hold this pointer; the flag keeps every other mesh off MorphGpu's lock.
     if ( MorphFoldQueued ) MorphGpu::Forget( this );
@@ -155,7 +155,7 @@ void WorldMeshInfo::ShrinkCpuVertices() {
 
 SkeletalMeshInfo::~SkeletalMeshInfo() {
     // Before Vertices/Indices go: a backend arena may still re-upload from them.
-    if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->OnSkeletalMeshInfoDestroyed( this );
+    EngineLifetime::Notify( EngineLifetime::Kind::SkeletalMeshInfo, EngineLifetime::Event::Destroyed, this );
 
     Engine::GAPI->GetRendererState().RendererInfo.SkeletalVerticesDataSize -= Indices.size() * sizeof( VERTEX_INDEX );
     Engine::GAPI->GetRendererState().RendererInfo.SkeletalVerticesDataSize -= Vertices.size() * sizeof( ExSkelVertexStruct );
