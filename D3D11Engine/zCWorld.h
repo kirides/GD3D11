@@ -103,6 +103,8 @@ public:
         //Engine::GAPI->SetCanClearVobsByVisual(false); // TODO: #8
     }
 
+    // Not a thiscall: the compiler emitted RemoveFromLists with register args (this = ECX, vob = EDX, plain ret).
+    // Verified in the G2 2.6 fix (0x00780990, only caller oCWorld::RemoveVob at 0x007802fa) and G1 1.08k (0x006D7750).
     static void __fastcall hooked_oCWorldRemoveFromLists( zCWorld* thisptr, zCVob* vob ) {
         hook_infunc
 
