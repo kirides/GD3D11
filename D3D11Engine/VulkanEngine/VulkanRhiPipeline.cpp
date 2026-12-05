@@ -129,7 +129,7 @@ namespace VulkanRhi {
             tried on a copy too, as if every one had its own push range, to show which ones could be. */
         void LogStageLowering( const std::vector<uint32_t>& original, const RootSignatureImpl& rs, VkShaderStageFlags stage,
             const std::vector<uint32_t>& params, const std::vector<SpirvPatch::LowerResult>& results,
-            const std::vector<const char*>& whys, const std::string& psoName ) {
+            const std::vector<const char*>& whys, const std::string& psoName, const std::vector<uint32_t>& lowered ) {
             static std::mutex mutex;
             static std::unordered_set<uint64_t> seen;
             const uint64_t key = HashWords( original ) ^ ( std::hash<std::string>()( rs.m_Name ) * 31 ) ^ ( static_cast<uint64_t>( stage ) << 56 );
@@ -168,7 +168,19 @@ namespace VulkanRhi {
                         : std::format( "would NOT lower ({})", trialWhys[b] ? trialWhys[b] : "?" ) );
             }
             if ( line.empty() ) line = " no root constants";
-            Logging::Inf( "VkLower pso '{}' rs '{}' {}:{}", psoName, rs.m_Name, StageNames( stage ), line );
+            // GD3D11_VKLOWER_DUMP=<dir>: the module as DXC made it and as the pipeline gets it, for offline analysis.
+            char dir[MAX_PATH] = {};
+            std::string dumped;
+            if ( GetEnvironmentVariableA( "GD3D11_VKLOWER_DUMP", dir, MAX_PATH ) > 0 ) {
+                const std::string base = std::format( "{}/{:016x}_{}", dir, HashWords( original ), StageNames( stage ) );
+                auto write = []( const std::string& path, const std::vector<uint32_t>& w ) {
+                    if ( FILE* f = fopen( path.c_str(), "wb" ) ) { fwrite( w.data(), 4, w.size(), f ); fclose( f ); }
+                };
+                write( base + "_orig.spv", original );
+                write( base + "_lowered.spv", lowered );
+                dumped = std::format( " [dump {:016x}]", HashWords( original ) );
+            }
+            Logging::Inf( "VkLower pso '{}' rs '{}' {}:{}{}", psoName, rs.m_Name, StageNames( stage ), line, dumped );
         }
 
         /** The stage's SPIR-V with the root signature's pushed constants it reads lowered to push constants;
@@ -193,7 +205,7 @@ namespace VulkanRhi {
                 : SpirvPatch::LowerUniformsToPushConstant( words, blocks, nullptr, &whys );
             for ( size_t b = 0; b < results.size(); ++b )
                 if ( results[b] == SpirvPatch::LowerResult::Unsupported ) uboFallback |= 1u << params[b];
-            if ( log ) LogStageLowering( original, rs, stage, params, results, whys, psoName );
+            if ( log ) LogStageLowering( original, rs, stage, params, results, whys, psoName, words );
             return words;
         }
 
