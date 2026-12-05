@@ -231,6 +231,21 @@ GothicAPI::~GothicAPI() {
     SAFE_DELETE( WrappedWorldMesh );
 }
 
+void GothicAPI::RetireVobInfo( BaseVobInfo* info ) {
+    if ( !info ) return;
+    // Marked now, freed a few frames later at a top-level point: a worker job, a GPU frame or a backend cache
+    // that still holds the pointer reads a valid (retired) wrapper, never freed memory. The vob itself may be
+    // dead already, so holders check IsVobAlive() before touching Vob.
+    info->Retired = true;
+    EngineLifetime::Retire( [info] { delete info; } );
+}
+
+void GothicAPI::RetireVobLightInfo( VobLightInfo* info ) {
+    if ( !info ) return;
+    info->Retired = true;
+    EngineLifetime::Retire( [info] { delete info; } );
+}
+
 void GothicAPI::SubscribeLifetimeListeners() {
     using namespace EngineLifetime;
     // Order 0: GothicAPI's own bookkeeping runs before any backend or tool listener (later phases subscribe
@@ -755,6 +770,24 @@ void GothicAPI::ValidateLifetimes() {
         if ( !tracked( vob ) ) report( "SkeletalVobMap holds a vob the engine destroyed", vob );
     for ( auto& [light, li] : State->VobLightMap )
         if ( !tracked( light ) ) report( "VobLightMap holds a light the engine destroyed", light );
+
+    // Retired wrappers are off every list by construction; one still on a list is a removal path that skipped it.
+    auto retired = []( const auto* info ) { return info && !LifetimeDebug::IsPoisoned( info ) && info->Retired; };
+    for ( auto& [vob, vi] : State->VobMap )
+        if ( retired( vi ) ) report( "VobMap holds a retired VobInfo", vi );
+    for ( auto& [vob, svi] : State->SkeletalVobMap )
+        if ( retired( svi ) ) report( "SkeletalVobMap holds a retired SkeletalVobInfo", svi );
+    for ( auto& [light, li] : State->VobLightMap )
+        if ( retired( li ) ) report( "VobLightMap holds a retired VobLightInfo", li );
+    for ( SkeletalVobInfo* svi : SkeletalMeshVobs )
+        if ( retired( svi ) ) report( "SkeletalMeshVobs holds a retired SkeletalVobInfo", svi );
+    for ( VobInfo* vi : DynamicallyAddedVobs )
+        if ( retired( vi ) ) report( "DynamicallyAddedVobs holds a retired VobInfo", vi );
+    for ( VobInfo* vi : DynamicMeshVobs )
+        if ( retired( vi ) ) report( "DynamicMeshVobs holds a retired VobInfo", vi );
+    for ( auto& [visual, list] : State->VobsByVisual )
+        for ( BaseVobInfo* info : list )
+            if ( retired( info ) ) report( "VobsByVisual holds a retired vob info", info );
     for ( auto& [key, mvi] : State->StaticMeshVisuals )
         if ( bad( mvi ) ) report( "StaticMeshVisuals holds a freed MeshVisualInfo", mvi );
     for ( auto& [key, smvi] : State->SkeletalMeshVisuals )
@@ -775,6 +808,14 @@ void GothicAPI::ValidateLifetimes() {
         for ( const LeafVobEntry& e : info.IndoorVobs ) if ( bad( e.Info ) ) report( "BSP leaf IndoorVobs holds a freed VobInfo", e.Info );
         for ( const LeafVobEntry& e : info.SmallVobs ) if ( bad( e.Info ) ) report( "BSP leaf SmallVobs holds a freed VobInfo", e.Info );
         for ( SkeletalVobInfo* m : info.Mobs ) if ( bad( m ) ) report( "BSP leaf Mobs holds a freed SkeletalVobInfo", m );
+        auto leafRetired = [&]( const std::vector<LeafVobEntry>& list, std::string_view name ) {
+            for ( const LeafVobEntry& e : list )
+                if ( !bad( e.Info ) && e.Info->Retired ) report( std::string( name ) + " holds a retired VobInfo", e.Info );
+        };
+        leafRetired( info.Vobs, "BSP leaf Vobs" );
+        leafRetired( info.IndoorVobs, "BSP leaf IndoorVobs" );
+        leafRetired( info.SmallVobs, "BSP leaf SmallVobs" );
+        for ( SkeletalVobInfo* m : info.Mobs ) if ( !bad( m ) && m->Retired ) report( "BSP leaf Mobs holds a retired SkeletalVobInfo", m );
 
         // The engine's own leaf list: a NULL slot is exactly what the multiplayer crash dumps show
         // zCBspBase::CollectVobsInBBox3D tripping over. Reported here the frame it first appears.
@@ -1242,6 +1283,10 @@ void GothicAPI::ResetVobs() {
 
     // Previews borrow SkeletalMeshVisuals entries, which are all deleted below.
     Inventory->Reset();
+
+    // Wrappers retired by earlier removals go now, while what their destructors touch (node attachments,
+    // the shared visual registry, light shadow buffers) still exists. Workers were flushed just above.
+    EngineLifetime::FlushRetired();
     
     // Delete light vobs, those depend on world sections and load stuff in the background.
     // by deleting them first we block the thread until the destructor finished
@@ -2612,7 +2657,7 @@ void GothicAPI::OnRemovedVob( zCVob* vob, zCWorld* world, bool tearDownLight ) {
     // regardless, so gating its cleanup on the world would leave them pointing at freed memory.
     if ( !world || world == LoadedWorldInfo->MainWorld || dyingLight )
         Engine::GraphicsEngine->OnVobRemovedFromWorld( vob );
-    delete dyingLight;
+    RetireVobLightInfo( dyingLight );   // deferred: frame lists, BSP light mirrors and GPU frames may still name it
 
     // A flash whose vob is gone must not remove it later (CalcFlashMeshes): the pointer would be freed, or
     // name an unrelated vob at the same address. Only on real removal - a disabled vob comes back.
@@ -2778,12 +2823,12 @@ void GothicAPI::UnlinkVob( zCVob* vob ) {
     // Erase it from vob-map
     auto vit = State->VobMap.find( vob );
     if ( vit != State->VobMap.end() ) {
-        delete (*vit).second;
+        RetireVobInfo( (*vit).second );
         State->VobMap.erase( vit );
     }
     auto svit = State->SkeletalVobMap.find( vob );
     if ( svit != State->SkeletalVobMap.end() ) {
-        delete (*svit).second;
+        RetireVobInfo( (*svit).second );
         State->SkeletalVobMap.erase( svit );
     }
 }
@@ -2893,6 +2938,7 @@ void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
             INT2 section = WorldConverter::GetSectionOfPos( vob->GetPositionWorld() );
 
             VobInfo* vi = new VobInfo;
+            vi->VobHandle = EngineLifetime::Track( EngineLifetime::Kind::Vob, vob );
             vi->Vob = vob;
             vi->VisualInfo = State->StaticMeshVisuals[pm];
 
@@ -2940,6 +2986,7 @@ void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
             // hence those items looking wrong in the inventory but right once dropped into the world.
             if ( isInventory && static_cast<zCModel*>(vob->GetVisual())->GetMeshSoftSkinList()->NumInArray == 0 ) {
                 VobInfo* vi = new VobInfo;
+                vi->VobHandle = EngineLifetime::Track( EngineLifetime::Kind::Vob, vob );
                 vi->Vob = vob;
                 vi->VisualInfo = GetOrCreateFlattenedModelVisual( vob->GetVisual() );
 
@@ -2963,6 +3010,7 @@ void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
 
             // Add vob to the skeletal list
             SkeletalVobInfo* vi = new SkeletalVobInfo;
+            vi->VobHandle = EngineLifetime::Track( EngineLifetime::Kind::Vob, vob );
             vi->Vob = vob;
             vi->VisualInfo = vob->GetVobType() == zVOB_TYPE_NSC ?
                 LoadzCModelData( static_cast<oCNPC*>(vob) ) :
@@ -5774,9 +5822,9 @@ void GothicAPI::BuildBspVobMapCacheHelper( zCBspBase* base ) {
             auto vit = State->VobLightMap.find( vob );
             if ( vit == State->VobLightMap.end() ) {
                 VobLightInfo* vi = new VobLightInfo;
+                vi->VobHandle = EngineLifetime::Track( EngineLifetime::Kind::Vob, vob );
                 vi->Vob = vob;
                 State->VobLightMap[vob] = vi;
-                EngineLifetime::Track( EngineLifetime::Kind::Vob, vob );
                 if ( vob->IsIndoorVob() ) {
                     vi->IsIndoorVob = true;
                 }
@@ -7915,6 +7963,7 @@ static void CollectLeafVobs(
                 if ( vit == VobLightMap.end() ) {
                     // Add if not. This light must have been added during gameplay
                     VobLightInfo* nvi = new VobLightInfo;
+                    nvi->VobHandle = EngineLifetime::Track( EngineLifetime::Kind::Vob, vob );
                     nvi->Vob = vob;
                     bool PFXVobLight = false;
 
@@ -7931,7 +7980,6 @@ static void CollectLeafVobs(
                     nvi->IsPFXVobLight = PFXVobLight;
                     nvi->UpdateShadows = true;
                     vit = VobLightMap.emplace( vob, nvi ).first;
-                    EngineLifetime::Track( EngineLifetime::Kind::Vob, vob );
 
                     // Create shadow-buffers for these lights since it was dynamically added to the world.
                     // PFX lights (candles/torches/campfires) get one too - they used to be excluded here
