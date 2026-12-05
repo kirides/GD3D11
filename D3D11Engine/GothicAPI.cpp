@@ -231,8 +231,28 @@ GothicAPI::~GothicAPI() {
     SAFE_DELETE( WrappedWorldMesh );
 }
 
+size_t GothicAPI::ScrubWrapperFromSideLists( const BaseVobInfo* info ) {
+    // By wrapper address, not by vob: UnlinkVob matches entries by their Vob field, so an entry whose wrapper
+    // names another (or a recycled) vob, or a FloatingVobs entry whose WaterBob flag changed, would survive it.
+    auto is = [info]( const BaseVobInfo* p ) { return p == info; };
+    size_t n = 0;
+    n += std::erase_if( SkeletalMeshVobs, is );
+    n += std::erase_if( AnimatedSkeletalVobs, is );
+    n += std::erase_if( NpcSkeletalVobs, is );
+    n += std::erase_if( VNSkeletalVobs, is );
+    n += std::erase_if( DynamicallyAddedVobs, is );
+    n += std::erase_if( DynamicMeshVobs, is );
+    n += std::erase_if( State->FloatingVobs, is );
+    return n;
+}
+
 void GothicAPI::RetireVobInfo( BaseVobInfo* info ) {
     if ( !info ) return;
+    // The side lists hold raw wrapper pointers and are walked every frame: whatever a removal path missed goes
+    // here, before the wrapper can be freed. A hit is a bug in that path (before, a use-after-free 4 frames on).
+    if ( const size_t stale = ScrubWrapperFromSideLists( info ) )
+        Logging::Wrn( "EngineLifetime: retired vob wrapper {} was still on {} side list entr{}; removed",
+            static_cast<const void*>( info ), stale, stale == 1 ? "y" : "ies" );
     // Marked now, freed a few frames later at a top-level point: a worker job, a GPU frame or a backend cache
     // that still holds the pointer reads a valid (retired) wrapper, never freed memory. The vob itself may be
     // dead already, so holders check IsVobAlive() before touching Vob.

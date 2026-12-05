@@ -496,6 +496,9 @@ public:
         retire queue is empty. Everything the old world owns can then be freed or reused at once. */
     void WaitUntilWorldResourcesUnused();
     void RetireVisualInfo( MeshVisualInfo* info );
+    /** Removes `info` from every side list (skeletal, animated, NPC, dynamic, floating) by address. Returns how
+        many entries it found. Called for every retired vob wrapper, so none can stay listed once freed. */
+    size_t ScrubWrapperFromSideLists( const BaseVobInfo* info );
     void RetireVisualInfo( SkeletalMeshVisualInfo* info );
 
     /** Takes an effect (.PFX) or decal (.TGA) vob out of ParticleEffectVobs / DecalVobs. Address compare only. */
