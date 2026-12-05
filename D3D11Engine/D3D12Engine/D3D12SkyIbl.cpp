@@ -348,6 +348,7 @@ void D3D12GraphicsEngine::RenderSkyIBL() {
         && atmo.AC_CameraHeight < atmo.AC_OuterRadius;
     p.AtmoLightPos = XMFLOAT3( atmo.AC_LightPos.x, atmo.AC_LightPos.y, atmo.AC_LightPos.z );
     p.AtmoWavelength = XMFLOAT3( atmo.AC_Wavelength.x, atmo.AC_Wavelength.y, atmo.AC_Wavelength.z );
+    p.SkyCoupling = Engine::GAPI->GetSky()->GetSkyCoupling();
 
     // --- Dirty check --------------------------------------------------------------------------------------
     // Colours move continuously through Gothic's day cycle, so an exact compare would rebuild every frame. The
@@ -366,6 +367,7 @@ void D3D12GraphicsEngine::RenderSkyIBL() {
         || std::fabs( p.SunIntensity - m_SkyLastParams.SunIntensity ) > 0.01f
         || std::fabs( p.Overcast - m_SkyLastParams.Overcast ) > 0.01f
         || p.Atmosphere != m_SkyLastParams.Atmosphere
+        || std::fabs( p.SkyCoupling - m_SkyLastParams.SkyCoupling ) > 0.01f
         || ( p.Atmosphere && ( !NearlyEqual3( p.AtmoLightPos, m_SkyLastParams.AtmoLightPos, 0.01f )
                             || !NearlyEqual3( p.AtmoWavelength, m_SkyLastParams.AtmoWavelength, 0.001f ) ) );
     if ( !dirty ) return;
@@ -393,7 +395,7 @@ void D3D12GraphicsEngine::RenderSkyIBL() {
         float SunDir[3];   float SunLobeIntensity;
         float SunColor[3]; float FaceSize;
         float AtmoBlend;   float Overcast;
-        float AtmoMieG;    float _pad;
+        float AtmoMieG;    float AtmoDusk;
     } rcb = {};
     rcb.Zenith[0] = p.Zenith.x; rcb.Zenith[1] = p.Zenith.y; rcb.Zenith[2] = p.Zenith.z;
     rcb.Horizon[0] = p.Horizon.x; rcb.Horizon[1] = p.Horizon.y; rcb.Horizon[2] = p.Horizon.z;
@@ -411,6 +413,7 @@ void D3D12GraphicsEngine::RenderSkyIBL() {
     rcb.AtmoBlend = p.Atmosphere ? 1.0f : 0.0f;
     rcb.Overcast = p.Overcast;
     rcb.AtmoMieG = std::copysign( std::min( std::fabs( atmo.AC_g ), kIblMieG ), atmo.AC_g );
+    rcb.AtmoDusk = p.SkyCoupling;
     static_assert( sizeof( SkyRadianceCB ) == 24 * sizeof( float ), "SkyRadianceCB must match the 24 root constants" );
 
     // b2 must always be bound; without the dome it points at the shadow CB and the shader never reads it.

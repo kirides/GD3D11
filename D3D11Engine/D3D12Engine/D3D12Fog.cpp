@@ -454,6 +454,16 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
             // Night haze under open sky; a configured day kind's night window tints it (covered haze keeps its own)
             const XMFLOAT3 night = weatherSky->GradeNightColor( XMFLOAT3( 0.12f, 0.18f, 0.27f ) );
             cb.HF_NightFog = float4( night.x, night.y, night.z, 1.0f );
+            // Sky-coupled haze: the dome modulates it by view direction. A fog zone and rain bring their own colour.
+            const float couple = weatherSky->GetSkyCoupling();
+            const XMFLOAT3 mean = weatherSky->GetSkyHorizonColor();
+            if ( couple > 0.0f && std::min( { mean.x, mean.y, mean.z } ) > 1e-5f ) {
+                const float atmoG = weatherSky->GetAtmosphereCB().AC_g;
+                cb.HF_SkyHaze = float4( couple * keep * ( 1.0f - std::min( 1.0f, Engine::GAPI->GetRainFXWeight() * 2.0f ) ),
+                    std::copysign( std::min( std::fabs( atmoG ), GSky::kHazeMieG ), atmoG ), 1.0f / weatherSky->GetSkyHorizonLuma(), 0.0f );
+                const auto& tod = weatherSky->GetTimeOfDayGrade();
+                cb.HF_Glaze = float4( tod.GlazeLift, tod.GlazeGain, tod.GlazeFloorStart, tod.GlazeFloor );
+            }
         }
         cb.HF_GlobalDensity = Toolbox::lerp( cb.HF_GlobalDensity, settings.RainFogDensity,
             std::max( rain, weatherSky ? weatherSky->GetWeatherFogDensityWeight() : 0.0f ) * fogDensityFactorRain );

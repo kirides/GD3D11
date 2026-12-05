@@ -250,6 +250,36 @@ float3 AC_ScatterSkyDirection( AtmosphereData a, float3 dir, float mieG )
     return AC_ScatterSkyShell( a, a.AC_CameraPos + dir * t, mieG );
 }
 
+// Sky-coupled haze (GSky::GetSkyCoupling, D3D12 height fog and transparency fog). The haze keeps its tuned colour
+// (world fog, time of day, day kinds) and the dome only modulates it by direction: the dome's radiance just above
+// the horizon in the view direction, relative to its mean all around. So the haze glows toward a low sun, sinks
+// and shifts hue away from it, and follows the sky the dome draws without taking over its (much bluer, paler)
+// colour. Fades out below the horizon, where the night fog takes over.
+//   skyHaze:    x = weight (0 = off), y = Mie g, z = 1 / mean horizon luma
+float3 SkyCoupledHaze( AtmosphereData a, float3 fogRgb, float3 viewVec, float4 skyHaze, float openSky )
+{
+    [branch]
+    if ( skyHaze.x <= 0.0 )
+        return fogRgb;
+    float w = skyHaze.x * smoothstep( -0.06, 0.06, a.AC_LightPos.y ) * openSky;
+    [branch]
+    if ( w <= 0.001 )
+        return fogRgb;
+
+    const float3 kLuma = float3( 0.2126, 0.7152, 0.0722 );
+    float3 dir = normalize( viewVec );
+    dir = normalize( float3( dir.x, max( dir.y, 0.04 ), dir.z ) );
+    float3 sky = AC_ScatterSkyDirection( a, dir, skyHaze.y ) * 2.0;   // the 2.0 Sky.hlsl applies
+
+    // Brightness only: the dome's hue away from the sun is a grey-green that dulled the graded dusk haze. Toward
+    // the sun the haze may glow up to 2x (forward scattering); away from it it only sinks a little.
+    float brightness = clamp( dot( sky, kLuma ) * skyHaze.z, 0.95, 2.0 );
+    // The glow keeps the haze's own (graded, warm at dusk) hue, pushed a little toward its brightest channel
+    float3 glowHue = fogRgb / max( max( fogRgb.r, max( fogRgb.g, fogRgb.b ) ), 1e-4 );
+    float3 lit = fogRgb * lerp( 1.0, brightness, lerp( 0.6, 1.0, glowHue ) );
+    return lerp( fogRgb, saturate( lit ), w );
+}
+
 // Camera OUTSIDE the atmosphere shell. Differs from the above by starting the march at the ray's entry point
 // into the shell (AC_getNearIntersection) rather than at the camera, and by the 2.0 factor moving from the
 // Mie term onto the Rayleigh one — kept exactly as the D3D11 shader has it.
