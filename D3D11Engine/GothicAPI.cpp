@@ -246,6 +246,26 @@ void GothicAPI::RetireVobLightInfo( VobLightInfo* info ) {
     EngineLifetime::Retire( [info] { delete info; } );
 }
 
+void GothicAPI::RetireVisualInfo( MeshVisualInfo* info ) {
+    if ( !info ) return;
+    info->Retired = true;
+    // The job reads the engine visual, which is destroyed as soon as the death hook returns: it must finish
+    // now, not when the info is finally deleted.
+    if ( !info->GetIsReady() ) WaitForPendingNodeVisualExtraction( info );
+    // Backends drop their pointer caches now (the destructor tells them again; both calls are idempotent), so
+    // nothing schedules new GPU work from a visual that is on its way out.
+    if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->OnMeshVisualInfoDestroyed( info );
+    EngineLifetime::Retire( [info] { delete info; } );
+}
+
+void GothicAPI::RetireVisualInfo( SkeletalMeshVisualInfo* info ) {
+    if ( !info ) return;
+    info->Retired = true;
+    // Its extraction writes into the info and reads the model: joined before the model can die.
+    s_AsyncVisualExtractor->WaitForSkeletal( info );
+    EngineLifetime::Retire( [info] { delete info; } );
+}
+
 void GothicAPI::SubscribeLifetimeListeners() {
     using namespace EngineLifetime;
     // Order 0: GothicAPI's own bookkeeping runs before any backend or tool listener (later phases subscribe
@@ -792,6 +812,18 @@ void GothicAPI::ValidateLifetimes() {
         if ( bad( mvi ) ) report( "StaticMeshVisuals holds a freed MeshVisualInfo", mvi );
     for ( auto& [key, smvi] : State->SkeletalMeshVisuals )
         if ( smvi && LifetimeDebug::IsPoisoned( smvi ) ) report( "SkeletalMeshVisuals holds a freed info", smvi );
+    for ( auto& [key, mvi] : State->StaticMeshVisuals ) {
+        if ( !bad( mvi ) && mvi->Retired ) report( "StaticMeshVisuals holds a retired MeshVisualInfo", mvi );
+        // Keyed by the engine visual: its slot goes stale when the engine destroys it.
+        if ( mvi && !EngineLifetime::Find( EngineLifetime::Kind::Visual, key ) ) report( "StaticMeshVisuals holds a visual the engine destroyed", key );
+    }
+    for ( auto& [key, smvi] : State->SkeletalMeshVisuals )
+        if ( smvi && !LifetimeDebug::IsPoisoned( smvi ) && smvi->Retired ) report( "SkeletalMeshVisuals holds a retired info", smvi );
+    for ( auto& [npc, smvi] : State->SkeletalMeshNpcs )
+        if ( smvi && !LifetimeDebug::IsPoisoned( smvi ) && smvi->Retired ) report( "SkeletalMeshNpcs holds a retired info", smvi );
+    for ( auto& [vob, vi] : State->VobMap )
+        if ( !bad( vi ) && vi->VisualInfo && !LifetimeDebug::IsPoisoned( vi->VisualInfo ) && vi->VisualInfo->Retired )
+            report( "VobInfo draws a retired visual info", vi->VisualInfo );
 
     auto checkEffects = [&]( const std::vector<zCVob*>& list, std::string_view name ) {
         std::unordered_set<zCVob*> seen;
@@ -2297,22 +2329,24 @@ void GothicAPI::OnMaterialDeleted( zCMaterial* mat ) {
     if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->OnMaterialInfoDeleted();
     {
         std::unique_lock lock( State->MaterialInfosMutex );
-        State->MaterialInfos.erase( mat );
+        if ( auto mit = State->MaterialInfos.find( mat ); mit != State->MaterialInfos.end() ) {
+            // Deferred like the other infos: a worker may have resolved it just before the erase.
+            EngineLifetime::Retire( [dying = std::move( mit->second )]() mutable { dying.reset(); } );
+            State->MaterialInfos.erase( mit );
+        }
     }
     if ( !mat )
         return;
-    for ( auto&& it : State->SkeletalMeshVisuals ) {
-        // Skip entries a background LoadzCModelData(...) job is still filling in - mutating
-        // Meshes/SkeletalMeshes here would race with the worker thread writing to the same maps.
-        if ( !it.second->GetIsReady() ) continue;
-        it.second->Meshes.erase(mat);
-        it.second->SkeletalMeshes.erase(mat);
-    }
-    for ( auto&& it : State->SkeletalMeshNpcs ) {
-        if ( !it.second->GetIsReady() ) continue;
-        it.second->Meshes.erase(mat);
-        it.second->SkeletalMeshes.erase(mat);
-    }
+    // Entries a background extraction is still filling in are joined first, not skipped: skipped, they would
+    // keep meshes keyed by (and drawn with) the dead material once the job finished.
+    auto purge = [mat]( SkeletalMeshVisualInfo* info ) {
+        if ( !info ) return;
+        if ( !info->GetIsReady() ) s_AsyncVisualExtractor->WaitForSkeletal( info );
+        info->Meshes.erase( mat );
+        info->SkeletalMeshes.erase( mat );
+    };
+    for ( auto&& it : State->SkeletalMeshVisuals ) purge( it.second );
+    for ( auto&& it : State->SkeletalMeshNpcs ) purge( it.second );
 }
 
 /** Called when a material got created */
@@ -2423,8 +2457,11 @@ void GothicAPI::OnVisualDeleted( zCVisual* visual ) {
                 ++it;
             }
 
-            delete State->StaticMeshVisuals[static_cast<zCProgMeshProto*>(visual)];
-            State->StaticMeshVisuals.erase( static_cast<zCProgMeshProto*>(visual) );
+            if ( auto sit = State->StaticMeshVisuals.find( static_cast<zCProgMeshProto*>(visual) ); sit != State->StaticMeshVisuals.end() ) {
+                MeshVisualInfo* dying = sit->second;
+                State->StaticMeshVisuals.erase( sit );
+                RetireVisualInfo( dying );
+            }
             break;
         } else if ( ext == ".MDS" || ext == ".ASC" ) {
             // We can load some MDS/ASC models as inventory objects
@@ -2442,8 +2479,9 @@ void GothicAPI::OnVisualDeleted( zCVisual* visual ) {
                     ++it;
                 }
 
-                delete State->StaticMeshVisuals[pm];
-                State->StaticMeshVisuals.erase( pm );
+                MeshVisualInfo* dying = vit->second;
+                State->StaticMeshVisuals.erase( vit );
+                RetireVisualInfo( dying );
             }
 
             // ~zCModel has already run (we hang off ~zCVisual), so nothing may be read from the model any more:
@@ -2515,9 +2553,8 @@ void GothicAPI::DropSkeletalVisualInfo( SkeletalMeshVisualInfo* info ) {
     }
     Inventory->OnSkeletalVisualInfoDeleted( info );
 
-    // Make sure no background extraction is still writing into the info we delete.
-    s_AsyncVisualExtractor->WaitForSkeletal( info );
-    delete info;
+    // Joins any background extraction still writing into it, then defers the delete.
+    RetireVisualInfo( info );
 }
 
 void GothicAPI::DropSkeletalVisualInfosOf( zCModel* zmodel ) {
@@ -2853,6 +2890,7 @@ MeshVisualInfo* GothicAPI::GetOrCreateProgMeshVisual( zCVisual* visual, bool mor
     // Ready==false until then, so draw sites must skip it.
     WorldConverter::Extract3DSMeshFromVisual2Async( visual, pm, mi );
     State->StaticMeshVisuals[pm] = mi;
+    EngineLifetime::Track( EngineLifetime::Kind::Visual, pm );
     return mi;
 }
 
@@ -2866,6 +2904,7 @@ MeshVisualInfo* GothicAPI::GetOrCreateFlattenedModelVisual( zCVisual* model ) {
     MeshVisualInfo* mi = new MeshVisualInfo;
     WorldConverter::ExtractProgMeshProtoFromModel( static_cast<zCModel*>(model), mi );
     State->StaticMeshVisuals[pm] = mi;
+    EngineLifetime::Track( EngineLifetime::Kind::Visual, pm );
     return mi;
 }
 

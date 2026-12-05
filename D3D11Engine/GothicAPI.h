@@ -477,6 +477,10 @@ public:
         EngineLifetime's retire queue once no frame that could still read it is in flight. */
     void RetireVobInfo( BaseVobInfo* info );
     void RetireVobLightInfo( VobLightInfo* info );
+    /** Visual infos die the same way. The mesh overload first joins a background extraction still reading the
+        engine visual (which dies right after this returns) and tells the backends at once. */
+    void RetireVisualInfo( MeshVisualInfo* info );
+    void RetireVisualInfo( SkeletalMeshVisualInfo* info );
 
     /** Takes an effect (.PFX) or decal (.TGA) vob out of ParticleEffectVobs / DecalVobs. Address compare only. */
     void UnlinkEffectVob( zCVob* vob );

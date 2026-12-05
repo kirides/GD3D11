@@ -311,6 +311,10 @@ struct BaseVisualInfo {
     /** Name of this visual */
     std::string VisualName;
 
+    /** Set by GothicAPI::RetireVisualInfo: off every map, deletion pending in EngineLifetime's retire queue. A
+        holder that kept this pointer across frames still reads valid memory, but Visual may be dead. */
+    bool Retired = false;
+
     /** False while a worker thread is still filling Meshes (and, on MeshVisualInfo, MeshesByTexture) in -
         WorldConverter::ExtractNodeVisualAsync/Extract3DSMeshFromVisual2Async, AsyncVisualExtractor. Draw/
         update sites must skip a visual entirely until this flips back to true - reading the containers
