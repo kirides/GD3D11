@@ -7,9 +7,14 @@
 #include <algorithm>
 #include "zSTRING.h"
 #include "AutomationInput.h"
+#include "RHI/GpuDebug.h"
 
 class zCOption {
 public:
+
+    /** The game's texture cache lives in our 32-bit address space. D3D12 GPU-based validation needs well over a
+        gigabyte of it, so the cache gives some back while GBV is on. */
+    static unsigned long TexCacheSizeMaxBytes() { return GpuDebug::D3D12Gbv() ? 256000000ul : 1000000000ul; }
 
     /** Hooks the functions of this Class */
     static void Hook() {
@@ -124,7 +129,7 @@ public:
             Logging::Inf( "Forcing zVidResFullscreenBPP = 32" );
             Logging::Inf( "Forcing zTexMaxSize = 16384" );
             Logging::Inf( "Forcing zTexCacheOutTimeMSec = 9120000" ); // G2A Engine default: 240000
-            Logging::Inf( "Forcing zTexCacheSizeMaxBytes = 1000000000" ); // G2A Engine default: 32 MB (not MiB)
+            Logging::Inf( "Forcing zTexCacheSizeMaxBytes = {}", TexCacheSizeMaxBytes() ); // G2A Engine default: 32 MB (not MiB)
             Logging::Inf( "Forcing zSndCacheOutTimeMSec = 10000" ); // G2A Engine default: 10000
             Logging::Inf( "Forcing zSndCacheSizeMaxBytes = 40000000" ); // G2A Engine default: 20 MB (not MiB)
         }
@@ -146,7 +151,7 @@ public:
         {
             return 9120000;
         } else if ( _stricmp( var, "zTexCacheSizeMaxBytes" ) == 0 ) {
-            return 1000000000;
+            return TexCacheSizeMaxBytes();
         } else if ( _stricmp( var, "zSndCacheOutTimeMSec" ) == 0 ) {
             return 10000;
         } else if ( _stricmp( var, "zSndCacheSizeMaxBytes" ) == 0 ) {
@@ -167,7 +172,7 @@ public:
         {
             return 9120000;
         } else if ( _stricmp( var, "zTexCacheSizeMaxBytes" ) == 0 ) {
-            return 1000000000;
+            return TexCacheSizeMaxBytes();
         } else if ( _stricmp( var, "zSndCacheOutTimeMSec" ) == 0 ) {
             return 10000;
         } else if ( _stricmp( var, "zSndCacheSizeMaxBytes" ) == 0 ) {

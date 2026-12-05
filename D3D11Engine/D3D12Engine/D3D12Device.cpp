@@ -348,11 +348,14 @@ bool D3D12Device::Init() {
             // out of address space while the world loaded (E_OUTOFMEMORY, then a fail-fast inside d3d12SDKLayers).
             // Default to the lean mode; -D3D12GBVFULL keeps state tracking. The patch mode is set on the device below.
             const bool full = GpuDebug::D3D12GbvFull();
+            const bool stateTracking = full || GpuDebug::D3D12GbvState();
             ComPtr<ID3D12Debug3> debug3;
-            if ( !full && SUCCEEDED( debug.As( &debug3 ) ) )
+            if ( !stateTracking && SUCCEEDED( debug.As( &debug3 ) ) )
                 debug3->SetGPUBasedValidationFlags( D3D12_GPU_BASED_VALIDATION_FLAGS_DISABLE_STATE_TRACKING );
             Logging::Wrn( "D3D12: -D3D12GBV: GPU-based validation on ({}); expect a large slowdown.",
-                full ? "full" : "lean: no resource-state tracking, unguarded shader patches; -D3D12GBVFULL for full" );
+                full ? "full"
+                : stateTracking ? "state: resource-state tracking, unguarded shader patches"
+                : "lean: no resource-state tracking, unguarded shader patches; -D3D12GBVSTATE adds state tracking, -D3D12GBVFULL for full" );
         }
     } else if ( gbv ) {
         Logging::Wrn( "D3D12: -D3D12GBV requested but the debug layer is unavailable (D3D12SDKLayers.dll missing?)." );

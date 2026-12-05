@@ -28,6 +28,9 @@ namespace GpuDebug {
     /** D3D12: -D3D12GBVFULL is -D3D12GBV with resource-state tracking and guarded shader patching. The 32-bit game
         runs out of address space with those on, so plain -D3D12GBV leaves them off. */
     inline bool D3D12GbvFull() { static const bool s = CommandLineHas( "-D3D12GBVFULL" ); return s; }
+    /** D3D12: -D3D12GBVSTATE is lean -D3D12GBV plus resource-state tracking (barrier checks), still with unguarded
+        patches. Sits between lean and full in address space. */
+    inline bool D3D12GbvState() { static const bool s = CommandLineHas( "-D3D12GBVSTATE" ); return s; }
     /** D3D12, with lean -D3D12GBV: patch every pipeline's shaders when it is created instead of on first use. */
     inline bool D3D12GbvFrontLoad() { static const bool s = CommandLineHas( "-D3D12GBVFRONTLOAD" ); return s; }
     /** D3D12: memory telemetry. Every 500 ms one log line (when anything moved) with the process's private bytes, used
