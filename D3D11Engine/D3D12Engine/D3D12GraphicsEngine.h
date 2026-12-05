@@ -313,6 +313,8 @@ public:
     void OnMeshVisualInfoDestroyed( MeshVisualInfo* visual ) override;
     void OnLoadWorld() override;
     void OnVobsReset() override;
+    void WaitForVobReaders() override { m_ShadowMap.WaitCascadeJobs(); }
+    void OnWorldMeshesChanged() override;
     void OnWorldMeshReset() override;
 void DrawVobSingle( VobInfo* vob, zCCamera& camera ) override;  // inventory item preview (GInventory), drawn straight onto the backbuffer
     void DrawVobSingle( SkeletalVobInfo* vob, zCCamera& camera ) override;  // same, for a skinned item visual

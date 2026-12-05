@@ -97,6 +97,10 @@ public:
     /** Called when a vob was removed from the world */
     XRESULT OnVobRemovedFromWorld(zCVob* vob);
 
+    /** A selected material or mesh is being freed: drop the selection (pointer compare only). */
+    void OnMaterialDeleted(const zCMaterial* mat);
+    void OnMeshInfoDestroyed(const MeshInfo* mesh);
+
     /** Returns whether the editor is enabled */
     bool GetIsEnabled() const { return IsEnabled; }
     void SetIsEnabled(bool value)

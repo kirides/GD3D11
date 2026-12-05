@@ -343,6 +343,8 @@ ImGuiShim::ImGuiShim() = default;
 void ImGuiShim::ToggleEditor() { m_EditorView->SetIsEnabled( !m_EditorView->GetIsEnabled() ); }
 bool ImGuiShim::GetIsEditorVisible() { return m_EditorView->GetIsEnabled(); }
 void ImGuiShim::OnVobRemovedFromWorld( zCVob* vob ) { m_EditorView->OnVobRemovedFromWorld( vob ); }
+void ImGuiShim::OnMaterialDeleted( zCMaterial* mat ) { if ( m_EditorView ) m_EditorView->OnMaterialDeleted( mat ); }
+void ImGuiShim::OnMeshInfoDestroyed( const MeshInfo* mesh ) { if ( m_EditorView ) m_EditorView->OnMeshInfoDestroyed( mesh ); }
 
 ImGuiShim::~ImGuiShim()
 {

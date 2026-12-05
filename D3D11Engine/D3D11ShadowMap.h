@@ -188,6 +188,10 @@ public:
         VobLightInfo may already be on its way out by the time this fires. */
     void ReleasePointLightSlotFor( const zCVob* lightVob );
 
+    /** Joins the threaded cascade culling jobs. Public so vob/visual teardown can wait for them before
+        freeing what they read. */
+    void WaitShadowCullingComplete();
+
 private:
     // Per-cascade size cap for the multi-cascade atlas, which packs all cascades into one
     // (2*S) x (1.5*S) texture. 2048 keeps the biggest atlas at 4096x3072.
@@ -201,8 +205,6 @@ private:
     /** Clears one cascade's rect of the atlas. D3D11 has no rect-based depth clear, so this
         draws a single viewport-sized triangle with the clear depth as the viewport range. */
     void ClearAtlasCascade( UINT cascadeIndex, float depth );
-
-    void WaitShadowCullingComplete();
 
     Microsoft::WRL::ComPtr<ID3D11Device1> m_device;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext1> m_context;

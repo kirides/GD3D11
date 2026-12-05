@@ -132,6 +132,8 @@ public:
 
     void SetCustomCloudAndNightTexture( int idx, bool isNightTexture, bool isOldWorld );
     void SetCustomSkyTexture_ZenGin( bool isNightTexture, zCTexture* texture, bool isOldWorld );
+    /** Points a script sky texture slot at `texture`, holding a reference on it and giving back the old one. */
+    static void HoldZenTexture( zCTexture*& slot, zCTexture* texture );
     void SetCustomSkyWavelengths(float X, float Y, float Z);
     
     /** Returns the skyplane */

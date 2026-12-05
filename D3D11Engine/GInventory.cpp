@@ -87,6 +87,30 @@ void GInventory::OnVisualDeleted( zCVisual* visual ) {
     }
 }
 
+bool GInventory::UsesSkeletalVisualInfo( const BaseVisualInfo* info ) const {
+    return std::ranges::any_of( SkeletalVobs, [info]( const auto& e ) { return e.second.Info && e.second.Info->VisualInfo == info; } );
+}
+
+void GInventory::OnSkeletalVisualInfoDeleted( const BaseVisualInfo* info ) {
+    bool any = false;
+    for ( auto it = SkeletalVobs.begin(); it != SkeletalVobs.end(); ) {
+        if ( !it->second.Info || it->second.Info->VisualInfo != info ) { ++it; continue; }
+        if ( !any ) Engine::GraphicsEngine->FlushUI2D();   // pending UI item draws hold raw mesh pointers
+        any = true;
+        for ( auto cur = CurrentVobs.begin(); cur != CurrentVobs.end(); ) {
+            cur = (cur->second.Info == it->second.Info.get()) ? CurrentVobs.erase( cur ) : std::next( cur );
+        }
+        it = SkeletalVobs.erase( it );
+    }
+}
+
+void GInventory::Reset() {
+    if ( !SkeletalVobs.empty() || !StaticVobs.empty() ) Engine::GraphicsEngine->FlushUI2D();
+    CurrentVobs.clear();
+    StaticVobs.clear();
+    SkeletalVobs.clear();
+}
+
 void GInventory::TrimSkeletalCache() {
     while ( SkeletalVobs.size() > MaxCachedSkeletals ) {
         auto oldest = SkeletalVobs.end();

@@ -323,6 +323,7 @@ struct D3D12RayTracing::Impl {
     uint32_t NextGeneration = 1;
     std::mutex DestroyedMutex;
     std::vector<const MeshInfo*> DestroyedMeshes;   // OnMeshInfoDestroyed may run on any thread
+    std::vector<const MeshVisualInfo*> DestroyedVisuals;   // likewise, OnMeshVisualInfoDestroyed
 
     struct FrameSlot {
         ComPtr<Rhi::Resource> Ring;
@@ -1097,10 +1098,21 @@ struct D3D12RayTracing::Impl {
     // Destroyed meshes are dropped before any lookup, so a new mesh at a recycled address never hits a stale entry.
     void DrainDestroyed() {
         static std::vector<const MeshInfo*> meshes;
+        static std::vector<const MeshVisualInfo*> visuals;
         {
             std::lock_guard<std::mutex> lock( DestroyedMutex );
             meshes.swap( DestroyedMeshes );
+            visuals.swap( DestroyedVisuals );
         }
+        for ( const MeshVisualInfo* visual : visuals ) {
+            if ( auto v = Visuals.find( visual ); v != Visuals.end() ) {
+                for ( const auto& g : v->second.Geoms ) MeshToVisual.erase( g.Mesh );
+                FreeDeferred( v->second.Mem );
+                Visuals.erase( v );
+                SceneBlasStale = true;
+            }
+        }
+        visuals.clear();
         for ( const MeshInfo* mesh : meshes ) {
             if ( auto it = Attachments.find( mesh ); it != Attachments.end() ) {
                 FreeDeferred( it->second.Mem );
@@ -1249,7 +1261,7 @@ struct D3D12RayTracing::Impl {
                         nearCount | ( casterOffset << 16 ) };
                 } else if ( !std::exchange( SceneGeomMismatchLogged, true ) ) {
                     Logging::Wrn( "D3D12: RT scene visual {} has {} BLAS geometries but {} templates; it is not ray traced.",
-                        scene.VisualInfo( v )->VisualName, vb->Geoms.size(), nearCount );
+                        scene.VisualInfo( v ) ? scene.VisualInfo( v )->VisualName : std::string( "?" ), vb->Geoms.size(), nearCount );
                 }
             }
             mirror[v] = r;   // write-combined: one sequential store
@@ -1759,4 +1771,9 @@ void D3D12RayTracing::OnLoadWorld() {
 void D3D12RayTracing::OnMeshInfoDestroyed( const MeshInfo* mesh ) {
     std::lock_guard<std::mutex> lock( m->DestroyedMutex );
     m->DestroyedMeshes.push_back( mesh );
+}
+
+void D3D12RayTracing::OnMeshVisualInfoDestroyed( const MeshVisualInfo* visual ) {
+    std::lock_guard<std::mutex> lock( m->DestroyedMutex );
+    m->DestroyedVisuals.push_back( visual );
 }

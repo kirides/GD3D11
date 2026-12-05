@@ -386,10 +386,16 @@ XRESULT D3D12GraphicsEngine::OnVobRemovedFromWorld( zCVob* vob ) {
     // by POINTER against what each slot baked -- nothing about the dying vob can be read here, which is also
     // why no StaticVob gate is left: a slot that never baked it simply doesn't match.
     m_PointShadows.InvalidateStaticForVobRemoved( vob );
+    // If it is a light, its slots go too (D3D11 does the same through ReleasePointLightSlotFor): a slot owner
+    // is a VobLightInfo that is deleted right after this, and the next light allocated at this address must
+    // not inherit its cube.
+    m_PointShadows.ReleaseFor( vob );
     // GPU-baked cubes keep no pointers, so a table vob invalidates by its load-time bounds instead.
     XMFLOAT4 baked;
     if ( m_GpuScene->OnVobLeft( vob, &baked ) )
         m_PointShadows.InvalidateStaticForVobAdded( XMFLOAT3( baked.x, baked.y, baked.z ), baked.w );
+    // The editor's selection can name this vob; D3D11 tells it the same way.
+    if ( Engine::ImGuiHandle ) Engine::ImGuiHandle->OnVobRemovedFromWorld( vob );
     return XR_SUCCESS;
 }
 
@@ -419,7 +425,15 @@ void D3D12GraphicsEngine::OnVobBecameDynamic( zCVob* vob ) {
 
 void D3D12GraphicsEngine::OnVobsReset() {
     m_GpuScene->Reset();
+    // Every VobLightInfo is deleted with the vobs; no slot may keep naming one.
+    m_PointShadows.ReleaseAllSlots();
     m_VisPick->Invalidate();
+}
+
+
+void D3D12GraphicsEngine::OnWorldMeshesChanged() {
+    // The GPU world holds &MeshKey into the section maps; it rebuilds from them next frame.
+    m_GpuWorld->Reset();
 }
 
 
@@ -434,6 +448,7 @@ void D3D12GraphicsEngine::OnWorldMeshReset() {
 void D3D12GraphicsEngine::OnLoadWorld()
 {
     m_GpuScene->Reset();
+    m_PointShadows.ReleaseAllSlots();   // old-world bakes must not carry over to lights at reused addresses
     m_VisPick->Invalidate();
     m_GpuWorld->Reset();
     m_WorldTessTableVersion = UINT32_MAX;

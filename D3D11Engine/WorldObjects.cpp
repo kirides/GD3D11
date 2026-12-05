@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "AsyncVisualExtractor.h"
 #include "WorldObjects.h"
 #include "WorldMeshSection.h"
 #include "zCPolygon.h"
@@ -12,6 +13,7 @@
 #include "SharedVisualRegistry.h"
 #include "WorldConverter.h"
 #include "MorphGpu.h"
+#include "ImGuiShim.h"
 #include "RHI/GpuDebug.h"
 
 MeshVisualInfo::~MeshVisualInfo() {
@@ -29,7 +31,11 @@ MeshVisualInfo::~MeshVisualInfo() {
         RestVisual = nullptr;
     }
     if ( MorphMeshVisual ) {
-        zCObject_Release( MorphMeshVisual );
+        // Never inline: this can be the last reference, and the zCMorphMesh's destructor re-enters
+        // OnVisualDeleted, which walks and deletes out of the very containers our callers are iterating
+        // (render loops, ResetVobs, the shared-visual registry).
+        s_AsyncVisualExtractor->QueueRelease( MorphMeshVisual );
+        MorphMeshVisual = nullptr;
     }
     delete FullMesh;
 }
@@ -121,6 +127,7 @@ MeshInfo::~MeshInfo() {
     // Drop any raw MeshInfo* a backend cached outside this object's own owner (D3D12's VOB arena
     // mega-buffer) BEFORE Vertices/Indices below are torn down - see OnMeshInfoDestroyed's comment.
     if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->OnMeshInfoDestroyed( this );
+    if ( Engine::ImGuiHandle ) Engine::ImGuiHandle->OnMeshInfoDestroyed( this );   // the editor's selection
     // Queued morph-fold jobs hold this pointer; the flag keeps every other mesh off MorphGpu's lock.
     if ( MorphFoldQueued ) MorphGpu::Forget( this );
 

@@ -127,8 +127,11 @@ namespace MorphBlend {
         // Once per .MMS, on the game thread (same context as the rest of UpdateMorphMeshVisual), so no
         // lock. Bounded by the number of distinct morph prototypes the world loads - a handful of head
         // meshes - which is why this does not need a settings switch.
-        static std::unordered_set<void*> s_seen;
-        if ( !s_seen.insert( proto ).second ) {
+        // By name, not by address: prototypes are freed and recreated (multiplayer NPC streaming), so an address
+        // set grew without bound and a recycled address hid a different head.
+        static std::unordered_set<std::string> s_seen;
+        const char* protoName = proto->GetName() && proto->GetName()->ToChar() ? proto->GetName()->ToChar() : "?";
+        if ( !s_seen.insert( protoName ).second ) {
             return;
         }
 

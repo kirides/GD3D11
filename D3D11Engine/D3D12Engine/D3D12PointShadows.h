@@ -119,6 +119,12 @@ public:
     // never dereferenced.
     void InvalidateStaticForVobRemoved( const zCVob* vob );
 
+    /** Gives back every slot a light owns once its vob is gone, so no slot keeps naming a freed VobLightInfo
+        and a new light allocated at the same address can't inherit the old one's cube. Matched by pointer. */
+    void ReleaseFor( const zCVob* lightVob ) { m_Sel.ReleaseFor( reinterpret_cast<uint64_t>( lightVob ) ); }
+    /** World teardown: no light of the old world may keep (or hand its bake to) a slot. */
+    void ReleaseAllSlots() { m_Sel.ReleaseAllSlots(); }
+
     // Skeletal-caster scratch lists for the per-light sphere cull. PrepareFrameSkeletals(..., shadowCascade=-2)
     // routes into these: each shadowed light sphere-culls the FULL registered skeletal-vob list against itself
     // (a caster invisible to the player, but inside a torch's range, still casts into it), refilled once per

@@ -461,6 +461,36 @@ public:
         frees them. Only compares the vob's address, so it is safe for a vob that may already be gone. */
     void UnlinkVob( zCVob* vob );
 
+    /** Joins background readers of our vob containers (BaseGraphicsEngine::WaitForVobReaders) before they change.
+        A no-op off the game thread. */
+    void WaitForVobReaders();
+
+    /** Debug provocation and validation switched on from the command line (LifetimeDebug.h). Once per frame. */
+    void RunLifetimeDebug();
+
+    /** -GLIFETIMECHECK: logs freed, duplicated or orphaned entries in our containers and NULLs in the engine's
+        BSP leaf vob lists. */
+    void ValidateLifetimes();
+
+    /** Takes an effect (.PFX) or decal (.TGA) vob out of ParticleEffectVobs / DecalVobs. Address compare only. */
+    void UnlinkEffectVob( zCVob* vob );
+
+    /** Files a vob's info in VobsByVisual under its current visual, and remembers that key for the removal. */
+    void FileVobByVisual( zCVob* vob, BaseVobInfo* info );
+
+    /** Takes a vob out of VobsByVisual under the key it was filed with. */
+    void EraseFromVobsByVisual( zCVob* vob );
+
+    /** Called from the zCVob destructor hook after OnRemovedVob: drops what is keyed by the vob's address
+        beyond its removal from the world (the per-NPC skeletal visual). */
+    void OnVobDestroyed( zCVob* vob );
+
+    /** Drops the skeletal visual infos extracted from this (already destroyed) model. */
+    void DropSkeletalVisualInfosOf( zCModel* zmodel );
+
+    /** Detaches a skeletal visual info from everything that draws it, then deletes it. */
+    void DropSkeletalVisualInfo( SkeletalMeshVisualInfo* info );
+
     /** Called on a SetVisual-Call of a vob */
     void OnSetVisual( zCVob* vob );
 
@@ -604,6 +634,14 @@ public:
 
     /** Remove zCFlash object */
     void RemoveFlash( zCFlash* flash );
+
+    /** Removes a dead effect's vob from its world once the frame is done, never from inside our own render
+        loops: RemoveVob destroys the vob and its subtree, re-enters our remove hooks and changes the
+        containers those loops walk. Holds a reference until then. */
+    void QueueVobRemoval( zCVob* vob );
+
+    /** Runs the removals QueueVobRemoval collected. Called after zCWorld::Render of the main world. */
+    void FlushPendingVobRemovals();
 
     /** Add this frame thunder poly strip */
     void AddThunderPolyStrip( zCPolyStrip* polyStrip );
@@ -1202,6 +1240,9 @@ private:
     size_t HelperVisualFrame = static_cast<size_t>( -1 );
 
     std::vector<zCPolyStrip*> FrameThunderPolyStrips;
+
+    /** Vobs whose effect died this frame, each holding one reference (QueueVobRemoval). */
+    std::vector<zCVob*> PendingVobRemovals;
 
     /** Bumped once per OnWorldUpdate. See GetFrameNumber(). */
     size_t FrameNumber = 0;

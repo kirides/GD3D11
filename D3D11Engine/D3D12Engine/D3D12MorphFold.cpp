@@ -95,6 +95,21 @@ bool D3D12GraphicsEngine::CreateMorphFoldResources() {
 
 
 void D3D12GraphicsEngine::DispatchMorphFold() {
+    // Prototypes MorphGpu retired (recycled or idle zCMorphMeshProto) whose tables no queued job names any more:
+    // their GPU tables go through the fence-guarded release queue, then the CPU tables are freed. Before the
+    // early-outs so nothing piles up while folding is unavailable.
+    {
+        static std::vector<std::unique_ptr<MorphGpu::Prototype>> retired;
+        MorphGpu::TakeRetired( retired );
+        for ( const auto& proto : retired ) {
+            if ( auto it = m_MorphTables.find( proto.get() ); it != m_MorphTables.end() ) {
+                QueueResourceForRelease( std::move( it->second.Positions ) );
+                QueueResourceForRelease( std::move( it->second.Indices ) );
+                m_MorphTables.erase( it );
+            }
+        }
+        retired.clear();
+    }
     if ( !m_MorphFoldReady || !m_FrameOpen ) return;
     if ( !m_Pipelines.MorphFold.PSO || !m_Pipelines.MorphFold.RootSig ) return;
 

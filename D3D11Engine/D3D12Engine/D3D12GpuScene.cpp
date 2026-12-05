@@ -783,7 +783,11 @@ void D3D12GpuScene::SnapshotMob( uint32_t m ) {
     for ( uint32_t i = 0; i < mob.SlotCount; ++i ) {
         const uint32_t slot = m_MobSlots[mob.SlotFirst + i];
         MobSlot& ms = m_MobSlotData[slot - m_FirstMobSlot];
-        if ( ms.Node >= bones.size() || nodes->Array[ms.Node]->NodeVisual != ms.NodeVisual ) {
+        // The snapshot's visual must still be the one its mesh was built from: a destroyed node visual has its
+        // info's Visual nulled (SharedVisualRegistry::Unregister), and a new one can reuse the address.
+        const MeshVisualInfo* partInfo = slot < m_SlotVisual.size() ? m_Visuals[m_SlotVisual[slot]].Info : nullptr;
+        if ( ms.Node >= bones.size() || nodes->Array[ms.Node]->NodeVisual != ms.NodeVisual
+            || !partInfo || partInfo->Visual != ms.NodeVisual ) {
             PinMob( m, true, true );   // its node meshes changed: the CPU path keeps it
             return;
         }

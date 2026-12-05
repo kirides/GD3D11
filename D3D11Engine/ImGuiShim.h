@@ -7,6 +7,8 @@
 
 class D3D12GraphicsEngine;
 class ImGuiEditorView;
+class zCMaterial;
+struct MeshInfo;
 class GothicAPI;
 struct VkCommandBuffer_T;
 namespace Rhi { class Device; class Resource; }
@@ -71,6 +73,9 @@ public:
     void ToggleEditor();
     bool GetIsEditorVisible();
     void OnVobRemovedFromWorld( zCVob* vob );
+    /** The editor's selection must not outlive what it names (pointer compare only). */
+    void OnMaterialDeleted( zCMaterial* mat );
+    void OnMeshInfoDestroyed( const MeshInfo* mesh );
 
     static WindowModes InterpretWindowMode( const GothicRendererSettings& s ) {
 

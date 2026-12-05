@@ -70,6 +70,16 @@ namespace MorphGpu {
         uint32_t RestBase = 0;      // float3 index of morphRefMeshVertPos (the no-refShape rest base)
         int      MeshNumVert = 0;
         bool     Valid = false;     // false => this prototype can never be folded on the GPU
+
+        /** What the tables were built from. Nothing tells us when ZENGIN frees a zCMorphMeshProto, and a new one
+            (another head, or the same .MMS reloaded - multiplayer NPC streaming does this constantly) can get the
+            same address. Every cache hit re-checks these, so a recycled address never folds against a dead
+            prototype's tables or keys (a frozen face at best, another head's deformation at worst). */
+        const void*   IdRefMesh = nullptr;
+        const float3* IdRefPos = nullptr;
+        std::vector<std::pair<const void*, const float3*>> IdAnis;   // per ani index: the ani and its vertPosMatrix
+
+        uint64_t LastUsed = 0;      // MorphGpu frame tick of the last Register; idle prototypes are retired
     };
 
     /** One submesh to fold this frame. The backend turns each of these into a single Dispatch. */
@@ -115,4 +125,10 @@ namespace MorphGpu {
 
     /** Total bytes of prototype tables built so far, for the diagnostic log. */
     size_t ResidentTableBytes();
+
+    /** Hands over the prototypes that were retired (address recycled, or idle long enough that their zCMorphMeshProto
+        is probably gone) and that no queued Job references any more. The backend drops the GPU tables it keyed by
+        these pointers (deferred past in-flight frames), then lets them go. Main thread, once per frame, before
+        TakeJobs. */
+    void TakeRetired( std::vector<std::unique_ptr<Prototype>>& out );
 }

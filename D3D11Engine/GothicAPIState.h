@@ -75,6 +75,8 @@ struct GothicAPIState {
 
     /** Maps visuals to vobs */
     gtl::flat_hash_map<zCVisual*, std::vector<BaseVobInfo*>> VobsByVisual;
+    /** The visual each vob was filed under in VobsByVisual - its current visual may differ by removal time. */
+    gtl::flat_hash_map<zCVob*, zCVisual*> VobsByVisualKey;
 
     /** Map of textures */
     gtl::flat_hash_map<std::string, MyDirectDrawSurface7*> SurfacesByName;

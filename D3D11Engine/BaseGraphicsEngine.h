@@ -280,6 +280,13 @@ public:
     virtual void OnLoadWorld() {}
     /** Every VobInfo and visual is about to be deleted (GothicAPI::ResetVobs), without per-vob notifications. */
     virtual void OnVobsReset() {}
+    /** Blocks until no background job is walking our vob containers (threaded shadow-cascade culling reads the
+        BSP leaf lists, DynamicallyAddedVobs and the VobInfos in them). Main thread, before any of those change. */
+    virtual void WaitForVobReaders() {}
+    /** Entries of the world sections' mesh maps were moved or erased (editor texture suppression). */
+    virtual void OnWorldMeshesChanged() {}
+    /** A MaterialInfo is about to be deleted: drop any cached pointer to one (e.g. the last bound). */
+    virtual void OnMaterialInfoDeleted() {}
     /** The world sections and the wrapped world mesh are about to be deleted (GothicAPI::ResetWorld). */
     virtual void OnWorldMeshReset() {}
 

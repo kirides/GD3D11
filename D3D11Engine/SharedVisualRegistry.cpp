@@ -80,6 +80,10 @@ void SharedVisualRegistry::Unregister( const void* key ) {
     }
 
     it->second->SharedKey = nullptr;
+    // The visual is being destroyed. Holders compare node->NodeVisual against this to notice a changed
+    // attachment; left as is, a new visual allocated at the same address would pass that check and keep
+    // drawing the dead visual's meshes and materials. Null never matches a node visual, so they re-extract.
+    it->second->Visual = nullptr;
     m_Visuals.erase( it );
 }
 

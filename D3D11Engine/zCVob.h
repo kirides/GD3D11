@@ -100,14 +100,19 @@ public:
 #else
     static void __fastcall Hooked_EndMovement( zCVob* thisptr, void* unknwn, int transformChanged_hint ) // G2 has one parameter more
     {
-        hook_infunc
-
+        // The original runs OUTSIDE the exception filter, as on G1: it moves the vob between BSP leaves, and a
+        // fault swallowed halfway through would leave the leaf vob lists half updated for the engine to trip
+        // over later, far from the cause.
         bool vobHasMoved = false;
         if ( (*reinterpret_cast<unsigned char*>(reinterpret_cast<DWORD>(thisptr) + 0x108) & 0x03) && thisptr->GetHomeWorld() ) {
-            vobHasMoved = (*reinterpret_cast<unsigned char*>(*reinterpret_cast<DWORD*>(reinterpret_cast<DWORD>(thisptr) + 0x11C) + 0x88) & 0x03);
+            // The collision object (+0x11C) is set for a vob in collision-detecting movement, but not for all.
+            if ( const DWORD collObj = *reinterpret_cast<DWORD*>(reinterpret_cast<DWORD>(thisptr) + 0x11C) )
+                vobHasMoved = (*reinterpret_cast<unsigned char*>(collObj + 0x88) & 0x03);
         }
 
         HookedFunctions::OriginalFunctions.original_zCVobEndMovement( thisptr, transformChanged_hint );
+
+        hook_infunc
 
         if ( vobHasMoved && transformChanged_hint )
             Engine::GAPI->OnVobMoved( thisptr );
@@ -122,6 +127,7 @@ public:
 
             // Notify the world. We are doing this here for safety so nothing possibly deleted remains in our world.
             Engine::GAPI->OnRemovedVob( thisptr, thisptr->GetHomeWorld() );
+            Engine::GAPI->OnVobDestroyed( thisptr );
 
         hook_outfunc
 
