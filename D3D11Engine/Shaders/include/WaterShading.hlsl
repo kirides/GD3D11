@@ -3,7 +3,7 @@
 // Water surface shading shared by PS_Water (D3D11) and D3D12/Water.hlsl; model and constants from
 // MarcoMarwin's GD3D11 fork. Everything here works in D3D11's gamma space; D3D12 converts at its hooks.
 // The includer defines: WaterSceneRawDepth, WaterSceneRawDepthTexel, WaterSurfaceRawDepth, WaterLinearDepth, WaterWorldToView,
-// WaterViewToUV, WaterSceneColor, WaterDistortion, WaterDiffuse, WaterCube, WaterSSREnabled,
+// WaterViewToUV, WaterSceneColor, WaterDistortion, WaterDiffuse, WaterCube, WaterSunGlintColor, WaterSSREnabled,
 // WaterTraceSSR, WaterScatterGround, WaterLowClouds, WaterSkyAverage and WaterShoreField, plus the Atmosphere constants
 // (AC_LightPos, AC_RainFXWeight).
 
@@ -823,7 +823,7 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
     float3 smallReflect = reflect( -viewDirection, wavesSmall );
     float sunSpot = pow( saturate( dot( smallReflect, -AC_LightPos.xyz ) ), 500.0f ) * 0.5f
         * sunVisibility * ( 1.0f - glintBlock ) * shore.x;
-    float3 sunGlint = lerp( float3( 1.2f, 0.6f, 0.2f ), float3( 5.0f, 5.0f, 5.0f ), saturate( AC_LightPos.y ) ) * sunSpot;
+    float3 sunGlint = WaterSunGlintColor() * sunSpot;
 
     float3 color;
     [branch] if ( !isOcean )

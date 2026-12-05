@@ -254,6 +254,7 @@ float3 WaterSceneColor( float2 uv ) { return TX_Scene.SampleLevel( SS_Linear, uv
 float3 WaterDistortion( float2 uv ) { return TX_Distortion.Sample( SS_Linear, uv ).xyz; }
 float3 WaterDiffuse( float2 uv ) { return TX_Diffuse.Sample( SS_Linear, uv ).rgb; }
 float3 WaterCube( float3 dir ) { return TX_ReflectionCube.Sample( SS_Linear, dir ).xyz; }
+float3 WaterSunGlintColor() { return lerp( float3( 1.2f, 0.6f, 0.2f ), float3( 5.0f, 5.0f, 5.0f ), saturate( AC_LightPos.y ) ); }
 float3 WaterScatterGround( float3 worldPos, float3 color ) { return ApplyAtmosphericScatteringGround( worldPos, color ); }
 float4 WaterLowClouds( float2 uv ) { return TX_LowClouds.SampleLevel( SS_Linear, uv, 0 ); }
 float4 WaterSkyAverage()

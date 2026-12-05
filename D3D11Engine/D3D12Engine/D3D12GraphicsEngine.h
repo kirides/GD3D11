@@ -1968,6 +1968,7 @@ private:
         XMFLOAT3 Zenith = {}; XMFLOAT3 Horizon = {}; XMFLOAT3 Ground = {};
         XMFLOAT3 SunDir = {}; XMFLOAT3 SunColor = {}; float SunIntensity = 0.0f;
         float Overcast = 0.0f;
+        float SkyCoupling = 0.0f;   // GSky::GetSkyCoupling: the dome keeps driving the hue into dusk
         XMFLOAT3 AtmoLightPos = {}; XMFLOAT3 AtmoWavelength = {};   // only compared while Atmosphere is set
         bool Indoor = false;
         bool Atmosphere = false;   // the scattering dome drives the upper hemisphere

@@ -99,8 +99,14 @@ namespace {
         float OceanTile[4];           // cascade tile sizes (m), 0 = unused
         float OceanParams[4];         // N, world units per metre, -, -
         float OceanDirection[4];      // wind drift (rad), shore swell height (world units), -, -
+
+        XMFLOAT3 SunGlint;            // sun reflection colour, gamma (WaterSunGlintColor)
+        UINT SkyEnvIndex;             // sky-IBL radiance cube; 0xFFFFFFFF => reflect_cube.dds only
+        float SkyEnvMip;
+        float SkyCoupling;            // GSky::GetSkyCoupling
+        float SkyPad[2];
     };
-    static_assert( sizeof( WaterCBData ) == 352, "WaterCBData must match Water.hlsl's b2 layout" );
+    static_assert( sizeof( WaterCBData ) == 384, "WaterCBData must match Water.hlsl's b2 layout" );
 
     // Resting state of the water copies: the water PS and the sky-average compute pass both read them.
     constexpr D3D12_RESOURCE_STATES kWaterCopyReadState =
@@ -503,6 +509,8 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
         cb.DistortionIndex = ( m_DistortionTexture && m_DistortionTexture->HasSRV() )
             ? m_DistortionTexture->GetSrvSlot() : m_BlackTexture->GetSrvSlot();
         cb.ReflectionCubeIndex = m_ReflectionCubeSrvSlot;   // UINT_MAX => shader skips the cube
+        cb.SkyEnvIndex = UINT_MAX;                          // set with the sky constants below
+        cb.SunGlint = XMFLOAT3( 1.2f, 0.6f, 0.2f );
         SsrStepsForQuality( settings.WaterSSRQuality, cb.SsrMaxSteps, cb.SsrRefineSteps );
         // Underwater the trace is invalid — it assumes the eye sits above the surface, so from below it
         // marches up through the water body and mirrors the shoreline over the underwater view. 0 steps
@@ -564,6 +572,24 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
             const auto& atmo = sky->GetAtmosphereCB();
             memcpy( m_WaterCBMapped[m_FrameIndex] + kWaterAtmosphereCbOffset, &atmo, sizeof( atmo ) );
             cb.UseAtmosphere = 1;
+
+            // Sun glint: the legacy orange-to-white ramp by sun height. Sky coupling keeps its brightness but takes
+            // the hue of the light that actually reaches the ground (sky transmittance, time of day, day kinds).
+            const float h = std::clamp( atmo.AC_LightPos.y, 0.0f, 1.0f );
+            const XMFLOAT3 legacy( std::lerp( 1.2f, 5.0f, h ), std::lerp( 0.6f, 5.0f, h ), std::lerp( 0.2f, 5.0f, h ) );
+            cb.SunGlint = legacy;
+            cb.SkyCoupling = sky->GetSkyCoupling();
+            if ( cb.SkyCoupling > 0.0f ) {
+                const XMFLOAT3 sun = sky->GradeSunColor( XMFLOAT3( settings.SunLightColor.x, settings.SunLightColor.y, settings.SunLightColor.z ) );
+                auto luma = []( const XMFLOAT3& c ) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; };
+                const float k = luma( legacy ) / std::max( luma( sun ), 1e-3f );
+                cb.SunGlint = XMFLOAT3( std::lerp( legacy.x, sun.x * k, cb.SkyCoupling ), std::lerp( legacy.y, sun.y * k, cb.SkyCoupling ),
+                    std::lerp( legacy.z, sun.z * k, cb.SkyCoupling ) );
+            }
+            // The reflection fallback follows the live sky (sky-IBL cube) where that cube is built and readable
+            cb.SkyEnvIndex = ( cb.SkyCoupling > 0.0f && m_SkyIblResourcesReady && m_SkyIblValid && m_SkyEnvInReadState
+                && m_SkyEnvSrvSlot != UINT_MAX && settings.SkyIblIntensity > 0.0f ) ? m_SkyEnvSrvSlot : UINT_MAX;
+            cb.SkyEnvMip = 1.0f;
         } else {
             memset( m_WaterCBMapped[m_FrameIndex] + kWaterAtmosphereCbOffset, 0, sizeof( AtmosphereConstantBuffer ) );
         }

@@ -33,6 +33,7 @@ namespace {
 
 void D3D12VobArena::Reset() {
     std::lock_guard<std::mutex> lock( m_PendingMutex );
+    m_DroppedPending = 0;
     m_Pending.clear();
     m_NotYetReady.clear();
     m_Forgotten.clear();
@@ -89,7 +90,7 @@ void D3D12VobArena::QueueVisualLocked( MeshVisualInfo* visual ) {
 
 void D3D12VobArena::ForgetVisual( const MeshVisualInfo* visual ) {
     std::lock_guard<std::mutex> lock( m_PendingMutex );
-    std::erase( m_NotYetReady, visual );
+    m_DroppedPending += std::erase( m_NotYetReady, visual );
 }
 
 
@@ -98,6 +99,12 @@ void D3D12VobArena::RetryNotYetReady() {
     // visual between it leaving m_NotYetReady and QueueVisualLocked() reading it. With the lock held, every
     // entry is still alive here - ForgetVisual runs first in the destructor and blocks until this returns.
     std::lock_guard<std::mutex> lock( m_PendingMutex );
+    if ( m_DroppedPending ) {
+        // Each one would have been a read of a freed visual below before ForgetVisual existed.
+        Logging::Inf( "D3D12VobArena: {} visual(s) destroyed before their extraction finished; dropped from the retry list",
+            m_DroppedPending );
+        m_DroppedPending = 0;
+    }
     if ( m_NotYetReady.empty() ) return;
     std::vector<MeshVisualInfo*> retry;
     retry.swap( m_NotYetReady );

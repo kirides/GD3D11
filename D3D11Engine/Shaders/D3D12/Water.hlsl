@@ -77,6 +77,12 @@ cbuffer WaterCB : register(b2)
     float4 OceanTile;            // cascade tile sizes in metres, 0 = unused
     float4 OceanParams;          // x tile texels N, y world units per metre, z unused, w max tess factor of the tessellated wave water
     float4 OceanDirection;       // x wind drift (rad, rotates the whole sea), y shore swell height (world units), zw unused
+
+    float3 SunGlint;             // sun reflection colour, gamma space (sky coupling: the sun's own colour)
+    uint   SkyEnvIndex;          // sky-IBL radiance cube, linear (0xFFFFFFFF = none)
+    float  SkyEnvMip;            // mip the reflection fallback reads
+    float  SkyCoupling;          // 0..1: the fallback cube follows the live sky instead of reflect_cube.dds
+    float2 SkyPad;
 };
 
 cbuffer WaterBatchCB : register(b3) { uint IsOcean; };   // root constant, per texture batch: NW_WATER_LAKE*
@@ -332,10 +338,24 @@ float3 WaterDiffuse( float2 uv ) { return tx.Sample( smp, uv ).rgb; }   // gamma
 
 float3 WaterCube( float3 dir )
 {
-    if ( ReflectionCubeIndex == 0xFFFFFFFFu ) return float3( 0.0f, 0.0f, 0.0f );
-    TextureCube reflectionCube = GD_HEAP( ReflectionCubeIndex );
-    return reflectionCube.Sample( smp, dir ).xyz;
+    float3 cube = float3( 0.0f, 0.0f, 0.0f );
+    if ( ReflectionCubeIndex != 0xFFFFFFFFu )
+    {
+        TextureCube reflectionCube = GD_HEAP( ReflectionCubeIndex );
+        cube = reflectionCube.Sample( smp, dir ).xyz;
+    }
+    // Sky coupling: where nothing better is reflected, the water shows the sky that is actually up there (the
+    // sky-IBL cube: the scattering dome by day, Gothic's palette at night) instead of a fixed blue sky.
+    [branch] if ( SkyCoupling > 0.0f && SkyEnvIndex != 0xFFFFFFFFu )
+    {
+        TextureCube skyEnv = GD_HEAP( SkyEnvIndex );
+        float3 up = normalize( float3( dir.x, max( dir.y, 0.02f ), dir.z ) );   // the cube's lower half is ground bounce
+        cube = lerp( cube, WaterToGamma( skyEnv.SampleLevel( smp, up, SkyEnvMip ).rgb ), SkyCoupling );
+    }
+    return cube;
 }
+
+float3 WaterSunGlintColor() { return SunGlint; }
 
 float3 WaterScatterGround( float3 worldPos, float3 color )
 {

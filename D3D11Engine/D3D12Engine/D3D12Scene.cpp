@@ -427,6 +427,7 @@ void D3D12GraphicsEngine::OnVobsReset() {
     m_GpuScene->Reset();
     // Every VobLightInfo is deleted with the vobs; no slot may keep naming one.
     m_PointShadows.ReleaseAllSlots();
+    m_VisPick->Invalidate();
 }
 
 
@@ -448,6 +449,7 @@ void D3D12GraphicsEngine::OnLoadWorld()
 {
     m_GpuScene->Reset();
     m_PointShadows.ReleaseAllSlots();   // old-world bakes must not carry over to lights at reused addresses
+    m_VisPick->Invalidate();
     m_GpuWorld->Reset();
     m_WorldTessTableVersion = UINT32_MAX;
     m_MaterialMapsTexVersion = UINT32_MAX;

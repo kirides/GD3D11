@@ -1716,6 +1716,15 @@ void RenderAdvancedColumn1( GothicRendererSettings& settings, GothicAPI* gapi ) 
                 ImGui::Text( "Sun tint: %.2f %.2f %.2f  x%.2f", g.SunTint.x, g.SunTint.y, g.SunTint.z, g.SunIntensityScale );
                 ImGui::Text( "Haze: %.2f toward %.2f %.2f %.2f", g.FogWeight, g.FogChroma.x, g.FogChroma.y, g.FogChroma.z );
                 ImGui::Text( "Sun glow: %.2f %.2f %.2f", g.SunGlow.x, g.SunGlow.y, g.SunGlow.z );
+                ImGui::SliderFloat( "Sky coupling", &settings.SkyCoupling, 0.0f, 1.0f, "%.2f" );
+                ImGui::SliderFloat( "Sun extinction", &settings.SunExtinction, 0.5f, 8.0f, "%.2f" );
+                ImGui::SetItemTooltip( "Air-mass multiplier for the sun's light through the scattering sky (not saved).\n"
+                    "Higher = redder, dimmer low sun. 1 = the dome's own optical depth." );
+                ImGui::Text( "Sky coupling: %.2f  horizon luma %.3f", sky->GetSkyCoupling(), sky->GetSkyHorizonLuma() );
+                ImGui::Text( "Transmittance: %.2f %.2f %.2f  hue weight %.2f  dim x%.2f", g.SkyTransmittance.x, g.SkyTransmittance.y,
+                    g.SkyTransmittance.z, g.SkyHueWeight, g.SkyDim );
+                ImGui::Text( "Glaze: azimuth lift %.2f  gain x%.2f  floor %.2f from %.0f", g.GlazeLift, g.GlazeGain, g.GlazeFloor,
+                    g.GlazeFloorStart );
 
                 // Moddable day kinds (TimeOfDay.ini)
                 const auto& kinds = sky->GetDayKinds();

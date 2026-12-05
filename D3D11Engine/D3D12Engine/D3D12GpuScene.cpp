@@ -71,6 +71,8 @@ namespace {
 struct D3D12GpuScene::VobSlotMap {
     gtl::flat_hash_map<const zCVob*, uint32_t> Map;
     gtl::flat_hash_map<const zCVob*, uint32_t> Mobs;   // -> m_Mobs
+    gtl::flat_hash_map<const MeshVisualInfo*, uint32_t> Visuals;   // Info -> m_Visuals index, for ForgetVisual
+    size_t Detached = 0;   // ForgetVisual hits since the last Reset (logged there)
 };
 
 D3D12GpuScene::D3D12GpuScene( D3D12GraphicsEngine& engine ) : m_E( engine ), m_VobSlot( std::make_unique<VobSlotMap>() ) {}
@@ -79,6 +81,12 @@ D3D12GpuScene::~D3D12GpuScene() = default;
 
 
 void D3D12GpuScene::Reset() {
+    ApplyDestroyedVisuals();   // only to count them: the table goes away below
+    if ( m_VobSlot->Detached ) {
+        Logging::Inf( "D3D12GpuScene: {} visual(s) were destroyed while in the table; detached before any further read",
+            m_VobSlot->Detached );
+        m_VobSlot->Detached = 0;
+    }
     // The MOBs go back to the CPU path, and their node meshes back to the registry.
     for ( const Mob& mob : m_Mobs ) if ( mob.Info ) mob.Info->InGpuScene = false;
     for ( const Visual& v : m_Visuals ) if ( v.Mob && v.Info ) s_SharedVisualRegistry->Release( v.Info );
@@ -108,6 +116,7 @@ void D3D12GpuScene::Reset() {
     m_CasterRefreshCursor = 0;
     m_MorphSlots.clear();
     m_VobSlot->Map.clear();
+    m_VobSlot->Visuals.clear();
     m_FlagCursor = 0;
     m_TemplatesGrew = false;
     for ( UINT i = 0; i < kFrames; ++i ) m_ReadbackVisuals[i] = 0;
@@ -144,9 +153,9 @@ bool D3D12GpuScene::AnyAnimatedCasterIn( const Frustum& f ) const {
         const VobInfo* vi = m_SlotVob[slot];
         if ( !vi || m_SlotState[slot] != kSlotLive ) continue;
         const MeshVisualInfo* info = m_Visuals[m_SlotVisual[slot]].Info;
-        if ( !info || !info->MorphMeshVisual ) continue;   // forgotten (ForgetVisual)
+        if ( !info ) continue;   // destroyed (ForgetVisual)
         auto* morph = reinterpret_cast<zCMorphMesh*>( info->MorphMeshVisual );
-        if ( morph->GetNumAniChannels() > 0 && f.Intersects( vi->LastRenderBBox ) ) return true;
+        if ( morph && morph->GetNumAniChannels() > 0 && f.Intersects( vi->LastRenderBBox ) ) return true;
     }
     return false;
 }
@@ -217,24 +226,6 @@ bool D3D12GpuScene::OnVobLeft( const zCVob* vob, XMFLOAT4* bakedSphere ) {
 void D3D12GpuScene::OnSrvSlotFreed( UINT slot ) {
     std::lock_guard<std::mutex> lock( m_FreedMutex );
     if ( m_Built ) m_FreedSlots.push_back( slot );
-}
-
-
-void D3D12GpuScene::ForgetVisual( const MeshVisualInfo* info ) {
-    if ( !info || !m_Built ) return;
-    for ( uint32_t v = 0; v < VisualCount(); ++v ) {
-        Visual& vis = m_Visuals[v];
-        // A MOB visual holds a registry reference on its info, so it can't be dying while it is in the table.
-        if ( vis.Info != info || vis.Mob ) continue;
-        vis.Info = nullptr;
-        // kVisualCpu is the state every path already skips (builds, caster refresh, slot-freed re-resolves);
-        // with no Info, WriteRecord uploads zero instances, so the GPU stops drawing it too.
-        for ( uint32_t t = 0; t < vis.TemplateCapacity; ++t ) m_Templates[vis.TemplateBase + t].Flags &= ~kTemplateReady;
-        vis.State = kVisualCpu;
-        vis.TemplateUsed = 0;
-        vis.CasterStale = false;
-        WriteRecord( v );
-    }
 }
 
 
@@ -614,6 +605,9 @@ bool D3D12GpuScene::Build( Rhi::CmdList& cmd ) {
     }
     uint32_t base = 0;
     for ( Visual& v : m_Visuals ) { v.SlotBase = base; base += v.SlotCount; v.SlotCount = 0; }
+    m_VobSlot->Visuals.clear();
+    for ( uint32_t v = 0; v < VisualCount(); ++v )
+        if ( m_Visuals[v].Info ) m_VobSlot->Visuals[m_Visuals[v].Info] = v;
     m_FirstMobSlot = m_FirstMobVisual < VisualCount() ? m_Visuals[m_FirstMobVisual].SlotBase : base;
     m_SlotVob.assign( base, nullptr );
     m_SlotState.assign( base, kSlotLive );
@@ -1096,7 +1090,55 @@ m_TemplateCapacity = capacity;
 }
 
 
+void D3D12GpuScene::ForgetVisual( const MeshVisualInfo* visual ) {
+    if ( !visual ) return;
+    if ( Engine::GAPI && GetCurrentThreadId() == Engine::GAPI->GetMainThreadID() ) {
+        DetachVisual( visual );
+        return;
+    }
+    std::lock_guard<std::mutex> lock( m_DestroyedMutex );
+    m_DestroyedVisuals.push_back( visual );
+}
+
+
+void D3D12GpuScene::ApplyDestroyedVisuals() {
+    std::vector<const MeshVisualInfo*> destroyed;
+    {
+        std::lock_guard<std::mutex> lock( m_DestroyedMutex );
+        if ( m_DestroyedVisuals.empty() ) return;
+        destroyed.swap( m_DestroyedVisuals );
+    }
+    for ( const MeshVisualInfo* visual : destroyed ) DetachVisual( visual );
+}
+
+
+void D3D12GpuScene::DetachVisual( const MeshVisualInfo* visual ) {
+    const auto it = m_VobSlot->Visuals.find( visual );
+    if ( it == m_VobSlot->Visuals.end() ) return;
+    const uint32_t v = it->second;
+    m_VobSlot->Visuals.erase( it );
+    if ( v >= m_Visuals.size() || m_Visuals[v].Info != visual ) return;
+    Visual& vis = m_Visuals[v];
+    // Its vobs are being orphaned (GothicAPI::OnVisualDeleted) and leave through OnVobLeft; until then nothing may
+    // draw or rebuild from it. kVisualCpu makes BuildTemplates and the caster refresh skip it, and its record drops
+    // to zero instances. The slots are left alone: their VobInfos have no visual for the CPU path either.
+    vis.Info = nullptr;
+    vis.State = kVisualCpu;
+    for ( uint32_t t = 0; t < vis.TemplateCapacity; ++t ) m_Templates[vis.TemplateBase + t].Flags = 0;
+    vis.TemplateUsed = 0;
+    vis.Split = false;
+    if ( v < m_RecordsCpu.size() ) WriteRecord( v );
+    ++m_VobSlot->Detached;
+}
+
+
 bool D3D12GpuScene::BeginFrame( Rhi::CmdList& cmd, const zCVob* focusVob, bool mobs ) {
+    ApplyDestroyedVisuals();
+    if ( m_VobSlot->Detached ) {
+        Logging::Inf( "D3D12GpuScene: {} visual(s) destroyed while in the table; detached before any further read",
+            m_VobSlot->Detached );
+        m_VobSlot->Detached = 0;
+    }
     const GothicRendererSettings& rs = Engine::GAPI->GetRendererState().RendererSettings;
     if ( m_Built && ( static_cast<int>( rs.WindQuality ) != m_BuiltWindQuality
         || ( m_E.m_VobLodDistance > 0.0f ) != m_BuiltLod || rs.SmallVobSize != m_BuiltSmallVobSize ) ) {

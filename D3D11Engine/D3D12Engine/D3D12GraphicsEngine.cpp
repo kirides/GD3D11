@@ -105,18 +105,23 @@ D3D12GraphicsEngine::D3D12GraphicsEngine( Rhi::Backend api ) : m_Api( api ), m_V
 void D3D12GraphicsEngine::OnInventoryVisualUsed( MeshVisualInfo* visual ) { m_VobArena->QueueVisual( visual ); }
 
 void D3D12GraphicsEngine::OnMeshInfoDestroyed( MeshInfo* mesh ) {
+    if ( m_VisPick ) m_VisPick->Invalidate();   // a pick recorded or resolved before may name this mesh
     m_VobArena->Forget( mesh );
     m_AttachArena->Forget( mesh->ArenaSlot );
     if ( m_RayTracing ) m_RayTracing->OnMeshInfoDestroyed( mesh );
 }
 
-void D3D12GraphicsEngine::OnSkeletalMeshInfoDestroyed( SkeletalMeshInfo* mesh ) { m_SkelArena->Forget( mesh->ArenaSlot ); }
+void D3D12GraphicsEngine::OnSkeletalMeshInfoDestroyed( SkeletalMeshInfo* mesh ) {
+    if ( m_VisPick ) m_VisPick->Invalidate();   // its materials may be a pick's
+    m_SkelArena->Forget( mesh->ArenaSlot );
+}
 
 void D3D12GraphicsEngine::OnMeshVisualInfoDestroyed( MeshVisualInfo* visual ) {
     if ( m_VobArena ) m_VobArena->ForgetVisual( visual );
-    // The GPU scene table and the RT BLAS cache key on the pointer too.
     if ( m_GpuScene ) m_GpuScene->ForgetVisual( visual );
+    // The RT BLAS cache keys on the pointer too (thread safe: queued, applied at its next build).
     if ( m_RayTracing ) m_RayTracing->OnMeshVisualInfoDestroyed( visual );
+    if ( m_VisPick ) m_VisPick->Invalidate();
 }
 
 D3D12GraphicsEngine::~D3D12GraphicsEngine() {
