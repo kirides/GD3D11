@@ -94,6 +94,9 @@ namespace GpuDebug {
         or uniform buffer, push offset, push bytes used vs. the device limit) and, once per distinct shader stage, every
         root-constant block a pipeline still reads as a uniform buffer with the SPIR-V rewrite's reason. */
     inline bool VkLowerLog() { static const bool s = CommandLineHas( "-VKLOWERLOG" ); return s; }
+    /** Vulkan: push only the root signatures' per-draw constants (the old lowering); every other root constant is
+        read as a uniform buffer from the upload ring. For A/B tests of the lowering. */
+    inline bool VkPushPerDrawOnly() { static const bool s = CommandLineHas( "-VKPUSHPERDRAWONLY" ); return s; }
     inline bool D3D12MemLog() { static const bool s = CommandLineHas( "-D3D12MEMLOG" ); return s; }
     /** D3D12: timestamp queries around the main passes, averages logged every few seconds (D3D12GpuTimers). */
     inline bool GpuTimers() { static const bool s = CommandLineHas( "-GPUTIMERS" ); return s; }

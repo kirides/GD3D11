@@ -452,24 +452,44 @@ namespace VulkanRhi {
         if ( CheckResult( vkCreateDescriptorSetLayout( Vk(), &lci, nullptr, &rs->m_PushLayout ), "vkCreateDescriptorSetLayout (push)" ) )
             return E_FAIL;
 
-        // Per-draw constants are packed into the push constants in parameter order; they keep their uniform
-        // binding for shader stages the SPIR-V rewrite can't lower (VulkanSpirvPatch.h).
+        // Root constants become push constants while the device's budget lasts; they keep their uniform binding for
+        // shader stages the SPIR-V rewrite can't lower (VulkanSpirvPatch.h). Per-draw constants come first, in
+        // parameter order: ExecuteIndirect's push-constant tokens address them, and at the front no range of a
+        // stage DGC can't name (HS/DS/GS, which read the later ALL blocks) reaches their bytes. The remaining
+        // constants (set per pass or per frame: ViewProj, fog, ...) follow, smallest first, so most of them fit.
+        std::vector<uint32_t> order;
+        for ( uint32_t i = 0; i < rs->m_Params.size() && i < 32; ++i )
+            if ( ( perDrawConstants & ( 1u << i ) ) && rs->m_Params[i].Kind == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS ) order.push_back( i );
+        const size_t perDrawCount = order.size();
+        if ( !GpuDebug::VkPushPerDrawOnly() ) {
+            for ( uint32_t i = 0; i < rs->m_Params.size() && i < 32; ++i )
+                if ( !( perDrawConstants & ( 1u << i ) ) && rs->m_Params[i].Kind == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS ) order.push_back( i );
+            std::stable_sort( order.begin() + perDrawCount, order.end(),
+                [&]( uint32_t a, uint32_t b ) { return rs->m_Params[a].ConstDwords < rs->m_Params[b].ConstDwords; } );
+        }
+        const bool inputAssembler = ( desc.Flags & D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT ) != 0;
         std::vector<VkPushConstantRange> blocks;
         uint32_t pushBytes = 0;
-        for ( uint32_t i = 0; i < rs->m_Params.size() && i < 32; ++i ) {
+        for ( size_t k = 0; k < order.size(); ++k ) {
+            const uint32_t i = order[k];
+            const bool perDraw = k < perDrawCount;
             RootSignatureImpl::Param& p = rs->m_Params[i];
-            if ( !( perDrawConstants & ( 1u << i ) ) || p.Kind != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS ) continue;
             const uint32_t bytes = p.ConstDwords * 4;
             if ( pushBytes + bytes > VkCaps().MaxPushConstantsSize ) {
-                Logging::Wrn( "Vulkan: root signature '{}' parameter {} exceeds the {}-byte push constants; it stays a uniform buffer.",
-                    name, i, VkCaps().MaxPushConstantsSize );
+                if ( perDraw ) {
+                    Logging::Wrn( "Vulkan: root signature '{}' parameter {} exceeds the {}-byte push constants; it stays a uniform buffer.",
+                        name, i, VkCaps().MaxPushConstantsSize );
+                }
                 continue;
             }
             p.PushOffset = pushBytes;
             p.PushStages = StagesOf( desc.pParameters[i].ShaderVisibility );
-            // An ALL block of a vertex-input (graphics) signature only reaches VS and PS here, which keeps it DGC-able
-            if ( p.PushStages == VK_SHADER_STAGE_ALL && ( desc.Flags & D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT ) )
-                p.PushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+            if ( p.PushStages == VK_SHADER_STAGE_ALL ) {
+                // An ALL per-draw block of a vertex-input (graphics) signature only reaches VS and PS, which keeps it
+                // DGC-able; other ALL blocks reach every graphics stage (the tessellation DS reads ViewProj) and compute.
+                p.PushStages = perDraw && inputAssembler ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+                    : VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT;
+            }
             blocks.push_back( { p.PushStages, pushBytes, bytes } );
             pushBytes += bytes;
             rs->m_PushConstantParams |= 1u << i;

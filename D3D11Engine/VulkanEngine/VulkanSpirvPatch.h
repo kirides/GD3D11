@@ -439,6 +439,12 @@ namespace SpirvPatch {
             for ( size_t k = 0; k < m.Insts.size(); ++k ) {
                 const auto& in = m.Insts[k];
                 const uint32_t* w = &code[in.At];
+                // The wrapper's decorations go right after the last annotation, before the instruction that follows
+                // it: that annotation may be one of the dropped variable decorations below.
+                if ( k == lastAnnotation + 1 ) {
+                    out.insert( out.end(), { ( 3u << 16 ) | OpDecorate, wrapper, 2u /* Block */ } );
+                    for ( const Src& s : srcs ) out.insert( out.end(), { ( 5u << 16 ) | OpMemberDecorate, wrapper, s.Member, DecOffset, s.Offset } );
+                }
                 if ( in.Op == OpName && in.Words >= 2 && srcOfVar.count( w[1] ) ) continue;
                 if ( in.Op == OpDecorate && in.Words >= 3 && ( srcOfVar.count( w[1] ) || ( blockTypes.count( w[1] ) && w[2] == 2 /* Block */ ) ) )
                     continue;
@@ -490,10 +496,6 @@ namespace SpirvPatch {
                 const size_t at = out.size();
                 out.insert( out.end(), w, w + in.Words );
                 if ( retypeSet.count( k ) ) out[at + 1] = pushPointer[m.Types.at( w[1] )[1]];
-                if ( k == lastAnnotation ) {
-                    out.insert( out.end(), { ( 3u << 16 ) | OpDecorate, wrapper, 2u /* Block */ } );
-                    for ( const Src& s : srcs ) out.insert( out.end(), { ( 5u << 16 ) | OpMemberDecorate, wrapper, s.Member, DecOffset, s.Offset } );
-                }
             }
             out[3] = bound;
             code.swap( out );
