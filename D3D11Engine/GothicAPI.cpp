@@ -260,6 +260,19 @@ void GothicAPI::RetireVobInfo( BaseVobInfo* info ) {
     EngineLifetime::Retire( [info] { delete info; } );
 }
 
+void GothicAPI::DropStaleLightInfo( zCVobLight* light ) {
+    auto it = State->VobLightMap.find( light );
+    if ( it == State->VobLightMap.end() ) return;
+    VobLightInfo* stale = it->second;
+    Logging::Wrn( "EngineLifetime: light info {} outlived its light (address {} now names another); dropped",
+        static_cast<const void*>( stale ), static_cast<const void*>( light ) );
+    State->VobLightMap.erase( it );
+    ++LightMirrorEpoch;   // BSP light mirrors may still hold it
+    // Slots, frame lists and shadow caches keyed by this address belong to the dead light.
+    Engine::GraphicsEngine->OnVobRemovedFromWorld( light );
+    RetireVobLightInfo( stale );
+}
+
 void GothicAPI::RetireVobLightInfo( VobLightInfo* info ) {
     if ( !info ) return;
     info->Retired = true;
@@ -5954,8 +5967,13 @@ void GothicAPI::BuildBspVobMapCacheHelper( zCBspBase* base ) {
         for ( int i = 0; i < leaf->LightVobList.NumInArray; i++ ) {
             zCVobLight* vob = leaf->LightVobList.Array[i];
 
-            // Add the light to the map if not already done
+            // Add the light to the map if not already done (an entry left by a dead light at this address
+            // is dropped first, see DropStaleLightInfo)
             auto vit = State->VobLightMap.find( vob );
+            if ( vit != State->VobLightMap.end() && !vit->second->IsVobAlive() ) {
+                DropStaleLightInfo( vob );
+                vit = State->VobLightMap.find( vob );
+            }
             if ( vit == State->VobLightMap.end() ) {
                 VobLightInfo* vi = new VobLightInfo;
                 vi->VobHandle = EngineLifetime::Track( EngineLifetime::Kind::Vob, vob );
@@ -8096,6 +8114,12 @@ static void CollectLeafVobs(
 
             if ( !vi ) {
                 auto vit = VobLightMap.find( vob );
+                // A light that died without its removal reaching us leaves an entry a new light at the same
+                // address would inherit (its range, PFX flag and shadow cube). Its handle tells it apart.
+                if ( vit != VobLightMap.end() && !vit->second->IsVobAlive() ) {
+                    Engine::GAPI->DropStaleLightInfo( vob );
+                    vit = VobLightMap.find( vob );
+                }
                 if ( vit == VobLightMap.end() ) {
                     // Add if not. This light must have been added during gameplay
                     VobLightInfo* nvi = new VobLightInfo;

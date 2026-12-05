@@ -499,6 +499,9 @@ public:
     /** Removes `info` from every side list (skeletal, animated, NPC, dynamic, floating) by address. Returns how
         many entries it found. Called for every retired vob wrapper, so none can stay listed once freed. */
     size_t ScrubWrapperFromSideLists( const BaseVobInfo* info );
+    /** The VobLightMap entry for `light` names a light that died (stale handle) and a new light now lives at
+        the address: drops and retires the old info so the new light gets its own. */
+    void DropStaleLightInfo( zCVobLight* light );
     void RetireVisualInfo( SkeletalMeshVisualInfo* info );
 
     /** Takes an effect (.PFX) or decal (.TGA) vob out of ParticleEffectVobs / DecalVobs. Address compare only. */
