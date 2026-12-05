@@ -22,6 +22,7 @@
 #include "../GVegetationBox.h"
 #include "../GMeshSimple.h"
 #include "../D3D7/MyDirectDrawSurface7.h"
+#include "../EngineLifetime.h"
 #include "../ThreadPool.h"   // Engine::WorkerThreadPool — the concurrent per-cascade cull
 
 #include <future>
@@ -1184,6 +1185,10 @@ if ( !m_E->m_FrameOpen || !m_Map || !m_CasterWorldPSO || !m_DsvHeap || !m_E->m_P
 				}, this, c, recordInJob ).future );
 		}
 		m_CullingPending = true;
+		// From here until WaitCascadeJobs the jobs read the leaf lists, the wrappers on them, the visual infos
+		// and the engine materials behind them: every engine death and container change waits for them first
+		// (EngineLifetime's reader gate).
+		if ( !g_CullJobs.empty() ) EngineLifetime::OpenReaders();
 	} else {
 		for ( UINT c = 0; c < kShadowCascades; ++c ) {
 			if ( !m_ShouldUpdateCascade[c] ) continue;   // frozen — see the threaded branch above
@@ -1207,6 +1212,7 @@ void D3D12ShadowMap::WaitCascadeJobs() {
 	for ( auto& j : g_CullJobs ) if ( j.valid() ) j.get();
 	g_CullJobs.clear();
 	m_CullingPending = false;
+	EngineLifetime::CloseReaders();
 }
 
 
