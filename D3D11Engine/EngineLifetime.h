@@ -43,8 +43,11 @@ namespace EngineLifetime {
     /** `handle` is the object's handle as it was before the event (null if the object was never tracked). */
     using Listener = std::function<void( Event event, void* object, Handle handle, void* context )>;
 
-    /** Adds a listener for one kind. Lower `order` runs first; equal orders run in subscription order. */
-    void Subscribe( Kind kind, int order, const char* name, Listener listener );
+    /** Adds a listener for one kind. Lower `order` runs first; equal orders run in subscription order.
+        Orders in use: 0 GothicAPI, 100 the graphics engine. Returns an id for Unsubscribe (0 if refused). */
+    uint64_t Subscribe( Kind kind, int order, const char* name, Listener listener );
+    /** Removes one listener (an object that subscribed is going away before the registry). */
+    void Unsubscribe( uint64_t id );
     /** Drops every listener (shutdown: the objects they call into are going away). */
     void ClearListeners();
 
@@ -64,8 +67,9 @@ namespace EngineLifetime {
     size_t LiveCount( Kind kind );
 
     /** Deferred destruction: `fn` runs at a FrameBoundary() at least kRetireFrames frames later, when no worker
-        job or GPU frame from the frame it was queued in can still be using what it frees. */
-    constexpr uint64_t kRetireFrames = 3;
+        job or GPU frame from the frame it was queued in can still be using what it frees. Both backends keep at
+        most 3 frames in flight (D3D12 kBackBufferCount, D3D11's transient pools), plus the frame being built. */
+    constexpr uint64_t kRetireFrames = 4;
     void Retire( std::move_only_function<void()> fn );
     /** Call once per frame from a top-level point (nothing of ours mid-iteration). Runs the retired work that is
         due. Main thread. */

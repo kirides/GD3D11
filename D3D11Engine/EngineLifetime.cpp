@@ -90,16 +90,31 @@ namespace EngineLifetime {
         }
     }
 
-    void Subscribe( Kind kind, int order, const char* name, Listener listener ) {
-        if ( !ValidKind( kind ) || !listener ) return;
+    uint64_t Subscribe( Kind kind, int order, const char* name, Listener listener ) {
+        if ( !ValidKind( kind ) || !listener ) return 0;
         Registry& r = R();
         std::scoped_lock lock( r.SubMutex );
         auto& slot = r.Listeners[static_cast<size_t>( kind )];
         auto next = std::make_shared<ListenerList>();
         if ( auto cur = slot.load() ) *next = *cur;
-        next->push_back( Subscription{ order, r.SubSeq++, name, std::move( listener ) } );
+        const uint64_t id = ++r.SubSeq;   // never 0
+        next->push_back( Subscription{ order, id, name, std::move( listener ) } );
         std::ranges::stable_sort( *next, []( const Subscription& a, const Subscription& b ) { return a.Order < b.Order; } );
         slot.store( std::move( next ) );
+        return id;
+    }
+
+    void Unsubscribe( uint64_t id ) {
+        if ( !id ) return;
+        Registry& r = R();
+        std::scoped_lock lock( r.SubMutex );
+        for ( auto& slot : r.Listeners ) {
+            const auto cur = slot.load();
+            if ( !cur || std::ranges::none_of( *cur, [id]( const Subscription& s ) { return s.Seq == id; } ) ) continue;
+            auto next = std::make_shared<ListenerList>( *cur );
+            std::erase_if( *next, [id]( const Subscription& s ) { return s.Seq == id; } );
+            slot.store( std::move( next ) );
+        }
     }
 
     void ClearListeners() {
