@@ -916,7 +916,7 @@ void GothicAPI::ValidateLifetimes() {
     }
     for ( auto& [vob, vi] : State->VobMap ) {
         if ( bad( vi ) || vi->Retired || !vi->VisualInfo || LifetimeDebug::IsPoisoned( vi->VisualInfo ) ) continue;
-        const MeshVisualInfo* mvi = vi->VisualInfo;
+        const BaseVisualInfo* mvi = vi->VisualInfo;
         if ( !mvi->Retired && mvi->VisualHandle && !mvi->IsVisualAlive() ) report( "VobInfo draws a visual whose handle is stale", mvi );
     }
 
