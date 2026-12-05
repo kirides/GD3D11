@@ -869,9 +869,9 @@ void GothicAPI::ValidateLifetimes() {
         if ( !bad( vi ) && vi->VisualInfo && !LifetimeDebug::IsPoisoned( vi->VisualInfo ) && vi->VisualInfo->Retired )
             report( "VobInfo draws a retired visual info", vi->VisualInfo );
 
-    auto checkEffects = [&]( const std::vector<VobRef>& list, std::string_view name ) {
+    auto checkEffects = [&]( const std::vector<TrackedVobRef>& list, std::string_view name ) {
         std::unordered_set<zCVob*> seen;
-        for ( const VobRef& ref : list ) {
+        for ( const TrackedVobRef& ref : list ) {
             zCVob* vob = ref.Vob;
             if ( !ref.Get() ) { report( std::string( name ) + " holds a vob the engine destroyed", vob ); continue; }
             if ( !seen.insert( vob ).second ) report( std::string( name ) + " holds a vob twice", vob );
@@ -1387,7 +1387,7 @@ void GothicAPI::ResetVobs() {
     ResetVegetation();
 
     // Clear helper-lists
-    for ( const VobRef& ref : ParticleEffectVobs ) {
+    for ( const TrackedVobRef& ref : ParticleEffectVobs ) {
         DestroyParticleEffect( ref.Vob );   // address only: erases our own map entry
     }
 
@@ -2833,7 +2833,7 @@ void GothicAPI::EraseFromVobsByVisual( zCVob* vob ) {
 }
 
 void GothicAPI::UnlinkEffectVob( zCVob* vob ) {
-    auto same = [vob]( const VobRef& ref ) { return ref.Vob == vob; };
+    auto same = [vob]( const TrackedVobRef& ref ) { return ref.Vob == vob; };
     if ( auto pit = std::ranges::find_if( ParticleEffectVobs, same ); pit != ParticleEffectVobs.end() ) {
         DestroyParticleEffect( pit->Vob );
         *pit = ParticleEffectVobs.back();
@@ -2845,7 +2845,7 @@ void GothicAPI::UnlinkEffectVob( zCVob* vob ) {
     }
 }
 
-void GothicAPI::DropDeadEffectRef( std::vector<VobRef>& list, size_t index, const char* name ) {
+void GothicAPI::DropDeadEffectRef( std::vector<TrackedVobRef>& list, size_t index, const char* name ) {
     // Only reachable when a removal path missed this vob: before handles, the next read was a use-after-free.
     Logging::Wrn( "EngineLifetime: {} held vob {} after the engine destroyed it; dropped", name,
         static_cast<const void*>( list[index].Vob ) );

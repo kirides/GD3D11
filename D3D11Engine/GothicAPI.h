@@ -126,12 +126,12 @@ enum EBspTreeCollectFlags : unsigned int {
 /** A zCVob* kept together with its lifetime handle. Get() is null once the engine destroyed the vob, so a list
  *  whose removal path was missed skips (and drops) the entry instead of reading freed memory, and a recycled
  *  address can't pass for the dead vob. */
-struct VobRef {
+struct TrackedVobRef {
     zCVob* Vob = nullptr;   // engine-ptr: managed (only used after Get() resolved Handle, or as an address)
     EngineLifetime::Handle Handle;
 
-    VobRef() = default;
-    explicit VobRef( zCVob* vob ) : Vob( vob ), Handle( EngineLifetime::Track( EngineLifetime::Kind::Vob, vob ) ) {}
+    TrackedVobRef() = default;
+    explicit TrackedVobRef( zCVob* vob ) : Vob( vob ), Handle( EngineLifetime::Track( EngineLifetime::Kind::Vob, vob ) ) {}
     zCVob* Get() const { return EngineLifetime::Resolve( Handle ) ? Vob : nullptr; }
 };
 
@@ -1257,10 +1257,10 @@ private:
     std::vector<SkeletalVobInfo*> VNSkeletalVobs;
 
     /** List of Vobs having a zCParticleFX-Visual */
-    std::vector<VobRef> ParticleEffectVobs;
-    std::vector<VobRef> DecalVobs;
+    std::vector<TrackedVobRef> ParticleEffectVobs;
+    std::vector<TrackedVobRef> DecalVobs;
     /** Drops entries whose vob the engine destroyed while still listed (a missed removal). Logs each. */
-    void DropDeadEffectRef( std::vector<VobRef>& list, size_t index, const char* name );
+    void DropDeadEffectRef( std::vector<TrackedVobRef>& list, size_t index, const char* name );
 
     /** DrawHelperVisuals scratch, reused across frames */
     std::vector<zCBspBase*> HelperVisualNodes;
