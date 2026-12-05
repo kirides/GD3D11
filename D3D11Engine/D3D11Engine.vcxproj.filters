@@ -1119,6 +1119,7 @@
     <ClInclude Include="MorphBlend.h" />
     <ClInclude Include="AsyncVisualExtractor.h" />
     <ClInclude Include="LifetimeDebug.h" />
+    <ClInclude Include="EngineLifetime.h" />
     <ClInclude Include="SharedVisualRegistry.h" />
     <ClInclude Include="MorphGpu.h" />
     <ClInclude Include="zCPathSearch.h" />
@@ -1734,6 +1735,7 @@
     <ClCompile Include="MorphBlend.cpp" />
     <ClCompile Include="AsyncVisualExtractor.cpp" />
     <ClCompile Include="LifetimeDebug.cpp" />
+    <ClCompile Include="EngineLifetime.cpp" />
     <ClCompile Include="SharedVisualRegistry.cpp" />
     <ClCompile Include="SqliteBlobStore.cpp" />
     <ClCompile Include="D3D12Engine\D3D12MorphFold.cpp" />

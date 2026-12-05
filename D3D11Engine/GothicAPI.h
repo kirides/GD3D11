@@ -471,6 +471,12 @@ public:
     /** -GLIFETIMECHECK: logs freed, duplicated or orphaned entries in our containers and NULLs in the engine's
         BSP leaf vob lists. */
     void ValidateLifetimes();
+    /** Registers GothicAPI's engine-object handlers with EngineLifetime (the hooks raise events, not calls). */
+    void SubscribeLifetimeListeners();
+    /** The only way a vob or light wrapper dies outside a full reset: marked Retired, deleted by
+        EngineLifetime's retire queue once no frame that could still read it is in flight. */
+    void RetireVobInfo( BaseVobInfo* info );
+    void RetireVobLightInfo( VobLightInfo* info );
 
     /** Takes an effect (.PFX) or decal (.TGA) vob out of ParticleEffectVobs / DecalVobs. Address compare only. */
     void UnlinkEffectVob( zCVob* vob );

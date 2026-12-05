@@ -1,6 +1,7 @@
 #pragma once
 #include "pch.h"
 #include "HookedFunctions.h"
+#include "EngineLifetime.h"
 #include "zCPolygon.h"
 #include "Engine.h"
 #include "GothicAPI.h"
@@ -44,7 +45,8 @@ public:
 
         hook_infunc
 
-            Engine::GAPI->RemoveQuadMark( thisptr );
+            // After the engine destructor: listeners use the address only (GothicAPI::RemoveQuadMark)
+            EngineLifetime::Notify( EngineLifetime::Kind::QuadMark, EngineLifetime::Event::Destroyed, thisptr );
 
         hook_outfunc
     }

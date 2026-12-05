@@ -9,6 +9,7 @@
 #include "BaseShadowedPointLight.h"
 #include "GfxVertexBuffer.h"
 #include "LifetimeDebug.h"
+#include "EngineLifetime.h"
 
 class zCMaterial;
 class zCPolygon;
@@ -440,6 +441,15 @@ struct BaseVobInfo {
 
     /** Vob the data came from */
     zCVob* Vob;
+
+    /** The vob's lifetime handle (EngineLifetime): stale once the engine destroyed the vob. */
+    EngineLifetime::Handle VobHandle;
+    /** Set by GothicAPI::RetireVobInfo: removed from every list, deletion pending. */
+    bool Retired = false;
+
+    /** True while Vob may be dereferenced: not retired and the engine has not destroyed the vob. For code that
+        kept this pointer across frames (caches, jobs); the per-frame lists only ever hold live wrappers. */
+    bool IsVobAlive() const { return !Retired && EngineLifetime::Resolve( VobHandle ) != nullptr; }
 };
 
 struct WorldMeshSectionInfo;
@@ -563,6 +573,11 @@ struct VobLightInfo {
 
     /** Vob the data came from */
     zCVobLight* Vob;
+
+    /** See BaseVobInfo::VobHandle / Retired / IsVobAlive. */
+    EngineLifetime::Handle VobHandle;
+    bool Retired = false;
+    bool IsVobAlive() const { return !Retired && EngineLifetime::Resolve( VobHandle ) != nullptr; }
 
     /** Flag to see if this vob was drawn in the current render pass. Used to collect the same vob only once. Cleared immediately. */
     std::atomic<size_t> VisibleInRenderPass;
