@@ -2460,6 +2460,7 @@ void GothicAPI::OnVisualDeleted( zCVisual* visual ) {
             if ( auto sit = State->StaticMeshVisuals.find( static_cast<zCProgMeshProto*>(visual) ); sit != State->StaticMeshVisuals.end() ) {
                 MeshVisualInfo* dying = sit->second;
                 State->StaticMeshVisuals.erase( sit );
+                Inventory->OnStaticVisualInfoDeleted( dying );
                 RetireVisualInfo( dying );
             }
             break;
@@ -2481,6 +2482,7 @@ void GothicAPI::OnVisualDeleted( zCVisual* visual ) {
 
                 MeshVisualInfo* dying = vit->second;
                 State->StaticMeshVisuals.erase( vit );
+                Inventory->OnStaticVisualInfoDeleted( dying );
                 RetireVisualInfo( dying );
             }
 
