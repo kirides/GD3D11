@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "EngineLifetime.h"
+#include "LifetimeDebug.h"
 #include <algorithm>
 #include <atomic>
 #include <deque>
@@ -223,6 +224,8 @@ namespace EngineLifetime {
 
     void Notify( Kind kind, Event event, void* object, void* context ) {
         if ( !object || !ValidKind( kind ) ) return;
+        // The gate: nothing a background reader can reach dies or leaves while it runs.
+        QuiesceReaders();
         Registry& r = R();
         Handle before;
         {
@@ -262,6 +265,8 @@ namespace EngineLifetime {
     }
 
     void FrameBoundary( uint64_t frameNumber ) {
+        // No reader gate here: what is due was retired kRetireFrames ago, off every list the gate protects, so a
+        // job running now cannot have found it (FlushRetired, which frees everything, does pass the gate).
         Registry& r = R();
         r.Frame.store( frameNumber, std::memory_order_relaxed );
         std::vector<std::move_only_function<void()>> due;
@@ -277,6 +282,7 @@ namespace EngineLifetime {
     }
 
     void FlushRetired() {
+        QuiesceReaders();
         Registry& r = R();
         for ( ;; ) {
             std::deque<Registry::Retired> all;
@@ -287,5 +293,54 @@ namespace EngineLifetime {
             }
             for ( auto& e : all ) e.Fn();
         }
+    }
+
+    namespace {
+        struct ReaderGate {
+            std::atomic<bool> Open{ false };
+            std::atomic<DWORD> Opener{ 0 };
+            std::function<void()> Join;   // set at engine init, before any job runs
+            bool Joining = false;         // opener thread only
+        };
+        ReaderGate& Gate() {
+            static ReaderGate g;
+            return g;
+        }
+    }
+
+    void SetReaderJoin( std::function<void()> join ) { Gate().Join = std::move( join ); }
+
+    void OpenReaders() {
+        ReaderGate& g = Gate();
+        g.Opener.store( GetCurrentThreadId(), std::memory_order_relaxed );
+        g.Open.store( true, std::memory_order_release );
+    }
+
+    void CloseReaders() { Gate().Open.store( false, std::memory_order_release ); }
+
+    bool ReadersOpen() { return Gate().Open.load( std::memory_order_acquire ); }
+
+    void QuiesceReaders() {
+        ReaderGate& g = Gate();
+        if ( !g.Open.load( std::memory_order_acquire ) ) return;
+        if ( g.Opener.load( std::memory_order_relaxed ) != GetCurrentThreadId() ) return;
+        if ( g.Joining ) return;   // the join itself raised an event (a job's last reference let go)
+        g.Joining = true;
+        if ( g.Join ) g.Join();
+        g.Joining = false;
+        // Whatever the backend's join did, nothing reads any more.
+        g.Open.store( false, std::memory_order_release );
+    }
+
+    void AssertNoReaders( const char* what ) {
+        ReaderGate& g = Gate();
+        if ( !g.Open.load( std::memory_order_acquire ) || g.Joining ) return;
+        Logging::Err( "EngineLifetime: {} changed while background readers run (a path that skipped QuiesceReaders)", what );
+        if ( LifetimeDebug::FailFast() ) {
+            Logging::Flush();
+            __debugbreak();
+        }
+        // Not fatal in normal play: join now so the change at least does not race on from here.
+        QuiesceReaders();
     }
 }

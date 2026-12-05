@@ -2413,8 +2413,14 @@ void WaitForPendingNodeVisualExtraction( MeshVisualInfo* meshInfo ) {
 void WorldConverter::WaitForPendingNodeVisuals( zCVisual* visual ) {
     std::scoped_lock lock( s_PendingNodeVisualsMutex );
     for ( auto& pending : s_PendingNodeVisuals ) {
-        if ( pending.Visual == visual && pending.Task.future.valid() ) {
-            pending.Task.future.wait();
+        if ( pending.Visual == visual ) {
+            // Every entry holds a reference on its visual until it is pruned, so the visual cannot be dying while
+            // listed: if it is, something released a reference it did not own. Still joined, so the job does not
+            // read the visual after we return, but reported, because the pin that should have made this
+            // impossible was broken.
+            Logging::Wrn( "EngineLifetime: visual {} is being destroyed while an extraction holding a reference to it "
+                "is still listed; a reference was released twice", static_cast<const void*>( visual ) );
+            if ( pending.Task.future.valid() ) pending.Task.future.wait();
         }
     }
     PruneFinishedNodeVisualsLocked();

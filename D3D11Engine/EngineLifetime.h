@@ -82,4 +82,28 @@ namespace EngineLifetime {
     void FlushRetired();
 
     const char* KindName( Kind kind );
+
+    /** The reader gate (phase 5). Background jobs (the shadow cascade culls) read our wrappers, the containers
+        that hold them and, through them, engine objects. Instead of every teardown path joining those jobs on
+        its own, the backend opens the gate when it launches them and closes it when it joins them, and every
+        change that could pull data out from under them passes QuiesceReaders() first:
+          - Notify() does, for every kind and event, before any listener runs, so no engine death or removal
+            can reach a listener while a job is still reading;
+          - GothicAPI does before it changes a container the jobs walk (leaf lists, side lists, the maps);
+          - anything else a job reads that dies outside the registry (texture surfaces) does too.
+        QuiesceReaders costs one atomic load while no job runs, which is almost always: the jobs run inside the
+        renderer's own frame, where the engine rarely destroys anything. */
+    /** The backend's join for its readers. Called by QuiesceReaders; it must end with CloseReaders(). */
+    void SetReaderJoin( std::function<void()> join );
+    /** Launching thread (the main thread), right after the reading jobs were enqueued. */
+    void OpenReaders();
+    /** Main thread, once the reading jobs have been joined. */
+    void CloseReaders();
+    bool ReadersOpen();
+    /** Joins running readers if the gate is open. Only on the thread that opened it (a pool thread joining the
+        jobs could wait for itself); anywhere else it is a no-op. */
+    void QuiesceReaders();
+    /** Debug check for a change made without passing the gate: logs an error (and breaks under -GFAILFAST) if
+        readers are running while `what` changes. Use it next to the change itself, after QuiesceReaders. */
+    void AssertNoReaders( const char* what );
 }

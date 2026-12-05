@@ -1,4 +1,5 @@
 ﻿#include "D3D11ShadowMap.h"
+#include "EngineLifetime.h"
 #include "PointShadow/LegacyCubeTechnique.h"
 #include "PointShadow/PointShadowCasters.h"
 #include "PointShadow/PointShadowBatch.h"
@@ -372,6 +373,8 @@ void D3D11ShadowMap::WaitShadowCullingComplete()
             job.wait();
         }
     }
+    // Nothing reads our vob containers any more (see EngineLifetime's reader gate).
+    EngineLifetime::CloseReaders();
 }
 
 void D3D11ShadowMap::Init( Microsoft::WRL::ComPtr<ID3D11Device1>& device, Microsoft::WRL::ComPtr<ID3D11DeviceContext1>& context, int size ) {
@@ -754,6 +757,9 @@ XRESULT D3D11ShadowMap::PrepareRender()
 
             }, this, i ).future );
         }
+        // The jobs walk the BSP leaf lists and the wrappers on them until WaitShadowCullingComplete: every
+        // engine death and container change waits for them from here on (EngineLifetime's reader gate).
+        if ( !m_ShadowCullingJobs.empty() ) EngineLifetime::OpenReaders();
         
         return XR_SUCCESS;
     }

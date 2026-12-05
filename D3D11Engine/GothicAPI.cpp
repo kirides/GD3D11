@@ -235,6 +235,7 @@ size_t GothicAPI::ScrubWrapperFromSideLists( const BaseVobInfo* info ) {
     // By wrapper address, not by vob: UnlinkVob matches entries by their Vob field, so an entry whose wrapper
     // names another (or a recycled) vob, or a FloatingVobs entry whose WaterBob flag changed, would survive it.
     auto is = [info]( const BaseVobInfo* p ) { return p == info; };
+    EngineLifetime::AssertNoReaders( "a side vob list (wrapper scrub)" );
     size_t n = 0;
     n += std::erase_if( SkeletalMeshVobs, is );
     n += std::erase_if( AnimatedSkeletalVobs, is );
@@ -323,6 +324,9 @@ void GothicAPI::RetireVisualInfo( SkeletalMeshVisualInfo* info ) {
 
 void GothicAPI::SubscribeLifetimeListeners() {
     using namespace EngineLifetime;
+    // The reader gate's join: whatever background readers the current backend runs (its WaitForVobReaders
+    // ends with CloseReaders). Looked up at call time, so a renderer switch needs nothing here.
+    SetReaderJoin( [] { if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->WaitForVobReaders(); } );
     // Order 0: GothicAPI's own bookkeeping runs before any backend or tool listener (later phases subscribe
     // those with higher orders), exactly as the hooks called these handlers directly before.
     Subscribe( Kind::Vob, 0, "GothicAPI", [this]( Event event, void* object, Handle, void* context ) {
@@ -751,9 +755,9 @@ void GothicAPI::UpdateMTResourceManager() {
 }
 
 void GothicAPI::WaitForVobReaders() {
-    // Only the game thread joins: a pool thread waiting for the cascade jobs could be waiting for itself.
-    if ( Engine::GraphicsEngine && GetCurrentThreadId() == MainThreadID )
-        Engine::GraphicsEngine->WaitForVobReaders();
+    // The registry's reader gate: joins only if the backend's jobs are running, and only on the thread that
+    // launched them (a pool thread waiting for the cascade jobs could be waiting for itself).
+    EngineLifetime::QuiesceReaders();
 }
 
 void GothicAPI::RunLifetimeDebug() {
@@ -901,6 +905,43 @@ void GothicAPI::ValidateLifetimes() {
     for ( auto& [vob, vi] : State->VobMap )
         if ( !bad( vi ) && vi->VisualInfo && !LifetimeDebug::IsPoisoned( vi->VisualInfo ) && vi->VisualInfo->Retired )
             report( "VobInfo draws a retired visual info", vi->VisualInfo );
+
+    // Visual handles: an entry is filed with its visual's handle, so a stale one is a visual that died without
+    // OnVisualDeleted removing the entry (a new visual at that address would inherit its meshes).
+    for ( auto& [key, mvi] : State->StaticMeshVisuals ) {
+        if ( bad( mvi ) || mvi->Retired ) continue;
+        if ( !mvi->VisualHandle ) report( "StaticMeshVisuals holds an info that has no visual handle", mvi );
+        else if ( !mvi->IsVisualAlive() ) report( "StaticMeshVisuals holds an info whose visual handle is stale", mvi );
+        else if ( EngineLifetime::Resolve( mvi->VisualHandle ) != key ) report( "StaticMeshVisuals entry's handle names another visual", mvi );
+    }
+    for ( auto& [vob, vi] : State->VobMap ) {
+        if ( bad( vi ) || vi->Retired || !vi->VisualInfo || LifetimeDebug::IsPoisoned( vi->VisualInfo ) ) continue;
+        const BaseVisualInfo* mvi = vi->VisualInfo;
+        if ( !mvi->Retired && mvi->VisualHandle && !mvi->IsVisualAlive() ) report( "VobInfo draws a visual whose handle is stale", mvi );
+    }
+
+    // Mesh keys: drawing reads the key's material and texture. The material keeps its texture alive, but only
+    // the one it currently holds: if it was given another texture, the key's pointer may name a freed one.
+    // Only ready infos: a worker may still be filling MeshesByTexture in.
+    for ( auto& [key, mvi] : State->StaticMeshVisuals ) {
+        if ( bad( mvi ) || mvi->Retired || !mvi->GetIsReady() ) continue;
+        for ( auto& [meshKey, meshes] : mvi->MeshesByTexture ) {
+            if ( !meshKey.Material ) continue;
+            if ( !State->LoadedMaterials.contains( meshKey.Material ) ) {
+                report( "static visual mesh key holds a material the engine destroyed", meshKey.Material );
+                continue;
+            }
+            // A warning, not an error: a material can be handed another texture legitimately (the old one is
+            // usually still cached by others). Logged once per key texture, and never a -GFAILFAST break.
+            if ( meshKey.Texture && meshKey.Texture != meshKey.Material->GetTextureSingle() ) {
+                static std::unordered_set<const void*> warned;
+                if ( warned.size() < 64 && warned.insert( meshKey.Texture ).second )
+                    Logging::Wrn( "LifetimeCheck frame {}: static visual {} mesh key texture {} is no longer its material's "
+                        "texture; drawing it would read a texture that may be freed", FrameNumber, mvi->VisualName,
+                        static_cast<const void*>( meshKey.Texture ) );
+            }
+        }
+    }
 
     auto checkEffects = [&]( const std::vector<TrackedVobRef>& list, std::string_view name ) {
         std::unordered_set<zCVob*> seen;
@@ -2445,6 +2486,8 @@ void GothicAPI::OnMaterialDeleted( zCMaterial* mat ) {
 /** Called when a material got created */
 void GothicAPI::OnMaterialCreated( zCMaterial* mat ) {
     State->LoadedMaterials.insert( mat );
+    // Gives it a slot, so Find/Resolve can tell a live material from a dead one at the same address.
+    EngineLifetime::Track( EngineLifetime::Kind::Material, mat );
 }
 
 /** Returns if the material is currently active */
@@ -2502,8 +2545,8 @@ void GothicAPI::OnVobMoved( zCVob* vob ) {
 
 /** Called when a visual got removed */
 void GothicAPI::OnVisualDeleted( zCVisual* visual ) {
-    // Deletes visual infos the cascade cull jobs may be reading through VobInfo::VisualInfo.
-    WaitForVobReaders();
+    // No reader join here: this runs as a registry listener, and Notify passed the reader gate before any
+    // listener, so no cascade job reads VobInfo::VisualInfo or the visual's materials any more.
     // Gothic frees this visual once we return - make sure no background node-attachment extraction
     // (WorldConverter::ExtractNodeVisualAsync) is still reading from it.
     WorldConverter::WaitForPendingNodeVisuals( visual );
@@ -2626,6 +2669,10 @@ void GothicAPI::OnVisualDeleted( zCVisual* visual ) {
     // in its section, its BSP leaves and the lights' caster caches, which then walked into freed memory. The vob
     // itself may be gone already (that is often why its visual is), so only its address is used. The clear above
     // may have removed some of them already.
+    UnlinkOrphanedVobs( orphanedVobs );
+}
+
+void GothicAPI::UnlinkOrphanedVobs( const std::vector<zCVob*>& orphanedVobs ) {
     for ( zCVob* vob : orphanedVobs ) {
         auto vmit = State->VobMap.find( vob );
         if ( vmit == State->VobMap.end() ) continue;
@@ -2637,6 +2684,32 @@ void GothicAPI::OnVisualDeleted( zCVisual* visual ) {
         Engine::GraphicsEngine->OnVobRemovedFromWorld( vob );
         UnlinkVob( vob );
     }
+}
+
+MeshVisualInfo* GothicAPI::FindStaticMeshVisual( zCProgMeshProto* key ) {
+    auto it = State->StaticMeshVisuals.find( key );
+    if ( it == State->StaticMeshVisuals.end() ) return nullptr;
+    MeshVisualInfo* info = it->second;
+    // An info filed before handles existed (or by a path that skipped them) has no handle to check.
+    if ( !info || !info->VisualHandle || info->IsVisualAlive() ) return info;
+
+    // The visual this entry was converted from died without OnVisualDeleted removing it, and `key` is now a new
+    // visual at the same address: handing the old meshes to it would draw the wrong model, and the entry would
+    // keep the dead visual's meshes and materials around. Dropped like a deleted visual, then a miss.
+    Logging::Wrn( "EngineLifetime: static visual info {} ({}) outlived its visual {}; dropped",
+        static_cast<const void*>( info ), info->VisualName, static_cast<const void*>( key ) );
+    std::vector<zCVob*> orphanedVobs;
+    for ( auto& [vob, vi] : State->VobMap ) {
+        if ( vi && vi->VisualInfo == info ) {
+            vi->VisualInfo = nullptr;
+            orphanedVobs.push_back( vob );
+        }
+    }
+    State->StaticMeshVisuals.erase( it );
+    Inventory->OnStaticVisualInfoDeleted( info );
+    RetireVisualInfo( info );
+    UnlinkOrphanedVobs( orphanedVobs );
+    return nullptr;
 }
 
 void GothicAPI::DropSkeletalVisualInfo( SkeletalMeshVisualInfo* info ) {
@@ -2754,6 +2827,7 @@ void GothicAPI::LeaveResourceCriticalSection() {
     collection walks them whole - so the swap keeps removal O(list size) instead of the shuffle
     an erase() would do, and every list stays contiguous for the SIMD distance reject. */
 static void EraseVobFromLeafList( std::vector<LeafVobEntry>& list, const VobInfo* vob ) {
+    EngineLifetime::AssertNoReaders( "a BSP leaf list" );
     for ( auto it = list.begin(); it != list.end(); ++it ) {
         if ( it->Info == vob ) {
             *it = list.back();
@@ -2944,6 +3018,7 @@ void GothicAPI::UnlinkVob( zCVob* vob ) {
         }
     }
 
+    EngineLifetime::AssertNoReaders( "the vob lists (UnlinkVob)" );
     // Erase the vob from the section
     if ( vi && vi->VobSection ) {
         vi->VobSection->Vobs.remove( vi );
@@ -2986,8 +3061,8 @@ MeshVisualInfo* GothicAPI::GetOrCreateProgMeshVisual( zCVisual* visual, bool mor
         ? reinterpret_cast<zCMorphMesh*>(visual)->GetMorphMesh()
         : static_cast<zCProgMeshProto*>(visual);
 
-    if ( auto it = State->StaticMeshVisuals.find( pm ); it != State->StaticMeshVisuals.end() )
-        return it->second;
+    if ( MeshVisualInfo* existing = FindStaticMeshVisual( pm ) )
+        return existing;
     if ( pm->GetNumSubmeshes() == 0 )
         return nullptr;
 
@@ -2999,9 +3074,9 @@ MeshVisualInfo* GothicAPI::GetOrCreateProgMeshVisual( zCVisual* visual, bool mor
 
     // Vertex unpacking + buffer creation run on a worker (blocking here stutters world load); 'mi' stays
     // Ready==false until then, so draw sites must skip it.
+    mi->VisualHandle = EngineLifetime::Track( EngineLifetime::Kind::Visual, pm );
     WorldConverter::Extract3DSMeshFromVisual2Async( visual, pm, mi );
     State->StaticMeshVisuals[pm] = mi;
-    EngineLifetime::Track( EngineLifetime::Kind::Visual, pm );
     return mi;
 }
 
@@ -3009,13 +3084,13 @@ MeshVisualInfo* GothicAPI::GetOrCreateFlattenedModelVisual( zCVisual* model ) {
     // Cast to zCProgMeshProto only to make it work with StaticMeshVisuals
     zCProgMeshProto* pm = static_cast<zCProgMeshProto*>(model);
 
-    if ( auto it = State->StaticMeshVisuals.find( pm ); it != State->StaticMeshVisuals.end() )
-        return it->second;
+    if ( MeshVisualInfo* existing = FindStaticMeshVisual( pm ) )
+        return existing;
 
     MeshVisualInfo* mi = new MeshVisualInfo;
+    mi->VisualHandle = EngineLifetime::Track( EngineLifetime::Kind::Visual, pm );
     WorldConverter::ExtractProgMeshProtoFromModel( static_cast<zCModel*>(model), mi );
     State->StaticMeshVisuals[pm] = mi;
-    EngineLifetime::Track( EngineLifetime::Kind::Visual, pm );
     return mi;
 }
 
@@ -3079,13 +3154,8 @@ void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
 
     for (auto ext : extv) {
         if ( ext == ".3DS" || ext == ".MMS" ) {
-            zCProgMeshProto* pm;
-            if ( ext == ".3DS" )
-                pm = static_cast<zCProgMeshProto*>(vob->GetVisual());
-            else
-                pm = reinterpret_cast<zCMorphMesh*>(vob->GetVisual())->GetMorphMesh();
-
-            if ( !GetOrCreateProgMeshVisual( vob->GetVisual(), ext == ".MMS" ) )
+            MeshVisualInfo* visualInfo = GetOrCreateProgMeshVisual( vob->GetVisual(), ext == ".MMS" );
+            if ( !visualInfo )
                 return; // Empty mesh?
 
             INT2 section = WorldConverter::GetSectionOfPos( vob->GetPositionWorld() );
@@ -3093,7 +3163,7 @@ void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
             VobInfo* vi = new VobInfo;
             vi->VobHandle = EngineLifetime::Track( EngineLifetime::Kind::Vob, vob );
             vi->Vob = vob;
-            vi->VisualInfo = State->StaticMeshVisuals[pm];
+            vi->VisualInfo = visualInfo;
 
             // Check for mainworld
             if ( world == oCGame::GetGame()->_zCSession_world ) {
@@ -5723,6 +5793,7 @@ void GothicAPI::CollectStaticCastersInSphere( const XMFLOAT3& center, float radi
 /** Moves the given vob from a BSP-Node to the dynamic vob list */
 void GothicAPI::MoveVobFromBspToDynamic( SkeletalVobInfo* vob ) {
     WaitForVobReaders();   // the cascade cull jobs walk these leaf lists
+    EngineLifetime::AssertNoReaders( "the BSP leaf lists (mob became dynamic)" );
     auto& parentBspNodes = vob->ParentBSPNodes;
     for ( auto const& node : parentBspNodes ) {
         // Remove from possible lists
@@ -5746,6 +5817,7 @@ void GothicAPI::MoveVobFromBspToDynamic( SkeletalVobInfo* vob ) {
 /** Moves the given vob from a BSP-Node to the dynamic vob list */
 void GothicAPI::MoveVobFromBspToDynamic( VobInfo* vob ) {
     WaitForVobReaders();   // the cascade cull jobs walk these leaf lists
+    EngineLifetime::AssertNoReaders( "the BSP leaf lists (vob became dynamic)" );
     // Remove from all nodes
     for ( size_t i = 0; i < vob->ParentBSPNodes.size(); i++ ) {
         BspInfo* node = vob->ParentBSPNodes[i];
@@ -5763,51 +5835,6 @@ void GothicAPI::MoveVobFromBspToDynamic( VobInfo* vob ) {
     // with the transform already applied.
 }
 
-std::vector<LeafVobEntry>::iterator GothicAPI::MoveVobFromBspToDynamic( VobInfo* vob, std::vector<LeafVobEntry>* source ) {
-    std::vector<LeafVobEntry>::iterator itn = source->end();
-    std::vector<LeafVobEntry>::iterator itc;
-
-    // Remove from all nodes
-    for ( size_t i = 0; i < vob->ParentBSPNodes.size(); i++ ) {
-        BspInfo* node = vob->ParentBSPNodes[i];
-
-        // Remove from possible lists
-        for ( auto it = node->IndoorVobs.begin(); it != node->IndoorVobs.end(); ++it ) {
-            if ( it->Info == vob ) {
-                itc = node->IndoorVobs.erase( it );
-                break;
-            }
-        }
-
-        if ( &node->IndoorVobs == source )
-            itn = itc;
-
-        for ( auto it = node->SmallVobs.begin(); it != node->SmallVobs.end(); ++it ) {
-            if ( it->Info == vob ) {
-                itc = node->SmallVobs.erase( it );
-                break;
-            }
-        }
-
-        if ( &node->SmallVobs == source )
-            itn = itc;
-
-        for ( auto it = node->Vobs.begin(); it != node->Vobs.end(); ++it ) {
-            if ( it->Info == vob ) {
-                itc = node->Vobs.erase( it );
-                break;
-            }
-        }
-
-        if ( &node->Vobs == source )
-            itn = itc;
-    }
-
-    // Add to dynamic vob list
-    DynamicallyAddedVobs.push_back( vob );
-
-    return itn;
-}
 
 static void CVVH_AddNotDrawnVobToList(
         FXMVECTOR distSq,
