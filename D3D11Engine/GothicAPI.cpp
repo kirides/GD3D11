@@ -252,10 +252,20 @@ void GothicAPI::RetireVisualInfo( MeshVisualInfo* info ) {
     // The job reads the engine visual, which is destroyed as soon as the death hook returns: it must finish
     // now, not when the info is finally deleted.
     if ( !info->GetIsReady() ) WaitForPendingNodeVisualExtraction( info );
-    // Deleted at once, unlike the other infos: deferring this one made D3D12 hang the GPU right after save
-    // reloads (2 of 5 stress runs, 0 of 4 without the deferral). The backends' mesh caches still expect a
-    // visual's meshes to go in the same frame as the visual. The destructor tells the backends.
-    delete info;
+    // Detach now, free later. The backends' caches (D3D12's VOB arena ranges, GpuScene templates baked from
+    // them, the RT BLAS cache, the attachment arena slot) expect a visual and its meshes to leave in the frame
+    // the engine visual dies: deferring the whole delete left them drawing the dying visual for the retire
+    // delay, which hung D3D12 after save reloads (2 of 5 stress runs). So they are told here, exactly as the
+    // destructors would, and only the memory waits for the frames in flight. The destructors notify again;
+    // every handler is idempotent for an entry it already dropped.
+    if ( Engine::GraphicsEngine ) {
+        Engine::GraphicsEngine->OnMeshVisualInfoDestroyed( info );
+        for ( auto const& [material, meshes] : info->Meshes ) {
+            for ( auto const& mesh : meshes ) if ( mesh ) Engine::GraphicsEngine->OnMeshInfoDestroyed( mesh.get() );
+        }
+        if ( info->FullMesh ) Engine::GraphicsEngine->OnMeshInfoDestroyed( info->FullMesh );
+    }
+    EngineLifetime::Retire( [info] { delete info; } );
 }
 
 void GothicAPI::RetireVisualInfo( SkeletalMeshVisualInfo* info ) {
