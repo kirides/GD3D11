@@ -252,10 +252,9 @@ void GothicAPI::RetireVisualInfo( MeshVisualInfo* info ) {
     // The job reads the engine visual, which is destroyed as soon as the death hook returns: it must finish
     // now, not when the info is finally deleted.
     if ( !info->GetIsReady() ) WaitForPendingNodeVisualExtraction( info );
-    // Backends drop their pointer caches now (the destructor tells them again; both calls are idempotent), so
-    // nothing schedules new GPU work from a visual that is on its way out.
-    if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->OnMeshVisualInfoDestroyed( info );
-    EngineLifetime::Retire( [info] { delete info; } );
+    // Deleted at once, as before: deferring it hung the D3D12 GPU after save reloads (2 of 3 runs on 3fab474c;
+    // under investigation). The destructor tells the backends.
+    delete info;
 }
 
 void GothicAPI::RetireVisualInfo( SkeletalMeshVisualInfo* info ) {
