@@ -77,6 +77,14 @@ public:
         two frames is queued (and therefore uploaded) without needing another VOB to reference it. */
     void RetryNotYetReady();
 
+    /** Drops `visual` from the not-yet-ready retry list - called from ~MeshVisualInfo (through
+        D3D12GraphicsEngine::OnMeshVisualInfoDestroyed) before anything in it is freed. A visual can die
+        while its background extraction is still running (its vob removed during world load, a shared node
+        visual's last reference released, an inventory preview visual dropped), and the retry list must never
+        outlive it: RetryNotYetReady() would otherwise call GetIsReady()/walk MeshesByTexture on freed
+        memory. Any thread; blocks while a retry is walking the list. */
+    void ForgetVisual( const MeshVisualInfo* visual );
+
     /** Upload everything queued since the last call, growing the buffers if needed. Main thread, inside an
         open frame. Returns false if the arena is unusable this frame (allocation failure) — the caller
         should then simply not build VOB commands, since nothing would draw. */
@@ -134,6 +142,8 @@ private:
 
     /** Assigns `mesh` a range at the current cursors and records it. Does no GPU work. */
     bool Reserve( MeshInfo* mesh, bool dynamic );
+    /** QueueVisual's body; m_PendingMutex must be held. */
+    void QueueVisualLocked( MeshVisualInfo* visual );
     /** (Re)creates both buffers at m_VertexCapacity/m_IndexCapacity and re-uploads every resident
         sub-mesh. Old resources go to the engine's fence-deferred cleanup. */
     bool Reallocate( D3D12GraphicsEngine* engine );
@@ -157,7 +167,7 @@ private:
         MeshInfo* Mesh;
         bool Dynamic;
     };
-    // Guards m_Pending, m_NotYetReady, m_Forgotten and m_Dynamic, and is held across Flush() so Forget() blocks
+    // Guards m_Pending, m_NotYetReady (including the whole RetryNotYetReady walk), m_Forgotten and m_Dynamic, and is held across Flush() so Forget() blocks
     // while Flush re-uploads from mesh vectors. m_Ranges/m_Resident change only inside Flush.
     std::mutex m_PendingMutex;
     std::vector<PendingMesh> m_Pending;
@@ -166,6 +176,7 @@ private:
     // Visuals QueueVisual() saw while their background extraction was still running. Retried once per
     // frame - see RetryNotYetReady().
     std::vector<MeshVisualInfo*> m_NotYetReady;
+    size_t m_DroppedPending = 0;   // ForgetVisual hits since the last Reset (logged there)
 
     bool m_AllocFailed = false;            // logged once; stops us retrying a doomed allocation every frame
 };

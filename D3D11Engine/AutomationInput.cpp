@@ -31,6 +31,9 @@ namespace AutomationInput {
         constexpr int VtGetDeviceData = 10;
 
         volatile BYTE* g_Keys = nullptr;      // shared with the driver
+        int g_WorldRenderDepth = 0;           // > 0 while zCWorld::Render is on the stack (WorldRenderScope)
+        int g_PendingSaveLoad = -1;           // "loadsave N": slot to load at the next safe point, -1 = none
+        bool g_InSaveLoad = false;
         // Wall time between per-frame Ticks, for 'frametimes' (perf runs on any backend, GPU timers or not).
         std::vector<float> g_FrameMs;
         LARGE_INTEGER g_LastFrameQpc = {};
@@ -398,7 +401,14 @@ namespace AutomationInput {
             auto field = [&]( unsigned offset ) { return *reinterpret_cast<const int*>(im + offset); };
             const bool open = game && field( 0x2C ) == 0;
             const BYTE* choice = open ? *reinterpret_cast<BYTE* const*>(im + 0x1C) : nullptr;
+            // The manager keeps its last Npc after the dialog ends, and a savegame load frees that NPC without
+            // clearing it ("loadsave" made this a crash). Only name it while it is one of the live world's NPCs.
             const zCVob* npc = *reinterpret_cast<zCVob* const*>(im + 0x20);
+            if ( npc ) {
+                const auto& live = Engine::GAPI->GetNpcSkeletalVobs();
+                if ( std::none_of( live.begin(), live.end(), [npc]( const SkeletalVobInfo* s ) { return s && s->Vob == npc; } ) )
+                    npc = nullptr;
+            }
             uint32_t list = 0;  // 0: no option lines
             if ( choice ) {
                 // The text lines are created anew for every set of options: hash their addresses.
@@ -495,6 +505,17 @@ namespace AutomationInput {
             if ( cmd == "state" ) return StateText();
 #ifdef AUTOMATION_HAS_BEAM
             if ( cmd == "dlgkey" || cmd == "dlgpick" ) return ExecuteDialogKeys( cmd, arg );
+            if ( cmd == "loadsave" ) {
+                // Lifetime testing: a savegame load while the current world is live (ResetVobs with background
+                // extraction still in flight, see -GSTRESSSLOWEXTRACT). Never run from here - this may be the
+                // per-frame poll inside zCWorld::Render - but queued for the next WM_AUTOMATION tick, which the
+                // message pump serves between frames.
+                const int slot = arg.empty() ? -1 : atoi( arg.c_str() );
+                if ( slot < 0 ) return "ERR usage: loadsave SLOT";
+                if ( !oCGame::GetGame() ) return "ERR no game";
+                g_PendingSaveLoad = slot;
+                return std::format( "OK queued slot {}", slot );
+            }
 #endif
 #ifdef AUTOMATION_HAS_BEAM
             oCNPC* player = oCGame::GetPlayer();
@@ -587,6 +608,20 @@ namespace AutomationInput {
 #endif
 #ifdef AUTOMATION_HAS_GAME_CALLS
         if ( !force ) LogStateEvents();
+#endif
+#ifdef AUTOMATION_HAS_BEAM
+        // A queued "loadsave": only from the message pump (force), outside any world render, not while Gothic is
+        // already loading or saving, and never nested (the load pumps messages itself).
+        if ( force && g_PendingSaveLoad >= 0 && !g_InSaveLoad && g_WorldRenderDepth == 0
+            && oCGame::GetGame() && !Engine::GAPI->IsInSavingLoadingState() ) {
+            const int slot = g_PendingSaveLoad;
+            g_PendingSaveLoad = -1;
+            g_InSaveLoad = true;
+            Logging::Inf( "Automation: loading savegame slot {} (loadsave)", slot );
+            reinterpret_cast<LoadSavegameFn>(GothicMemoryLocations::oCGame::LoadSavegame)( oCGame::GetGame(), nullptr, slot, 1 );
+            g_InSaveLoad = false;
+            Logging::Inf( "Automation: savegame slot {} loaded (loadsave)", slot );
+        }
 #endif
         static unsigned frame = 0;
         if ( !force && (++frame & 7) != 0 ) return;  // poll about every 8th frame
@@ -686,6 +721,9 @@ namespace AutomationInput {
         }
 #endif
     }
+
+    WorldRenderScope::WorldRenderScope() { ++g_WorldRenderDepth; }
+    WorldRenderScope::~WorldRenderScope() { --g_WorldRenderDepth; }
 
     bool FilterWindowMessage( unsigned msg, long& result ) {
         switch ( msg ) {

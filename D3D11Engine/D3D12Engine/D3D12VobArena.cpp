@@ -33,6 +33,7 @@ namespace {
 
 void D3D12VobArena::Reset() {
     std::lock_guard<std::mutex> lock( m_PendingMutex );
+    m_DroppedPending = 0;
     m_Pending.clear();
     m_NotYetReady.clear();
     m_Forgotten.clear();
@@ -49,14 +50,18 @@ void D3D12VobArena::Reset() {
 
 void D3D12VobArena::QueueVisual( MeshVisualInfo* visual ) {
     if ( !visual ) return;
+    std::lock_guard<std::mutex> lock( m_PendingMutex );
+    QueueVisualLocked( visual );
+}
 
+
+void D3D12VobArena::QueueVisualLocked( MeshVisualInfo* visual ) {
     // A worker thread is still filling MeshesByTexture in (GothicAPI::OnAddVob's async
     // Extract3DSMeshFromVisual2Async). Remember it for RetryNotYetReady() instead of relying on another
     // vob sharing this visual to queue it again - a uniquely-referenced mesh (common during world load,
     // where OnAddVob fires once per vob while extraction is still in flight) would otherwise never make it
-    // into the arena.
+    // into the arena. ForgetVisual() takes it off this list again if the visual dies before it is ready.
     if ( !visual->GetIsReady() ) {
-        std::lock_guard<std::mutex> lock( m_PendingMutex );
         if ( std::find( m_NotYetReady.begin(), m_NotYetReady.end(), visual ) == m_NotYetReady.end() )
             m_NotYetReady.push_back( visual );
         return;
@@ -67,7 +72,6 @@ void D3D12VobArena::QueueVisual( MeshVisualInfo* visual ) {
     // the MeshInfo looks static from here.
     const bool dynamic = visual->MorphMeshVisual != nullptr;
 
-    std::lock_guard<std::mutex> lock( m_PendingMutex );
     for ( auto const& [meshKey, meshList] : visual->MeshesByTexture ) {
         for ( MeshInfo* mi : meshList ) {
             if ( !mi || mi->Vertices.empty() || mi->Indices.empty() ) continue;
@@ -84,17 +88,30 @@ void D3D12VobArena::QueueVisual( MeshVisualInfo* visual ) {
 }
 
 
+void D3D12VobArena::ForgetVisual( const MeshVisualInfo* visual ) {
+    std::lock_guard<std::mutex> lock( m_PendingMutex );
+    m_DroppedPending += std::erase( m_NotYetReady, visual );
+}
+
+
 void D3D12VobArena::RetryNotYetReady() {
-    std::vector<MeshVisualInfo*> retry;
-    {
-        std::lock_guard<std::mutex> lock( m_PendingMutex );
-        if ( m_NotYetReady.empty() ) return;
-        retry.swap( m_NotYetReady );
+    // Held for the whole walk: ForgetVisual() (from ~MeshVisualInfo, on any thread) must not be able to free a
+    // visual between it leaving m_NotYetReady and QueueVisualLocked() reading it. With the lock held, every
+    // entry is still alive here - ForgetVisual runs first in the destructor and blocks until this returns.
+    std::lock_guard<std::mutex> lock( m_PendingMutex );
+    if ( m_DroppedPending ) {
+        // Each one would have been a read of a freed visual below before ForgetVisual existed.
+        Logging::Inf( "D3D12VobArena: {} visual(s) destroyed before their extraction finished; dropped from the retry list",
+            m_DroppedPending );
+        m_DroppedPending = 0;
     }
-    // QueueVisual re-adds anything still not ready, so this list only ever holds visuals that were pending
-    // as of the LAST retry - no risk of looping on the same entry within one call.
+    if ( m_NotYetReady.empty() ) return;
+    std::vector<MeshVisualInfo*> retry;
+    retry.swap( m_NotYetReady );
+    // QueueVisualLocked re-adds anything still not ready, so this list only ever holds visuals that were
+    // pending as of the LAST retry - no risk of looping on the same entry within one call.
     for ( MeshVisualInfo* visual : retry )
-        QueueVisual( visual );
+        QueueVisualLocked( visual );
 }
 
 

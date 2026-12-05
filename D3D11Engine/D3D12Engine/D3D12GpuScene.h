@@ -78,6 +78,10 @@ public:
     /** The vob left its leaf (it moved) or the world: it stops drawing from the table. True when it was a table
         slot; `bakedSphere` then gets its load-time bounds, which point-light cubes may have baked. */
     bool OnVobLeft( const zCVob* vob, DirectX::XMFLOAT4* bakedSphere = nullptr );
+    /** Called from ~MeshVisualInfo (any thread) before the visual is freed. The table keeps raw MeshVisualInfo*
+        for its visuals; this one stops being read: Info goes null and the visual stops drawing. Applied at once on
+        the main thread, otherwise at the next BeginFrame (by address only - the pointer is never read again). */
+    void ForgetVisual( const MeshVisualInfo* visual );
     /** A bindless slot was freed; templates naming it stop drawing until the visual is re-resolved. */
     void OnSrvSlotFreed( UINT slot );
     /** A MaterialInfo changed (per-material roughness): every ready visual is queued for a template re-resolve. */
@@ -232,8 +236,12 @@ void MoveVisualToCpu( uint32_t v );
     void ProcessFeedback();
     void Unready( uint32_t v );
     bool UploadDirty( Rhi::CmdList& cmd );
+    void DetachVisual( const MeshVisualInfo* visual );   // main thread: see ForgetVisual
+    void ApplyDestroyedVisuals();
 
     D3D12GraphicsEngine& m_E;
+    std::mutex m_DestroyedMutex;
+    std::vector<const MeshVisualInfo*> m_DestroyedVisuals;   // ForgetVisual off the main thread, for BeginFrame
     bool m_Built = false;
     bool m_BuildFailed = false;
     // Settings the table and the templates were built for; a change rebuilds everything.

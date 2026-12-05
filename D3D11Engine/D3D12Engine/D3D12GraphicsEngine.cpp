@@ -105,12 +105,22 @@ D3D12GraphicsEngine::D3D12GraphicsEngine( Rhi::Backend api ) : m_Api( api ), m_V
 void D3D12GraphicsEngine::OnInventoryVisualUsed( MeshVisualInfo* visual ) { m_VobArena->QueueVisual( visual ); }
 
 void D3D12GraphicsEngine::OnMeshInfoDestroyed( MeshInfo* mesh ) {
+    if ( m_VisPick ) m_VisPick->Invalidate();   // a pick recorded or resolved before may name this mesh
     m_VobArena->Forget( mesh );
     m_AttachArena->Forget( mesh->ArenaSlot );
     if ( m_RayTracing ) m_RayTracing->OnMeshInfoDestroyed( mesh );
 }
 
-void D3D12GraphicsEngine::OnSkeletalMeshInfoDestroyed( SkeletalMeshInfo* mesh ) { m_SkelArena->Forget( mesh->ArenaSlot ); }
+void D3D12GraphicsEngine::OnSkeletalMeshInfoDestroyed( SkeletalMeshInfo* mesh ) {
+    if ( m_VisPick ) m_VisPick->Invalidate();   // its materials may be a pick's
+    m_SkelArena->Forget( mesh->ArenaSlot );
+}
+
+void D3D12GraphicsEngine::OnMeshVisualInfoDestroyed( MeshVisualInfo* visual ) {
+    if ( m_VobArena ) m_VobArena->ForgetVisual( visual );
+    if ( m_GpuScene ) m_GpuScene->ForgetVisual( visual );
+    if ( m_VisPick ) m_VisPick->Invalidate();
+}
 
 D3D12GraphicsEngine::~D3D12GraphicsEngine() {
     D3D12ShaderBackend::CancelPrecompile();   // join the shader workers before anything they could touch goes away

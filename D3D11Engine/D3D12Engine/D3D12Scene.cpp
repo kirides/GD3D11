@@ -419,6 +419,7 @@ void D3D12GraphicsEngine::OnVobBecameDynamic( zCVob* vob ) {
 
 void D3D12GraphicsEngine::OnVobsReset() {
     m_GpuScene->Reset();
+    m_VisPick->Invalidate();
 }
 
 
@@ -433,6 +434,7 @@ void D3D12GraphicsEngine::OnWorldMeshReset() {
 void D3D12GraphicsEngine::OnLoadWorld()
 {
     m_GpuScene->Reset();
+    m_VisPick->Invalidate();
     m_GpuWorld->Reset();
     m_WorldTessTableVersion = UINT32_MAX;
     m_MaterialMapsTexVersion = UINT32_MAX;
