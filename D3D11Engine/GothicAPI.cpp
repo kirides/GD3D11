@@ -869,9 +869,11 @@ void GothicAPI::ValidateLifetimes() {
         if ( !bad( vi ) && vi->VisualInfo && !LifetimeDebug::IsPoisoned( vi->VisualInfo ) && vi->VisualInfo->Retired )
             report( "VobInfo draws a retired visual info", vi->VisualInfo );
 
-    auto checkEffects = [&]( const std::vector<zCVob*>& list, std::string_view name ) {
+    auto checkEffects = [&]( const std::vector<VobRef>& list, std::string_view name ) {
         std::unordered_set<zCVob*> seen;
-        for ( zCVob* vob : list ) {
+        for ( const VobRef& ref : list ) {
+            zCVob* vob = ref.Vob;
+            if ( !ref.Get() ) { report( std::string( name ) + " holds a vob the engine destroyed", vob ); continue; }
             if ( !seen.insert( vob ).second ) report( std::string( name ) + " holds a vob twice", vob );
             if ( !State->RegisteredVobs.contains( vob ) ) report( std::string( name ) + " holds an unregistered (possibly freed) vob", vob );
         }
@@ -1385,8 +1387,8 @@ void GothicAPI::ResetVobs() {
     ResetVegetation();
 
     // Clear helper-lists
-    for ( zCVob* vob : ParticleEffectVobs ) {
-        DestroyParticleEffect( vob );
+    for ( const VobRef& ref : ParticleEffectVobs ) {
+        DestroyParticleEffect( ref.Vob );   // address only: erases our own map entry
     }
 
     FrameThunderPolyStrips.clear();
@@ -2298,7 +2300,11 @@ void GothicAPI::GetVisibleParticleEffectsList( std::vector<zCVob*>& pfxList ) {
 
         // By index: UpdateParticleFX can spawn a dependent emitter, whose OnAddVob appends to this vector.
         for ( size_t pfxIdx = 0; pfxIdx < ParticleEffectVobs.size(); ++pfxIdx ) {
-            zCVob* const it = ParticleEffectVobs[pfxIdx];
+            zCVob* const it = ParticleEffectVobs[pfxIdx].Get();
+            if ( !it ) {
+                DropDeadEffectRef( ParticleEffectVobs, pfxIdx--, "ParticleEffectVobs" );
+                continue;
+            }
             if ( XMVector3Greater( XMVector3LengthSq( it->GetPositionWorldXM() - camPos ), vVfxRangeSq ) ) {
                 // too far? It's ok for particles to not update and restart.
                 continue;
@@ -2342,7 +2348,12 @@ void GothicAPI::GetVisibleDecalList( std::vector<zCVob*>& decals ) {
 
     float vVfxRangeSq = RendererState.RendererSettings.VisualFXDrawRadius * RendererState.RendererSettings.VisualFXDrawRadius;
     float dist;
-    for ( auto const& it : DecalVobs ) {
+    for ( size_t decalIdx = 0; decalIdx < DecalVobs.size(); ++decalIdx ) {
+        zCVob* const it = DecalVobs[decalIdx].Get();
+        if ( !it ) {
+            DropDeadEffectRef( DecalVobs, decalIdx--, "DecalVobs" );
+            continue;
+        }
         XMStoreFloat( &dist, XMVector3LengthSq( it->GetPositionWorldXM() - camPos ) );
         if ( dist > vVfxRangeSq )
             continue;
@@ -2822,15 +2833,25 @@ void GothicAPI::EraseFromVobsByVisual( zCVob* vob ) {
 }
 
 void GothicAPI::UnlinkEffectVob( zCVob* vob ) {
-    if ( auto pit = std::ranges::find( ParticleEffectVobs, vob ); pit != ParticleEffectVobs.end() ) {
-        DestroyParticleEffect( *pit );
+    auto same = [vob]( const VobRef& ref ) { return ref.Vob == vob; };
+    if ( auto pit = std::ranges::find_if( ParticleEffectVobs, same ); pit != ParticleEffectVobs.end() ) {
+        DestroyParticleEffect( pit->Vob );
         *pit = ParticleEffectVobs.back();
         ParticleEffectVobs.pop_back();
     }
-    if ( auto dit = std::ranges::find( DecalVobs, vob ); dit != DecalVobs.end() ) {
+    if ( auto dit = std::ranges::find_if( DecalVobs, same ); dit != DecalVobs.end() ) {
         *dit = DecalVobs.back();
         DecalVobs.pop_back();
     }
+}
+
+void GothicAPI::DropDeadEffectRef( std::vector<VobRef>& list, size_t index, const char* name ) {
+    // Only reachable when a removal path missed this vob: before handles, the next read was a use-after-free.
+    Logging::Wrn( "EngineLifetime: {} held vob {} after the engine destroyed it; dropped", name,
+        static_cast<const void*>( list[index].Vob ) );
+    DestroyParticleEffect( list[index].Vob );   // address only
+    list[index] = list.back();
+    list.pop_back();
 }
 
 void GothicAPI::UnlinkVob( zCVob* vob ) {
@@ -3129,10 +3150,10 @@ void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
             }
             break;
         } else if ( ext == ".PFX" ) {
-            ParticleEffectVobs.push_back( vob );
+            ParticleEffectVobs.emplace_back( vob );
             break;
         } else if ( ext == ".TGA" ) {
-            DecalVobs.push_back( vob );
+            DecalVobs.emplace_back( vob );
             break;
         }
     }
@@ -3867,9 +3888,14 @@ void GothicAPI::OnParticleFXDeleted( zCParticleFX* pfx ) {
     // Remove this from our list
     size_t i = 0, end = ParticleEffectVobs.size();
     while ( i < end ) {
-        zCVob* pfxVob = ParticleEffectVobs[i];
+        zCVob* pfxVob = ParticleEffectVobs[i].Get();
+        if ( !pfxVob ) {
+            DropDeadEffectRef( ParticleEffectVobs, i, "ParticleEffectVobs" );
+            --end;
+            continue;
+        }
         if ( pfxVob->GetVisual() == reinterpret_cast<zCVisual*>(pfx) ) {
-            DestroyParticleEffect( ParticleEffectVobs[i] );
+            DestroyParticleEffect( pfxVob );
             ParticleEffectVobs[i] = ParticleEffectVobs.back();
             ParticleEffectVobs.pop_back();
             --end;

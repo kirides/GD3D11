@@ -123,6 +123,18 @@ enum EBspTreeCollectFlags : unsigned int {
  *  The mirror cannot go stale: a static vob that moves is pulled out of every leaf list by
  *  MoveVobFromBspToDynamic (from OnVobMoved) *before* its transform is applied, so a VOB that is
  *  in a leaf list is by construction a VOB that has not moved since it was put there. */
+/** A zCVob* kept together with its lifetime handle. Get() is null once the engine destroyed the vob, so a list
+ *  whose removal path was missed skips (and drops) the entry instead of reading freed memory, and a recycled
+ *  address can't pass for the dead vob. */
+struct VobRef {
+    zCVob* Vob = nullptr;
+    EngineLifetime::Handle Handle;
+
+    VobRef() = default;
+    explicit VobRef( zCVob* vob ) : Vob( vob ), Handle( EngineLifetime::Track( EngineLifetime::Kind::Vob, vob ) ) {}
+    zCVob* Get() const { return EngineLifetime::Resolve( Handle ) ? Vob : nullptr; }
+};
+
 struct LeafVobEntry {
     DirectX::XMFLOAT3 Position;
     VobInfo* Info;
@@ -1245,8 +1257,10 @@ private:
     std::vector<SkeletalVobInfo*> VNSkeletalVobs;
 
     /** List of Vobs having a zCParticleFX-Visual */
-    std::vector<zCVob*> ParticleEffectVobs;
-    std::vector<zCVob*> DecalVobs;
+    std::vector<VobRef> ParticleEffectVobs;
+    std::vector<VobRef> DecalVobs;
+    /** Drops entries whose vob the engine destroyed while still listed (a missed removal). Logs each. */
+    void DropDeadEffectRef( std::vector<VobRef>& list, size_t index, const char* name );
 
     /** DrawHelperVisuals scratch, reused across frames */
     std::vector<zCBspBase*> HelperVisualNodes;
