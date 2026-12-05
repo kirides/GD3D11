@@ -109,6 +109,8 @@ public:
     /** Debug-utils object name (no-op without VK_EXT_debug_utils). */
     void SetObjectName( VkObjectType type, uint64_t handle, const char* name ) const;
     std::string GetObjectName( uint64_t handle ) const;
+    /** Entries in the address-binding and object-name tables (-VKMEMLOG). */
+    static void DebugTableSizes( size_t& bindings, size_t& names );
     /** Logs the objects whose GPU VA range covers address +/- precision, bound or freed (address binding report). */
     void LogAddressOwners( uint64_t address, uint64_t precision ) const;
 

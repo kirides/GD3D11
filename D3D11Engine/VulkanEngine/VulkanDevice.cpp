@@ -1060,6 +1060,12 @@ void VulkanDevice::SetObjectName( VkObjectType type, uint64_t handle, const char
     }
 }
 
+void VulkanDevice::DebugTableSizes( size_t& bindings, size_t& names ) {
+    std::lock_guard<std::mutex> lock( s_BindingMutex );
+    bindings = s_Bindings.size();
+    names = s_ObjectNames.size();
+}
+
 std::string VulkanDevice::GetObjectName( uint64_t handle ) const {
     if ( !m_Caps.AddressBindingReport || !handle ) return {};
     std::lock_guard<std::mutex> lock( s_BindingMutex );
