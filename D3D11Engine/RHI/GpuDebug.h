@@ -86,6 +86,10 @@ namespace GpuDebug {
     /** D3D12: memory telemetry. Every 500 ms one log line (when anything moved) with the process's private bytes, used
         and largest free address space, D3D12MA block/allocation bytes per heap type, and resources and pipelines created
         since the last line; every single allocation of 16 MB or more is logged as it happens. For finding spikes. */
+    /** Vulkan: memory telemetry. Every second (when anything moved) one log line with private bytes, address space,
+        VMA block/allocation bytes and budget usage per memory heap, live RHI objects and resource bytes by heap type,
+        pending/held deferred destructions and the debug name tables. For finding leaks across world loads. */
+    inline bool VkMemLog() { static const bool s = CommandLineHas( "-VKMEMLOG" ); return s; }
     inline bool D3D12MemLog() { static const bool s = CommandLineHas( "-D3D12MEMLOG" ); return s; }
     /** D3D12: timestamp queries around the main passes, averages logged every few seconds (D3D12GpuTimers). */
     inline bool GpuTimers() { static const bool s = CommandLineHas( "-GPUTIMERS" ); return s; }

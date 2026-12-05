@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <psapi.h>
 
 namespace VulkanRhi {
 
@@ -63,7 +64,9 @@ namespace VulkanRhi {
         VmaAllocation allocation = m_Allocation;
         const uint32_t id = m_BufferId;
         const uint32_t mapCount = m_MapCount.load() + ( m_HostPointer.load() ? 1u : 0u );
+        g_LiveBytes[m_LiveSlot].fetch_sub( m_LiveBytes, std::memory_order_relaxed );
         device->DeferDestroy( [device, views = std::move( views ), buffer, image, allocation, id, mapCount]() {
+            CountLive( Live::View, -static_cast<int32_t>( views.size() ) );
             for ( VkImageView v : views ) vkDestroyImageView( device->Vk(), v, nullptr );
             for ( uint32_t i = 0; i < mapCount; ++i ) vmaUnmapMemory( device->Allocator(), allocation );
             if ( buffer ) vmaDestroyBuffer( device->Allocator(), buffer, allocation );
@@ -163,6 +166,7 @@ namespace VulkanRhi {
         if ( m_Device->CheckResult( vkCreateImageView( m_Device->Vk(), &ci, nullptr, &view ), "vkCreateImageView" ) )
             return VK_NULL_HANDLE;
         m_Views.emplace_back( key, view );
+        CountLive( Live::View, 1 );
         return view;
     }
 
@@ -175,6 +179,7 @@ namespace VulkanRhi {
         }
         DeviceImpl* device = m_Device;
         device->DeferDestroy( [device, views = std::move( views )]() {
+            CountLive( Live::View, -static_cast<int32_t>( views.size() ) );
             for ( VkImageView v : views ) vkDestroyImageView( device->Vk(), v, nullptr );
         } );
     }
@@ -182,6 +187,7 @@ namespace VulkanRhi {
     // ---- Heaps ----------------------------------------------------------------------------------
 
     HeapImpl::~HeapImpl() {
+        g_LiveBytes[4].fetch_sub( static_cast<int64_t>( m_Size ), std::memory_order_relaxed );
         DeviceImpl* device = m_Device;
         VmaAllocation allocation = m_Allocation;
         device->DeferDestroy( [device, allocation]() { if ( allocation ) vmaFreeMemory( device->Allocator(), allocation ); } );
@@ -200,6 +206,7 @@ namespace VulkanRhi {
     // ---- Device ---------------------------------------------------------------------------------
 
     DeviceImpl::~DeviceImpl() {
+        MemLogStop();
         if ( m_Vk.GetDevice() ) vkDeviceWaitIdle( m_Vk.GetDevice() );
         m_Waiter.Stop();
         if ( m_PipelineCache ) {
@@ -288,7 +295,95 @@ namespace VulkanRhi {
         m_Caps.TearingSupported = true;   // the swapchain picks its present mode from the sync interval
         m_Caps.VendorId = vk.VendorId;
         if ( vk.HasLuid ) m_Caps.AdapterLuid = vk.Luid;
+        if ( GpuDebug::VkMemLog() ) {
+            m_MemLogThread = std::thread( [this] { MemLogRun(); } );
+            Logging::Inf( "Vulkan mem: telemetry on (-VKMEMLOG)." );
+        }
         return true;
+    }
+
+    // ---- Memory telemetry (-VKMEMLOG) -----------------------------------------------------------
+
+    void DeviceImpl::MemLogStop() {
+        if ( !m_MemLogThread.joinable() ) return;
+        {
+            std::lock_guard<std::mutex> lock( m_MemLogMutex );
+            m_MemLogStop = true;
+        }
+        m_MemLogWake.notify_all();
+        m_MemLogThread.join();
+    }
+
+    void DeviceImpl::MemLogRun() {
+        auto mb = []( UINT64 v ) { return static_cast<unsigned>( v >> 20 ); };
+        auto live = []( Live k ) { return g_Live[static_cast<size_t>( k )].load( std::memory_order_relaxed ); };
+        auto liveMb = []( size_t slot ) { return static_cast<long long>( g_LiveBytes[slot].load( std::memory_order_relaxed ) >> 20 ); };
+        VkPhysicalDeviceMemoryProperties props = {};
+        vkGetPhysicalDeviceMemoryProperties( m_Vk.GetPhysicalDevice(), &props );
+        std::string last;
+        for ( ;; ) {
+            {
+                std::unique_lock<std::mutex> lock( m_MemLogMutex );
+                if ( m_MemLogWake.wait_for( lock, std::chrono::seconds( 1 ), [this] { return m_MemLogStop; } ) ) return;
+            }
+            PROCESS_MEMORY_COUNTERS_EX pmc = {};
+            pmc.cb = sizeof( pmc );
+            GetProcessMemoryInfo( GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>( &pmc ), sizeof( pmc ) );
+            UINT64 used = 0, largestFree = 0;
+            {
+                SYSTEM_INFO si = {};
+                GetSystemInfo( &si );
+                auto p = static_cast<const uint8_t*>( si.lpMinimumApplicationAddress );
+                const auto end = static_cast<const uint8_t*>( si.lpMaximumApplicationAddress );
+                MEMORY_BASIC_INFORMATION mbi = {};
+                while ( p < end && VirtualQuery( p, &mbi, sizeof( mbi ) ) == sizeof( mbi ) ) {
+                    if ( mbi.State == MEM_FREE ) largestFree = std::max<UINT64>( largestFree, mbi.RegionSize );
+                    else used += mbi.RegionSize;
+                    p = static_cast<const uint8_t*>( mbi.BaseAddress ) + mbi.RegionSize;
+                }
+            }
+            VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
+            vmaGetHeapBudgets( m_Allocator, budgets );
+            std::string heaps;
+            for ( uint32_t h = 0; h < props.memoryHeapCount; ++h ) {
+                const bool device = ( props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ) != 0;
+                heaps += std::format( "{}{}{}: {}/{} usage {}/{}", h ? ", " : "", device ? "dev" : "host", h,
+                    mb( budgets[h].statistics.blockBytes ), mb( budgets[h].statistics.allocationBytes ),
+                    mb( budgets[h].usage ), mb( budgets[h].budget ) );
+            }
+            size_t garbage = 0, held = 0, openLists = 0, sharedPipelines = 0, names = 0, bindings = 0, objectNames = 0;
+            uint32_t bufferIds = 0;
+            {
+                std::lock_guard<std::mutex> lock( m_GarbageMutex );
+                garbage = m_Garbage.size();
+                held = m_HeldGarbage.size();
+                openLists = m_OpenLists.size();
+            }
+            {
+                std::lock_guard<std::mutex> lock( m_SharedPipelineMutex );
+                sharedPipelines = m_SharedPipelines.size();
+            }
+            {
+                std::lock_guard<std::mutex> lock( m_NameMutex );
+                names = m_Names.size();
+            }
+            {
+                std::lock_guard<std::mutex> lock( m_BufferIdMutex );
+                bufferIds = m_NextBufferId - 1 - static_cast<uint32_t>( m_FreeBufferIds.size() );
+            }
+            VulkanDevice::DebugTableSizes( bindings, objectNames );
+            std::string counters = std::format( "VMA blocks/allocs MB {} | live: {} resources (MB default {}, upload {}, readback {},"
+                " GPU upload {}, heaps {}), {} buffer ids, {} views, {} descriptor heaps, {} root sigs, {} PSOs ({} shared pipelines),"
+                " {} cmd sigs, {} fences, {} allocators, {} lists | garbage {} pending, {} held, {} open lists | names {}, bindings {}, object names {}",
+                heaps, live( Live::Resource ), liveMb( 0 ), liveMb( 1 ), liveMb( 2 ), liveMb( 3 ), liveMb( 4 ), bufferIds, live( Live::View ),
+                live( Live::DescriptorHeap ), live( Live::RootSignature ), live( Live::Pipeline ), sharedPipelines, live( Live::CommandSignature ),
+                live( Live::Fence ), live( Live::CommandAllocator ), live( Live::CommandList ), garbage, held, openLists, names, bindings, objectNames );
+            const std::string line = std::format( "Vulkan mem: private {} MB, VA used {} MB, largest free {} MB | {}",
+                mb( pmc.PrivateUsage ), mb( used ), mb( largestFree ), counters );
+            if ( line == last ) continue;
+            last = line;
+            Logging::Inf( "{}", line );
+        }
     }
 
     void DeviceImpl::LoadPipelineCache() {
@@ -931,6 +1026,7 @@ namespace VulkanRhi {
                 r->m_DeviceAddress = vkGetBufferDeviceAddress( Vk(), &ai2 );
             }
             r->m_Size = desc->Width;
+            r->TrackBytes( m_Allocator, heapType );
             r->m_BufferId = RegisterBuffer( r.Get() );
             r->m_Va = static_cast<D3D12_GPU_VIRTUAL_ADDRESS>( r->m_BufferId ) << 32;
             *outResource = r.Detach();
@@ -991,6 +1087,7 @@ namespace VulkanRhi {
         r->m_Mips = ii.mipLevels;
         r->m_Layers = ii.arrayLayers;
         r->m_Desc.MipLevels = static_cast<UINT16>( ii.mipLevels );
+        r->TrackBytes( m_Allocator, heapType );
         const VkImageLayout layout = MapState( initialState, r.Get() ).Layout;
         r->m_Layouts.assign( r->SubresourceCount(), layout );
         QueueInitialLayout( r.Get(), layout );
@@ -1029,6 +1126,7 @@ namespace VulkanRhi {
         if ( CheckResult( vmaAllocateMemory( m_Allocator, &req, &ai, &heap->m_Allocation, nullptr ), "vmaAllocateMemory (heap)" ) )
             return E_OUTOFMEMORY;
         heap->m_Size = desc->SizeInBytes;
+        g_LiveBytes[4].fetch_add( static_cast<int64_t>( heap->m_Size ), std::memory_order_relaxed );
         *outHeap = heap.Detach();
         return S_OK;
     }
