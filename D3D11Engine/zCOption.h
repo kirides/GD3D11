@@ -134,14 +134,16 @@ public:
             Logging::Inf( "Forcing zSndCacheSizeMaxBytes = 40000000" ); // G2A Engine default: 20 MB (not MiB)
         }
 
+        // Report the display (backbuffer) size, not the scaled render size: ZenGin, SystemPack and Union UI plugins
+        // size and cache their menu/UI layout from this at startup, so a ResolutionScale < 100 must not leak into it.
         if ( _stricmp( var, "zVidResFullscreenX" ) == 0 ) {
             if ( engine ) {
-                return std::max(engine->GetResolution().x, def);
+                return std::max(engine->GetBackbufferResolution().x, def);
             }
         } else if ( _stricmp( var, "zVidResFullscreenY" ) == 0 )
         {
             if ( engine ) {
-                return std::max(engine->GetResolution().y, def);
+                return std::max(engine->GetBackbufferResolution().y, def);
             }
         } else if ( _stricmp( var, "zVidResFullscreenBPP" ) == 0 ) {
             return 32;
