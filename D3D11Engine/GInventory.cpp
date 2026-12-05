@@ -29,7 +29,9 @@ void GInventory::OnAddVob( SkeletalVobInfo* vob, zCWorld* world ) {
 SkeletalVobInfo* GInventory::FindSkeletal( zCVob* vob, zCWorld* world ) {
     auto it = SkeletalVobs.find( vob );
     // The visual check is what makes a recycled zCVob* address safe to key on.
-    if ( it == SkeletalVobs.end() || !it->second.Info || it->second.Visual != vob->GetVisual() )
+    // A stale handle means the vob we built this for died and the address now names another one.
+    if ( it == SkeletalVobs.end() || !it->second.Info || it->second.Visual != vob->GetVisual()
+        || ( it->second.Info->VobHandle && !it->second.Info->IsVobAlive() ) )
         return nullptr;
 
     it->second.LastUsed = ++UseCounter;
@@ -39,7 +41,7 @@ SkeletalVobInfo* GInventory::FindSkeletal( zCVob* vob, zCWorld* world ) {
 
 SkeletalVobInfo* GInventory::GetOrCreateSkeletal( zCVob* vob ) {
     SkeletalEntry& entry = SkeletalVobs[vob];
-    if ( entry.Info && entry.Visual == vob->GetVisual() ) {
+    if ( entry.Info && entry.Visual == vob->GetVisual() && ( !entry.Info->VobHandle || entry.Info->IsVobAlive() ) ) {
         entry.LastUsed = ++UseCounter;
         return entry.Info.get();
     }
@@ -48,6 +50,7 @@ SkeletalVobInfo* GInventory::GetOrCreateSkeletal( zCVob* vob ) {
     if ( entry.Info ) Engine::GraphicsEngine->FlushUI2D();
 
     SkeletalVobInfo* vi = new SkeletalVobInfo;
+    vi->VobHandle = EngineLifetime::Track( EngineLifetime::Kind::Vob, vob );
     vi->Vob = vob;
     vi->VisualInfo = Engine::GAPI->LoadzCModelData( static_cast<zCModel*>(vob->GetVisual()) );
     XMStoreFloat4x4( &vi->WorldMatrix, vob->GetWorldMatrixXM() );

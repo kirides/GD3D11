@@ -762,7 +762,9 @@ void GothicAPI::RunLifetimeDebug() {
         }
     }
 
-    if ( LifetimeDebug::CheckEnabled() ) ValidateLifetimes();
+    // -GLIFETIMECHECK: every frame. Debug builds check every 16th frame without the switch, so a lifetime bug
+    // shows up in day-to-day debugging without making the build unusably slow.
+    if ( LifetimeDebug::CheckEnabled() || ( LifetimeDebug::DebugBuildChecks() && FrameNumber % 16 == 0 ) ) ValidateLifetimes();
 }
 
 void GothicAPI::ValidateLifetimes() {
@@ -812,6 +814,26 @@ void GothicAPI::ValidateLifetimes() {
         if ( !tracked( vob ) ) report( "SkeletalVobMap holds a vob the engine destroyed", vob );
     for ( auto& [light, li] : State->VobLightMap )
         if ( !tracked( light ) ) report( "VobLightMap holds a light the engine destroyed", light );
+
+    // Handles: every live wrapper carries its vob's handle (EngineLifetime::Track at creation), and it resolves
+    // while the wrapper is on a list. A null handle is a creation site that skipped Track; a stale one is a
+    // wrapper whose vob died without the removal path taking it off this list.
+    auto handleOk = [&]( const auto* info, std::string_view where ) {
+        if ( bad( info ) || info->Retired ) return;   // reported above / below
+        if ( !info->VobHandle ) report( std::string( where ) + " holds a wrapper that has no vob handle", info );
+        else if ( !info->IsVobAlive() ) report( std::string( where ) + " holds a wrapper whose vob handle is stale", info );
+    };
+    for ( auto& [vob, vi] : State->VobMap ) handleOk( vi, "VobMap" );
+    for ( auto& [vob, svi] : State->SkeletalVobMap ) handleOk( svi, "SkeletalVobMap" );
+    for ( auto& [light, li] : State->VobLightMap ) handleOk( li, "VobLightMap" );
+    for ( SkeletalVobInfo* svi : SkeletalMeshVobs ) handleOk( svi, "SkeletalMeshVobs" );
+    for ( VobInfo* vi : DynamicMeshVobs ) handleOk( vi, "DynamicMeshVobs" );
+    for ( auto& [base, info] : State->BspLeafVobLists ) {
+        for ( const LeafVobEntry& e : info.Vobs ) handleOk( e.Info, "BSP leaf Vobs" );
+        for ( const LeafVobEntry& e : info.IndoorVobs ) handleOk( e.Info, "BSP leaf IndoorVobs" );
+        for ( const LeafVobEntry& e : info.SmallVobs ) handleOk( e.Info, "BSP leaf SmallVobs" );
+        for ( SkeletalVobInfo* m : info.Mobs ) handleOk( m, "BSP leaf Mobs" );
+    }
 
     // Retired wrappers are off every list by construction; one still on a list is a removal path that skipped it.
     auto retired = []( const auto* info ) { return info && !LifetimeDebug::IsPoisoned( info ) && info->Retired; };

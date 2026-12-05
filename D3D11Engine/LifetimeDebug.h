@@ -24,6 +24,14 @@ namespace LifetimeDebug {
     bool FailFast();
     bool QuarantineEnabled();
     bool CheckEnabled();
+    /** Debug builds: container validation also runs without -GLIFETIMECHECK, sampled (see RunLifetimeDebug). */
+    constexpr bool DebugBuildChecks() {
+#ifdef _DEBUG
+        return true;
+#else
+        return false;
+#endif
+    }
     bool StressReAdd();
     bool StressTextures();
 
