@@ -21,7 +21,7 @@ static bool IsImGuiReady() {
 }
 
 static void _VirtualToScreen(int vx, int vy, float& x, float& y) {
-    const auto res = Engine::GraphicsEngine->GetResolution();
+    const auto res = Engine::GraphicsEngine->GetBackbufferResolution();
 
     constexpr float VIRTUAL_WIDTH = 4096;
     constexpr float VIRTUAL_HEIGHT = 4096;
@@ -30,19 +30,19 @@ static void _VirtualToScreen(int vx, int vy, float& x, float& y) {
     y = (static_cast<float>(vy) / VIRTUAL_HEIGHT) * static_cast<float>(res.y);
 }
 static float _VirtualToScreenX(int vx) {
-    const auto res = Engine::GraphicsEngine->GetResolution();
+    const auto res = Engine::GraphicsEngine->GetBackbufferResolution();
     constexpr float VIRTUAL_WIDTH = 4096;
     return (static_cast<float>(vx) / VIRTUAL_WIDTH) * static_cast<float>(res.x);
 }
 
 static float _VirtualToScreenY(int vy) {
-    const auto res = Engine::GraphicsEngine->GetResolution();
+    const auto res = Engine::GraphicsEngine->GetBackbufferResolution();
     constexpr float VIRTUAL_HEIGHT = 4096;
     return (static_cast<float>(vy) / VIRTUAL_HEIGHT) * static_cast<float>(res.y);
 }
 
 static int _ScreenToVirtualX(float x) {
-    const auto res = Engine::GraphicsEngine->GetResolution();
+    const auto res = Engine::GraphicsEngine->GetBackbufferResolution();
     constexpr float VIRTUAL_WIDTH = 4096;
     return static_cast<int>((x / static_cast<float>(res.x)) * VIRTUAL_WIDTH);
 }

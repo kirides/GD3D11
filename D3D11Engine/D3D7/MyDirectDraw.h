@@ -224,7 +224,8 @@ public:
         // otherwise it results in D3DXERR_CAPSNOTSUPPORTED error
         // if this device don't have those resolutions report them anyway
 
-        INT2 currentResolution = Engine::GraphicsEngine->GetResolution( );
+        // The display mode is the backbuffer size; the render size may be scaled down (ResolutionScale < 100).
+        INT2 currentResolution = Engine::GraphicsEngine->GetBackbufferResolution();
         bool have640x480 = false, have800x600 = false, haveCurrentResolution = false;
         for ( DisplayModeInfo& mode : modes ) {
             if ( mode.Width == 640 && mode.Height == 480 )
