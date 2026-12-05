@@ -16,6 +16,7 @@ CGameManagerDone_t original_CGameManagerDone = nullptr;
 typedef void( __cdecl* CGameManagerRunLoop_sysEvent_t )();
 CGameManagerRunLoop_sysEvent_t original_CGameManagerRunLoop_sysEvent = nullptr;
 DWORD g_CGameManagerRunLoop_ReturnAddr = 0;
+extern void* g_CGameManagerRunThis;  // AutomationInput.cpp: the running CGameManager, for a clean automation quit
 
 /** Runs once per CGameManager::Run() ingame-loop iteration, right where the loop calls
     sysEvent(). Paces out the frame that just finished (Render + chapter-intro code) and
@@ -42,6 +43,7 @@ static void __cdecl CGameManagerRunLoop_PaceFrame() {
     JMP-ing to callsite+5 rather than RET-ing. */
 __declspec(naked) static void CGameManagerRunLoop_sysEvent_Trampoline() {
     __asm {
+        mov dword ptr [g_CGameManagerRunThis], ebp
         push ebx
         push esi
         push edi

@@ -215,7 +215,20 @@ class Game:
     def alive(self):
         return self.proc is not None and self.proc.poll() is None
 
-    def quit(self):
+    def quit(self, timeout=60):
+        """Clean quit: the DLL's 'quit' (Gothic's own exit path, engine teardown runs), then WM_CLOSE; kills only
+        if the game is still there after timeout."""
+        if self.alive():
+            r = self.cmd('quit', timeout=5)
+            if not r.startswith('OK'):
+                self.refresh_window()
+                u32.PostMessageW(self.hwnd, 0x10, 0, 0)  # WM_CLOSE: the DLL turns it into the same quit
+            try:
+                self.proc.wait(timeout)
+                print(f'  game quit (exit code {self.proc.returncode})')
+                return
+            except subprocess.TimeoutExpired:
+                print(f'  game still running {timeout} s after quit ({r}); killing it')
         if self.alive():
             self.proc.terminate()
             try:

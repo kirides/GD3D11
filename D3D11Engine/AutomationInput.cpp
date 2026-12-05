@@ -19,6 +19,9 @@
 #include "zSTRING.h"
 #include "zCParser.h"
 
+/** CGameManager::Run()'s `this`, stored by the run-loop trampoline (CGameManager.h) on every iteration. */
+void* g_CGameManagerRunThis = nullptr;
+
 namespace AutomationInput {
     namespace {
         using GetDeviceStateFn = HRESULT( WINAPI* )(IDirectInputDevice7A*, DWORD, LPVOID);
@@ -491,8 +494,18 @@ namespace AutomationInput {
         }
 #endif
 
+        /** Ends the game the way its own "quit" does: CGameManager::exitGame (+0x14, G1 and G2) makes Run() return,
+            then Gothic shuts down normally (engine teardown, Gothic.ini written). Only where the run loop is hooked. */
+        bool RequestQuit() {
+            if ( !g_CGameManagerRunThis ) return false;
+            *reinterpret_cast<int*>( static_cast<BYTE*>( g_CGameManagerRunThis ) + 0x14 ) = 1;
+            Logging::Inf( "Automation: quit requested" );
+            return true;
+        }
+
         std::string Execute( const std::string& cmd, const std::string& arg ) {
             if ( cmd == "frametimes" ) return FrameTimes();
+            if ( cmd == "quit" ) return RequestQuit() ? "OK" : "ERR no game loop to quit (not in game yet?)";
 #ifdef AUTOMATION_HAS_GAME_CALLS
             if ( cmd == "applyini" ) return ApplyRuntimeSettings( arg == "reload" );
             if ( cmd == "reload" ) {
@@ -729,6 +742,11 @@ namespace AutomationInput {
         switch ( msg ) {
         case WM_MOUSEACTIVATE:
             result = MA_NOACTIVATE;  // a click on the window doesn't bring it forward or take focus
+            return true;
+        case WM_CLOSE:
+            // Closing the window (driver, taskbar) quits cleanly; Gothic itself ignores it.
+            if ( !RequestQuit() ) return false;
+            result = 0;
             return true;
         default:
             return false;
