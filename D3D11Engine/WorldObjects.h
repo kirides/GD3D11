@@ -582,6 +582,9 @@ struct VobLightInfo {
     EngineLifetime::Handle VobHandle;
     bool Retired = false;
     bool IsVobAlive() const { return !Retired && EngineLifetime::Resolve( VobHandle ) != nullptr; }
+    /** False while the light is out of the world but kept (oCWorld::DisableVob): it is in no BSP leaf, so it
+        lights nothing and must not hold a shadow slot. Set again when collection finds it in a leaf. */
+    bool InWorld = true;
 
     /** Flag to see if this vob was drawn in the current render pass. Used to collect the same vob only once. Cleared immediately. */
     std::atomic<size_t> VisibleInRenderPass;

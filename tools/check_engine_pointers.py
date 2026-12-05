@@ -8,6 +8,7 @@ how every use-after-free in this project started. New code keeps an EngineLifeti
 What counts: in renderer headers (D3D11Engine/**/*.h, without the engine-binding headers that describe the game's
 own classes), a member-like declaration of a zC*/oC* pointer, or a container whose element or key type is one.
 The existing ones are listed in tools/engine_pointer_baseline.txt; only lines that are not in it fail.
+A pointer kept next to its EngineLifetime handle is exempt when its line says `engine-ptr: managed`.
 
 Usage:  python tools/check_engine_pointers.py            check (exit 1 on new raw engine pointers)
         python tools/check_engine_pointers.py --update   rewrite the baseline from the current tree
@@ -49,6 +50,9 @@ def scan():
             rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
             with open(path, encoding="utf-8", errors="replace") as f:
                 for line in f:
+                    # A pointer that is paired with its lifetime handle (EngineLifetime) says so on its line.
+                    if "engine-ptr: managed" in line:
+                        continue
                     code = normalize(line)
                     if not code or code.startswith(("*", "/*")):
                         continue

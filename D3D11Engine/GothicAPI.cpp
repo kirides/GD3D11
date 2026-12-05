@@ -231,13 +231,46 @@ GothicAPI::~GothicAPI() {
     SAFE_DELETE( WrappedWorldMesh );
 }
 
+size_t GothicAPI::ScrubWrapperFromSideLists( const BaseVobInfo* info ) {
+    // By wrapper address, not by vob: UnlinkVob matches entries by their Vob field, so an entry whose wrapper
+    // names another (or a recycled) vob, or a FloatingVobs entry whose WaterBob flag changed, would survive it.
+    auto is = [info]( const BaseVobInfo* p ) { return p == info; };
+    size_t n = 0;
+    n += std::erase_if( SkeletalMeshVobs, is );
+    n += std::erase_if( AnimatedSkeletalVobs, is );
+    n += std::erase_if( NpcSkeletalVobs, is );
+    n += std::erase_if( VNSkeletalVobs, is );
+    n += std::erase_if( DynamicallyAddedVobs, is );
+    n += std::erase_if( DynamicMeshVobs, is );
+    n += std::erase_if( State->FloatingVobs, is );
+    return n;
+}
+
 void GothicAPI::RetireVobInfo( BaseVobInfo* info ) {
     if ( !info ) return;
+    // The side lists hold raw wrapper pointers and are walked every frame: whatever a removal path missed goes
+    // here, before the wrapper can be freed. A hit is a bug in that path (before, a use-after-free 4 frames on).
+    if ( const size_t stale = ScrubWrapperFromSideLists( info ) )
+        Logging::Wrn( "EngineLifetime: retired vob wrapper {} was still on {} side list entr{}; removed",
+            static_cast<const void*>( info ), stale, stale == 1 ? "y" : "ies" );
     // Marked now, freed a few frames later at a top-level point: a worker job, a GPU frame or a backend cache
     // that still holds the pointer reads a valid (retired) wrapper, never freed memory. The vob itself may be
     // dead already, so holders check IsVobAlive() before touching Vob.
     info->Retired = true;
     EngineLifetime::Retire( [info] { delete info; } );
+}
+
+void GothicAPI::DropStaleLightInfo( zCVobLight* light ) {
+    auto it = State->VobLightMap.find( light );
+    if ( it == State->VobLightMap.end() ) return;
+    VobLightInfo* stale = it->second;
+    Logging::Wrn( "EngineLifetime: light info {} outlived its light (address {} now names another); dropped",
+        static_cast<const void*>( stale ), static_cast<const void*>( light ) );
+    State->VobLightMap.erase( it );
+    ++LightMirrorEpoch;   // BSP light mirrors may still hold it
+    // Slots, frame lists and shadow caches keyed by this address belong to the dead light.
+    Engine::GraphicsEngine->OnVobRemovedFromWorld( light );
+    RetireVobLightInfo( stale );
 }
 
 void GothicAPI::RetireVobLightInfo( VobLightInfo* info ) {
@@ -869,9 +902,11 @@ void GothicAPI::ValidateLifetimes() {
         if ( !bad( vi ) && vi->VisualInfo && !LifetimeDebug::IsPoisoned( vi->VisualInfo ) && vi->VisualInfo->Retired )
             report( "VobInfo draws a retired visual info", vi->VisualInfo );
 
-    auto checkEffects = [&]( const std::vector<zCVob*>& list, std::string_view name ) {
+    auto checkEffects = [&]( const std::vector<TrackedVobRef>& list, std::string_view name ) {
         std::unordered_set<zCVob*> seen;
-        for ( zCVob* vob : list ) {
+        for ( const TrackedVobRef& ref : list ) {
+            zCVob* vob = ref.Vob;
+            if ( !ref.Get() ) { report( std::string( name ) + " holds a vob the engine destroyed", vob ); continue; }
             if ( !seen.insert( vob ).second ) report( std::string( name ) + " holds a vob twice", vob );
             if ( !State->RegisteredVobs.contains( vob ) ) report( std::string( name ) + " holds an unregistered (possibly freed) vob", vob );
         }
@@ -1385,8 +1420,8 @@ void GothicAPI::ResetVobs() {
     ResetVegetation();
 
     // Clear helper-lists
-    for ( zCVob* vob : ParticleEffectVobs ) {
-        DestroyParticleEffect( vob );
+    for ( const TrackedVobRef& ref : ParticleEffectVobs ) {
+        DestroyParticleEffect( ref.Vob );   // address only: erases our own map entry
     }
 
     FrameThunderPolyStrips.clear();
@@ -2298,7 +2333,11 @@ void GothicAPI::GetVisibleParticleEffectsList( std::vector<zCVob*>& pfxList ) {
 
         // By index: UpdateParticleFX can spawn a dependent emitter, whose OnAddVob appends to this vector.
         for ( size_t pfxIdx = 0; pfxIdx < ParticleEffectVobs.size(); ++pfxIdx ) {
-            zCVob* const it = ParticleEffectVobs[pfxIdx];
+            zCVob* const it = ParticleEffectVobs[pfxIdx].Get();
+            if ( !it ) {
+                DropDeadEffectRef( ParticleEffectVobs, pfxIdx--, "ParticleEffectVobs" );
+                continue;
+            }
             if ( XMVector3Greater( XMVector3LengthSq( it->GetPositionWorldXM() - camPos ), vVfxRangeSq ) ) {
                 // too far? It's ok for particles to not update and restart.
                 continue;
@@ -2342,7 +2381,12 @@ void GothicAPI::GetVisibleDecalList( std::vector<zCVob*>& decals ) {
 
     float vVfxRangeSq = RendererState.RendererSettings.VisualFXDrawRadius * RendererState.RendererSettings.VisualFXDrawRadius;
     float dist;
-    for ( auto const& it : DecalVobs ) {
+    for ( size_t decalIdx = 0; decalIdx < DecalVobs.size(); ++decalIdx ) {
+        zCVob* const it = DecalVobs[decalIdx].Get();
+        if ( !it ) {
+            DropDeadEffectRef( DecalVobs, decalIdx--, "DecalVobs" );
+            continue;
+        }
         XMStoreFloat( &dist, XMVector3LengthSq( it->GetPositionWorldXM() - camPos ) );
         if ( dist > vVfxRangeSq )
             continue;
@@ -2733,6 +2777,12 @@ void GothicAPI::OnRemovedVob( zCVob* vob, zCWorld* world, bool tearDownLight ) {
     // fail), the map must never keep a VobLightInfo whose zCVobLight is about to be freed.
     // Before the RegisteredVobs early-out: a zCVobLight has no visual, so OnAddVob never registers it.
     VobLightInfo* dyingLight = nullptr;
+    if ( !tearDownLight ) {
+        // Disabled, not destroyed: the info stays for the light's return, but it is out of every leaf, so the
+        // shadow slot selectors must let its cube go (see VobLightInfo::InWorld).
+        if ( auto lit = State->VobLightMap.find( static_cast<zCVobLight*>(vob) ); lit != State->VobLightMap.end() )
+            lit->second->InWorld = false;
+    }
     if ( tearDownLight ) {
         if ( auto lit = State->VobLightMap.find( static_cast<zCVobLight*>(vob) ); lit != State->VobLightMap.end() ) {
             dyingLight = lit->second;
@@ -2822,15 +2872,25 @@ void GothicAPI::EraseFromVobsByVisual( zCVob* vob ) {
 }
 
 void GothicAPI::UnlinkEffectVob( zCVob* vob ) {
-    if ( auto pit = std::ranges::find( ParticleEffectVobs, vob ); pit != ParticleEffectVobs.end() ) {
-        DestroyParticleEffect( *pit );
+    auto same = [vob]( const TrackedVobRef& ref ) { return ref.Vob == vob; };
+    if ( auto pit = std::ranges::find_if( ParticleEffectVobs, same ); pit != ParticleEffectVobs.end() ) {
+        DestroyParticleEffect( pit->Vob );
         *pit = ParticleEffectVobs.back();
         ParticleEffectVobs.pop_back();
     }
-    if ( auto dit = std::ranges::find( DecalVobs, vob ); dit != DecalVobs.end() ) {
+    if ( auto dit = std::ranges::find_if( DecalVobs, same ); dit != DecalVobs.end() ) {
         *dit = DecalVobs.back();
         DecalVobs.pop_back();
     }
+}
+
+void GothicAPI::DropDeadEffectRef( std::vector<TrackedVobRef>& list, size_t index, const char* name ) {
+    // Only reachable when a removal path missed this vob: before handles, the next read was a use-after-free.
+    Logging::Wrn( "EngineLifetime: {} held vob {} after the engine destroyed it; dropped", name,
+        static_cast<const void*>( list[index].Vob ) );
+    DestroyParticleEffect( list[index].Vob );   // address only
+    list[index] = list.back();
+    list.pop_back();
 }
 
 void GothicAPI::UnlinkVob( zCVob* vob ) {
@@ -2980,6 +3040,9 @@ void GothicAPI::OnSetVisual( zCVob* vob ) {
 
 /** Called when a VOB got added to the BSP-Tree */
 void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
+    // A kept light coming back (oCWorld::EnableVob): it may compete for a shadow slot again.
+    if ( auto lit = State->VobLightMap.find( static_cast<zCVobLight*>(vob) ); lit != State->VobLightMap.end() )
+        lit->second->InWorld = true;
     if ( !vob->GetVisual() ) return; // Don't need it if we can't render it
 #ifdef BUILD_SPACER
     if ( strncmp( vob->GetVisual()->GetObjectName(), "INVISIBLE_", strlen( "INVISIBLE_" ) ) == 0 )
@@ -3129,10 +3192,10 @@ void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
             }
             break;
         } else if ( ext == ".PFX" ) {
-            ParticleEffectVobs.push_back( vob );
+            ParticleEffectVobs.emplace_back( vob );
             break;
         } else if ( ext == ".TGA" ) {
-            DecalVobs.push_back( vob );
+            DecalVobs.emplace_back( vob );
             break;
         }
     }
@@ -3867,9 +3930,14 @@ void GothicAPI::OnParticleFXDeleted( zCParticleFX* pfx ) {
     // Remove this from our list
     size_t i = 0, end = ParticleEffectVobs.size();
     while ( i < end ) {
-        zCVob* pfxVob = ParticleEffectVobs[i];
+        zCVob* pfxVob = ParticleEffectVobs[i].Get();
+        if ( !pfxVob ) {
+            DropDeadEffectRef( ParticleEffectVobs, i, "ParticleEffectVobs" );
+            --end;
+            continue;
+        }
         if ( pfxVob->GetVisual() == reinterpret_cast<zCVisual*>(pfx) ) {
-            DestroyParticleEffect( ParticleEffectVobs[i] );
+            DestroyParticleEffect( pfxVob );
             ParticleEffectVobs[i] = ParticleEffectVobs.back();
             ParticleEffectVobs.pop_back();
             --end;
@@ -5908,8 +5976,13 @@ void GothicAPI::BuildBspVobMapCacheHelper( zCBspBase* base ) {
         for ( int i = 0; i < leaf->LightVobList.NumInArray; i++ ) {
             zCVobLight* vob = leaf->LightVobList.Array[i];
 
-            // Add the light to the map if not already done
+            // Add the light to the map if not already done (an entry left by a dead light at this address
+            // is dropped first, see DropStaleLightInfo)
             auto vit = State->VobLightMap.find( vob );
+            if ( vit != State->VobLightMap.end() && !vit->second->IsVobAlive() ) {
+                DropStaleLightInfo( vob );
+                vit = State->VobLightMap.find( vob );
+            }
             if ( vit == State->VobLightMap.end() ) {
                 VobLightInfo* vi = new VobLightInfo;
                 vi->VobHandle = EngineLifetime::Track( EngineLifetime::Kind::Vob, vob );
@@ -8050,6 +8123,12 @@ static void CollectLeafVobs(
 
             if ( !vi ) {
                 auto vit = VobLightMap.find( vob );
+                // A light that died without its removal reaching us leaves an entry a new light at the same
+                // address would inherit (its range, PFX flag and shadow cube). Its handle tells it apart.
+                if ( vit != VobLightMap.end() && !vit->second->IsVobAlive() ) {
+                    Engine::GAPI->DropStaleLightInfo( vob );
+                    vit = VobLightMap.find( vob );
+                }
                 if ( vit == VobLightMap.end() ) {
                     // Add if not. This light must have been added during gameplay
                     VobLightInfo* nvi = new VobLightInfo;
@@ -8097,6 +8176,7 @@ static void CollectLeafVobs(
             // light instead of once per (light, leaf) pair is pure profit. Safe because a leaf with
             // clipResult==CONTAINS holds the light's centre inside the frustum anyway, so the test
             // it skips could not have rejected the light either.
+            vi->InWorld = true;   // it is in this leaf's list, so back in the world (see VobLightInfo::InWorld)
             if ( !visitor->Visit( vi ) ) continue;
 
 

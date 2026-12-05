@@ -123,6 +123,18 @@ enum EBspTreeCollectFlags : unsigned int {
  *  The mirror cannot go stale: a static vob that moves is pulled out of every leaf list by
  *  MoveVobFromBspToDynamic (from OnVobMoved) *before* its transform is applied, so a VOB that is
  *  in a leaf list is by construction a VOB that has not moved since it was put there. */
+/** A zCVob* kept together with its lifetime handle. Get() is null once the engine destroyed the vob, so a list
+ *  whose removal path was missed skips (and drops) the entry instead of reading freed memory, and a recycled
+ *  address can't pass for the dead vob. */
+struct TrackedVobRef {
+    zCVob* Vob = nullptr;   // engine-ptr: managed (only used after Get() resolved Handle, or as an address)
+    EngineLifetime::Handle Handle;
+
+    TrackedVobRef() = default;
+    explicit TrackedVobRef( zCVob* vob ) : Vob( vob ), Handle( EngineLifetime::Track( EngineLifetime::Kind::Vob, vob ) ) {}
+    zCVob* Get() const { return EngineLifetime::Resolve( Handle ) ? Vob : nullptr; }
+};
+
 struct LeafVobEntry {
     DirectX::XMFLOAT3 Position;
     VobInfo* Info;
@@ -484,6 +496,12 @@ public:
         retire queue is empty. Everything the old world owns can then be freed or reused at once. */
     void WaitUntilWorldResourcesUnused();
     void RetireVisualInfo( MeshVisualInfo* info );
+    /** Removes `info` from every side list (skeletal, animated, NPC, dynamic, floating) by address. Returns how
+        many entries it found. Called for every retired vob wrapper, so none can stay listed once freed. */
+    size_t ScrubWrapperFromSideLists( const BaseVobInfo* info );
+    /** The VobLightMap entry for `light` names a light that died (stale handle) and a new light now lives at
+        the address: drops and retires the old info so the new light gets its own. */
+    void DropStaleLightInfo( zCVobLight* light );
     void RetireVisualInfo( SkeletalMeshVisualInfo* info );
 
     /** Takes an effect (.PFX) or decal (.TGA) vob out of ParticleEffectVobs / DecalVobs. Address compare only. */
@@ -1245,8 +1263,10 @@ private:
     std::vector<SkeletalVobInfo*> VNSkeletalVobs;
 
     /** List of Vobs having a zCParticleFX-Visual */
-    std::vector<zCVob*> ParticleEffectVobs;
-    std::vector<zCVob*> DecalVobs;
+    std::vector<TrackedVobRef> ParticleEffectVobs;
+    std::vector<TrackedVobRef> DecalVobs;
+    /** Drops entries whose vob the engine destroyed while still listed (a missed removal). Logs each. */
+    void DropDeadEffectRef( std::vector<TrackedVobRef>& list, size_t index, const char* name );
 
     /** DrawHelperVisuals scratch, reused across frames */
     std::vector<zCBspBase*> HelperVisualNodes;
