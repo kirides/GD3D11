@@ -3,6 +3,7 @@
 #include "D3D12GraphicsEngine.h"
 #include "UploadPeaks.h"
 #include <thread>
+#include <bit>
 #include "D3D12Fsr1Late.h"
 #include "D3D12LineRenderer.h"
 #include "D3D12Ocean.h"
@@ -844,6 +845,7 @@ bool D3D12GraphicsEngine::AcquireStagingSpaceLocked( UINT64 size, UINT64 alignme
 	Rhi::Resource** outResource, UINT64* outOffset, uint8_t** outCpuPtr ) {
 	// Caller holds m_CopyQueueMutex.
 	if ( size > kStagingChunkSize ) return false;   // too big to pool — dedicated resource instead
+	m_StagingLastUse = GetTickCount64();
 	if ( alignment == 0 ) alignment = 1;
 
 	auto tryFit = [&]( StagingChunk& chunk ) {
@@ -2582,7 +2584,8 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     Rhi::DescriptorHeap* heaps[] = { m_SrvHeap.Get() };
     m_CmdList->SetDescriptorHeaps( 1, heaps );
 
-    GrowUploadRings();
+    ResizeUploadRings();
+    TrimStagingPool();
     {
         using UploadPeaks::Ring;
         UploadPeaks::Note( Ring::UI, m_UIVertexBufferOffset, m_UIVertexBufferCapacity );
@@ -3365,7 +3368,7 @@ bool D3D12GraphicsEngine::CreateUploadRing( UploadRing ring, UINT capacity ) {
 }
 
 
-void D3D12GraphicsEngine::GrowUploadRings() {
+void D3D12GraphicsEngine::ResizeUploadRings() {
     bool shadowOverflow = false;
     for ( bool logged : m_ShadowInstanceOverflowLogged ) shadowOverflow |= logged;
     const struct { UploadRing Ring; UINT Used, Capacity; bool Overflowed; } rings[] = {
@@ -3379,18 +3382,50 @@ void D3D12GraphicsEngine::GrowUploadRings() {
         { UploadRing::Particles, m_ParticleInstanceBufferOffset, m_ParticleInstanceBufferCapacity, m_ParticleInstanceOverflowLogged },
         { UploadRing::Decals, m_DecalInstanceBufferOffset, m_DecalInstanceBufferCapacity, m_DecalInstanceOverflowLogged },
     };
+    // A ring that grew for a burst shrinks again once a 10 s window never used more than an eighth of it.
+    constexpr uint64_t kShrinkWindowMs = 10000;
+    const uint64_t now = GetTickCount64();
+    const bool windowDone = now - m_UploadRingWindowStart >= kShrinkWindowMs;
     for ( const auto& r : rings ) {
-        const UINT max = kUploadRings[static_cast<size_t>( r.Ring )].Max;
-        if ( r.Capacity == 0 || r.Capacity >= max || ( !r.Overflowed && r.Used <= r.Capacity / 2 ) ) continue;
-        // Overflow: the dropped bytes are unknown, so jump 4x; else double.
-        const UINT grown = static_cast<UINT>( std::min<UINT64>( max, static_cast<UINT64>( r.Capacity ) * ( r.Overflowed ? 4u : 2u ) ) );
-        if ( CreateUploadRing( r.Ring, grown ) )
-            Logging::Inf( "D3D12: {} grew {} -> {} KiB per frame (used {} KiB{}).", kUploadRings[static_cast<size_t>( r.Ring )].Name,
-                r.Capacity / 1024, grown / 1024, r.Used / 1024, r.Overflowed ? ", overflowed" : "" );
-        else if ( !std::exchange( m_UploadRingGrowFailed[static_cast<size_t>( r.Ring )], true ) )
-            Logging::Wrn( "D3D12: failed to grow {} to {} KiB; it keeps {} KiB.", kUploadRings[static_cast<size_t>( r.Ring )].Name,
-                grown / 1024, r.Capacity / 1024 );
+        const size_t idx = static_cast<size_t>( r.Ring );
+        const UploadRingInfo& info = kUploadRings[idx];
+        const UINT used = r.Overflowed ? r.Capacity : r.Used;
+        m_UploadRingWindowPeak[idx] = std::max( m_UploadRingWindowPeak[idx], used );
+        if ( r.Capacity == 0 ) continue;
+        UINT target = r.Capacity;
+        if ( r.Capacity < info.Max && ( r.Overflowed || r.Used > r.Capacity / 2 ) ) {
+            // Overflow: the dropped bytes are unknown, so jump 4x; else double.
+            target = static_cast<UINT>( std::min<UINT64>( info.Max, static_cast<UINT64>( r.Capacity ) * ( r.Overflowed ? 4u : 2u ) ) );
+        } else if ( windowDone && r.Capacity > info.Initial && m_UploadRingWindowPeak[idx] <= r.Capacity / 8 ) {
+            target = std::max( info.Initial, std::bit_ceil( std::max( m_UploadRingWindowPeak[idx], 1u ) * 4u ) );
+        }
+        if ( target == r.Capacity ) continue;
+        if ( CreateUploadRing( r.Ring, target ) ) {
+            Logging::Inf( "D3D12: {} {} {} -> {} KiB per frame (used {} KiB{}).", info.Name, target > r.Capacity ? "grew" : "shrank",
+                r.Capacity / 1024, target / 1024, ( target > r.Capacity ? used : m_UploadRingWindowPeak[idx] ) / 1024,
+                r.Overflowed ? ", overflowed" : "" );
+            m_UploadRingWindowPeak[idx] = 0;
+        } else if ( !std::exchange( m_UploadRingGrowFailed[idx], true ) ) {
+            Logging::Wrn( "D3D12: failed to resize {} to {} KiB; it keeps {} KiB.", info.Name, target / 1024, r.Capacity / 1024 );
+        }
     }
+    if ( windowDone ) {
+        m_UploadRingWindowStart = now;
+        std::fill( std::begin( m_UploadRingWindowPeak ), std::end( m_UploadRingWindowPeak ), 0u );
+    }
+}
+
+
+void D3D12GraphicsEngine::TrimStagingPool() {
+    // After 10 s without a pooled upload, keep one idle chunk; a world load's burst grows it again.
+    constexpr uint64_t kIdleMs = 10000;
+    constexpr size_t kKeep = 1;
+    std::unique_lock lock( m_CopyQueueMutex, std::try_to_lock );
+    if ( !lock || m_FreeStagingChunks.size() <= kKeep || GetTickCount64() - m_StagingLastUse < kIdleMs ) return;
+    const size_t drop = m_FreeStagingChunks.size() - kKeep;
+    m_FreeStagingChunks.resize( kKeep );   // idle chunks: the GPU finished their copies
+    m_LiveStagingChunks -= drop;
+    Logging::Inf( "D3D12: released {} idle staging chunks ({} MiB).", drop, ( drop * kStagingChunkSize ) >> 20 );
 }
 
 

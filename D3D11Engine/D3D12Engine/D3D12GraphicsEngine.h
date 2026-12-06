@@ -69,8 +69,8 @@ class D3D12GpuTimers;
     original UseGpuUploadRings set). Constants: root CBVs (shadow, fog, sky, water, motion, ...). Vertices: UI, FX
     and line streams. DrawArgs: ExecuteIndirect argument rings (D3D12 only: Vulkan's CPU replay reads them back). */
 enum class GpuRing : uint8_t { Instances, Constants, Vertices, DrawArgs, Count };
-/** Per-frame upload rings that start small and grow at frame start (every slot at once, up to a cap) after a frame
-    used more than half of one or overflowed it. */
+/** Per-frame upload rings that start small, grow at frame start (every slot at once, up to a cap) after a frame used
+    more than half of one or overflowed it, and shrink back after 10 s of using under an eighth. */
 enum class UploadRing : uint8_t { UI, Lines, Fx, VobInstances, ShadowInstances, Skeletal, Particles, Decals, Count };
 struct FrameSkelDraw;
 struct FrameAttachDraw;
@@ -707,7 +707,8 @@ private:
 
     std::vector<StagingChunk> m_FreeStagingChunks;      // idle, GPU is done reading them
     std::vector<StagingChunk> m_CopyBatchStagingChunks; // in use by the currently open batch
-    size_t m_LiveStagingChunks = 0;                     // free + in-batch + pending; only ever grows to the cap
+    size_t m_LiveStagingChunks = 0;                     // free + in-batch + pending, up to the cap
+    uint64_t m_StagingLastUse = 0;                      // GetTickCount64 of the last pooled upload
 
     struct PendingCopyRelease {
         UINT64 FenceValue = 0;
@@ -1429,9 +1430,12 @@ private:
     // (Re)creates every frame slot of `ring` at `capacity` bytes (per slice); replaced buffers retire after their frames.
     bool CreateUploadRing( UploadRing ring, UINT capacity );
     bool CreateUploadRing( UploadRing ring );                 // at its initial size
-    void GrowUploadRings();                                   // OnBeginFrame, before the cursors reset
+    void ResizeUploadRings();                                 // frame start, before the cursors reset
+    void TrimStagingPool();                                   // frame start: idle staging chunks back to the minimum
     std::atomic<UINT> m_ShadowInstanceSliceUsed{ 0 };         // largest shadow slice cursor this frame
     bool m_UploadRingGrowFailed[static_cast<size_t>( UploadRing::Count )] = {};   // warn once per ring
+    UINT m_UploadRingWindowPeak[static_cast<size_t>( UploadRing::Count )] = {};   // since m_UploadRingWindowStart
+    uint64_t m_UploadRingWindowStart = 0;                                          // GetTickCount64
     // True once the GPU finished every earlier frame, i.e. what this frame submitted is all it has left.
     bool GpuCaughtUp() const;
     // Submits the scene so far when the GPU would otherwise run dry, then restores the scene RT/viewport.
