@@ -1,6 +1,7 @@
 #include "../pch.h"
 #include "VulkanRhiInternal.h"
 #include "../Logger.h"
+#include "../D3D12Engine/UploadPeaks.h"
 
 #include <algorithm>
 
@@ -255,6 +256,9 @@ namespace VulkanRhi {
     HRESULT CommandAllocatorImpl::Reset() {
         if ( m_Device->CheckResult( vkResetCommandPool( m_Device->Vk(), m_Pool, 0 ), "vkResetCommandPool" ) ) return E_FAIL;
         m_NextCommandBuffer = 0;
+        if ( m_CurrentChunk < m_Chunks.size() )
+            UploadPeaks::Note( UploadPeaks::Ring::VkRootConstants, m_CurrentChunk * kChunkSize + m_Chunks[m_CurrentChunk].Offset,
+                m_Chunks.size() * kChunkSize );
         for ( Chunk& c : m_Chunks ) c.Offset = 0;
         for ( PreprocessChunk& c : m_Preprocess ) c.Offset = 0;
         m_CurrentChunk = 0;

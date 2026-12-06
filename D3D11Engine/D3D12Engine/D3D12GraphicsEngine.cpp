@@ -1,6 +1,9 @@
 // D3D12GraphicsEngine — core: device/queues/swapchain/frame/present/uploads/resources.
 #include "../pch.h"
 #include "D3D12GraphicsEngine.h"
+#include "UploadPeaks.h"
+#include <thread>
+#include <bit>
 #include "D3D12Fsr1Late.h"
 #include "D3D12LineRenderer.h"
 #include "D3D12Ocean.h"
@@ -746,6 +749,65 @@ bool D3D12GraphicsEngine::UploadTextureSubresources( Rhi::Resource* dst, const D
     UINT64 totalBytes = 0;
     device->GetCopyableFootprints( &desc, 0, numSubresources, 0, layouts.data(), numRows.data(), rowSizes.data(), &totalBytes );
 
+    // `base` is the staging buffer's CPU address; the footprints' offsets are relative to it.
+    auto writeRows = [&]( BYTE* base ) {
+        for ( UINT i = 0; i < numSubresources; ++i ) {
+            BYTE* dstSlice = base + layouts[i].Offset;
+            const BYTE* srcData = reinterpret_cast<const BYTE*>( subresources[i].pData );
+            for ( UINT row = 0; row < numRows[i]; ++row ) {
+                memcpy( dstSlice + static_cast<SIZE_T>( layouts[i].Footprint.RowPitch ) * row,
+                    srcData + static_cast<SIZE_T>( subresources[i].RowPitch ) * row,
+                    static_cast<SIZE_T>( rowSizes[i] ) );
+            }
+        }
+    };
+    auto recordCopies = [&]( Rhi::Resource* staging ) {
+        for ( UINT i = 0; i < numSubresources; ++i ) {
+            Rhi::TextureCopyLocation dstLoc = {};
+            dstLoc.pResource = dst;
+            dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            dstLoc.SubresourceIndex = i;
+            Rhi::TextureCopyLocation srcLoc = {};
+            srcLoc.pResource = staging;
+            srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            srcLoc.PlacedFootprint = layouts[i];
+            m_CopyBatchList->CopyTextureRegion( &dstLoc, 0, 0, 0, &srcLoc, nullptr );
+        }
+        m_CopyBatchDestResources.emplace_back( dst );   // see PendingCopyRelease::DestResources
+        m_CopyBatchBytes += totalBytes;
+    };
+
+    // Pooled staging: reserve + record under the lock, fill outside it (the flush waits for writers).
+    {
+        BYTE* cpu = nullptr;
+        bool flush = false;
+        {
+            std::scoped_lock lock( m_CopyQueueMutex );
+            if ( !BeginCopyBatch() ) return false;
+            Rhi::Resource* staging = nullptr;
+            UINT64 offset = 0;
+            uint8_t* at = nullptr;
+            if ( AcquireStagingSpaceLocked( totalBytes, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, &staging, &offset, &at ) ) {
+                for ( auto& l : layouts ) l.Offset += offset;
+                recordCopies( staging );
+                m_CopyBatchWriters.fetch_add( 1, std::memory_order_relaxed );
+                cpu = at - offset;
+                flush = m_CopyBatchBytes >= kCopyBatchFlushThresholdBytes;
+                ReleaseCompletedCopyResources( m_CopyFence->GetCompletedValue() );
+            }
+        }
+        if ( cpu ) {
+            writeRows( cpu );
+            m_CopyBatchWriters.fetch_sub( 1, std::memory_order_release );
+            if ( flush ) {
+                std::scoped_lock lock( m_CopyQueueMutex );
+                FlushTextureUploadsLocked();
+            }
+            return true;
+        }
+    }
+
+    // Bigger than a chunk, or the pool is at its cap: a dedicated staging resource, freed after the batch's fence.
     D3D12_RESOURCE_DESC bufDesc = {};
     bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
     bufDesc.Width = totalBytes;
@@ -756,62 +818,26 @@ bool D3D12GraphicsEngine::UploadTextureSubresources( Rhi::Resource* dst, const D
     bufDesc.SampleDesc.Count = 1;
     bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
-    D3D12MA::ALLOCATION_DESC allocDesc = {};
-    allocDesc.HeapType = DefaultUploadHeapType;
+    ComPtr<Rhi::Resource> upload;
+    if ( FAILED( m_Rhi->CreateResource( DefaultUploadHeapType, &bufDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, upload.ReleaseAndGetAddressOf() ) ) )
+        return false;
+    BYTE* mapped = nullptr;
+    D3D12_RANGE noRead = { 0, 0 };
+    if ( FAILED( upload->Map( 0, &noRead, reinterpret_cast<void**>( &mapped ) ) ) )
+        return false;
+    writeRows( mapped );
+    upload->Unmap( 0, nullptr );
 
-	ComPtr<Rhi::Resource> upload;
-	if ( FAILED( m_Rhi->CreateResource( allocDesc.HeapType, &bufDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, upload.ReleaseAndGetAddressOf() ) ) ) {
-		return false;
-	}
-
-	BYTE* mapped = nullptr;
-	D3D12_RANGE noRead = { 0, 0 };
-	if ( FAILED( upload->Map( 0, &noRead, reinterpret_cast<void**>(&mapped) ) ) )
-		return false;
-
-	for ( UINT i = 0; i < numSubresources; ++i ) {
-		BYTE* dstSlice = mapped + layouts[i].Offset;
-		const BYTE* srcData = reinterpret_cast<const BYTE*>( subresources[i].pData );
-		for ( UINT row = 0; row < numRows[i]; ++row ) {
-			memcpy( dstSlice + static_cast<SIZE_T>( layouts[i].Footprint.RowPitch ) * row,
-				srcData + static_cast<SIZE_T>( subresources[i].RowPitch ) * row,
-				static_cast<SIZE_T>( rowSizes[i] ) );
-		}
-	}
-	upload->Unmap( 0, nullptr );
-
-	// Record the copy into the shared, batched copy command list (submitted once at flush). The lock
-	// serializes recording into the single list and guards the batch bookkeeping — see the header note.
     std::scoped_lock lock( m_CopyQueueMutex );
-	if ( !BeginCopyBatch() )
-		return false;
-
-	for ( UINT i = 0; i < numSubresources; ++i ) {
-		Rhi::TextureCopyLocation dstLoc = {};
-		dstLoc.pResource = dst;
-		dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-		dstLoc.SubresourceIndex = i;
-
-		Rhi::TextureCopyLocation srcLoc = {};
-		srcLoc.pResource = upload.Get();
-		srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-		srcLoc.PlacedFootprint = layouts[i];
-
-		m_CopyBatchList->CopyTextureRegion( &dstLoc, 0, 0, 0, &srcLoc, nullptr );
-	}
-
-	// Keep the staging buffer alive until the batch's copies complete (moved to the pending list at flush).
-	m_CopyBatchUploadResources.push_back( std::move( upload ) );
-	m_CopyBatchDestResources.emplace_back( dst );   // and the destination — see PendingCopyRelease::DestResources
-	m_CopyBatchBytes += totalBytes;
-
-	// Bound VA/memory growth during a long world-load burst that never Presents: flush mid-burst once
-	// the accumulated staging crosses the threshold. Still one submit per threshold-worth, not per texture.
-	if ( m_CopyBatchBytes >= kCopyBatchFlushThresholdBytes )
-		FlushTextureUploadsLocked();
-
-	ReleaseCompletedCopyResources( m_CopyFence->GetCompletedValue() );
-	return true;
+    if ( !BeginCopyBatch() )
+        return false;
+    recordCopies( upload.Get() );
+    m_CopyBatchUploadResources.push_back( std::move( upload ) );   // alive until the batch's copies complete
+    // Bound VA/memory growth during a long world-load burst that never Presents.
+    if ( m_CopyBatchBytes >= kCopyBatchFlushThresholdBytes )
+        FlushTextureUploadsLocked();
+    ReleaseCompletedCopyResources( m_CopyFence->GetCompletedValue() );
+    return true;
 }
 
 
@@ -819,6 +845,7 @@ bool D3D12GraphicsEngine::AcquireStagingSpaceLocked( UINT64 size, UINT64 alignme
 	Rhi::Resource** outResource, UINT64* outOffset, uint8_t** outCpuPtr ) {
 	// Caller holds m_CopyQueueMutex.
 	if ( size > kStagingChunkSize ) return false;   // too big to pool — dedicated resource instead
+	m_StagingLastUse = GetTickCount64();
 	if ( alignment == 0 ) alignment = 1;
 
 	auto tryFit = [&]( StagingChunk& chunk ) {
@@ -889,29 +916,34 @@ bool D3D12GraphicsEngine::UploadBufferData( Rhi::Resource* dst, UINT64 dstOffset
 
 	// Record into the shared batched copy list (submitted once at flush) — same rationale as
 	// UploadTextureSubresources: no per-call CreateCommandList / ExecuteCommandLists / cross-queue Wait.
-	// Fast path: suballocate from the persistently-mapped staging pool. The memcpy runs under the lock
-	// because the space belongs to the shared pool, but a pooled upload is a mesh's VB/IB — small, and
-	// far cheaper than the CreateResource it replaces.
+	// Fast path: suballocate from the persistently-mapped staging pool. Reserve + record under the lock, memcpy
+	// outside it so loader threads fill in parallel; the flush waits for every writer.
 	{
-		std::unique_lock<std::mutex> lock( m_CopyQueueMutex );
-		if ( !BeginCopyBatch() )
-			return false;
-
-		Rhi::Resource* stagingResource = nullptr;
-		UINT64 stagingOffset = 0;
 		uint8_t* stagingCpu = nullptr;
-
-		// 16-byte alignment: CopyBufferRegion imposes none, this is purely so the memcpy lands aligned.
-		if ( AcquireStagingSpaceLocked( sizeInBytes, 16, &stagingResource, &stagingOffset, &stagingCpu ) ) {
+		bool flush = false;
+		{
+			std::scoped_lock lock( m_CopyQueueMutex );
+			if ( !BeginCopyBatch() )
+				return false;
+			Rhi::Resource* stagingResource = nullptr;
+			UINT64 stagingOffset = 0;
+			// 16-byte alignment: CopyBufferRegion imposes none, this is purely so the memcpy lands aligned.
+			if ( AcquireStagingSpaceLocked( sizeInBytes, 16, &stagingResource, &stagingOffset, &stagingCpu ) ) {
+				m_CopyBatchList->CopyBufferRegion( dst, dstOffset, stagingResource, stagingOffset, sizeInBytes );
+				m_CopyBatchDestResources.emplace_back( dst );   // see PendingCopyRelease::DestResources
+				m_CopyBatchBytes += sizeInBytes;
+				m_CopyBatchWriters.fetch_add( 1, std::memory_order_relaxed );
+				flush = m_CopyBatchBytes >= kCopyBatchFlushThresholdBytes;
+				ReleaseCompletedCopyResources( m_CopyFence->GetCompletedValue() );
+			}
+		}
+		if ( stagingCpu ) {
 			memcpy( stagingCpu, srcData, sizeInBytes );
-			m_CopyBatchList->CopyBufferRegion( dst, dstOffset, stagingResource, stagingOffset, sizeInBytes );
-
-			m_CopyBatchDestResources.emplace_back( dst );   // see PendingCopyRelease::DestResources
-			m_CopyBatchBytes += sizeInBytes;
-			if ( m_CopyBatchBytes >= kCopyBatchFlushThresholdBytes )
+			m_CopyBatchWriters.fetch_sub( 1, std::memory_order_release );
+			if ( flush ) {
+				std::scoped_lock lock( m_CopyQueueMutex );
 				FlushTextureUploadsLocked();
-
-			ReleaseCompletedCopyResources( m_CopyFence->GetCompletedValue() );
+			}
 			return true;
 		}
 	}
@@ -1025,6 +1057,8 @@ bool D3D12GraphicsEngine::BeginCopyBatch() {
 
 void D3D12GraphicsEngine::FlushTextureUploadsLocked() {
 	if ( !m_CopyBatchOpen ) return;
+	// Uploaders fill reserved staging space outside the lock; the batch may only go out once they are done.
+	while ( m_CopyBatchWriters.load( std::memory_order_acquire ) != 0 ) std::this_thread::yield();
 	m_CopyBatchOpen = false;
 
 	if ( FAILED( m_CopyBatchList->Close() ) ) {
@@ -2550,6 +2584,22 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     Rhi::DescriptorHeap* heaps[] = { m_SrvHeap.Get() };
     m_CmdList->SetDescriptorHeaps( 1, heaps );
 
+    ResizeUploadRings();
+    TrimStagingPool();
+    {
+        using UploadPeaks::Ring;
+        UploadPeaks::Note( Ring::UI, m_UIVertexBufferOffset, m_UIVertexBufferCapacity );
+        UploadPeaks::Note( Ring::Lines, m_LineVertexBufferOffset, m_LineVertexBufferCapacity );
+        UploadPeaks::Note( Ring::Fx, m_FxVertexBufferOffset, m_FxVertexBufferCapacity );
+        UploadPeaks::Note( Ring::VobInstances, m_VobInstanceBufferOffset, m_VobInstanceBufferCapacity );
+        UploadPeaks::Note( Ring::Skeletal, m_SkeletalCBBufferOffset, m_SkeletalCBBufferCapacity );
+        UploadPeaks::Note( Ring::Particles, m_ParticleInstanceBufferOffset, m_ParticleInstanceBufferCapacity );
+        UploadPeaks::Note( Ring::Decals, m_DecalInstanceBufferOffset, m_DecalInstanceBufferCapacity );
+        UploadPeaks::Note( Ring::WorldDraws, uint64_t( m_WorldDrawCount ) * sizeof( WorldDrawCommand ),
+            uint64_t( kMaxWorldDrawCommands ) * sizeof( WorldDrawCommand ) );
+        UploadPeaks::Note( Ring::VobDraws, uint64_t( m_VobDrawCount ) * sizeof( VobDrawCommand ),
+            uint64_t( kMaxVobDrawCommands ) * sizeof( VobDrawCommand ) );
+    }
     // Reset the per-frame 2D vertex ring + VOB instance ring + default the viewport to the full backbuffer.
     m_UIVertexBufferOffset = 0;
     m_UIOverflowLogged = false;
@@ -3246,6 +3296,136 @@ HRESULT D3D12GraphicsEngine::CreateGpuReadRing( const D3D12_RESOURCE_DESC& desc,
             kNames[idx], static_cast<uint32_t>( hr ) );
     }
     return m_Rhi->CreateResource( DefaultUploadHeapType, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, out.ReleaseAndGetAddressOf(), 0 );
+}
+
+
+namespace {
+    struct UploadRingInfo { UINT Initial, Max; GpuRing Class; const char* Name; };
+    // Initial sizes are several times the busiest measured frame; caps are the old fixed sizes.
+    constexpr UploadRingInfo kUploadRings[] = {
+        { 1u << 20,   16u << 20, GpuRing::Vertices,  "UIVertexRing" },
+        { 256u << 10, 4u << 20,  GpuRing::Vertices,  "LineVertexRing" },
+        { 256u << 10, 2u << 20,  GpuRing::Vertices,  "FxVertexRing" },
+        { 1u << 20,   8u << 20,  GpuRing::Instances, "VobInstanceRing" },
+        { 256u << 10, 2u << 20,  GpuRing::Instances, "ShadowVobInstanceRing" },   // per slice
+        { 1u << 20,   8u << 20,  GpuRing::Instances, "SkeletalCBRing" },
+        { 1u << 20,   8u << 20,  GpuRing::Instances, "ParticleInstanceRing" },
+        { 512u << 10, 4u << 20,  GpuRing::Instances, "DecalInstanceRing" },
+    };
+    static_assert( std::size( kUploadRings ) == static_cast<size_t>( UploadRing::Count ) );
+}
+
+
+bool D3D12GraphicsEngine::CreateUploadRing( UploadRing ring ) {
+    return CreateUploadRing( ring, GpuDebug::TinyUploadRings() ? 4096u : kUploadRings[static_cast<size_t>( ring )].Initial );
+}
+
+
+bool D3D12GraphicsEngine::CreateUploadRing( UploadRing ring, UINT capacity ) {
+    ComPtr<Rhi::Resource>* res = nullptr;
+    uint8_t** ptr = nullptr;
+    UINT* cap = nullptr;
+    UINT slices = 1;
+    switch ( ring ) {
+    case UploadRing::UI:              res = m_UIVertexBuffer; ptr = m_UIVertexBufferPtr; cap = &m_UIVertexBufferCapacity; break;
+    case UploadRing::Lines:           res = m_LineVertexBuffer; ptr = m_LineVertexBufferPtr; cap = &m_LineVertexBufferCapacity; break;
+    case UploadRing::Fx:              res = m_FxVertexBuffer; ptr = m_FxVertexBufferPtr; cap = &m_FxVertexBufferCapacity; break;
+    case UploadRing::VobInstances:    res = m_VobInstanceBuffer; ptr = m_VobInstanceBufferPtr; cap = &m_VobInstanceBufferCapacity; break;
+    case UploadRing::ShadowInstances: res = m_ShadowVobInstanceBuffer; ptr = m_ShadowVobInstanceBufferPtr; cap = &m_ShadowInstanceSliceCapacity;
+        slices = kShadowInstanceRingSlots; break;
+    case UploadRing::Skeletal:        res = m_SkeletalCBBuffer; ptr = m_SkeletalCBBufferPtr; cap = &m_SkeletalCBBufferCapacity; break;
+    case UploadRing::Particles:       res = m_ParticleInstanceBuffer; ptr = m_ParticleInstanceBufferPtr; cap = &m_ParticleInstanceBufferCapacity; break;
+    case UploadRing::Decals:          res = m_DecalInstanceBuffer; ptr = m_DecalInstanceBufferPtr; cap = &m_DecalInstanceBufferCapacity; break;
+    default: return false;
+    }
+    const UploadRingInfo& info = kUploadRings[static_cast<size_t>( ring )];
+    D3D12_RESOURCE_DESC desc = {};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = static_cast<UINT64>( capacity ) * slices;
+    desc.Height = 1;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.Format = DXGI_FORMAT_UNKNOWN;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    // Build every slot first: a failed grow keeps the old ring whole.
+    ComPtr<Rhi::Resource> fresh[kBackBufferMax];
+    uint8_t* freshPtr[kBackBufferMax] = {};
+    for ( UINT i = 0; i < kBackBufferCount; ++i ) {
+        if ( FAILED( CreateGpuReadRing( desc, fresh[i], info.Class ) ) ) return false;
+        const std::string name = std::format( "{}{}", info.Name, i );
+        fresh[i]->SetNameA( name.c_str(), static_cast<UINT>( name.size() ) );
+        D3D12_RANGE noRead = { 0, 0 };
+        if ( FAILED( fresh[i]->Map( 0, &noRead, reinterpret_cast<void**>( &freshPtr[i] ) ) ) ) return false;
+    }
+    for ( UINT i = 0; i < kBackBufferCount; ++i ) {
+        if ( res[i] ) QueueResourceForRelease( std::move( res[i] ) );
+        res[i] = std::move( fresh[i] );
+        ptr[i] = freshPtr[i];
+    }
+    *cap = capacity;
+    return true;
+}
+
+
+void D3D12GraphicsEngine::ResizeUploadRings() {
+    bool shadowOverflow = false;
+    for ( bool logged : m_ShadowInstanceOverflowLogged ) shadowOverflow |= logged;
+    const struct { UploadRing Ring; UINT Used, Capacity; bool Overflowed; } rings[] = {
+        { UploadRing::UI, m_UIVertexBufferOffset, m_UIVertexBufferCapacity, m_UIOverflowLogged },
+        { UploadRing::Lines, m_LineVertexBufferOffset, m_LineVertexBufferCapacity, m_LineOverflowLogged },
+        { UploadRing::Fx, m_FxVertexBufferOffset, m_FxVertexBufferCapacity, m_FxOverflowLogged },
+        { UploadRing::VobInstances, m_VobInstanceBufferOffset, m_VobInstanceBufferCapacity, m_VobInstanceOverflowLogged },
+        { UploadRing::ShadowInstances, m_ShadowInstanceSliceUsed.exchange( 0, std::memory_order_relaxed ), m_ShadowInstanceSliceCapacity,
+            shadowOverflow },
+        { UploadRing::Skeletal, m_SkeletalCBBufferOffset, m_SkeletalCBBufferCapacity, m_SkeletalCBOverflowLogged },
+        { UploadRing::Particles, m_ParticleInstanceBufferOffset, m_ParticleInstanceBufferCapacity, m_ParticleInstanceOverflowLogged },
+        { UploadRing::Decals, m_DecalInstanceBufferOffset, m_DecalInstanceBufferCapacity, m_DecalInstanceOverflowLogged },
+    };
+    // A ring that grew for a burst shrinks again once a 10 s window never used more than an eighth of it.
+    constexpr uint64_t kShrinkWindowMs = 10000;
+    const uint64_t now = GetTickCount64();
+    const bool windowDone = now - m_UploadRingWindowStart >= kShrinkWindowMs;
+    for ( const auto& r : rings ) {
+        const size_t idx = static_cast<size_t>( r.Ring );
+        const UploadRingInfo& info = kUploadRings[idx];
+        const UINT used = r.Overflowed ? r.Capacity : r.Used;
+        m_UploadRingWindowPeak[idx] = std::max( m_UploadRingWindowPeak[idx], used );
+        if ( r.Capacity == 0 ) continue;
+        UINT target = r.Capacity;
+        if ( r.Capacity < info.Max && ( r.Overflowed || r.Used > r.Capacity / 2 ) ) {
+            // Overflow: the dropped bytes are unknown, so jump 4x; else double.
+            target = static_cast<UINT>( std::min<UINT64>( info.Max, static_cast<UINT64>( r.Capacity ) * ( r.Overflowed ? 4u : 2u ) ) );
+        } else if ( windowDone && r.Capacity > info.Initial && m_UploadRingWindowPeak[idx] <= r.Capacity / 8 ) {
+            target = std::max( info.Initial, std::bit_ceil( std::max( m_UploadRingWindowPeak[idx], 1u ) * 4u ) );
+        }
+        if ( target == r.Capacity ) continue;
+        if ( CreateUploadRing( r.Ring, target ) ) {
+            Logging::Inf( "D3D12: {} {} {} -> {} KiB per frame (used {} KiB{}).", info.Name, target > r.Capacity ? "grew" : "shrank",
+                r.Capacity / 1024, target / 1024, ( target > r.Capacity ? used : m_UploadRingWindowPeak[idx] ) / 1024,
+                r.Overflowed ? ", overflowed" : "" );
+            m_UploadRingWindowPeak[idx] = 0;
+        } else if ( !std::exchange( m_UploadRingGrowFailed[idx], true ) ) {
+            Logging::Wrn( "D3D12: failed to resize {} to {} KiB; it keeps {} KiB.", info.Name, target / 1024, r.Capacity / 1024 );
+        }
+    }
+    if ( windowDone ) {
+        m_UploadRingWindowStart = now;
+        std::fill( std::begin( m_UploadRingWindowPeak ), std::end( m_UploadRingWindowPeak ), 0u );
+    }
+}
+
+
+void D3D12GraphicsEngine::TrimStagingPool() {
+    // After 10 s without a pooled upload, keep one idle chunk; a world load's burst grows it again.
+    constexpr uint64_t kIdleMs = 10000;
+    constexpr size_t kKeep = 1;
+    std::unique_lock lock( m_CopyQueueMutex, std::try_to_lock );
+    if ( !lock || m_FreeStagingChunks.size() <= kKeep || GetTickCount64() - m_StagingLastUse < kIdleMs ) return;
+    const size_t drop = m_FreeStagingChunks.size() - kKeep;
+    m_FreeStagingChunks.resize( kKeep );   // idle chunks: the GPU finished their copies
+    m_LiveStagingChunks -= drop;
+    Logging::Inf( "D3D12: released {} idle staging chunks ({} MiB).", drop, ( drop * kStagingChunkSize ) >> 20 );
 }
 
 

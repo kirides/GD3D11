@@ -1,6 +1,7 @@
 // D3D12GraphicsEngine — scene renderer: world/vob/skeletal/water/particles/decals/ghost/veg/sky/shadows/lightcull.
 #include "../pch.h"
 #include "D3D12GraphicsEngine.h"
+#include "UploadPeaks.h"
 #include "D3D12LineRenderer.h"
 #include "D3D12VertexBuffer.h"
 #include "D3D12Texture.h"
@@ -84,13 +85,6 @@ static uint32_t g_SkelMatSlotCount = 0;
 static bool g_SkelMatSlotsOverflowLogged = false;
 
 namespace {
-    constexpr UINT kVobInstanceBufferBytes = 8 * 1024 * 1024; // per-frame VOB instance ring (~58k instances @144B)
-    // Per-SLOT size of the shadow-caster instance ring (m_ShadowVobInstanceBuffer): one slot per cascade plus
-    // one for the rain map. Smaller than the main ring — a cascade collects one pass's casters, not the whole
-    // frame's geometry. Overflow is logged per slot rather than silently truncated.
-    constexpr UINT kShadowInstanceSliceBytes = 2 * 1024 * 1024; // ~14k instances @144B, per cascade per frame
-    constexpr UINT kParticleInstanceBufferBytes = 8 * 1024 * 1024; // per-frame particle instance ring (~150k @56B)
-    constexpr UINT kDecalInstanceBufferBytes = 4 * 1024 * 1024; // per-frame decal instance ring (~52k decals @80B)
 
     // D3D12SerializeRootSignature is exported from the already-loaded d3d12.dll (we don't link d3d12.lib).
     typedef HRESULT( WINAPI* PFN_SERIALIZE_ROOT_SIG )( const D3D12_ROOT_SIGNATURE_DESC*, D3D_ROOT_SIGNATURE_VERSION, ID3DBlob**, ID3DBlob** );
@@ -174,7 +168,6 @@ namespace {
         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
 
-    constexpr UINT kSkeletalConstantBufferBytes = 8 * 1024 * 1024; // per-frame skeletal CB ring (instance + bone palettes)
     constexpr UINT kSkeletalMaxBones = 96;                         // NUM_MAX_BONES — matches every skeletal HLSL
 
     // Per-instance skeletal record in the skeletal ring, read as float4 rows by include/SkeletalInstance.hlsl
@@ -1053,44 +1046,9 @@ bool D3D12GraphicsEngine::CreateLightCullBuffers( INT2 size ) {
 
 
 bool D3D12GraphicsEngine::CreateVobInstanceBuffers() {
-	Rhi::Device* device = m_Rhi.Get();
-	D3D12MA::ALLOCATION_DESC uploadHeap = {};
-	uploadHeap.HeapType = DefaultUploadHeapType;
-
-	D3D12_RESOURCE_DESC bufDesc = {};
-	bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-	bufDesc.Width = kVobInstanceBufferBytes;
-	bufDesc.Height = 1;
-	bufDesc.DepthOrArraySize = 1;
-	bufDesc.MipLevels = 1;
-	bufDesc.Format = DXGI_FORMAT_UNKNOWN;
-	bufDesc.SampleDesc.Count = 1;
-	bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
-	for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-		if ( FAILED( CreateGpuReadRing( bufDesc, m_VobInstanceBuffer[i] ) ) )
-			return false;
-		m_VobInstanceBuffer[i]->SetName( i == 0 ? L"VobInstanceRing0" : L"VobInstanceRing1" );
-		D3D12_RANGE noRead = { 0, 0 };
-		if ( FAILED( m_VobInstanceBuffer[i]->Map( 0, &noRead, reinterpret_cast<void**>( &m_VobInstanceBufferPtr[i] ) ) ) )
-			return false;
-	}
-	m_VobInstanceBufferCapacity = kVobInstanceBufferBytes;
-
-	// The shadow-caster ring: same upload-heap layout, but statically partitioned so each CSM cascade (and the
-	// rain shadowmap) writes its own slice with a local cursor instead of sharing m_VobInstanceBufferOffset.
-	// That is what makes a cascade's instance upload safe on its own worker thread.
-	bufDesc.Width = static_cast<UINT64>( kShadowInstanceSliceBytes ) * kShadowInstanceRingSlots;
-	for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-		if ( FAILED( CreateGpuReadRing( bufDesc, m_ShadowVobInstanceBuffer[i] ) ) )
-			return false;
-		m_ShadowVobInstanceBuffer[i]->SetName( i == 0 ? L"ShadowVobInstanceRing0" : L"ShadowVobInstanceRing1" );
-		D3D12_RANGE noRead = { 0, 0 };
-		if ( FAILED( m_ShadowVobInstanceBuffer[i]->Map( 0, &noRead, reinterpret_cast<void**>( &m_ShadowVobInstanceBufferPtr[i] ) ) ) )
-			return false;
-	}
-	m_ShadowInstanceSliceCapacity = kShadowInstanceSliceBytes;
-	return true;
+	// The shadow ring is statically partitioned: each CSM cascade (and the rain shadowmap) writes its own slice with a
+	// local cursor, which is what makes a cascade's instance upload safe on its own worker thread.
+	return CreateUploadRing( UploadRing::VobInstances ) && CreateUploadRing( UploadRing::ShadowInstances );
 }
 
 
@@ -1889,30 +1847,7 @@ void D3D12GraphicsEngine::TraceRtShadows() {
 
 
 bool D3D12GraphicsEngine::CreateParticleInstanceBuffers() {
-	Rhi::Device* device = m_Rhi.Get();
-	D3D12MA::ALLOCATION_DESC uploadHeap = {};
-	uploadHeap.HeapType = DefaultUploadHeapType;
-
-	D3D12_RESOURCE_DESC bufDesc = {};
-	bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-	bufDesc.Width = kParticleInstanceBufferBytes;
-	bufDesc.Height = 1;
-	bufDesc.DepthOrArraySize = 1;
-	bufDesc.MipLevels = 1;
-	bufDesc.Format = DXGI_FORMAT_UNKNOWN;
-	bufDesc.SampleDesc.Count = 1;
-	bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
-	for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-		if ( FAILED( CreateGpuReadRing( bufDesc, m_ParticleInstanceBuffer[i], GpuRing::Instances ) ) )
-			return false;
-		m_ParticleInstanceBuffer[i]->SetName( i == 0 ? L"ParticleInstanceRing0" : L"ParticleInstanceRing1" );
-		D3D12_RANGE noRead = { 0, 0 };
-		if ( FAILED( m_ParticleInstanceBuffer[i]->Map( 0, &noRead, reinterpret_cast<void**>( &m_ParticleInstanceBufferPtr[i] ) ) ) )
-			return false;
-	}
-	m_ParticleInstanceBufferCapacity = kParticleInstanceBufferBytes;
-	return true;
+	return CreateUploadRing( UploadRing::Particles );
 }
 
 
@@ -2045,30 +1980,7 @@ XRESULT D3D12GraphicsEngine::DrawParticleEffects() {
 
 
 bool D3D12GraphicsEngine::CreateDecalInstanceBuffers() {
-	Rhi::Device* device = m_Rhi.Get();
-	D3D12MA::ALLOCATION_DESC uploadHeap = {};
-	uploadHeap.HeapType = DefaultUploadHeapType;
-
-	D3D12_RESOURCE_DESC bufDesc = {};
-	bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-	bufDesc.Width = kDecalInstanceBufferBytes;
-	bufDesc.Height = 1;
-	bufDesc.DepthOrArraySize = 1;
-	bufDesc.MipLevels = 1;
-	bufDesc.Format = DXGI_FORMAT_UNKNOWN;
-	bufDesc.SampleDesc.Count = 1;
-	bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
-	for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-		if ( FAILED( CreateGpuReadRing( bufDesc, m_DecalInstanceBuffer[i], GpuRing::Instances ) ) )
-			return false;
-		m_DecalInstanceBuffer[i]->SetName( i == 0 ? L"DecalInstanceRing0" : L"DecalInstanceRing1" );
-		D3D12_RANGE noRead = { 0, 0 };
-		if ( FAILED( m_DecalInstanceBuffer[i]->Map( 0, &noRead, reinterpret_cast<void**>( &m_DecalInstanceBufferPtr[i] ) ) ) )
-			return false;
-	}
-	m_DecalInstanceBufferCapacity = kDecalInstanceBufferBytes;
-	return true;
+	return CreateUploadRing( UploadRing::Decals );
 }
 
 
@@ -2905,30 +2817,7 @@ void D3D12GraphicsEngine::DrawVegetation() {
 
 
 bool D3D12GraphicsEngine::CreateSkeletalConstantBuffers() {
-	Rhi::Device* device = m_Rhi.Get();
-	D3D12MA::ALLOCATION_DESC uploadAlloc = {};
-	uploadAlloc.HeapType = DefaultUploadHeapType;
-
-	D3D12_RESOURCE_DESC bufDesc = {};
-	bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-	bufDesc.Width = kSkeletalConstantBufferBytes;
-	bufDesc.Height = 1;
-	bufDesc.DepthOrArraySize = 1;
-	bufDesc.MipLevels = 1;
-	bufDesc.Format = DXGI_FORMAT_UNKNOWN;
-	bufDesc.SampleDesc.Count = 1;
-	bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
-	for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-		if ( FAILED( CreateGpuReadRing( bufDesc, m_SkeletalCBBuffer[i] ) ) )
-			return false;
-		m_SkeletalCBBuffer[i]->SetName( i == 0 ? L"SkeletalCBRing0" : L"SkeletalCBRing1" );
-		D3D12_RANGE noRead = { 0, 0 };
-		if ( FAILED( m_SkeletalCBBuffer[i]->Map( 0, &noRead, reinterpret_cast<void**>( &m_SkeletalCBBufferPtr[i] ) ) ) )
-			return false;
-	}
-	m_SkeletalCBBufferCapacity = kSkeletalConstantBufferBytes;
-	return true;
+	return CreateUploadRing( UploadRing::Skeletal );
 }
 
 
@@ -5395,6 +5284,9 @@ bool D3D12GraphicsEngine::UploadVobs(
         // Stride-aware: without the motion G-buffer the ring holds 64-byte records, not sizeof(VobInstanceInfo)
         CopyVobInstances( m_ShadowVobInstanceBufferPtr[frame] + instOffset, instances.data(), numInstances, kInstStride );
         sliceCursor += instBytes;
+        UploadPeaks::Note( UploadPeaks::Ring::ShadowInstances, sliceCursor, sliceCapacity );
+        for ( UINT prev = m_ShadowInstanceSliceUsed.load( std::memory_order_relaxed );
+              sliceCursor > prev && !m_ShadowInstanceSliceUsed.compare_exchange_weak( prev, sliceCursor, std::memory_order_relaxed ); ) {}
 
         FrameVobUpload up;
         up.visual = reinterpret_cast<MeshVisualInfo*>(g_vobInfoVisualIndexToVisualInfo[i]);

@@ -453,8 +453,8 @@ namespace VulkanRhi {
             VkDeviceSize Offset = 0;
             VkDeviceAddress Address = 0;   // with descriptor heaps (root constants reach shaders by address)
         };
-        static constexpr VkDeviceSize kChunkSize = 1024 * 1024;
-        static constexpr size_t kMaxChunks = 16;
+        static constexpr VkDeviceSize kChunkSize = 64 * 1024;     // a frame uses a few KiB of root constants per allocator
+        static constexpr size_t kMaxChunks = 256;               // same 16 MB cap as before
 
         DeviceImpl* m_Device;
         D3D12_COMMAND_LIST_TYPE m_Type = D3D12_COMMAND_LIST_TYPE_DIRECT;

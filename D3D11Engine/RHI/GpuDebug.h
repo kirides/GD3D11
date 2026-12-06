@@ -96,6 +96,8 @@ namespace GpuDebug {
         constant is set and flushed. */
     inline bool VkLowerLog() { static const bool s = CommandLineHas( "-VKLOWERLOG" ); return s; }
     inline bool D3D12MemLog() { static const bool s = CommandLineHas( "-D3D12MEMLOG" ); return s; }
+    /** D3D12/Vulkan: per-frame upload rings start at 4 KiB, to exercise their growth. */
+    inline bool TinyUploadRings() { static const bool s = CommandLineHas( "-TINYUPLOADRINGS" ); return s; }
     /** D3D12: timestamp queries around the main passes, averages logged every few seconds (D3D12GpuTimers). */
     inline bool GpuTimers() { static const bool s = CommandLineHas( "-GPUTIMERS" ); return s; }
 }
