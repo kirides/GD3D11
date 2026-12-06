@@ -90,6 +90,7 @@ public:
 
     void Prepare();
     void Record( D3D12CmdList& cmdList );
+    void RecordPlaceholderClear( D3D12CmdList& cmdList );   // once after the placeholders replace the arrays
 
     // Commits the static-cube cache stamps Prepare() resolved this frame. MUST be called only once the pass is
     // known to have been recorded AND submitted (end of FinishShadowPasses) — never from Prepare().
@@ -159,6 +160,7 @@ private:
     Microsoft::WRL::ComPtr<Rhi::DescriptorHeap> m_DynDsvHeap;
     UINT m_DynSrvSlot = UINT_MAX;
     bool m_CubesFull = false;            // the real arrays, not the placeholders
+    bool m_NeedsPlaceholderClear = false;
     bool m_CubesCreateFailed = false;    // allocation failed while wanted; retried after shadows go off and on
     UINT m_CubesUnwantedFrames = 0;
 

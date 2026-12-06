@@ -340,7 +340,28 @@ bool D3D12PointShadows::CreateCubeArrays( bool full ) {
 	for ( D3D12_RESOURCE_STATES& st : m_DynSlotState ) st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 	m_CubesFull = full;
 	m_NeedsInitialClear = full;
+	m_NeedsPlaceholderClear = !full;
 	return true;
+}
+
+
+void D3D12PointShadows::RecordPlaceholderClear( D3D12CmdList& cmdList ) {
+	// The placeholders are depth textures born with undefined (not-zeroed) contents: clear their one cube to far
+	// once, so the lit passes that bind them never see uninitialised memory.
+	if ( !cmdList || !m_NeedsPlaceholderClear || m_CubesFull || !m_StaticCube || !m_DynCube ) return;
+	m_NeedsPlaceholderClear = false;
+	D3D12ResourceTransition barriers[12];
+	auto fill = [&]( D3D12ResourceTransition* out, Rhi::Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after ) {
+		for ( UINT face = 0; face < 6; ++face ) out[face] = { res, before, after, face };
+	};
+	fill( barriers, m_StaticCube.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE );
+	fill( barriers + 6, m_DynCube.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE );
+	cmdList->TransitionBarriers( barriers, 12 );
+	cmdList->ClearDepthStencilView( m_StaticDsvHeap->GetCPUDescriptorHandleForHeapStart(), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
+	cmdList->ClearDepthStencilView( m_DynDsvHeap->GetCPUDescriptorHandleForHeapStart(), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
+	fill( barriers, m_StaticCube.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+	fill( barriers + 6, m_DynCube.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+	cmdList->TransitionBarriers( barriers, 12 );
 }
 
 
