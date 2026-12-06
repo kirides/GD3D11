@@ -709,10 +709,10 @@ float3 ComputeSunLightingPBR( float3 wpos, float3 N, float3 albedo, float vertLi
     // Indirect (ambient) term. The flat floor is D3D11's formula (PS_DS_AtmosphericScattering.hlsl litPixel)
     // and the whole ambient when the sky IBL is off; the IBL's scale arrives premultiplied in SkyIblIntensity
     // (see UploadSkyIblConstants), so it deliberately does not apply AmbientStrength.
-    // Under cover (occlusion map) the flat term stops following the sun: the clock halves AmbientStrength after
-    // dusk and swaps the sun colour for the moon's, and neither reaches into a roofed room or a cave, which
-    // should read the same at noon and midnight. IndoorAmbientStrength is the night level, and cover never
-    // brightens a spot past the open sky around it.
+    // Under cover (occlusion map) the flat term takes IndoorAmbientStrength, the indoor-world level (unhalved,
+    // white sun), so the warm dawn tint does not reach under a roof. Cover never brightens a spot past the open sky
+    // around it (min), so after dusk a covered spot falls to the moonlit street's level. The cover level must not be
+    // the night level itself: the map cannot tell a room from an eave, and walls under town eaves went black at noon.
     float geoVis = SampleSkyVisibility( wpos, N );
     float flatAmbient = AmbientStrength * sunLum;
     if ( geoVis >= 0.0 ) flatAmbient = lerp( min( IndoorAmbientStrength, flatAmbient ), flatAmbient, geoVis );
