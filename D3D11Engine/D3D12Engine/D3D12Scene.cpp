@@ -1,6 +1,7 @@
 // D3D12GraphicsEngine — scene renderer: world/vob/skeletal/water/particles/decals/ghost/veg/sky/shadows/lightcull.
 #include "../pch.h"
 #include "../TextureStreamer.h"
+#include "../TextureHeaders.h"
 #include "D3D12GraphicsEngine.h"
 #include "UploadPeaks.h"
 #include "D3D12LineRenderer.h"
@@ -2056,7 +2057,7 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 		int alphaFunc = material->GetAlphaFunc();
 		if ( alphaFunc == zMAT_ALPHA_FUNC_MAT_DEFAULT ) {
 			alphaFunc = zMAT_ALPHA_FUNC_BLEND;
-			if ( !texture->HasAlphaChannel() ) alphaFunc = zMAT_ALPHA_FUNC_NONE;
+			if ( !TextureHeaders::HasAlpha( texture ) ) alphaFunc = zMAT_ALPHA_FUNC_NONE;
 		}
 
 		if ( lighting ) {
@@ -2157,7 +2158,7 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 		int drawAlphaFunc = material->GetAlphaFunc();
 		if ( drawAlphaFunc == zMAT_ALPHA_FUNC_MAT_DEFAULT ) {
 			drawAlphaFunc = zMAT_ALPHA_FUNC_BLEND;
-			if ( !aniTex->HasAlphaChannel() ) drawAlphaFunc = zMAT_ALPHA_FUNC_NONE;
+			if ( !TextureHeaders::HasAlpha( aniTex ) ) drawAlphaFunc = zMAT_ALPHA_FUNC_NONE;
 		}
 
 		// Only the alpha-blend modes are shaded; ADD is emissive and MUL/MUL2 multiply against the already
@@ -3659,7 +3660,7 @@ D3D12GraphicsEngine::VobMaterial D3D12GraphicsEngine::ResolveVobMaterial( const 
     m.TextureReady = !tex || m.Diffuse != m_BlackTexture->GetSrvSlot();
     const int alphaFunc = key.Material ? key.Material->GetAlphaFunc() : zMAT_ALPHA_FUNC_NONE;
     m.Blended = alphaFunc == zMAT_ALPHA_FUNC_BLEND || alphaFunc == zMAT_ALPHA_FUNC_ADD;
-    m.AlphaTested = ( tex && tex->HasAlphaChannel() ) || ( key.Material && key.Material->HasAlphaTest() );
+    m.AlphaTested = ( tex && TextureHeaders::HasAlpha( tex ) ) || ( key.Material && key.Material->HasAlphaTest() );
     if ( m.AlphaTested )
         m.Orm |= IsThinTwoSidedPlant( visualName ) ? kBacklitThin : kBacklitFoliage;
     m.Diffuse = PackMaterialFx( m.Diffuse, key.Material );
@@ -3735,7 +3736,7 @@ D3D12GraphicsEngine::WorldMaterial D3D12GraphicsEngine::ResolveWorldMaterial(con
     m.TextureReady = !tex || m.Diffuse != m_BlackTexture->GetSrvSlot();
     // Same predicate D3D11 uses to pick between PS_DiffuseAlphaTestShadows and no pixel shader at all in its
     // Z-prepass / shadow batch loop (D3D11GraphicsEngine.cpp, `batch.NeedAlpha`).
-    m.AlphaTested = ( tex && tex->HasAlphaChannel() ) || key.Material->HasAlphaTest();
+    m.AlphaTested = ( tex && TextureHeaders::HasAlpha( tex ) ) || key.Material->HasAlphaTest();
     if ( m.AlphaTested ) m.Orm |= kBacklitFoliage;
     // Waving materials take the per-material depth run too, never a merged command: their VS reads b6
     m.AlphaTested |= MaterialFx::HasWaves( key.Material );
@@ -4297,10 +4298,9 @@ UINT D3D12GraphicsEngine::BuildVobDrawCommands( const std::vector<FrameVobUpload
     const bool cpuLodSplit = ( shadowCascade == kVobIndicesMainView ) && !culled && m_VobLodDistance > 0.0f;
 
     // Per-visual command staging. The split is a per-VISUAL decision (CSCull buckets a visual's whole instance
-    // range one way) but `alphaTested` is only known per sub-mesh, and only AFTER its material has been
-    // through CacheIn — zCTexture::HasAlphaChannel() reads a flag byte that is unpopulated until the texture
-    // is resident, so asking earlier answers "no alpha" the frame a visual first comes into view. So stage
-    // each visual's near commands and flush once every sub-mesh is resolved.
+    // range one way) but `alphaTested` is only known per sub-mesh (TextureHeaders::HasAlpha: the flag once
+    // resident, the compiled file's header before that). So stage each visual's near commands and flush once
+    // every sub-mesh is resolved.
     // thread_local for the same reason alphaCmds is: the cascades build concurrently on the pool.
     struct StagedSubMesh {
         VobDrawCommand Cmd;
@@ -4672,7 +4672,7 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
                     ResolveMaterialMapSlots( tex, mats, mat ? Engine::GAPI->GetMaterialInfoFrom( mat ) : nullptr );
                     mats[2] = PackMaterialFx( ResolveDiffuseSlotCacheIn( tex ), mat );
                     // Alpha-test partition — same predicate as the world/VOB builds (see m_WorldOpaqueDrawCount).
-                    alphaTested = ( tex && tex->HasAlphaChannel() ) || ( mat && mat->HasAlphaTest() );
+                    alphaTested = ( tex && TextureHeaders::HasAlpha( tex ) ) || ( mat && mat->HasAlphaTest() );
                 }
 
                 SkeletalDrawCommand c{};
@@ -5773,7 +5773,7 @@ void D3D12GraphicsEngine::PrepareFrameSkeletals( std::vector<SkeletalVobInfo*>& 
                 for ( auto const& [mat, meshList] : visual->SkeletalMeshes ) {
                     zCTexture* matTex = mat ? mat->GetAniTexture() : nullptr;
                     g_SkelMatSlots[g_SkelMatSlotCount++] = { PackMaterialFx( ResolveShadowDiffuseSlot( matTex ), mat ),
-                        ( matTex && matTex->HasAlphaChannel() ) || ( mat && mat->HasAlphaTest() ), matTex };
+                        ( matTex && TextureHeaders::HasAlpha( matTex ) ) || ( mat && mat->HasAlphaTest() ), matTex };
                 }
                 entry.matCount = static_cast<uint32_t>( numMats );
             } else if ( !g_SkelMatSlotsOverflowLogged ) {
@@ -6008,7 +6008,7 @@ void D3D12GraphicsEngine::PrepareFrameSkeletals( std::vector<SkeletalVobInfo*>& 
                             // must not do.
                             g_SkelAttachPool.push_back( { attMesh.get(), attTex, instOffset / instBytes, vi->Vob,
                                 PackMaterialFx( ResolveShadowDiffuseSlot( attTex ), attMat ),
-                                attTex && attTex->HasAlphaChannel(), vii, attBatchable, attMat, attMesh->ArenaSlot.Get() } );
+                                attTex && TextureHeaders::HasAlpha( attTex ), vii, attBatchable, attMat, attMesh->ArenaSlot.Get() } );
                         }
                     }
                 }

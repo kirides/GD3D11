@@ -12,6 +12,7 @@
 #include "../zCMaterial.h"
 #include "../MaterialFx.h"
 #include "../zCTexture.h"
+#include "../TextureHeaders.h"
 #include "../zCVob.h"
 #include "../zCVobLight.h"
 #include "../zCModel.h"
@@ -600,7 +601,7 @@ namespace {
 	}
 
 	// A caster material's cutout slot, whether it cuts out at all, and the texture it still waits for (null once
-	// resident). The slot is resolved first: HasAlphaChannel reads a flag that CacheIn fills in.
+	// resident). Alpha comes from TextureHeaders::HasAlpha, so it is right before the texture is resident.
 	struct CasterMaterial { UINT diffuseSlot; bool alphaTested; zCTexture* missing; };
 	gtl::flat_hash_map<zCMaterial*, CasterMaterial> s_casterMaterials;
 	CasterMaterial ResolveCasterMaterial( zCMaterial* material ) {
@@ -610,7 +611,7 @@ namespace {
 			const UINT slot = ResolveDiffuseCacheIn( tex );
 			const bool resident = !tex || slot != g_In.blackSlot;
 			const UINT packed = slot != g_In.blackSlot ? MaterialFx::PackDiffuseIndex( slot, material ) : slot;
-			it->second = { packed, ( tex && tex->HasAlphaChannel() ) || material->HasAlphaTest(), resident ? nullptr : tex };
+			it->second = { packed, ( tex && TextureHeaders::HasAlpha( tex ) ) || material->HasAlphaTest(), resident ? nullptr : tex };
 		}
 		return it->second;
 	}

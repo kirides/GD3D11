@@ -27,6 +27,9 @@ namespace TextureHeaders {
     /** hasAlpha if the texture is cached in, otherwise the header's answer. Any thread; never writes the texture. */
     bool HasAlpha( zCTexture* tex );
 
+    /** Like HasAlpha, but false when nothing settles it yet (not cached in, no compiled file). Any thread. */
+    bool KnownAlpha( zCTexture* tex, bool& alpha );
+
     /** Reads the headers of `keys` in parallel and waits. Main thread, during loading. Returns how many were read. */
     size_t Prefetch( std::vector<std::string> keys );
 

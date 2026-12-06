@@ -81,6 +81,18 @@ bool HasAlpha( zCTexture* tex ) {
     return Get( KeyOf( tex ) ).HasAlpha;
 }
 
+bool KnownAlpha( zCTexture* tex, bool& alpha ) {
+    alpha = false;
+    if ( !tex ) return false;
+    if ( tex->HasAlphaChannel() || tex->GetCacheState() == zRES_CACHED_IN ) {
+        alpha = tex->HasAlphaChannel();
+        return true;
+    }
+    const Info info = Get( KeyOf( tex ) );
+    alpha = info.HasAlpha;
+    return info.Valid;
+}
+
 size_t Prefetch( std::vector<std::string> keys ) {
     ZoneScopedN( "TextureHeaders::Prefetch" );
     {
