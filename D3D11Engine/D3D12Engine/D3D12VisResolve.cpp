@@ -7,6 +7,7 @@
 #include "D3D12GpuTimers.h"
 #include "D3D12GpuWorld.h"
 #include "D3D12RootLayout.h"
+#include "../Shaders/D3D12/include/RootLayout_Passes.hlsli"   // VisClassify
 #include "D3D12ShaderBackend.h"
 #include "D3D12VisGBuffer.h"
 #include "../GothicAPI.h"
@@ -107,7 +108,8 @@ bool D3D12VisResolve::EnsureShared() {
 
     D3D12RootLayout cls;
     cls.Reset( "VisClassify" );
-    cls.AddConstants( 0, kConstCount, D3D12_SHADER_VISIBILITY_ALL );
+    static_assert( GdLayout_VisClassify::CB.Dwords == kConstCount, "VisClassifyCB is the resolve's constants" );
+    cls.AddPerDrawConstants( GdLayout_VisClassify::CB, D3D12_SHADER_VISIBILITY_ALL );
     cls.AddUAV( 0, D3D12_SHADER_VISIBILITY_ALL );
     if ( !cls.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) ) {
         Logging::Wrn( "D3D12 visibility-buffer resolve: classification root signature failed; everything stays forward." );

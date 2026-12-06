@@ -1,6 +1,7 @@
 #pragma once
 #include <d3d12.h>
 #include "../RHI/Rhi.h"
+#include "../Shaders/D3D12/include/PushLayout.hlsli"   // GdPushSlot
 #include <wrl/client.h>
 #include <deque>
 #include <vector>
@@ -85,13 +86,23 @@ public:
     // Each returns the root-parameter index it was assigned (i.e. the value to pass to
     // SetGraphicsRoot*/SetComputeRoot* at bind time). Parameters are assigned in call order.
     UINT AddConstants( UINT shaderRegister, UINT num32BitValues, D3D12_SHADER_VISIBILITY vis, UINT space = 0 );
-    // Root constants rewritten per draw (command-signature constants included). D3D12 treats them like AddConstants;
-    // Vulkan pushes them and lowers the shaders' matching cbuffer to push constants.
+    // Root constants rewritten per draw or dispatch (command-signature constants included). D3D12 treats them like
+    // AddConstants; Vulkan pushes them, where root constants set once per frame or pass (AddConstants) stay uniform
+    // buffers. A layout header (Shaders/D3D12/include/RootLayout_*.hlsli) fixes their push offsets for the shaders;
+    // without one the SPIR-V rewrite lowers the shaders' matching cbuffer to push constants.
     UINT AddPerDrawConstants( UINT shaderRegister, UINT num32BitValues, D3D12_SHADER_VISIBILITY vis, UINT space = 0 );
     // The same at a fixed Vulkan push-constant offset in dwords, from a layout header the shaders share
-    // (Shaders/D3D12/include/RootLayout_*.hlsli). D3D12 ignores the offset.
+    // (Shaders/D3D12/include/RootLayout_*.hlsli); Rhi::kUboPushOffset keeps the block a uniform buffer on Vulkan.
+    // D3D12 ignores the offset.
     UINT AddConstantsAt( UINT shaderRegister, UINT num32BitValues, UINT pushOffsetDwords, D3D12_SHADER_VISIBILITY vis );
     UINT AddPerDrawConstantsAt( UINT shaderRegister, UINT num32BitValues, UINT pushOffsetDwords, D3D12_SHADER_VISIBILITY vis );
+    // A block of a layout header (GdLayout_<name>::<SLOT>): its register, size and push offset or GD_UBO.
+    UINT AddConstants( const GdPushSlot& slot, D3D12_SHADER_VISIBILITY vis ) {
+        return AddConstantsAt( slot.Reg, slot.Dwords, slot.Offset, vis );
+    }
+    UINT AddPerDrawConstants( const GdPushSlot& slot, D3D12_SHADER_VISIBILITY vis ) {
+        return AddPerDrawConstantsAt( slot.Reg, slot.Dwords, slot.Offset, vis );
+    }
     UINT AddCBV( UINT shaderRegister, D3D12_SHADER_VISIBILITY vis, UINT space = 0,
         D3D12_ROOT_DESCRIPTOR_FLAGS flags = RootVolatile );
     UINT AddSRV( UINT shaderRegister, D3D12_SHADER_VISIBILITY vis, UINT space = 0,

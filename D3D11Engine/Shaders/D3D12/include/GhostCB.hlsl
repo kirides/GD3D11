@@ -9,6 +9,12 @@
 #define GHOSTCB_REGISTER b2
 #endif
 
-cbuffer GhostCB : register(GHOSTCB_REGISTER) { float GhostAlpha; float3 _GhostPad; };
+// One float, like the one root constant both root signatures give it (no padding to 16 bytes: on Vulkan this block
+// is pushed, and a padded member would reach past the push range). A layout header may declare it (GHOSTCB_DECL).
+#ifdef GHOSTCB_DECL
+GHOSTCB_DECL
+#else
+cbuffer GhostCB : register(GHOSTCB_REGISTER) { float GhostAlpha; };
+#endif
 
 #endif // D3D12_GHOSTCB_HLSL

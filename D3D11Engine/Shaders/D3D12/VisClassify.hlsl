@@ -7,15 +7,12 @@
 //--------------------------------------------------------------------------------------
 #include "include/VisResolveCommon.hlsl"
 
-cbuffer VisClassifyCB : register( b0 )
-{
-    uint VisIndex;           // SRV heap slot of the visibility buffer
-    uint Width;
-    uint Height;
-    uint Flags;              // VIS_RS_*
-    uint WorldOpaqueCount;
-    uint GpuOpaqueCapacity;
-};
+// b0 VisClassifyCB, pushed (include/RootLayout_Passes.hlsli): VisIndex = SRV heap slot of the visibility buffer,
+// Width, Height, Flags = VIS_RS_*, WorldOpaqueCount, GpuOpaqueCapacity.
+#define VISCLASSIFY_FIELDS_CB( F, S ) F( S, uint, VisIndex ) F( S, uint, Width ) F( S, uint, Height ) F( S, uint, Flags ) \
+    F( S, uint, WorldOpaqueCount ) F( S, uint, GpuOpaqueCapacity )
+#include "include/RootLayout_Passes.hlsli"
+GD_SLOT_CBUFFER( VISCLASSIFY, CB, VisClassifyCB )
 
 RWByteAddressBuffer Tiles : register( u0 );
 

@@ -27,7 +27,11 @@ static MATERIALCB_EXTRA_FIELDS
 #ifndef MATERIALCB_EXTRA_FIELDS
 #define MATERIALCB_EXTRA_FIELDS
 #endif
+#ifdef MATERIALCB_DECL   // a layout header declares it (include/RootLayout_*.hlsli)
+MATERIALCB_DECL
+#else
 cbuffer MaterialCB : register(MATERIALCB_REGISTER) { uint MatNormalIndex; uint MatOrmIndex; uint MatDiffuseIndex; MATERIALCB_EXTRA_FIELDS };
+#endif
 #endif
 
 #endif // D3D12_MATERIALCB_HLSL

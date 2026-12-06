@@ -64,7 +64,9 @@ struct VS_IN
 #include "include/VertexFetch.hlsl"
 ByteAddressBuffer DecalQuadVb    : register(t6);
 ByteAddressBuffer DecalInstances : register(t7);
-cbuffer DecalPullCB : register(b8) { uint DecalInstanceBase; };
+#define DECAL_FIELDS_PULL( F, S ) F( S, uint, DecalInstanceBase )   // pushed per draw (include/RootLayout_Passes.hlsli)
+#include "include/RootLayout_Passes.hlsli"
+GD_SLOT_CBUFFER( DECAL, PULL, DecalPullCB )
 struct VS_ENTRY_IN { uint vid : SV_VertexID; uint iid : SV_InstanceID; };
 VS_IN FetchDecal( VS_ENTRY_IN e )
 {

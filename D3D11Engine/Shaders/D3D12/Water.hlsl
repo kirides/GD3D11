@@ -85,7 +85,9 @@ cbuffer WaterCB : register(b2)
     float2 SkyPad;
 };
 
-cbuffer WaterBatchCB : register(b3) { uint IsOcean; };   // root constant, per texture batch: NW_WATER_LAKE*
+#define WATER_FIELDS_BATCH( F, S ) F( S, uint, IsOcean )   // per texture batch: NW_WATER_LAKE*, pushed (include/RootLayout_Passes.hlsli)
+#include "include/RootLayout_Passes.hlsli"
+GD_SLOT_CBUFFER( WATER, BATCH, WaterBatchCB )
 
 Texture2D    tx  : register(t0);   // per-material diffuse (descriptor table — rebound per texture batch)
 SamplerState smp : register(s0);   // linear WRAP  — diffuse + the world-space distortion lookups

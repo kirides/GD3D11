@@ -6,6 +6,8 @@
 
 using Microsoft::WRL::ComPtr;
 
+static_assert( GD_UBO == Rhi::kUboPushOffset, "PushLayout.hlsli GD_UBO must match Rhi::kUboPushOffset" );
+
 namespace {
     D3D12_STATIC_SAMPLER_DESC MakeSampler( UINT shaderRegister, D3D12_SHADER_VISIBILITY vis,
         D3D12_FILTER filter, D3D12_TEXTURE_ADDRESS_MODE address ) {
@@ -285,7 +287,7 @@ namespace {
     //
     // Two things are deliberately not used here. The cbuffer's own Size is rounded up to 16 bytes, which
     // would flag every 1-DWORD constant block (World.hlsl's b7 AOCB). The full set of DECLARED members
-    // would flag explicit trailing padding — `cbuffer GhostCB { float GhostAlpha; float3 _GhostPad; }`
+    // would flag explicit trailing padding — `cbuffer CB { float Alpha; float3 _Pad; }`
     // reaches 16 bytes on paper while the shader only ever reads the first 4, and supplying 1 root
     // constant for it is correct. So only D3D_SVF_USED members count: that is exactly the set whose
     // contents have to be real, and it still catches the actual bug (a member the shader reads sitting

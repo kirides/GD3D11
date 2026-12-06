@@ -6,11 +6,11 @@ cbuffer FrameCB : register(b0) { float4x4 ViewProj; };
 // Per-frame grass parameters (GVegetationBox::PopulateConstantBuffer's D3D11 fields, minus G_NormalVS — this
 // path has no deferred G-buffer to feed a view-space normal into, so PSMain below just uses a fixed world-up
 // normal directly instead of carrying one through the CB).
-cbuffer GrassCB : register(b1)
-{
-    float G_Time;             float G_WindStrength;    float G_HeroAffectStrength; float G_PrevTime;
-    float3 G_PlayerPosWS;     uint G_DrawKey;   // visibility buffer: kVisKindGrass | the box's index this frame
-};
+// Pushed per box (include/RootLayout_Passes.hlsli). G_DrawKey: visibility buffer, kVisKindGrass | the box's index this frame.
+#define GRASS_FIELDS_GRASS( F, S ) F( S, float, G_Time ) F( S, float, G_WindStrength ) F( S, float, G_HeroAffectStrength ) \
+    F( S, float, G_PrevTime ) F( S, float3, G_PlayerPosWS ) F( S, uint, G_DrawKey )
+#include "include/RootLayout_Passes.hlsli"
+GD_SLOT_CBUFFER( GRASS, GRASS, GrassCB )
 #define FOGCB_REGISTER b2
 #include "include/FogCB.hlsl"
 #undef FOGCB_REGISTER

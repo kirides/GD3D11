@@ -5,8 +5,8 @@
 // stream 0 of D3D12GeometryStreams), PackedVobInfo = VOB instance stride | (VB stream offset << 16) (VobVertexPull.hlsl) }.
 #include "VertexFetch.hlsl"
 
-#ifdef WORLD_CBUFFER_WORLDPULL   // World root signature: include/RootLayout_World.hlsli
-WORLD_CBUFFER_WORLDPULL( WorldPullCB )
+#ifdef WORLDPULLCB_DECL   // a layout header declares it (include/RootLayout_*.hlsli)
+WORLDPULLCB_DECL
 #else
 cbuffer WorldPullCB : register(b9) { uint WorldVbIndex; uint PackedVobInfo; };
 #endif

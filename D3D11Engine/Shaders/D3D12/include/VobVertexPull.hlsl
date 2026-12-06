@@ -5,8 +5,8 @@
 // buffer start). b10 = per-draw { VertexBase, InstanceBase }, since SV_VertexID/SV_InstanceID exclude the draw's bases.
 #include "WorldVertexPull.hlsl"
 
-#ifdef WORLD_CBUFFER_VOBDRAW   // World root signature: include/RootLayout_World.hlsli
-WORLD_CBUFFER_VOBDRAW( VobDrawCB )
+#ifdef VOBDRAWCB_DECL   // a layout header declares it (include/RootLayout_*.hlsli)
+VOBDRAWCB_DECL
 #else
 cbuffer VobDrawCB : register(b10) { uint VobVertexBase; uint VobInstanceBase; };
 #endif

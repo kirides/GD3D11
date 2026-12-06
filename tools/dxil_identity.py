@@ -27,7 +27,7 @@ import validate_spirv as vs  # noqa: E402
 DXIL_ARGS = ["-O3", "-enable-16bit-types", "-all-resources-bound",
              "-D", "GD_HEAP(i)=ResourceDescriptorHeap[i]",
              "-D", "GD_HEAP_NONUNIFORM(i)=ResourceDescriptorHeap[NonUniformResourceIndex(i)]"]
-IGNORED_DEFINES = {"GD_PUSH_LAYOUT_OFF"}
+IGNORED_DEFINES = {"GD_PUSH_LAYOUT_OFF", "SKELETAL_GHOST"}
 
 
 def key_of(entry, globals_):

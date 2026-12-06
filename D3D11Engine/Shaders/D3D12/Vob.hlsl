@@ -1,19 +1,19 @@
 // Root constants: include/RootLayout_World.hlsli declares them for the World root signature from these lists (and its
 // shared ones). VisResolveVob.hlsl includes this file with GD_PUSH_LAYOUT_OFF (its own root signature).
-#define WORLD_FIELDS_WIND( F ) F( float3, WindDir ) F( float, WindGlobalTime ) \
-    F( float, WindMinHeight ) F( float, WindMaxHeight ) F( float, WindPrevGlobalTime ) F( float, _windPad0 ) \
-    F( float3, WindPlayerPos ) F( float, _windPad1 )
-#define WORLD_FIELDS_MATERIAL( F ) F( uint, MatNormalIndex ) F( uint, MatOrmIndex ) F( uint, MatDiffuseIndex ) F( float, MatAlpha ) F( uint, MatDrawKey )
-#define WORLD_FIELDS_SCENEADD( F ) F( uint, TransparencyFrameAdd )
+#define WORLD_FIELDS_WIND( F, S ) F( S, float3, WindDir ) F( S, float, WindGlobalTime ) \
+    F( S, float, WindMinHeight ) F( S, float, WindMaxHeight ) F( S, float, WindPrevGlobalTime ) F( S, float, _windPad0 ) \
+    F( S, float3, WindPlayerPos ) F( S, float, _windPad1 )
+#define WORLD_FIELDS_MATERIAL( F, S ) F( S, uint, MatNormalIndex ) F( S, uint, MatOrmIndex ) F( S, uint, MatDiffuseIndex ) F( S, float, MatAlpha ) F( S, uint, MatDrawKey )
+#define WORLD_FIELDS_SCENEADD( F, S ) F( S, uint, TransparencyFrameAdd )
 #include "include/RootLayout_World.hlsli"
-WORLD_CBUFFER_VIEWPROJ( WorldCB )   // default column-major packing (see world shader)
-WORLD_CBUFFER_FOG( FogCB )
+WORLD_CBUFFER( VIEWPROJ, WorldCB )   // default column-major packing (see world shader)
+WORLD_CBUFFER( FOG, FogCB )
 // Wind sway for instanced VOBs (flags/foliage). Mirrors D3D11's WindParams cbuffer (VS_ExInstancedObj.hlsl);
 // minHeight/maxHeight are the flat (non-WIND_META_SRV) per-visual bounding-box fallback, refreshed per visual
 // by DrawVobsInstanced before each visual's draw calls (see WindMinHeight/WindMaxHeight below).
 // { float3 WindDir; float WindGlobalTime; float WindMinHeight, WindMaxHeight, WindPrevGlobalTime, _windPad0;
 //   float3 WindPlayerPos; float _windPad1; } (WORLD_FIELDS_WIND above)
-WORLD_CBUFFER_WIND( WindCB )
+WORLD_CBUFFER( WIND, WindCB )
 
 #include "include/ForwardPlusTypes.hlsl"
 #include "include/LightCB.hlsl"
@@ -41,13 +41,13 @@ SamplerComparisonState  shadowCmp : register(s2);
 #include "include/MaterialCB.hlsl"
 #undef MATERIALCB_EXTRA_FIELDS
 #else
-WORLD_CBUFFER_MATERIAL( MaterialCB )
+WORLD_CBUFFER( MATERIAL, MaterialCB )
 #endif
 #include "include/MaterialFx.hlsl"
 TextureCubeArray        PointShadowCubes : register(t5);
-WORLD_CBUFFER_AO( AOCB )
+WORLD_CBUFFER( AO, AOCB )
 // PSAlphaBlendBindless only: bits 0-30 = TransparencyFrameData CBV index + 1 (0 = none), bit 31 = ADD.
-WORLD_CBUFFER_SCENEADD( TransparencyFrameCB )
+WORLD_CBUFFER( SCENEADD, TransparencyFrameCB )
 #include "include/TransparencyFog.hlsl"
 // Point-clamp for the AO mask — see World.hlsl's identical declaration for why Sample (not Load) is required.
 SamplerState smpAoClamp : register(s1);

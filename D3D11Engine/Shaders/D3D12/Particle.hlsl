@@ -1,7 +1,11 @@
 cbuffer FrameCB    : register(b0) { float4x4 ViewProj; };
 cbuffer ParticleCB : register(b1) { float3 CameraPosition; float _ppad; };
 // Heap CBV of TransparencyFrameData (0xFFFFFFFF = unavailable) + the bucket's TF_MODE_*.
-cbuffer ParticlePSCB : register(b2) { uint TransparencyFrameIndex; uint FogMode; };
+// Pushed per draw (include/RootLayout_Passes.hlsli): ParticlePSCB here, ParticlePullCB (VERTEX_PULL) below.
+#define PARTICLE_FIELDS_PS( F, S ) F( S, uint, TransparencyFrameIndex ) F( S, uint, FogMode )
+#define PARTICLE_FIELDS_PULL( F, S ) F( S, uint, ParticleInstanceBase )
+#include "include/RootLayout_Passes.hlsli"
+GD_SLOT_CBUFFER( PARTICLE, PS, ParticlePSCB )
 #include "include/TransparencyFog.hlsl"
 
 Texture2D    tx  : register(t0);
@@ -26,7 +30,7 @@ struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 dif : T
 // instance ring (root SRV at offset 0); each draw's first element comes in b3, since SV_InstanceID excludes StartInstanceLocation.
 #ifdef VERTEX_PULL
 ByteAddressBuffer ParticleInstances : register(t1);
-cbuffer ParticlePullCB : register(b3) { uint ParticleInstanceBase; };
+GD_SLOT_CBUFFER( PARTICLE, PULL, ParticlePullCB )
 struct VS_ENTRY_IN { uint vid : SV_VertexID; uint iid : SV_InstanceID; };
 VS_IN FetchParticle( VS_ENTRY_IN e )
 {

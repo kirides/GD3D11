@@ -1,13 +1,13 @@
 // Root constants: include/RootLayout_World.hlsli declares them for the World root signature (lists below + shared ones).
-#define WORLD_FIELDS_MATERIAL( F ) F( uint, _matN ) F( uint, _matO ) F( uint, MatDiffuseIndex ) F( float, _matStrength ) F( uint, MatDrawKey )
+#define WORLD_FIELDS_MATERIAL( F, S ) F( S, uint, _matN ) F( S, uint, _matO ) F( S, uint, MatDiffuseIndex ) F( S, float, _matStrength ) F( S, uint, MatDrawKey )
 #include "include/RootLayout_World.hlsli"
-WORLD_CBUFFER_VIEWPROJ( WorldCB )   // default column-major packing (see world shader)
+WORLD_CBUFFER( VIEWPROJ, WorldCB )   // default column-major packing (see world shader)
 Texture2D    tx  : register(t0);                          // CSM shadow caster (PSShadowClip) still binds diffuse here
 SamplerState smp : register(s0);
 // b6 material indices (ExecuteIndirect, P2.11): the world depth prepass (PSClip) samples its diffuse bindless so
 // it can be driven by ExecuteIndirect like the color pass. Only MatDiffuseIndex (DWORD 2) is read here; the
 // normal/ORM slots share the layout with the world color shader's MaterialCB so ONE command signature drives both.
-WORLD_CBUFFER_MATERIAL( MaterialCB )   // { _matN, _matO, MatDiffuseIndex, _matStrength, MatDrawKey }
+WORLD_CBUFFER( MATERIAL, MaterialCB )   // { _matN, _matO, MatDiffuseIndex, _matStrength, MatDrawKey }
 #include "include/MaterialFx.hlsl"
 #include "include/MotionVectors.hlsl"
 #include "include/WorldTessCB.hlsl"

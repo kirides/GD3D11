@@ -25,17 +25,17 @@ struct ChannelRecord
     float Weight1M;   // 1 - Weight, or exactly 1 for a shape ani (replaces instead of blending)
 };
 
-cbuffer MorphFoldCB : register( b0 )
-{
-    uint OutVertexCount;   // wedges in this submesh — the dispatch is padded up, so threads must range-check
-    uint VertexStride;     // bytes per vertex in the output buffer (sizeof(ExVertexStruct))
-    uint RestBase;         // float3 index of THIS INSTANCE's rest base (refShape shape, or morphRefMeshVertPos)
-    uint WedgeBase;        // uint index of this submesh's wedge -> mesh-vertex table
-    uint ChannelFirst;     // first ChannelRecord of this instance
-    uint ChannelCount;     // 0 is legal and normal: an instance with no active channel is the pure rest pose
-    uint _morphPad0;
-    uint _morphPad1;
-};
+// b0 MorphFoldCB, pushed (include/RootLayout_Passes.hlsli):
+//   OutVertexCount  wedges in this submesh — the dispatch is padded up, so threads must range-check
+//   VertexStride    bytes per vertex in the output buffer (sizeof(ExVertexStruct))
+//   RestBase        float3 index of THIS INSTANCE's rest base (refShape shape, or morphRefMeshVertPos)
+//   WedgeBase       uint index of this submesh's wedge -> mesh-vertex table
+//   ChannelFirst    first ChannelRecord of this instance
+//   ChannelCount    0 is legal and normal: an instance with no active channel is the pure rest pose
+#define MORPHFOLD_FIELDS_CB( F, S ) F( S, uint, OutVertexCount ) F( S, uint, VertexStride ) F( S, uint, RestBase ) \
+    F( S, uint, WedgeBase ) F( S, uint, ChannelFirst ) F( S, uint, ChannelCount ) F( S, uint, _morphPad0 ) F( S, uint, _morphPad1 )
+#include "include/RootLayout_Passes.hlsli"
+GD_SLOT_CBUFFER( MORPHFOLD, CB, MorphFoldCB )
 
 // Both are per-PROTOTYPE (per .MMS) and immutable for the session — built once by MorphGpu and uploaded to
 // VRAM. Positions holds the rest bases plus every ani's vertPosMatrix concatenated; Indices holds the

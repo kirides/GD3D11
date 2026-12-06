@@ -9,7 +9,10 @@ struct ItemInstance
     float4 remap;       // slot NDC -> target NDC: x*sx + w*ox, y*sy + w*oy
 };
 
-cbuffer DrawCB : register( b0 ) { uint InstanceIndex; uint TextureIndex; };
+// b0 DrawCB, pushed (include/RootLayout_Passes.hlsli): the ExecuteIndirect's per-item token.
+#define INVITEM_FIELDS_DRAW( F, S ) F( S, uint, InstanceIndex ) F( S, uint, TextureIndex )
+#include "include/RootLayout_Passes.hlsli"
+GD_SLOT_CBUFFER( INVITEM, DRAW, DrawCB )
 #include "include/MaterialFx.hlsl"
 StructuredBuffer<ItemInstance> Instances : register( t0 );
 
