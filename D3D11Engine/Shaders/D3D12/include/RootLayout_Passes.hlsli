@@ -1,7 +1,8 @@
 // Pushed root constants of root signatures whose shaders live in one file, shared by their C++ code and shaders. See
 // include/PushLayout.hlsli. Each block here is set for every dispatch or draw with new values (MorphFold per submesh,
 // WorldCull per view and phase, VisClassify per pass and resolve, InventoryItem / Particle / Decal / Fx per draw,
-// Grass per box, Water per texture batch), so it is pushed; the signatures' other root constants are set once per
+// Grass per box, Water per texture batch, the cull passes per view and mip, UI / Preview / Ghost per draw), so it is
+// pushed; the signatures' other root constants are set once per
 // frame or pass and stay uniform buffers, declared as plain cbuffers. A shader defines its blocks' field lists, then
 // includes this file, which declares the push struct of the root signature whose field lists it found:
 //     #define MORPHFOLD_FIELDS_CB( F, S ) F( S, uint, OutVertexCount ) ...
@@ -32,6 +33,24 @@
 #define FX_SLOT_WORLD          (     1, 16,  0, VS )    // b1 FxWorldCB (Fx.hlsl): the effect's world matrix
 #define FX_SLOT_MATERIAL       (     2,  4, 16, PS )    // b2 FxMaterialCB
 #define FX_SLOTS( X ) X( FX, WORLD ) X( FX, MATERIAL )
+#define CULLHIZ_SLOT_CB        (     0,  4,  0, CS )    // b0 HiZCopyCB / HiZReduceCB (HiZ.hlsl), per mip
+#define CULLHIZ_SLOTS( X ) X( CULLHIZ, CB )
+#define CULLVOB_SLOT_CB        (     0, 36,  0, CS )    // b0 VobCullCB (VobCull.hlsl), per view
+#define CULLVOB_SLOTS( X ) X( CULLVOB, CB )
+#define CULLSCENE_SLOT_CB      (     0,  7,  0, CS )    // b0 SceneArgsCB (VobCull.hlsl, VOBCULL_SCENE_ARGS), per view
+#define CULLSCENE_SLOTS( X ) X( CULLSCENE, CB )
+#define UI_SLOT_VIEWPORT       (     0,  4,  0, VS )    // b0 Viewport (UI.hlsl), per draw
+#define UI_SLOT_FF             (     1, 36,  4, PS )    // b1 FFPipelineConstantBuffer: Gothic's GraphicsState, per draw
+#define UI_SLOTS( X ) X( UI, VIEWPORT ) X( UI, FF )
+// Preview.hlsl serves three root signatures; its Ghost entry points compile with PREVIEW_GHOST, the skinned one
+// with PREVIEW_SKELETAL. ViewProj (b0) stays a uniform buffer; PreviewSkeletal's bone palette (b2) is a root CBV.
+#define PREVIEW_SLOT_WORLD     (     1, 18,  0, VS )    // b1 WorldCB: world matrix + texAniMap offset, per draw
+#define PREVIEW_SLOTS( X ) X( PREVIEW, WORLD )
+#define PREVSKEL_SLOT_WORLD    PREVIEW_SLOT_WORLD
+#define PREVSKEL_SLOTS( X ) X( PREVSKEL, WORLD )
+#define GHOST_SLOT_WORLD       PREVIEW_SLOT_WORLD
+#define GHOST_SLOT_GHOST       (     2,  1, 18, PS )    // b2 GhostCB (include/GhostCB.hlsl): the fade alpha
+#define GHOST_SLOTS( X ) X( GHOST, WORLD ) X( GHOST, GHOST )
 
 #ifdef __cplusplus
 GD_PUSH_LAYOUT( MorphFold, MORPHFOLD_SLOTS )
@@ -43,6 +62,13 @@ GD_PUSH_LAYOUT( Decal, DECAL_SLOTS )
 GD_PUSH_LAYOUT( Grass, GRASS_SLOTS )
 GD_PUSH_LAYOUT( Water, WATER_SLOTS )
 GD_PUSH_LAYOUT( Fx, FX_SLOTS )
+GD_PUSH_LAYOUT( CullHiZ, CULLHIZ_SLOTS )
+GD_PUSH_LAYOUT( CullVob, CULLVOB_SLOTS )
+GD_PUSH_LAYOUT( CullSceneArgs, CULLSCENE_SLOTS )
+GD_PUSH_LAYOUT( UI, UI_SLOTS )
+GD_PUSH_LAYOUT( Preview, PREVIEW_SLOTS )
+GD_PUSH_LAYOUT( PreviewSkeletal, PREVSKEL_SLOTS )
+GD_PUSH_LAYOUT( Ghost, GHOST_SLOTS )
 #else
 // The push struct of the shader's root signature: the one whose field list it defined.
 #if defined( MORPHFOLD_FIELDS_CB ) && GD_PUSH_ANY( MORPHFOLD_SLOTS )
@@ -71,6 +97,27 @@ GD_PUSH_STRUCT( Water, WATER_SLOTS )
 #endif
 #if defined( FX_FIELDS_WORLD ) && GD_PUSH_ANY( FX_SLOTS )
 GD_PUSH_STRUCT( Fx, FX_SLOTS )
+#endif
+#if defined( CULLHIZ_FIELDS_CB ) && GD_PUSH_ANY( CULLHIZ_SLOTS )
+GD_PUSH_STRUCT( CullHiZ, CULLHIZ_SLOTS )
+#endif
+#if defined( CULLVOB_FIELDS_CB ) && GD_PUSH_ANY( CULLVOB_SLOTS )
+GD_PUSH_STRUCT( CullVob, CULLVOB_SLOTS )
+#endif
+#if defined( CULLSCENE_FIELDS_CB ) && GD_PUSH_ANY( CULLSCENE_SLOTS )
+GD_PUSH_STRUCT( CullSceneArgs, CULLSCENE_SLOTS )
+#endif
+#if defined( UI_FIELDS_FF ) && GD_PUSH_ANY( UI_SLOTS )
+GD_PUSH_STRUCT( UI, UI_SLOTS )
+#endif
+#if defined( PREVIEW_FIELDS_WORLD ) && GD_PUSH_ANY( PREVIEW_SLOTS )
+GD_PUSH_STRUCT( Preview, PREVIEW_SLOTS )
+#endif
+#if defined( PREVSKEL_FIELDS_WORLD ) && GD_PUSH_ANY( PREVSKEL_SLOTS )
+GD_PUSH_STRUCT( PreviewSkeletal, PREVSKEL_SLOTS )
+#endif
+#if defined( GHOST_FIELDS_WORLD ) && GD_PUSH_ANY( GHOST_SLOTS )
+GD_PUSH_STRUCT( Ghost, GHOST_SLOTS )
 #endif
 #endif // __cplusplus
 #endif // ROOTLAYOUT_PASSES_HLSLI

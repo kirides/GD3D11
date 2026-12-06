@@ -38,6 +38,8 @@ SamplerComparisonState  shadowCmp : register(s2);
 #define MATERIALCB_EXTRA_FIELDS float MatNormalStrength;
 #include "include/MaterialCB.hlsl"
 #undef MATERIALCB_EXTRA_FIELDS
+#elif defined( WORLD_TRANSPARENCY )   // the WorldTransparency root signature's (include/RootLayout_World.hlsli)
+GD_SLOT_CBUFFER( WTRANSP, MATERIAL, MaterialCB )
 #else
 WORLD_CBUFFER( MATERIAL, MaterialCB )
 #endif

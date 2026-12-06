@@ -27,7 +27,9 @@ import validate_spirv as vs  # noqa: E402
 DXIL_ARGS = ["-O3", "-enable-16bit-types", "-all-resources-bound",
              "-D", "GD_HEAP(i)=ResourceDescriptorHeap[i]",
              "-D", "GD_HEAP_NONUNIFORM(i)=ResourceDescriptorHeap[NonUniformResourceIndex(i)]"]
-IGNORED_DEFINES = {"GD_PUSH_LAYOUT_OFF", "SKELETAL_GHOST"}
+# Layout selectors (include/PushLayout.hlsli): which root signature's push block a shared file declares.
+IGNORED_DEFINES = {"GD_PUSH_LAYOUT_OFF", "SKELETAL_GHOST", "PREVIEW_GHOST", "PREVIEW_SKELETAL", "WORLD_TRANSPARENCY",
+                   "HIZ_REDUCE", "VOBCULL_SCENE_ARGS"}
 
 
 def key_of(entry, globals_):
@@ -46,7 +48,8 @@ def run_one(dxc, entry, globals_):
         out = os.path.join(tmp, "out.bin")
         cmd = [dxc, *DXIL_ARGS, "-I", ".", "-E", ep, "-T", target, *macro_args, file, "-Fo", out]
         r = subprocess.run(cmd, cwd=vs.SHADER_DIR, capture_output=True, text=True)
-        if r.returncode != 0 or not os.path.isfile(out):
+        # Some DXC builds exit 0 after a preprocessor error and leave a stale or empty blob: check stderr too.
+        if r.returncode != 0 or not os.path.isfile(out) or "error:" in (r.stderr or ""):
             return "COMPILE FAILED: " + (r.stderr or r.stdout).strip()[:400]
         return hashlib.sha256(open(out, "rb").read()).hexdigest()
 

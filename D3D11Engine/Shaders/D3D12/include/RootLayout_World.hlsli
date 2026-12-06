@@ -22,8 +22,15 @@
 #define WORLD_SLOTS( X ) X( WORLD, MATERIAL ) X( WORLD, WIND ) X( WORLD, VOBDRAW ) X( WORLD, SCENEADD ) X( WORLD, AO ) \
     X( WORLD, WORLDPULL ) X( WORLD, FOG ) X( WORLD, VIEWPROJ )
 
+// The WorldTransparency root signature (D3D12PipelineState::CreateWorldTransparency): World.hlsl's transparent entry
+// points, compiled with WORLD_TRANSPARENCY. Only the material is set per draw; ViewProj (b0), TransparencyCB (b5),
+// TransparencyViewCB (b4) and WorldPullCB (b9) are set per pass and stay uniform buffers (plain cbuffers).
+#define WTRANSP_SLOT_MATERIAL (  6,  4,     0, VSPS )   // b6 MaterialCB: the WORLD material fields without the draw key
+#define WTRANSP_SLOTS( X ) X( WTRANSP, MATERIAL )
+
 #ifdef __cplusplus
 GD_PUSH_LAYOUT( World, WORLD_SLOTS )
+GD_PUSH_LAYOUT( WorldTransparency, WTRANSP_SLOTS )
 #else
 // Field lists. A shader defines the per-shader ones (MATERIAL, WIND, SCENEADD) before including this file; one that
 // doesn't use such a block gets a placeholder (a push member it never reads). The shared ones default here.
@@ -35,6 +42,12 @@ GD_PUSH_LAYOUT( World, WORLD_SLOTS )
 #endif
 #ifndef WORLD_FIELDS_SCENEADD
 #define WORLD_FIELDS_SCENEADD( F, S ) F( S, uint, S##_unused )
+#endif
+#define WTRANSP_FIELDS_MATERIAL WORLD_FIELDS_MATERIAL
+#ifdef WORLD_TRANSPARENCY
+#define GD_INACTIVE_WORLD GD_PROBE   // the World blocks become plain cbuffers; WorldTransparency's push block instead
+#else
+#define GD_INACTIVE_WTRANSP GD_PROBE
 #endif
 #define WORLD_FIELDS_VIEWPROJ( F, S ) F( S, float4x4, ViewProj )
 #define WORLD_FIELDS_FOG( F, S ) F( S, float3, FogColor ) F( S, float, FogNear ) F( S, float3, CamPosWS ) F( S, float, FogFar )   // = include/FogCB.hlsl
@@ -48,6 +61,9 @@ GD_PUSH_LAYOUT( World, WORLD_SLOTS )
 #define WORLDPULLCB_DECL WORLD_CBUFFER( WORLDPULL, WorldPullCB )  // include/WorldVertexPull.hlsl
 #if GD_PUSH_ANY( WORLD_SLOTS )
 GD_PUSH_STRUCT( World, WORLD_SLOTS )
+#endif
+#if GD_PUSH_ANY( WTRANSP_SLOTS )
+GD_PUSH_STRUCT( WorldTransparency, WTRANSP_SLOTS )
 #endif
 #endif // __cplusplus
 #endif // ROOTLAYOUT_WORLD_HLSLI

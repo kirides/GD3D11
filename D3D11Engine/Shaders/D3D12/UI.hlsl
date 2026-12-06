@@ -1,15 +1,18 @@
-cbuffer Viewport : register(b0) { float2 V_ViewportPos; float2 V_ViewportSize; };
-
+// Both blocks are set per draw and pushed on Vulkan (include/RootLayout_Passes.hlsli): the viewport, and Gothic's
+// GraphicsState (FFPipelineConstantBuffer, the struct D3D11 memcpy's into its CB). FF_Stages is an array, read
+// through FF_STAGES.
 struct TextureStage { int colorop; int colorarg1; int colorarg2; int alphaop; int alphaarg1; int alphaarg2; int2 pad; };
-cbuffer FFPipelineConstantBuffer : register(b1)
-{
-    float  FF_FogWeight;   float3 FF_FogColor;
-    float  FF_FogNear;     float  FF_FogFar;   float FF_zNear; float FF_zFar;
-    float3 FF_AmbientLighting; float FF_Time;
-    float4 FF_TextureFactor;
-    float  FF_AlphaRef;    uint   FF_GSwitches; float2 ggs_Pad3;
-    TextureStage FF_Stages[2];
-};
+#define UI_FIELDS_VIEWPORT( F, S ) F( S, float2, V_ViewportPos ) F( S, float2, V_ViewportSize )
+#define UI_FIELDS_FF( F, S ) F( S, float, FF_FogWeight ) F( S, float3, FF_FogColor ) \
+    F( S, float, FF_FogNear ) F( S, float, FF_FogFar ) F( S, float, FF_zNear ) F( S, float, FF_zFar ) \
+    F( S, float3, FF_AmbientLighting ) F( S, float, FF_Time ) \
+    F( S, float4, FF_TextureFactor ) \
+    F( S, float, FF_AlphaRef ) F( S, uint, FF_GSwitches ) F( S, float2, ggs_Pad3 ) \
+    GD_ARRAY( F, S, TextureStage, FF_Stages, 2 )
+#include "include/RootLayout_Passes.hlsli"
+GD_SLOT_CBUFFER( UI, VIEWPORT, Viewport )
+GD_SLOT_CBUFFER( UI, FF, FFPipelineConstantBuffer )
+#define FF_STAGES GD_REF( UI, FF, FF_Stages )
 
 Texture2D    tx  : register(t0);
 SamplerState smp : register(s0);
@@ -100,9 +103,9 @@ float3 SrgbToLinear( float3 c )   // accurate sRGB EOTF — linearize gamma-enco
 
 float4 PSMain( VS_OUT i ) : SV_TARGET {
     float4 diffuse = i.dif.bgra;         // vertex color 0xAARRGGBB read as RGBA -> swizzle back to RGBA
-    float4 color = RunStage( FF_Stages[0].colorop, FF_Stages[0].colorarg1, FF_Stages[0].colorarg2, diffuse, diffuse, i.uv );
-    [branch] if ( FF_Stages[1].colorop != TOP_DISABLE )
-        color = RunStage( FF_Stages[1].colorop, FF_Stages[1].colorarg1, FF_Stages[1].colorarg2, color, diffuse, i.uv2 );
+    float4 color = RunStage( FF_STAGES[0].colorop, FF_STAGES[0].colorarg1, FF_STAGES[0].colorarg2, diffuse, diffuse, i.uv );
+    [branch] if ( FF_STAGES[1].colorop != TOP_DISABLE )
+        color = RunStage( FF_STAGES[1].colorop, FF_STAGES[1].colorarg1, FF_STAGES[1].colorarg2, color, diffuse, i.uv2 );
     [branch] if ( ( FF_GSwitches & GSWITCH_ALPHAREF ) != 0 )
         clip( color.a - FF_AlphaRef );
 #ifdef LINEARIZE_OUTPUT

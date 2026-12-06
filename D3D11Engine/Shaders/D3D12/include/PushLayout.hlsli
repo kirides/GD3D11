@@ -17,12 +17,16 @@
 //     GD_PUSH_LAYOUT( World, WORLD_SLOTS )    // struct GdPush_World: "GdPush_" + the root signature's debug name
 // Stages are the ones the block's push range reaches in the Vulkan pipeline layout (VulkanRhiPipeline.cpp,
 // CreateRootSignature): VS, PS, VSPS, GFX (every graphics stage), ALL (graphics + compute), CS, or UBO.
-// A block's fields are an X-macro list <PREFIX>_FIELDS_<SLOT>( F, S ) of F( S, type, name ); a shader declares a block
-// with <PREFIX>_CBUFFER( SLOT, name ) where the hand-written cbuffer was:
+// A block's fields are an X-macro list <PREFIX>_FIELDS_<SLOT>( F, S ) of F( S, type, name ), an array field as
+// GD_ARRAY( F, S, type, name, count ) (read it as GD_REF( PREFIX, SLOT, name )[i]: an array gets no alias). A shader
+// declares a block with GD_SLOT_CBUFFER( PREFIX, SLOT, name ) where the hand-written cbuffer was:
 //  - D3D12, Vulkan with GD_PUSH_LAYOUT_OFF, a UBO slot, or a stage the push range doesn't reach: the same cbuffer as
 //    before, token for token (DXIL stays byte-identical);
 //  - else nothing: the block is a member of the push struct, each field a static const alias of its member, so the
 //    shader code reads them unchanged. Members keep cbuffer packing (-fvk-use-dx-layout).
+// A SPIR-V module has one push-constant block, so a file whose entry points belong to different root signatures (or
+// read different blocks at one register) compiles each entry point with a selector define and switches the other
+// layouts off: #define GD_INACTIVE_<PREFIX> GD_PROBE. An inactive layout's blocks are plain cbuffers (unread there).
 // This file is C++-safe outside the HLSL part.
 #ifndef GD_PUSH_LAYOUT_HLSLI
 #define GD_PUSH_LAYOUT_HLSLI
@@ -118,7 +122,10 @@ constexpr bool GdPushSlotsFit( const GdPushSlot* s, unsigned n ) {
 #define GD_REACHES_( stages, stage ) GD_IS_PROBE( GD_REACH_##stages##_##stage )
 #define GD_REACHES_X( stages, stage ) GD_REACHES_( stages, stage )
 #define GD_REACHES( stages ) GD_REACHES_X( stages, GD_STAGE_NAME )
-#define GD_SLOT_PUSHED( prefix, slot ) GD_REACHES( GD_SLOT_STAGES( GD_SLOT( prefix, slot ) ) )
+// (GD_INACTIVE_<PREFIX> pasted inside GD_IS_PROBE's argument: expanded before, its comma would split the argument.)
+#define GD_ACTIVE( prefix ) GD_IF( GD_IS_PROBE( GD_INACTIVE_##prefix ) )( 0, 1 )
+#define GD_AND( a, b ) GD_IF( a )( b, 0 )
+#define GD_SLOT_PUSHED( prefix, slot ) GD_AND( GD_ACTIVE( prefix ), GD_REACHES( GD_SLOT_STAGES( GD_SLOT( prefix, slot ) ) ) )
 
 // GD_IF( c )( then, else ) for c = 0 / 1.
 #define GD_IF_1( a, ... ) a
@@ -127,6 +134,11 @@ constexpr bool GdPushSlotsFit( const GdPushSlot* s, unsigned n ) {
 
 #define GD_FIELD( slot, type, name ) type name;
 #define GD_ALIAS( slot, type, name ) static const type name = g_GdPush.blk_##slot.name;
+#define GD_FIELD_ARRAY( slot, type, name, count ) type name[count];
+#define GD_ALIAS_ARRAY( slot, type, name, count )
+#define GD_ARRAY( F, S, type, name, count ) F##_ARRAY( S, type, name, count )
+// A field read through the push struct when its block is pushed (for arrays, which get no alias).
+#define GD_REF( prefix, slot, name ) GD_IF( GD_SLOT_PUSHED( prefix, slot ) )( g_GdPush.blk_##slot.name, name )
 #define GD_FIELDS( prefix, slot ) GD_PUSH_CAT( prefix##_FIELDS_, slot )
 
 // The cbuffer form: identical tokens to a hand-written `cbuffer name : register(bN) { type field; ... };`.

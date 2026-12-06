@@ -18,18 +18,28 @@
 // mip is read through its **UAV** rather than an SRV: typed R32_FLOAT UAV loads are mandatory-support, and
 // it keeps the whole chain in UNORDERED_ACCESS so consecutive levels only need a UAV barrier between
 // dispatches instead of a per-mip state transition. Two cbuffers at b0 — only the one the compiled entry
-// point references survives into that PSO (same trick SSAO.hlsl/GodRays.hlsl use).
+// point references survives into that PSO (same trick SSAO.hlsl/GodRays.hlsl use). On Vulkan the block is pushed
+// (include/RootLayout_Passes.hlsli), and a module has one push block: CSReduce compiles with HIZ_REDUCE, which
+// makes HiZReduceCB the pushed one; the other stays a plain cbuffer the entry point doesn't read.
+#define HIZ_FIELDS_COPY( F, S ) F( S, uint, HZC_DepthIndex ) F( S, uint, HZC_DstIndex ) F( S, uint, HZC_Pad0 ) F( S, uint, HZC_Pad1 )
+#define HIZ_FIELDS_REDUCE( F, S ) F( S, uint, HZR_SrcIndex ) F( S, uint, HZR_DstIndex ) F( S, uint, HZR_Pad0 ) F( S, uint, HZR_Pad1 )
+#ifdef HIZ_REDUCE
+#define CULLHIZ_FIELDS_CB HIZ_FIELDS_REDUCE
+#else
+#define CULLHIZ_FIELDS_CB HIZ_FIELDS_COPY
+#endif
+#include "include/RootLayout_Passes.hlsli"
+#define HIZ_PLAIN_CBUFFER( fields, name ) cbuffer name : register( b0 ) { fields( GD_FIELD, CB ) };
 
 //--------------------------------------------------------------------------------------
 // Pass 1 — full-res depth -> mip 0 (half res)
 //--------------------------------------------------------------------------------------
-cbuffer HiZCopyCB : register( b0 )
-{
-    uint HZC_DepthIndex;   // SRV: full-res reversed-Z depth (R32_FLOAT view of the D32 buffer)
-    uint HZC_DstIndex;     // UAV: Hi-Z mip 0
-    uint HZC_Pad0;
-    uint HZC_Pad1;
-};
+// HZC_DepthIndex: SRV of the full-res reversed-Z depth (R32_FLOAT view of the D32 buffer); HZC_DstIndex: UAV of mip 0
+#ifdef HIZ_REDUCE
+HIZ_PLAIN_CBUFFER( HIZ_FIELDS_COPY, HiZCopyCB )
+#else
+GD_SLOT_CBUFFER( CULLHIZ, CB, HiZCopyCB )
+#endif
 
 [numthreads(8, 8, 1)]
 void CSCopyDepth( uint3 DTid : SV_DispatchThreadID )
@@ -61,13 +71,12 @@ void CSCopyDepth( uint3 DTid : SV_DispatchThreadID )
 //--------------------------------------------------------------------------------------
 // Pass 2 — mip N-1 -> mip N
 //--------------------------------------------------------------------------------------
-cbuffer HiZReduceCB : register( b0 )
-{
-    uint HZR_SrcIndex;   // UAV of the parent mip
-    uint HZR_DstIndex;   // UAV of this mip
-    uint HZR_Pad0;
-    uint HZR_Pad1;
-};
+// HZR_SrcIndex: UAV of the parent mip; HZR_DstIndex: UAV of this mip
+#ifdef HIZ_REDUCE
+GD_SLOT_CBUFFER( CULLHIZ, CB, HiZReduceCB )
+#else
+HIZ_PLAIN_CBUFFER( HIZ_FIELDS_REDUCE, HiZReduceCB )
+#endif
 
 [numthreads(8, 8, 1)]
 void CSReduce( uint3 DTid : SV_DispatchThreadID )
