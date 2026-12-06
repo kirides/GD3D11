@@ -56,7 +56,7 @@ runs:
     - name: Fetch D3D12 Agility SDK
       shell: pwsh
       env:
-        AGILITY_SDK_VERSION: '1.619.5'
+        AGILITY_SDK_VERSION: '1.621.0'
       run: |
         $ErrorActionPreference = "Stop"
 
