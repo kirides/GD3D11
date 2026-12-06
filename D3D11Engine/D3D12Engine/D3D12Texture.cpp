@@ -9,6 +9,7 @@
 #include <fstream>
 #include <algorithm>
 #include <cstdint>
+#include "D3D12TilePool.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -61,6 +62,9 @@ D3D12Texture::~D3D12Texture()
     //engine->UglySyncrhonizationWorkaroundWaitForGpuIdle();
     //engine->FreeSrvSlot( m_SrvSlot );
     m_HasSrv = false;
+
+    // Frames in flight may still sample the tiles: they go back to the pool once those have retired.
+    if ( m_Tiled ) engine->QueueAfterFrameRetired( [tiles = std::move( m_Tiled )]() {} );
 
     // The resource owns its memory, so deferring it keeps the heap block alive for in-flight frames too.
     if ( m_Texture && m_SrvSlot != 0xFFFFFFFFu ) {
@@ -274,6 +278,7 @@ void D3D12Texture::CreateSRV() {
     srvd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     srvd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srvd.Texture2D.MipLevels = m_MipMapCount;
+    srvd.Texture2D.ResourceMinLODClamp = static_cast<float>( m_MinLod );
     device->CreateShaderResourceView( m_Texture.Get(), &srvd, engine->GetSrvCpuHandle( m_SrvSlot ) );
     m_SrvGpu = engine->GetSrvGpuHandle( m_SrvSlot );
     m_HasSrv = true;
@@ -341,4 +346,225 @@ unsigned int D3D12Texture::GetSizeInBytes( int mip ) {
 
 bool D3D12Texture::Is16BitTexture() {
     return Is16Bit( m_Format );
+}
+
+
+// ---- Tiled textures ------------------------------------------------------------------------------------------------
+
+/** Which tiles back a reserved texture. Mips MappedTop..StandardMips-1 have their own tiles; the packed tail (the
+    small mips that share tiles) is mapped at creation and stays. Outlives the texture by a frame (destructor), so
+    tiles still sampled by frames in flight go back to the pool only after those. */
+struct D3D12Texture::TiledState {
+    std::shared_ptr<D3D12TilePool> Pool;
+    UINT StandardMips = 0;
+    std::vector<D3D12_SUBRESOURCE_TILING> Tilings;            // per standard mip
+    std::vector<std::vector<D3D12TilePool::Tile>> MipTiles;   // per standard mip; empty = unmapped
+    std::vector<D3D12TilePool::Tile> PackedTiles;
+    std::atomic<unsigned int> MappedTop{ 0 };   // first mip with data (StandardMips until the first upload)
+    std::atomic<unsigned int> WantMip{ 0 };     // last SetResidentMip: a stale deferred SRV rewrite skips itself
+    std::atomic<uint64_t> TileCount{ 0 };
+
+    ~TiledState() {
+        for ( const auto& t : MipTiles ) Pool->Free( t );
+        Pool->Free( PackedTiles );
+    }
+};
+
+namespace {
+    /** UpdateTileMappings calls (one per heap) mapping `tiles` onto the tiles of subresource `sub`, linear order. */
+    void QueueMapping( D3D12GraphicsEngine* engine, D3D12TilePool& pool, Rhi::Resource* resource, UINT sub, UINT widthInTiles,
+        UINT heightInTiles, const std::vector<D3D12TilePool::Tile>& tiles ) {
+        std::vector<D3D12TileMapping> perHeap;
+        auto groupOf = [&]( uint32_t heap ) -> D3D12TileMapping& {
+            for ( D3D12TileMapping& m : perHeap ) if ( m.Heap == pool.GetHeap( heap ) ) return m;
+            D3D12TileMapping& m = perHeap.emplace_back();
+            m.Resource = resource;
+            m.Heap = pool.GetHeap( heap );
+            return m;
+        };
+        const UINT w = std::max<UINT>( 1, widthInTiles ), h = std::max<UINT>( 1, heightInTiles );
+        for ( size_t i = 0; i < tiles.size(); ++i ) {
+            D3D12TileMapping& m = groupOf( tiles[i].Heap );
+            // Consecutive coordinates onto consecutive heap tiles extend the last run.
+            const bool extends = i > 0 && tiles[i - 1].Heap == tiles[i].Heap && tiles[i - 1].Index + 1 == tiles[i].Index
+                && !m.Counts.empty() && m.Offsets.back() + m.Counts.back() == tiles[i].Index;
+            if ( extends ) {
+                ++m.Sizes.back().NumTiles;
+                ++m.Counts.back();
+                continue;
+            }
+            D3D12_TILED_RESOURCE_COORDINATE c = {};
+            c.X = static_cast<UINT>( i % w );
+            c.Y = static_cast<UINT>( ( i / w ) % h );
+            c.Z = static_cast<UINT>( i / ( size_t( w ) * h ) );
+            c.Subresource = sub;
+            D3D12_TILE_REGION_SIZE s = {};
+            s.NumTiles = 1;
+            s.UseBox = FALSE;
+            m.Coords.push_back( c );
+            m.Sizes.push_back( s );
+            m.Flags.push_back( D3D12_TILE_RANGE_FLAG_NONE );
+            m.Offsets.push_back( tiles[i].Index );
+            m.Counts.push_back( 1 );
+        }
+        for ( D3D12TileMapping& m : perHeap ) engine->QueueTileMapping( std::move( m ) );
+    }
+
+    void WriteSrv( D3D12GraphicsEngine* engine, Rhi::Resource* resource, DXGI_FORMAT format, unsigned int mips, unsigned int slot,
+        unsigned int minLod ) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC srvd = {};
+        srvd.Format = format;
+        srvd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srvd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srvd.Texture2D.MipLevels = mips;
+        srvd.Texture2D.ResourceMinLODClamp = static_cast<float>( minLod );
+        engine->GetRhi()->CreateShaderResourceView( resource, &srvd, engine->GetSrvCpuHandle( slot ) );
+    }
+}
+
+int D3D12Texture::CreateTiled( INT2 size, ETextureFormat format, unsigned int mipCount, const std::string& name ) {
+    D3D12GraphicsEngine* engine = Engine12();
+    Rhi::Device* device = engine ? engine->GetRhi() : nullptr;
+    if ( !device || !engine->GetTilePool() || m_Texture || size.x <= 0 || size.y <= 0 ) return -1;
+
+    m_Format = static_cast<DXGI_FORMAT>( format );
+    m_Size = size;
+    m_MipMapCount = std::max( 1u, mipCount );
+    if ( !name.empty() ) m_DebugName = name;
+
+    D3D12_RESOURCE_DESC td = {};
+    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    td.Width = static_cast<UINT64>( m_Size.x );
+    td.Height = static_cast<UINT>( m_Size.y );
+    td.DepthOrArraySize = 1;
+    td.MipLevels = static_cast<UINT16>( m_MipMapCount );
+    td.Format = m_Format;
+    td.SampleDesc.Count = 1;
+    td.Layout = D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE;
+    ComPtr<Rhi::Resource> resource;
+    if ( FAILED( device->CreateReservedResource( &td, D3D12_RESOURCE_STATE_COMMON, resource.GetAddressOf() ) ) ) {
+        Logging::Wrn( "D3D12Texture: reserved texture failed ({}x{}, {} mips, format {})", m_Size.x, m_Size.y, m_MipMapCount,
+            static_cast<int>( m_Format ) );
+        return -1;
+    }
+
+    auto st = std::make_shared<TiledState>();
+    st->Pool = engine->GetTilePool();
+    UINT numTiles = 0, numTilings = m_MipMapCount;
+    D3D12_PACKED_MIP_INFO packed = {};
+    D3D12_TILE_SHAPE shape = {};
+    std::vector<D3D12_SUBRESOURCE_TILING> tilings( m_MipMapCount );
+    device->GetResourceTiling( resource.Get(), &numTiles, &packed, &shape, &numTilings, tilings.data() );
+    st->StandardMips = std::min<UINT>( packed.NumStandardMips, m_MipMapCount );
+    st->Tilings.assign( tilings.begin(), tilings.begin() + st->StandardMips );
+    st->MipTiles.resize( st->StandardMips );
+    st->MappedTop = st->StandardMips;
+    st->WantMip = st->StandardMips;
+
+    if ( packed.NumPackedMips && packed.NumTilesForPackedMips ) {
+        if ( !st->Pool->Allocate( packed.NumTilesForPackedMips, st->PackedTiles ) ) return -1;
+        st->TileCount = packed.NumTilesForPackedMips;
+        // The packed tail is addressed as subresource NumStandardMips, tiles in a row.
+        QueueMapping( engine, *st->Pool, resource.Get(), packed.NumStandardMips, packed.NumTilesForPackedMips, 1, st->PackedTiles );
+    }
+
+    m_Texture = std::move( resource );
+    m_Tiled = std::move( st );
+    const std::string debugName = "TexTiled:" + ( m_DebugName.empty() ? std::string( "unnamed" ) : m_DebugName );
+    m_Texture->SetNameA( debugName.c_str(), static_cast<UINT>( debugName.size() ) );
+    return static_cast<int>( m_Tiled->StandardMips );
+}
+
+bool D3D12Texture::StreamInMips( unsigned int first, const void* chain ) {
+    TiledState* st = m_Tiled.get();
+    D3D12GraphicsEngine* engine = Engine12();
+    if ( !st || !chain || !engine ) return false;
+    const bool initial = !m_HasSrv;
+    const unsigned int top = st->MappedTop.load();
+    // The first upload brings the packed tail along, so it must reach it.
+    if ( initial ? first > st->StandardMips || first >= m_MipMapCount : first >= top ) return false;
+    const unsigned int uploadEnd = initial ? m_MipMapCount : top;
+
+    for ( unsigned int m = first; m < std::min( top, st->StandardMips ); ++m ) {
+        const D3D12_SUBRESOURCE_TILING& t = st->Tilings[m];
+        const uint32_t count = t.WidthInTiles * t.HeightInTiles * std::max<uint32_t>( 1, t.DepthInTiles );
+        std::vector<D3D12TilePool::Tile> tiles;
+        if ( !st->Pool->Allocate( count, tiles ) ) {
+            // Give back what this call took; nothing was queued for the mips that got tiles either way.
+            for ( unsigned int k = first; k < m; ++k ) {
+                st->Pool->Free( st->MipTiles[k] );
+                st->TileCount -= st->MipTiles[k].size();
+                st->MipTiles[k].clear();
+            }
+            return false;
+        }
+        st->MipTiles[m] = std::move( tiles );
+        st->TileCount += count;
+    }
+    for ( unsigned int m = first; m < std::min( top, st->StandardMips ); ++m ) {
+        const D3D12_SUBRESOURCE_TILING& t = st->Tilings[m];
+        QueueMapping( engine, *st->Pool, m_Texture.Get(), m, t.WidthInTiles, t.HeightInTiles, st->MipTiles[m] );
+    }
+
+    std::vector<D3D12_SUBRESOURCE_DATA> subs( uploadEnd - first );
+    const uint8_t* src = static_cast<const uint8_t*>( chain );
+    for ( unsigned int i = first; i < uploadEnd; ++i ) {
+        D3D12_SUBRESOURCE_DATA& s = subs[i - first];
+        s.pData = src;
+        s.RowPitch = GetRowPitchBytes( static_cast<int>( i ) );
+        s.SlicePitch = GetSizeInBytes( static_cast<int>( i ) );
+        src += s.SlicePitch;
+    }
+    if ( !engine->UploadTextureSubresources( m_Texture.Get(), subs.data(), static_cast<UINT>( subs.size() ), first ) ) return false;
+    st->MappedTop = first;
+
+    if ( initial ) {   // not published yet: no frame samples it, so the view can say so right away
+        m_MinLod = first;
+        st->WantMip = first;
+        CreateSRV();
+    }
+    return true;
+}
+
+void D3D12Texture::SetResidentMip( unsigned int first ) {
+    TiledState* st = m_Tiled.get();
+    D3D12GraphicsEngine* engine = Engine12();
+    if ( !st || !engine || !m_HasSrv ) return;
+    first = std::min( std::max( first, st->MappedTop.load() ), m_MipMapCount - 1 );   // never above the data, never past the last mip
+    if ( first == st->WantMip ) return;
+    st->WantMip = first;
+
+    if ( first < m_MinLod ) {
+        // Larger mips: their copies go out with this frame's upload flush, ahead of this frame on the direct queue,
+        // but frames already in flight could read the new view before then. Rewrite it once this frame has retired.
+        engine->QueueAfterFrameRetired( [engine, tiles = m_Tiled, resource = m_Texture, format = m_Format, mips = m_MipMapCount,
+            slot = m_SrvSlot, first]() {
+            if ( tiles->WantMip.load() != first ) return;   // trimmed meanwhile; that view is already written
+            WriteSrv( engine, resource.Get(), format, mips, slot, first );
+        } );
+        m_MinLod = first;
+        return;
+    }
+
+    // Smaller: frames from now on sample from `first`; the tiles above go back to the pool after the frames in flight.
+    m_MinLod = first;
+    WriteSrv( engine, m_Texture.Get(), m_Format, m_MipMapCount, m_SrvSlot, first );
+    std::vector<D3D12TilePool::Tile> freed;
+    for ( unsigned int m = st->MappedTop; m < std::min( first, st->StandardMips ); ++m ) {
+        freed.insert( freed.end(), st->MipTiles[m].begin(), st->MipTiles[m].end() );
+        st->MipTiles[m].clear();
+    }
+    st->TileCount -= freed.size();
+    st->MappedTop = std::min( first, st->StandardMips );
+    // The mips stay mapped onto those tiles until remapped: harmless, the view never reaches them.
+    if ( !freed.empty() ) engine->QueueAfterFrameRetired( [pool = st->Pool, freed = std::move( freed )]() { pool->Free( freed ); } );
+}
+
+unsigned int D3D12Texture::GetResidentMip() const {
+    return m_Tiled ? m_Tiled->MappedTop.load() : 0;
+}
+
+uint64_t D3D12Texture::GetResidentBytes() const {
+    if ( m_Tiled ) return m_Tiled->TileCount.load() * uint64_t( D3D12TilePool::kTileBytes );
+    return 0;
 }

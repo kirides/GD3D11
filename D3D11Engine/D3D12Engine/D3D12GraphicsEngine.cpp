@@ -255,6 +255,9 @@ XRESULT D3D12GraphicsEngine::Init() {
         if ( !m_MipFeedback->Init( m_Rhi.Get(), GetSrvCpuHandle( kMipFeedbackSlot ), kBackBufferMax ) ) m_MipFeedback.reset();
     }
     D3D12ShaderBackend::SetMipFeedback( m_MipFeedback != nullptr );
+    // Tier 2: reads of unmapped tiles return zero and SRVs take a min-LOD clamp, which is all the texture streamer needs.
+    if ( caps.TiledResourcesTier >= D3D12_TILED_RESOURCES_TIER_2 ) m_TilePool = std::make_shared<D3D12TilePool>( m_Rhi.Get() );
+    Logging::Inf( "D3D12: tiled resources tier {}{}", caps.TiledResourcesTier, m_TilePool ? " (texture tiles on)" : "" );
     if ( GpuDebug::GpuTimers() ) {
         m_GpuTimers = std::make_unique<D3D12GpuTimers>();
         if ( !m_GpuTimers->Init( m_Rhi.Get(), kBackBufferMax, m_Api == Rhi::Backend::Vulkan ) ) m_GpuTimers.reset();
@@ -745,7 +748,14 @@ void D3D12GraphicsEngine::TransitionTextureToSRVOnDirectQueue( Rhi::Resource* te
 }
 
 
-bool D3D12GraphicsEngine::UploadTextureSubresources( Rhi::Resource* dst, const D3D12_SUBRESOURCE_DATA* subresources, UINT numSubresources ) {
+void D3D12GraphicsEngine::QueueTileMapping( D3D12TileMapping mapping ) {
+    std::scoped_lock lock( m_CopyQueueMutex );
+    m_PendingTileMappings.push_back( std::move( mapping ) );
+}
+
+
+bool D3D12GraphicsEngine::UploadTextureSubresources( Rhi::Resource* dst, const D3D12_SUBRESOURCE_DATA* subresources, UINT numSubresources,
+    UINT firstSubresource ) {
     if ( !dst || !subresources || numSubresources == 0 ) return false;
     Rhi::Device* device = m_Rhi.Get();
 
@@ -755,7 +765,7 @@ bool D3D12GraphicsEngine::UploadTextureSubresources( Rhi::Resource* dst, const D
     std::vector<UINT>    numRows( numSubresources );
     std::vector<UINT64>  rowSizes( numSubresources );
     UINT64 totalBytes = 0;
-    device->GetCopyableFootprints( &desc, 0, numSubresources, 0, layouts.data(), numRows.data(), rowSizes.data(), &totalBytes );
+    device->GetCopyableFootprints( &desc, firstSubresource, numSubresources, 0, layouts.data(), numRows.data(), rowSizes.data(), &totalBytes );
 
     // `base` is the staging buffer's CPU address; the footprints' offsets are relative to it.
     auto writeRows = [&]( BYTE* base ) {
@@ -774,7 +784,7 @@ bool D3D12GraphicsEngine::UploadTextureSubresources( Rhi::Resource* dst, const D
             Rhi::TextureCopyLocation dstLoc = {};
             dstLoc.pResource = dst;
             dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            dstLoc.SubresourceIndex = i;
+            dstLoc.SubresourceIndex = firstSubresource + i;
             Rhi::TextureCopyLocation srcLoc = {};
             srcLoc.pResource = staging;
             srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -1073,6 +1083,22 @@ bool D3D12GraphicsEngine::BeginCopyBatch() {
 
 
 void D3D12GraphicsEngine::FlushTextureUploadsLocked() {
+	// Tile mappings first: the batch's copies may write the tiles they map. Queue order covers the rest.
+	if ( !m_PendingTileMappings.empty() ) {
+		Rhi::CommandQueue* queue = m_Rhi->GetCopyQueue();
+		for ( D3D12TileMapping& m : m_PendingTileMappings ) {
+			queue->UpdateTileMappings( m.Resource.Get(), static_cast<UINT>( m.Coords.size() ), m.Coords.data(), m.Sizes.data(), m.Heap,
+				static_cast<UINT>( m.Counts.size() ), m.Flags.empty() ? nullptr : m.Flags.data(),
+				m.Offsets.empty() ? nullptr : m.Offsets.data(), m.Counts.data() );
+		}
+		m_PendingTileMappings.clear();
+		if ( !m_CopyBatchOpen ) {
+			// Nothing to copy: still make the direct queue wait for the mappings.
+			const UINT64 fenceValue = ++m_CopyFenceValue;
+			queue->Signal( m_CopyFence.Get(), fenceValue );
+			m_Rhi->GetDirectQueue()->Wait( m_CopyFence.Get(), fenceValue );
+		}
+	}
 	if ( !m_CopyBatchOpen ) return;
 	// Uploaders fill reserved staging space outside the lock; the batch may only go out once they are done.
 	while ( m_CopyBatchWriters.load( std::memory_order_acquire ) != 0 ) std::this_thread::yield();

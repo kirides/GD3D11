@@ -1900,12 +1900,16 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
             ImGui::Indent();
             ImGui::SliderInt( "Streaming threads", &settings.TextureStreamingThreads, 1, 8 );
             ImGui::SliderInt( "Full-res budget (MB)", &settings.TextureStreamingBudgetMB, 64, 8192 );
+            ImGui::Checkbox( "Tiled textures (>= 1024)", &settings.TextureStreamingTiles );
+            ImGui::SetItemTooltip( "Large textures keep only the mips that are drawn; mips are added or dropped one by one\n"
+                "instead of reloading the texture. Applies to textures loaded from now on." );
             const TextureStreamer::Stats st = TextureStreamer::GetStats();
             ImGui::Text( "%u textures, %u full (%.0f MB), %u not ours", st.Entries, st.FullResident, st.FullBytes / 1048576.0, st.Unsupported );
             ImGui::Text( "queued %u low / %u full, loaded %llu low / %llu full (avg %.2f ms), evicted %llu",
                 st.QueuedLow, st.QueuedFull, st.LoadedLowTotal, st.LoadedFullTotal, st.AvgFullLoadMs, st.EvictedTotal );
             ImGui::Text( "mip feedback %s: %u textures sized by it, %llu trimmed", st.FeedbackActive ? "on" : "off",
                 st.WithFeedback, st.TrimmedTotal );
+            ImGui::Text( "tiled: %u textures, %llu grown in place", st.Tiled, st.GrownTotal );
             ImGui::Unindent();
         }
         ImGui::Checkbox( "Vertex pulling (world mesh)", &settings.VertexPulling );

@@ -6983,6 +6983,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Debug", "TextureStreaming", to_string_locale_independent( s.TextureStreaming ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "TextureStreamingThreads", to_string_locale_independent( s.TextureStreamingThreads ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "TextureStreamingBudgetMB", to_string_locale_independent( s.TextureStreamingBudgetMB ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Debug", "TextureStreamingTiles", std::to_string( s.TextureStreamingTiles ? 1 : 0 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "GpuUploadConstants", to_string_locale_independent( s.UseGpuUploadConstants ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "GpuUploadVertices", to_string_locale_independent( s.UseGpuUploadVertices ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "GpuUploadDrawArgs", to_string_locale_independent( s.UseGpuUploadDrawArgs ? TRUE : FALSE ).c_str(), ini.c_str() );
@@ -7357,6 +7358,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.TextureStreaming = GetPrivateProfileBoolA( "Debug", "TextureStreaming", ds.TextureStreaming, ini );
         s.TextureStreamingThreads = std::clamp( static_cast<int>( GetPrivateProfileIntA( "Debug", "TextureStreamingThreads", ds.TextureStreamingThreads, ini.c_str() ) ), 1, 8 );
         s.TextureStreamingBudgetMB = std::max( 64, static_cast<int>( GetPrivateProfileIntA( "Debug", "TextureStreamingBudgetMB", ds.TextureStreamingBudgetMB, ini.c_str() ) ) );
+        s.TextureStreamingTiles = GetPrivateProfileIntA( "Debug", "TextureStreamingTiles", ds.TextureStreamingTiles ? 1 : 0, ini.c_str() ) != 0;
         s.UseGpuUploadConstants = GetPrivateProfileBoolA( "Debug", "GpuUploadConstants", ds.UseGpuUploadConstants, ini );
         s.UseGpuUploadVertices = GetPrivateProfileBoolA( "Debug", "GpuUploadVertices", ds.UseGpuUploadVertices, ini );
         s.UseGpuUploadDrawArgs = GetPrivateProfileBoolA( "Debug", "GpuUploadDrawArgs", ds.UseGpuUploadDrawArgs, ini );

@@ -362,6 +362,12 @@ namespace {
         }
         HRESULT Signal( Rhi::Fence* fence, UINT64 value ) override { return m_Queue->Signal( D3D12Rhi::Native( fence ), value ); }
         HRESULT Wait( Rhi::Fence* fence, UINT64 value ) override { return m_Queue->Wait( D3D12Rhi::Native( fence ), value ); }
+        void UpdateTileMappings( Rhi::Resource* resource, UINT numRegions, const D3D12_TILED_RESOURCE_COORDINATE* coords,
+            const D3D12_TILE_REGION_SIZE* sizes, Rhi::Heap* heap, UINT numRanges, const D3D12_TILE_RANGE_FLAGS* rangeFlags,
+            const UINT* heapStartOffsets, const UINT* rangeTileCounts ) override {
+            m_Queue->UpdateTileMappings( D3D12Rhi::Native( resource ), numRegions, coords, sizes, heap ? D3D12Rhi::Native( heap ) : nullptr,
+                numRanges, rangeFlags, heapStartOffsets, rangeTileCounts, D3D12_TILE_MAPPING_FLAG_NONE );
+        }
         void SetName( LPCWSTR name ) override { m_Queue->SetName( name ); }
         ID3D12CommandQueue* m_Queue;   // owned by D3D12Device
     };
@@ -738,6 +744,9 @@ namespace {
                 factory5->CheckFeatureSupport( DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof( tearing ) );
             m_Caps.TearingSupported = tearing == TRUE;
             if ( m_Caps.EnhancedBarriers ) d->QueryInterface( IID_PPV_ARGS( m_Device10.GetAddressOf() ) );
+            D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
+            if ( SUCCEEDED( d->CheckFeatureSupport( D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof( options ) ) ) )
+                m_Caps.TiledResourcesTier = static_cast<UINT>( options.TiledResourcesTier );
             D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
             if ( SUCCEEDED( d->CheckFeatureSupport( D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof( options5 ) ) )
                 && options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1
@@ -798,6 +807,17 @@ namespace {
             const HRESULT hr = Native()->CreateHeap( desc, IID_PPV_ARGS( heap.GetAddressOf() ) );
             if ( SUCCEEDED( hr ) ) *outHeap = new HeapImpl( std::move( heap ) );
             return hr;
+        }
+        HRESULT CreateReservedResource( const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES initialState,
+            Rhi::Resource** outResource ) override {
+            ComPtr<ID3D12Resource> resource;
+            const HRESULT hr = Native()->CreateReservedResource( desc, initialState, nullptr, IID_PPV_ARGS( resource.GetAddressOf() ) );
+            if ( SUCCEEDED( hr ) ) *outResource = new ResourceImpl( std::move( resource ), nullptr );
+            return hr;
+        }
+        void GetResourceTiling( Rhi::Resource* resource, UINT* numTiles, D3D12_PACKED_MIP_INFO* packed, D3D12_TILE_SHAPE* shape,
+            UINT* numSubresourceTilings, D3D12_SUBRESOURCE_TILING* tilings ) const override {
+            Native()->GetResourceTiling( D3D12Rhi::Native( resource ), numTiles, packed, shape, numSubresourceTilings, 0, tilings );
         }
         HRESULT CreatePlacedRenderTarget( Rhi::Heap* heap, UINT64 offset, const D3D12_RESOURCE_DESC* desc,
             const D3D12_CLEAR_VALUE* clearValue, Rhi::Resource** outResource ) override {

@@ -23,6 +23,7 @@ namespace {
     constexpr uint32_t kFeedbackWaitFrames = 6;    // a first full load waits this long for mip feedback
     constexpr uint32_t kNeedHoldFrames = 90;       // a feedback value counts this long without being renewed
     constexpr uint32_t kMinFullDim = 2 * kLowMaxDim;
+    constexpr uint32_t kTiledMinDim = 1024;        // full chains this large are tiled: mips come and go one by one
     constexpr size_t kScratchRetainBytes = 24ull * 1024 * 1024;
     constexpr char kCompiledDir[] = R"(\_WORK\DATA\TEXTURES\_COMPILED\)";
 
@@ -34,7 +35,7 @@ namespace {
 
         // Main thread only.
         std::unique_ptr<GfxTexture> Low;
-        std::unique_ptr<GfxTexture> Full;
+        std::shared_ptr<GfxTexture> Full;   // shared with a grow job while one runs (tiled)
         AdditionalTextures::Set Maps;
         uint32_t LastUsedFrame = 0;
         uint64_t FullBytes = 0;
@@ -43,6 +44,10 @@ namespace {
         uint32_t LowFrame = 0;      // frame the small mips were published
         uint32_t NeedFrame = 0;     // frame of the last mip feedback for this texture
         uint8_t NeedLog2 = 0xFF;    // largest log2 size drawn recently (0xFF = no feedback)
+        // Tiled full chain: the texture spans every mip up to the quality cap, the resident ones are mapped.
+        uint32_t TileBase = 0;      // file mip of the texture's mip 0
+        uint32_t ResDim = 0;        // larger side of the texture's mip 0
+        uint32_t ResMips = 0;
         bool LowQueued = false;
         bool FullQueued = false;
         bool HasAlpha = false;
@@ -73,6 +78,10 @@ namespace {
         JobKind Kind;
         uint32_t MaxDim;
         AdditionalTextures::Context MapCtx;   // Full only
+        uint32_t CapDim = 0;                  // the quality cap when queued (a tiled texture's size)
+        bool Tiles = false;                   // TextureStreamingTiles when queued
+        std::shared_ptr<GfxTexture> Target;   // tiled grow: the texture to stream mips into
+        uint32_t TileBase = 0;
     };
 
     struct JobResult {
@@ -87,6 +96,11 @@ namespace {
         uint32_t Dim = 0;             // larger side of the loaded top mip
         uint64_t Bytes = 0;
         double Ms = 0.0;
+        std::shared_ptr<GfxTexture> Target;   // tiled grow: also released here, on the main thread
+        bool Grown = false;           // Target now holds mips from ResidentMip
+        bool Tiled = false;           // Texture is tiled
+        uint32_t ResidentMip = 0;
+        uint32_t TileBase = 0, ResDim = 0, ResMips = 0;
     };
 
     struct NameHash {
@@ -110,7 +124,7 @@ namespace {
 
     struct Grave {
         uint32_t Frame;
-        std::unique_ptr<GfxTexture> Texture;
+        std::shared_ptr<GfxTexture> Texture;
         AdditionalTextures::Set Maps;
     };
     std::vector<Grave> s_Graveyard;   // main thread only
@@ -120,7 +134,7 @@ namespace {
     uint64_t s_FullBytes = 0;
     bool s_ShutDown = false;
 
-    std::atomic<uint64_t> s_LoadedLow{ 0 }, s_LoadedFull{ 0 }, s_Evicted{ 0 }, s_Trimmed{ 0 };
+    std::atomic<uint64_t> s_LoadedLow{ 0 }, s_LoadedFull{ 0 }, s_Evicted{ 0 }, s_Trimmed{ 0 }, s_Grown{ 0 };
     uint32_t s_FeedbackFrame = 0;   // last frame mip feedback arrived; 0 = never
     std::atomic<uint64_t> s_FullLoadMicros{ 0 };
 
@@ -161,11 +175,63 @@ namespace {
         }
         r.HasAlpha = layout.HasAlpha;
 
+        // Tiled grow: stream the mips from the wanted size up to what the texture has into it.
+        if ( job.Target ) {
+            r.Kind = JobKind::Full;
+            r.Grown = true;
+            const uint32_t first = std::max( job.TileBase, ZTex::FirstMipFitting( h, job.MaxDim ) );
+            r.ResidentMip = first - job.TileBase;
+            r.Dim = std::max( ZTex::MipDim( h.Width, first ), ZTex::MipDim( h.Height, first ) );
+            bool ok = true;
+            if ( r.ResidentMip < job.Target->GetResidentMip() ) {   // else already there (packed tail): just show it
+                ok = ReadInto( file.get(), t_Pixels, ZTex::SrcTailBytes( h, layout, first ) );
+                if ( ok ) {
+                    t_Chain.resize( ZTex::GpuChainBytes( h, layout, first ) );
+                    ZTex::BuildChain( h, layout, first, t_Pixels.data(), t_Chain.data() );
+                    ok = job.Target->StreamInMips( r.ResidentMip, t_Chain.data() );
+                }
+            }
+            file->Close();
+            if ( !ok ) {
+                r.Grown = false;
+                Logging::Wrn( "TextureStreamer: streaming mips of {} failed", job.E->Name );
+            }
+            r.Bytes = job.Target->GetResidentBytes();
+            TrimScratch( t_Pixels );
+            TrimScratch( t_Chain );
+            r.Ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - start ).count();
+            return;
+        }
+
         // Small textures have no separate low copy: the low job loads them in full.
         const uint32_t lowFirst = ZTex::FirstMipFitting( h, kLowMaxDim );
         const bool full = job.Kind == JobKind::Full || lowFirst == 0;
         r.Kind = full ? JobKind::Full : JobKind::Low;
-        const uint32_t first = full ? ZTex::FirstMipFitting( h, job.MaxDim ) : lowFirst;
+        uint32_t first = full ? ZTex::FirstMipFitting( h, job.MaxDim ) : lowFirst;
+
+        // A large full chain becomes a tiled texture as large as the quality cap allows, with only the wanted mips
+        // (and the packed tail) resident; later growth and trims map or release single mips.
+        std::unique_ptr<GfxTexture> tiled;
+        if ( full ) {
+            const uint32_t base = ZTex::FirstMipFitting( h, job.CapDim );
+            const uint32_t baseDim = std::max( ZTex::MipDim( h.Width, base ), ZTex::MipDim( h.Height, base ) );
+            if ( job.Tiles && baseDim >= kTiledMinDim ) {
+                Engine::GraphicsEngine->CreateTexture( tiled );
+                const INT2 size( static_cast<int>( ZTex::MipDim( h.Width, base ) ), static_cast<int>( ZTex::MipDim( h.Height, base ) ) );
+                const int packedStart = tiled ? tiled->CreateTiled( size, static_cast<GfxTexture::ETextureFormat>( layout.Gpu ),
+                    h.MipCount - base, job.E->Name ) : -1;
+                if ( packedStart >= 0 ) {
+                    first = std::min( std::max( first, base ), base + static_cast<uint32_t>( packedStart ) );
+                    r.Tiled = true;
+                    r.TileBase = base;
+                    r.ResDim = baseDim;
+                    r.ResMips = h.MipCount - base;
+                    r.ResidentMip = first - base;
+                } else {
+                    tiled.reset();
+                }
+            }
+        }
 
         // The mips are stored smallest first, so the chain we want is a prefix of the pixel data.
         const bool ok = ReadInto( file.get(), t_Pixels, ZTex::SrcTailBytes( h, layout, first ) );
@@ -179,9 +245,17 @@ namespace {
         ZTex::BuildChain( h, layout, first, t_Pixels.data(), t_Chain.data() );
 
         std::unique_ptr<GfxTexture> tex;
-        Engine::GraphicsEngine->CreateTexture( tex );
         const INT2 size( static_cast<int>( ZTex::MipDim( h.Width, first ) ), static_cast<int>( ZTex::MipDim( h.Height, first ) ) );
-        if ( tex && tex->Init( size, static_cast<GfxTexture::ETextureFormat>( layout.Gpu ), h.MipCount - first, t_Chain.data(), job.E->Name ) == XR_SUCCESS ) {
+        if ( tiled ) {
+            if ( tiled->StreamInMips( r.ResidentMip, t_Chain.data() ) ) {
+                r.Bytes = tiled->GetResidentBytes();
+                r.Texture = std::move( tiled );
+                r.Dim = static_cast<uint32_t>( std::max( size.x, size.y ) );
+            } else {
+                Logging::Wrn( "TextureStreamer: tiled upload failed for {}", job.E->Name );
+            }
+        } else if ( Engine::GraphicsEngine->CreateTexture( tex ), tex && tex->Init( size, static_cast<GfxTexture::ETextureFormat>( layout.Gpu ),
+                        h.MipCount - first, t_Chain.data(), job.E->Name ) == XR_SUCCESS ) {
             r.Texture = std::move( tex );
             r.Dim = static_cast<uint32_t>( std::max( size.x, size.y ) );
             r.Bytes = t_Chain.size();
@@ -214,10 +288,9 @@ namespace {
                 job = std::move( q.front() );
                 q.pop_front();
             }
-            if ( job.Generation != s_Generation.load( std::memory_order_acquire ) ) continue;   // flushed meanwhile
-
             JobResult r{ job.E, job.Generation, job.Kind };
-            RunJob( job, r );
+            if ( job.Generation == s_Generation.load( std::memory_order_acquire ) ) RunJob( job, r );   // else flushed meanwhile
+            r.Target = std::move( job.Target );   // the last reference to a texture must not die on a worker
             std::scoped_lock lock( s_DoneMutex );
             s_Done.push_back( std::move( r ) );
         }
@@ -246,7 +319,14 @@ namespace {
     void Enqueue( const EntryPtr& e, JobKind kind, uint32_t maxDim = 0 ) {
         EnsureWorkers();
         Job job{ e, s_Generation.load(), kind, maxDim ? maxDim : QualityCap() };
-        if ( kind == JobKind::Full ) job.MapCtx = AdditionalTextures::CaptureContext();
+        job.CapDim = QualityCap();
+        job.Tiles = Settings().TextureStreamingTiles;
+        if ( kind == JobKind::Full && e->Full && e->Full->IsTiled() ) {
+            job.Target = e->Full;
+            job.TileBase = e->TileBase;
+        } else if ( kind == JobKind::Full ) {
+            job.MapCtx = AdditionalTextures::CaptureContext();
+        }
         {
             std::scoped_lock lock( s_QueueMutex );
             ( kind == JobKind::Low ? s_LowQueue : s_FullQueue ).push_back( std::move( job ) );
@@ -254,7 +334,7 @@ namespace {
         s_QueueCv.notify_one();
     }
 
-    void Bury( std::unique_ptr<GfxTexture> tex, AdditionalTextures::Set maps = {} ) {
+    void Bury( std::shared_ptr<GfxTexture> tex, AdditionalTextures::Set maps = {} ) {
         if ( tex || !maps.Empty() ) s_Graveyard.push_back( { s_Frame, std::move( tex ), std::move( maps ) } );
     }
 
@@ -278,11 +358,27 @@ namespace {
         return Result::Ready;
     }
 
+    /** Tiled texture mip that is `dim` or the next size below it. */
+    uint32_t TiledMipFor( const Entry& e, uint32_t dim ) {
+        uint32_t m = 0;
+        while ( m + 1 < e.ResMips && ( e.ResDim >> m ) > dim ) ++m;
+        return m;
+    }
+
+    /** Tiled: shows mips from `mip` down and releases the ones above (shrink) right away; no reload. */
+    void SetTiledMip( Entry& e, uint32_t mip ) {
+        e.Full->SetResidentMip( mip );
+        const uint64_t bytes = e.Full->GetResidentBytes();
+        s_FullBytes = s_FullBytes - e.FullBytes + bytes;
+        e.FullBytes = bytes;
+        e.FullDim = std::max( 1u, e.ResDim >> mip );
+    }
+
     void Evict( Entry& e ) {
         s_FullBytes -= e.FullBytes;
         e.FullBytes = 0;
         e.FullDim = 0;
-        std::unique_ptr<GfxTexture> full = std::move( e.Full );
+        std::shared_ptr<GfxTexture> full = std::move( e.Full );
         AdditionalTextures::Set maps = std::move( e.Maps );
         e.Maps = {};
         e.Publish();   // readers switch to the low copy before the full one is buried
@@ -340,7 +436,8 @@ Result Request( zCTexture* tex, Resident& out ) {
                 e->FullQueued = true;
                 Enqueue( e, JobKind::Full, TargetDim( *e ) );
             }
-        } else if ( e->Full && !e->FullQueued && !e->LowQueued && TargetDim( *e ) > e->FullDim ) {
+        } else if ( e->Full && !e->FullQueued && !e->LowQueued
+                    && ( e->ResDim ? std::min( TargetDim( *e ), e->ResDim ) : TargetDim( *e ) ) > e->FullDim ) {
             e->FullQueued = true;   // drawn larger than loaded: grow
             Enqueue( e, JobKind::Full, TargetDim( *e ) );
         }
@@ -374,6 +471,15 @@ void OnBeginFrame() {
         if ( r.Generation != gen ) continue;   // flushed: the texture dies here, nothing references it
         Entry& e = *r.E;
         ( r.Queued == JobKind::Low ? e.LowQueued : e.FullQueued ) = false;
+        if ( r.Target ) {   // tiled grow
+            if ( r.Grown && r.Target == e.Full ) {
+                SetTiledMip( e, r.ResidentMip );
+                s_Grown.fetch_add( 1, std::memory_order_relaxed );
+                s_FullLoadMicros.fetch_add( static_cast<uint64_t>( r.Ms * 1000.0 ), std::memory_order_relaxed );
+                s_LoadedFull.fetch_add( 1, std::memory_order_relaxed );
+            }
+            continue;
+        }
 
         // A failed first load hands the texture back to ZENGIN; a failed full load is retried by Request.
         if ( r.Unsupported || ( !r.Texture && r.Queued == JobKind::Low && !e.Low && !e.Full ) ) {
@@ -394,6 +500,9 @@ void OnBeginFrame() {
             }
             e.Full = std::move( r.Texture );
             e.Maps = std::move( r.Maps );
+            e.TileBase = r.TileBase;
+            e.ResDim = r.Tiled ? r.ResDim : 0;
+            e.ResMips = r.Tiled ? r.ResMips : 0;
             e.FullDim = r.Dim;
             e.FullBytes = r.Bytes;
             s_FullBytes += r.Bytes;
@@ -409,9 +518,9 @@ void OnBeginFrame() {
     if ( s_Frame % 600 == 0 && s_LoadedLow + s_LoadedFull != s_LastLoggedLoads ) {
         s_LastLoggedLoads = s_LoadedLow + s_LoadedFull;
         const Stats st = GetStats();
-        Logging::Inf( "TextureStreamer: {} textures, {} full ({:.0f} MB), {} not ours, queued {}/{}, loaded {}/{} (avg full {:.2f} ms), evicted {}, trimmed {}, feedback {} ({} textures; now {} of {} used)",
-            st.Entries, st.FullResident, st.FullBytes / 1048576.0, st.Unsupported, st.QueuedLow, st.QueuedFull,
-            st.LoadedLowTotal, st.LoadedFullTotal, st.AvgFullLoadMs, st.EvictedTotal, st.TrimmedTotal,
+        Logging::Inf( "TextureStreamer: {} textures, {} full ({} tiled, {:.0f} MB), {} not ours, queued {}/{}, loaded {}/{} (avg full {:.2f} ms), grown {}, evicted {}, trimmed {}, feedback {} ({} textures; now {} of {} used)",
+            st.Entries, st.FullResident, st.Tiled, st.FullBytes / 1048576.0, st.Unsupported, st.QueuedLow, st.QueuedFull,
+            st.LoadedLowTotal, st.LoadedFullTotal, st.AvgFullLoadMs, st.GrownTotal, st.EvictedTotal, st.TrimmedTotal,
             st.FeedbackActive ? "on" : "off", st.WithFeedback, st.FeedbackNow, st.UsedNow );
     }
 
@@ -432,16 +541,20 @@ void OnBeginFrame() {
         std::sort( trims.begin(), trims.end(), []( const Trim& a, const Trim& b ) { return a.Savings > b.Savings; } );
         for ( const Trim& t : trims ) {
             if ( s_FullBytes - pendingSavings <= budget ) break;
+            s_Trimmed.fetch_add( 1, std::memory_order_relaxed );
+            if ( t.E->Full->IsTiled() ) {
+                SetTiledMip( *t.E, TiledMipFor( *t.E, TargetDim( *t.E ) ) );
+                continue;
+            }
             t.E->FullQueued = true;
             Enqueue( t.E, JobKind::Full, TargetDim( *t.E ) );
             pendingSavings += t.Savings;
-            s_Trimmed.fetch_add( 1, std::memory_order_relaxed );
         }
     }
     if ( s_FullBytes - std::min( s_FullBytes, pendingSavings ) > budget ) {
         std::vector<Entry*> candidates;
         for ( auto& [name, e] : s_Entries ) {
-            if ( e->Full && e->Low && s_Frame - e->LastUsedFrame > kKeepFrames ) candidates.push_back( e.get() );
+            if ( e->Full && e->Low && !e->FullQueued && s_Frame - e->LastUsedFrame > kKeepFrames ) candidates.push_back( e.get() );
         }
         std::sort( candidates.begin(), candidates.end(), []( const Entry* a, const Entry* b ) { return a->LastUsedFrame < b->LastUsedFrame; } );
         for ( Entry* e : candidates ) {
@@ -515,6 +628,7 @@ Stats GetStats() {
     s.Entries = static_cast<uint32_t>( s_Entries.size() );
     for ( auto& [name, e] : s_Entries ) {
         if ( e->Full ) ++s.FullResident;
+        if ( e->Full && e->Full->IsTiled() ) ++s.Tiled;
         if ( e->St.load( std::memory_order_relaxed ) == State::Unsupported ) ++s.Unsupported;
     }
     {
@@ -527,6 +641,7 @@ Stats GetStats() {
     s.LoadedFullTotal = s_LoadedFull.load();
     s.EvictedTotal = s_Evicted.load();
     s.TrimmedTotal = s_Trimmed.load();
+    s.GrownTotal = s_Grown.load();
     s.FeedbackActive = FeedbackActive();
     for ( auto& [name, e] : s_Entries ) {
         s.WithFeedback += HasRecentNeed( *e );

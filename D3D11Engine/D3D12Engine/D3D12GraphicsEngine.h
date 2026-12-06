@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "D3D12Texture.h"
+#include "D3D12TilePool.h"
 #include "D3D12ShaderBackend.h"
 #include "D3D12StateCache.h"
 #include "D3D12PipelineState.h"
@@ -223,7 +224,14 @@ public:
         copy queue, then defers the staging allocation lifetime until the copy-queue fence reaches the
         submitted value. The caller can then issue a direct-queue transition barrier once the copy has
         completed. */
-    bool UploadTextureSubresources( Rhi::Resource* dst, const D3D12_SUBRESOURCE_DATA* subresources, UINT numSubresources );
+    bool UploadTextureSubresources( Rhi::Resource* dst, const D3D12_SUBRESOURCE_DATA* subresources, UINT numSubresources,
+        UINT firstSubresource = 0 );
+    /** Null unless the device has tier-2 tiled resources (D3D12 only for now). */
+    const std::shared_ptr<D3D12TilePool>& GetTilePool() const { return m_TilePool; }
+    /** Any thread: issued on the copy queue ahead of the next copy batch, so copies recorded after this call see it. */
+    void QueueTileMapping( D3D12TileMapping mapping );
+    /** Any thread: runs `job` on the main thread once the frame being recorded now has retired on the GPU. */
+    void QueueAfterFrameRetired( std::move_only_function<void()> job ) { QueueCleanupJob( std::move( job ) ); }
     bool UploadBufferData( Rhi::Resource* dst, const void* srcData, UINT64 sizeInBytes ) {
         return UploadBufferData( dst, 0, srcData, sizeInBytes );
     }
@@ -687,6 +695,8 @@ private:
     UINT64 m_CopyBatchBytes = 0;      // upload bytes accumulated in the currently open batch
     std::atomic<uint32_t> m_CopyBatchWriters{ 0 };   // uploaders still filling staging space of the open batch
     std::vector<Microsoft::WRL::ComPtr<Rhi::Resource>>      m_CopyBatchUploadResources;  // "
+    std::vector<D3D12TileMapping>                           m_PendingTileMappings;       // guarded by m_CopyQueueMutex
+    std::shared_ptr<D3D12TilePool>                          m_TilePool;
     std::vector<Microsoft::WRL::ComPtr<Rhi::Resource>>      m_CopyBatchDestResources;    // copy targets, see PendingCopyRelease::DestResources
 
     // --- Pooled staging memory for buffer uploads ---

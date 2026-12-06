@@ -58,7 +58,9 @@ namespace TextureStreamer {
         uint64_t LoadedLowTotal = 0;
         uint64_t LoadedFullTotal = 0;
         uint64_t EvictedTotal = 0;
-        uint64_t TrimmedTotal = 0;      // full chains reloaded smaller under budget pressure
+        uint64_t TrimmedTotal = 0;      // full chains reloaded smaller (or tiled ones shrunk) under budget pressure
+        uint64_t GrownTotal = 0;        // tiled textures that got larger mips streamed in
+        uint32_t Tiled = 0;             // full chains that are tiled textures
         uint32_t WithFeedback = 0;      // entries with a recent mip feedback value
         uint32_t UsedNow = 0;           // entries requested in the last 2 frames
         uint32_t FeedbackNow = 0;       // entries with mip feedback in the last 4 frames

@@ -885,6 +885,9 @@
     <ClInclude Include="D3D12Engine\D3D12MipFeedback.h">
       <Filter>Engine\D3D12</Filter>
     </ClInclude>
+    <ClInclude Include="D3D12Engine\D3D12TilePool.h">
+      <Filter>Engine\D3D12</Filter>
+    </ClInclude>
     <ClInclude Include="OceanSpectrum.h">
       <Filter>Engine\Water</Filter>
     </ClInclude>
@@ -1308,6 +1311,9 @@
       <Filter>Engine\D3D12</Filter>
     </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12MipFeedback.cpp">
+      <Filter>Engine\D3D12</Filter>
+    </ClCompile>
+    <ClCompile Include="D3D12Engine\D3D12TilePool.cpp">
       <Filter>Engine\D3D12</Filter>
     </ClCompile>
     <ClCompile Include="OceanSpectrum.cpp">

@@ -200,6 +200,11 @@ namespace Rhi {
         virtual void ExecuteCommandLists( UINT count, CommandList* const* lists ) = 0;
         virtual HRESULT Signal( Fence* fence, UINT64 value ) = 0;
         virtual HRESULT Wait( Fence* fence, UINT64 value ) = 0;
+        /** Maps tiles of a reserved resource (Device::CreateReservedResource) onto `heap`, or unmaps them (heap null,
+            D3D12_TILE_RANGE_FLAG_NULL). Queue ordered, like a submit. Only when Caps::TiledResourcesTier is set. */
+        virtual void UpdateTileMappings( Resource* /*resource*/, UINT /*numRegions*/, const D3D12_TILED_RESOURCE_COORDINATE* /*coords*/,
+            const D3D12_TILE_REGION_SIZE* /*sizes*/, Heap* /*heap*/, UINT /*numRanges*/, const D3D12_TILE_RANGE_FLAGS* /*rangeFlags*/,
+            const UINT* /*heapStartOffsets*/, const UINT* /*rangeTileCounts*/ ) {}
         /** ExecuteCommandLists followed by Signal; Vulkan folds both into one submit. */
         virtual HRESULT ExecuteCommandListsAndSignal( UINT count, CommandList* const* lists, Fence* fence, UINT64 value ) {
             ExecuteCommandLists( count, lists );
@@ -276,6 +281,8 @@ namespace Rhi {
         /** Vulkan: ResourceDescriptorHeap maps onto VK_EXT_descriptor_heap (DXC -fspv-use-descriptor-heap) with this
             byte stride per heap slot; 0 = the emulated heap (a mutable descriptor array). Unused on D3D12. */
         UINT NativeDescriptorHeapStride = 0;
+        /** D3D12_TILED_RESOURCES_TIER of the device; 0 = no reserved resources through the RHI (Vulkan for now). */
+        UINT TiledResourcesTier = 0;
         UINT VendorId = 0;
         LUID AdapterLuid = {};
     };
@@ -304,6 +311,17 @@ namespace Rhi {
             D3D12_RESOURCE_STATES initialState, const D3D12_CLEAR_VALUE* clearValue, Resource** outResource,
             uint32_t flags = RESOURCE_FLAG_NONE ) = 0;
         virtual HRESULT CreateHeap( const D3D12_HEAP_DESC* desc, Heap** outHeap ) = 0;
+        /** Texture with virtual address space only; CommandQueue::UpdateTileMappings backs it. Caps::TiledResourcesTier. */
+        virtual HRESULT CreateReservedResource( const D3D12_RESOURCE_DESC* /*desc*/, D3D12_RESOURCE_STATES /*initialState*/,
+            Resource** /*outResource*/ ) { return E_NOTIMPL; }
+        /** ID3D12Device::GetResourceTiling for subresources 0..*numSubresourceTilings-1. */
+        virtual void GetResourceTiling( Resource* /*resource*/, UINT* numTiles, D3D12_PACKED_MIP_INFO* packed, D3D12_TILE_SHAPE* shape,
+            UINT* numSubresourceTilings, D3D12_SUBRESOURCE_TILING* /*tilings*/ ) const {
+            if ( numTiles ) *numTiles = 0;
+            if ( packed ) *packed = {};
+            if ( shape ) *shape = {};
+            if ( numSubresourceTilings ) *numSubresourceTilings = 0;
+        }
         /** Placed texture, born in RENDER_TARGET with undefined contents (render-graph arena). */
         virtual HRESULT CreatePlacedRenderTarget( Heap* heap, UINT64 offset, const D3D12_RESOURCE_DESC* desc,
             const D3D12_CLEAR_VALUE* clearValue, Resource** outResource ) = 0;

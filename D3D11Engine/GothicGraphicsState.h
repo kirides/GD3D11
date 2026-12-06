@@ -955,6 +955,7 @@ struct GothicRendererSettings {
         TextureStreaming = false;
         TextureStreamingThreads = 3;
         TextureStreamingBudgetMB = 1536;
+        TextureStreamingTiles = true;
         UseGpuUploadConstants = false;
         UseGpuUploadVertices = false;
         UseGpuUploadDrawArgs = false;
@@ -1341,6 +1342,7 @@ struct GothicRendererSettings {
     bool TextureStreaming;
     int TextureStreamingThreads;
     int TextureStreamingBudgetMB;
+    bool TextureStreamingTiles;   // full chains >= 1024 as tiled textures (D3D12 tier 2+)
     // Same switch for the other per-frame ring classes (see GpuRing in D3D12GraphicsEngine.h): root constant
     // buffers, the UI/FX/line vertex streams, and the ExecuteIndirect argument rings (D3D12 only). Read at startup.
     bool UseGpuUploadConstants;
