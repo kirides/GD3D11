@@ -128,6 +128,10 @@ namespace VulkanRhi {
         int64_t DrawTicks = 0;         // inside direct draws and dispatches
         int64_t PushTicks = 0;         // inside vkCmdPushDescriptorSetKHR
         int64_t DriverDrawTicks = 0;   // inside the vkCmdDraw*/vkCmdDispatch* calls
+        int64_t DgcSetupTicks = 0;     // device-generated ExecuteIndirect: preprocess size + allocation
+        int64_t DgcPrepareTicks = 0;   // its PrepareDraw (render scope, dynamic state, bindings)
+        int64_t DgcExecTicks = 0;      // inside vkCmdExecuteGeneratedCommandsEXT
+        uint32_t HostMirrors = 0;      // buffer copies tracked for a CPU replay of their indirect arguments
     };
 
     /** -VKLOWERLOG: one command list's use of one root-constant parameter, merged into the device at Close. */
@@ -335,6 +339,11 @@ namespace VulkanRhi {
         bool m_DynamicStride = true;   // false without vertex bindings: binding it invalidates the strides set so far
         const wchar_t* m_CrumbName = nullptr;   // "File.hlsl:Entry" of its shaders (interned), for breadcrumbs
         uint32_t m_UboFallback = 0;  // push-constant parameters some stage still reads as a uniform buffer
+        /** vkCmdExecuteGeneratedCommandsEXT preprocess sizes by layout and size class, queried once each. */
+        VkMemoryRequirements PreprocessRequirements( VkIndirectCommandsLayoutEXT layout, uint32_t sequences );
+        struct PreprocessSize { VkIndirectCommandsLayoutEXT Layout; uint32_t Sequences; VkMemoryRequirements Req; };
+        std::mutex m_PreprocessMutex;
+        std::vector<PreprocessSize> m_PreprocessSizes;
 
         /** Graphics state set at bind time, so PSOs that differ only here share one VkPipeline. */
         struct Dynamic {
@@ -383,6 +392,8 @@ namespace VulkanRhi {
         /** Push-constant and draw tokens for signatures made of per-draw constants plus one draw; else null (replayed). */
         VkIndirectCommandsLayoutEXT m_Generated = VK_NULL_HANDLE;
         uint32_t m_ConstantParams = 0;   // root parameters its CONSTANT arguments write
+        bool m_NeedsReplay = false;      // root arguments with no generated layout: only the CPU replay runs it
+
         LiveTag<Live::CommandSignature> m_LiveTag;
     };
 
@@ -653,6 +664,9 @@ namespace VulkanRhi {
         VkDescriptorSetLayout BindlessLayout() const { return m_BindlessLayout; }
         /** VK_EXT_descriptor_heap in use: root signatures are descriptor mappings + push data, not pipeline layouts. */
         bool HeapMode() const { return m_HeapMode; }
+        /** Every live command signature with root arguments runs as device-generated commands: no host mirrors. */
+        bool IndirectGpuOnly() const { return VkCaps().DeviceGeneratedCommands && m_ReplaySignatures.load( std::memory_order_relaxed ) == 0; }
+        std::atomic<int32_t> m_ReplaySignatures{ 0 };   // live signatures with m_NeedsReplay
         /** Binds the sampler heap (embedded static samplers) and `heap` as the resource heap. */
         void BindDescriptorHeaps( VkCommandBuffer cmd, const DescriptorHeapImpl* heap ) const;
         /** A zero-filled buffer for unbound root descriptors: push addresses have no null value. */
