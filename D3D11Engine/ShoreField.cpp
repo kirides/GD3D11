@@ -4,6 +4,7 @@
 #include "Engine.h"
 #include "GfxTexture.h"
 #include "GothicAPI.h"
+#include "OceanSpectrum.h"
 #include "WorldMeshSection.h"
 #include "WorldObjects.h"
 #include "zCMaterial.h"
@@ -364,7 +365,7 @@ namespace {
     }
 }
 
-float ShoreField::SwellAt( float x, float z, float timeSeconds, float swellHeight ) const {
+float ShoreField::SwellAt( float x, float z, float timeSeconds, float swellPhase, float swellHeight ) const {
     float distance, depth, seaward[2];
     Sample( x, z, distance, depth, seaward );
     const float coherence = std::min( std::sqrt( seaward[0] * seaward[0] + seaward[1] * seaward[1] ) * 1.25f, 1.0f );
@@ -372,11 +373,10 @@ float ShoreField::SwellAt( float x, float z, float timeSeconds, float swellHeigh
 
     constexpr float kTwoPi = 6.2831853f, kSkew = 0.55f;
     const float wavelength = std::max( 900.0f, swellHeight * 12.0f );
-    const float period = 7.0f * wavelength / 900.0f;
     const float stagger = SurfNoise( x / 2600.0f + 3.1f, z / 2600.0f + 3.1f ) * 0.9f + SurfNoise( x / 700.0f - 5.7f, z / 700.0f - 5.7f ) * 0.18f;
-    const float phase = distance / wavelength + timeSeconds / period + stagger;
+    const float phase = distance / wavelength + swellPhase + stagger;   // swellPhase: Surface::SwellPhase, not time / period
     const float cycle = phase - std::floor( phase );
-    const float swellSet = 0.72f + 0.28f * std::sin( phase * 1.18f + 1.0f );
+    const float swellSet = 0.72f + 0.28f * std::sin( phase * OceanFFT::SwellSetRate + 1.0f );
     const float skewed = kTwoPi * cycle - kSkew * ( 1.0f - std::cos( kTwoPi * cycle ) );
     const float segments = 0.35f + 0.9f * SurfNoise( x / 1100.0f + timeSeconds * 0.011f, z / 1100.0f + 7.3f );
     const float meanBreakDepth = std::max( 90.0f, 1.28f * swellHeight );

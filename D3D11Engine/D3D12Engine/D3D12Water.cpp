@@ -98,7 +98,7 @@ namespace {
         UINT OceanDerivIndex;
         float OceanTile[4];           // cascade tile sizes (m), 0 = unused
         float OceanParams[4];         // N, world units per metre, -, -
-        float OceanDirection[4];      // wind drift (rad), shore swell height (world units), -, -
+        float OceanDirection[4];      // wind drift (rad), shore swell height (world units), shore swell phase (cycles), -
 
         XMFLOAT3 SunGlint;            // sun reflection colour, gamma (WaterSunGlintColor)
         UINT SkyEnvIndex;             // sky-IBL radiance cube; 0xFFFFFFFF => reflect_cube.dds only
@@ -553,6 +553,8 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
             cb.OceanDirection[0] = OceanFFT::GetSurface().WindDrift();
         }
         cb.OceanDirection[1] = oceanSimulated ? OceanFFT::GetSurface().SwellHeight() : 22.0f;   // the shore swell
+        // ... and its clock, integrated at the current period: time / period would jump whenever the height changes
+        cb.OceanDirection[2] = OceanFFT::GetSurface().SwellPhase();
         cb.OceanParams[3] = static_cast<float>( std::clamp( settings.WaterTessellationMaxFactor, 4, 64 ) );
         cb.SkyAverageIndex = skyAverageReady ? m_WaterSkyAverageSrvSlot : UINT_MAX;
         // Same build gate as D3D11's SHD_WATERANI. The Z-prepass shares the VS, so its depth moves with the waves.
