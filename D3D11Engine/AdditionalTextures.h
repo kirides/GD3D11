@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,8 +26,9 @@ namespace AdditionalTextures {
 
     Context CaptureContext();
 
-    /** VDFS existence probes plus shared-cache claims; no decoding. Thread safe. */
-    Set Resolve( const std::string& textureName, const Context& ctx );
+    /** VDFS existence probes plus shared-cache claims; no decoding. Thread safe. With `skipMips`, the maps leave out
+        that many top mips (where the file allows it): the streamer sizes them like the diffuse texture. */
+    Set Resolve( const std::string& textureName, const Context& ctx, uint32_t skipMips = 0 );
 
     /** Loads the entry once per process (later callers wait for the first); null if missing or broken. Thread safe. */
     GfxTexture* Load( const std::shared_ptr<SharedAdditionalTexture>& entry, const std::string& debugName, std::vector<uint8_t>& storage );
@@ -34,4 +36,14 @@ namespace AdditionalTextures {
     /** True if the entry has finished loading (or is null). */
     bool IsResolved( const std::shared_ptr<SharedAdditionalTexture>& entry );
     GfxTexture* Peek( const std::shared_ptr<SharedAdditionalTexture>& entry );
+
+    /** Pixel bytes of the loaded maps of a set. */
+    uint64_t BytesOf( const Set& set );
+
+    /** Live loaded replacement textures: how many, how many without their top mips, and their pixel bytes. */
+    struct Stats {
+        uint32_t Count = 0, Reduced = 0;
+        uint64_t Bytes = 0;
+    };
+    Stats GetStats();
 }

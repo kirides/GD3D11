@@ -54,7 +54,7 @@ private:
         void* Append;
         long( __thiscall* Size )(zFILE_VDFS*);
         void* Pos;
-        void* Seek;
+        zERROR_ID( __thiscall* Seek )(zFILE_VDFS*, long);
         void* Eof;
         void* GetStats;
         void* Write;
@@ -125,5 +125,10 @@ public:
 
     long Size() {
         return vftable->Size( this );
+    }
+
+    /** Absolute read position from the start of the file. */
+    zERROR_ID Seek( long pos ) {
+        return vftable->Seek( this, pos );
     }
 };

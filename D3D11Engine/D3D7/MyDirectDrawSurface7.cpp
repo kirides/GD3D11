@@ -10,6 +10,7 @@
 #include "../UIRenderer2D.h"
 #include "../SkyWeather.h"
 #include "../AdditionalTextures.h"
+#include "../DDSFormat.h"
 
 #include <unordered_set>
 
@@ -18,7 +19,8 @@
 const std::string LEAF_SUBSTR[] = { "Treetop", "Bush", "Leaf" };
 
 /** Reads an already-resolved replacement file and builds the GPU texture from it. Defined below. */
-static bool LoadResource( const std::string& path, const std::string& name, std::vector<uint8_t>& storage, GfxTexture** ppTexture );
+static bool LoadResource( const std::string& path, const std::string& name, std::vector<uint8_t>& storage, GfxTexture** ppTexture,
+    uint32_t skipMips = 0, uint64_t* bytes = nullptr, uint32_t* skipped = nullptr );
 
 /** One decoded replacement texture, shared by every surface that resolved to the same file.
 
@@ -27,8 +29,14 @@ static bool LoadResource( const std::string& path, const std::string& name, std:
     which forwards to the owning surface) — each load throwing the previous one away, and each one
     blocking on the previous worker job through WaitForPendingAdditionalResources. */
 struct SharedAdditionalTexture {
-    /** Cache key: the resolved VDFS path this was loaded from. */
+    /** The resolved VDFS path this is loaded from. */
     std::string Path;
+
+    /** Top mips left out (the texture streamer sizes maps like their diffuse texture); part of the cache key. */
+    uint32_t Skip = 0;
+
+    uint64_t Bytes = 0;        // pixel data of the loaded texture
+    bool Reduced = false;      // loaded without its top mips
 
     /** Owned. Null while not yet loaded, and stays null if the load failed — Loaded still flips, so a
         broken file isn't retried by every surface that references it. */
@@ -46,6 +54,10 @@ struct SharedAdditionalTexture {
 };
 
 namespace {
+    /** Live replacement textures, for the streamer's stats. */
+    std::atomic<uint64_t> s_AdditionalBytes{ 0 };
+    std::atomic<uint32_t> s_AdditionalCount{ 0 }, s_AdditionalReduced{ 0 };
+
     /** Every constructed surface not yet destroyed, for ReleaseAllEngineTextures(). */
     std::mutex s_LiveSurfacesMutex;
     std::unordered_set<MyDirectDrawSurface7*> s_LiveSurfaces;
@@ -57,16 +69,22 @@ namespace {
     std::mutex s_AdditionalTextureCacheMutex;
     std::unordered_map<std::string, std::weak_ptr<SharedAdditionalTexture>> s_AdditionalTextureCache;
 
-    /** Returns the shared entry for 'path', creating (but not loading) it if this is the first user. */
-    std::shared_ptr<SharedAdditionalTexture> AcquireAdditionalTexture( const std::string& path ) {
+    std::string AdditionalTextureKey( const std::string& path, uint32_t skip ) {
+        return skip ? path + '|' + std::to_string( skip ) : path;
+    }
+
+    /** Returns the shared entry for 'path' without its top `skip` mips, creating (but not loading) it if this is the
+        first user. */
+    std::shared_ptr<SharedAdditionalTexture> AcquireAdditionalTexture( const std::string& path, uint32_t skip = 0 ) {
         std::scoped_lock lock( s_AdditionalTextureCacheMutex );
-        std::weak_ptr<SharedAdditionalTexture>& slot = s_AdditionalTextureCache[path];
+        std::weak_ptr<SharedAdditionalTexture>& slot = s_AdditionalTextureCache[AdditionalTextureKey( path, skip )];
         if ( std::shared_ptr<SharedAdditionalTexture> existing = slot.lock() ) {
             return existing;
         }
 
         auto entry = std::make_shared<SharedAdditionalTexture>();
         entry->Path = path;
+        entry->Skip = skip;
         slot = entry;
         return entry;
     }
@@ -91,10 +109,16 @@ SharedAdditionalTexture::~SharedAdditionalTexture() {
         std::scoped_lock lock( s_AdditionalTextureCacheMutex );
         // Only drop our own slot: a surface may already have raced in and put a fresh entry for the
         // same path there, in which case that one is still alive and must be left alone.
-        if ( auto it = s_AdditionalTextureCache.find( Path );
+        if ( auto it = s_AdditionalTextureCache.find( AdditionalTextureKey( Path, Skip ) );
              it != s_AdditionalTextureCache.end() && it->second.expired() ) {
             s_AdditionalTextureCache.erase( it );
         }
+    }
+
+    if ( Texture ) {
+        s_AdditionalBytes.fetch_sub( Bytes, std::memory_order_relaxed );
+        s_AdditionalCount.fetch_sub( 1, std::memory_order_relaxed );
+        if ( Reduced ) s_AdditionalReduced.fetch_sub( 1, std::memory_order_relaxed );
     }
 
     // May run on a worker thread (last reference dropped by a finishing load job). Both backends'
@@ -107,7 +131,14 @@ GfxTexture* SharedAdditionalTexture::EnsureLoaded( const std::string& name, std:
     std::scoped_lock lock( LoadMutex );
     if ( !Loaded ) {
         Loaded = true;
-        LoadResource( Path, name, storage, &Texture ); // leaves Texture null on failure
+        uint32_t skipped = 0;
+        LoadResource( Path, name, storage, &Texture, Skip, &Bytes, &skipped ); // leaves Texture null on failure
+        if ( Texture ) {
+            Reduced = skipped > 0;
+            s_AdditionalBytes.fetch_add( Bytes, std::memory_order_relaxed );
+            s_AdditionalCount.fetch_add( 1, std::memory_order_relaxed );
+            if ( Reduced ) s_AdditionalReduced.fetch_add( 1, std::memory_order_relaxed );
+        }
     }
     return Texture;
 }
@@ -260,11 +291,72 @@ namespace {
     thread: the VDFS is read-only and thread safe, and both backends' GfxTexture::Init only use
     free-threaded device calls (D3D11 CreateDDSTextureFromMemory / D3D12 CreateResource) plus the
     internally-locked D3D12 upload batch — neither touches an immediate context. */
+/** A plain 2D DDS (no cube, volume or array) minus its top `skip` mips: reads only the smaller mips (they follow the
+    larger ones in the file) and uploads them as a smaller texture. False if the file is not one, or the skip does not
+    leave a valid texture; the caller then loads the whole file. */
+static bool LoadResourceSkipping( zFILE_VDFS* file, long size, uint32_t skip, const std::string& name,
+    std::vector<uint8_t>& storage, GfxTexture** ppTexture, uint64_t& bytes, uint32_t& skipped ) {
+    uint8_t hdr[148] = {};
+    if ( size < 128 || file->Read( hdr, 128 ) != 128 ) return false;
+    auto rd = [&]( size_t off ) { uint32_t v; memcpy( &v, hdr + off, 4 ); return v; };
+    if ( rd( 0 ) != DDS::Magic ) return false;
+    const uint32_t height = rd( 12 ), width = rd( 16 ), mips = std::max( 1u, rd( 28 ) );
+    const uint32_t pfFlags = rd( 80 ), fourCC = rd( 84 ), caps2 = rd( 112 );
+    if ( caps2 & ( 0x200u | 0x200000u ) ) return false;   // DDSCAPS2_CUBEMAP / DDSCAPS2_VOLUME
+    DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+    long offset = 128;
+    if ( pfFlags & DDS::FlagFourCC ) {
+        if ( fourCC == DDS::Dx10 ) {
+            if ( size < 148 || file->Read( hdr + 128, 20 ) != 20 ) return false;
+            // TEXTURE2D, not a cube (misc flag 4), one slice
+            if ( rd( 132 ) != 3 || ( rd( 136 ) & 4u ) || rd( 140 ) > 1 ) return false;
+            fmt = static_cast<DXGI_FORMAT>( rd( 128 ) );
+            offset = 148;
+        } else {
+            fmt = DDS::FromFourCC( fourCC );
+        }
+    } else {
+        fmt = DDS::FromPixelFormat( pfFlags, rd( 88 ), rd( 92 ), rd( 96 ), rd( 100 ), rd( 104 ) );
+    }
+    if ( DDS::BCBlockBytes( fmt ) == 0 && DDS::BitsPerPixel( fmt ) == 0 ) return false;
+
+    // A block-compressed top mip must stay a multiple of 4 on both sides.
+    auto dim = []( uint32_t v, uint32_t m ) { return std::max( 1u, v >> m ); };
+    while ( skip > 0 && ( skip >= mips || ( DDS::IsBC( fmt ) && ( dim( width, skip ) % 4 || dim( height, skip ) % 4 ) ) ) ) --skip;
+    if ( skip == 0 ) return false;
+
+    size_t skippedBytes = 0, kept = 0;
+    for ( uint32_t m = 0; m < mips; ++m ) {
+        ( m < skip ? skippedBytes : kept ) += DDS::SurfaceBytes( fmt, dim( width, m ), dim( height, m ) );
+    }
+    if ( static_cast<size_t>( size ) < offset + skippedBytes + kept ) return false;
+    if ( file->Seek( offset + static_cast<long>( skippedBytes ) ) != zERROR_NONE ) return false;
+    storage.resize( kept );
+    if ( file->Read( storage.data(), static_cast<long>( kept ) ) != static_cast<long>( kept ) ) return false;
+
+    Engine::GraphicsEngine->CreateTexture( ppTexture );
+    const INT2 top( static_cast<int>( dim( width, skip ) ), static_cast<int>( dim( height, skip ) ) );
+    if ( XR_SUCCESS != ( *ppTexture )->Init( top, static_cast<GfxTexture::ETextureFormat>( fmt ), mips - skip, storage.data(), name ) ) {
+        SAFE_DELETE( *ppTexture );
+        return false;
+    }
+    bytes = kept;
+    skipped = skip;
+    return true;
+}
+
 static bool LoadResource(
     const std::string& path,
     const std::string& name,
     std::vector<uint8_t>& storage,
-    GfxTexture** ppTexture) {
+    GfxTexture** ppTexture,
+    uint32_t skipMips,
+    uint64_t* bytes,
+    uint32_t* skipped ) {
+    uint64_t bytesLocal = 0;
+    uint32_t skippedLocal = 0;
+    if ( !bytes ) bytes = &bytesLocal;
+    if ( !skipped ) skipped = &skippedLocal;
     auto file = zFILE_VDFS::Create( path );
     if ( !file->Exists() ) {
         return false;
@@ -274,6 +366,16 @@ static bool LoadResource(
         return false;
     }
     auto size = file->Size();
+    if ( skipMips > 0 ) {
+        if ( LoadResourceSkipping( file.get(), size, skipMips, name, storage, ppTexture, *bytes, *skipped ) ) {
+            (void)file->Close();
+            return true;
+        }
+        if ( file->Seek( 0 ) != zERROR_NONE ) {
+            (void)file->Close();
+            return false;
+        }
+    }
     storage.resize(size);
 
     // assume single op file read.
@@ -291,6 +393,7 @@ static bool LoadResource(
         Logging::Wrn("Failed to load {}: init failed", name);
         return false;
     }
+    *bytes = static_cast<uint64_t>( size ) - std::min<uint64_t>( size, 128 );   // the header, roughly
     return true;
 }
 
@@ -303,7 +406,7 @@ namespace AdditionalTextures {
         return ctx;
     }
 
-    Set Resolve( const std::string& textureName, const Context& ctx ) {
+    Set Resolve( const std::string& textureName, const Context& ctx, uint32_t skipMips ) {
         Set set;
         if ( textureName.empty() || !ctx.AllowNormalmaps ) return set;
 
@@ -335,9 +438,9 @@ namespace AdditionalTextures {
         // Height maps are only sampled by the modern backends' tessellation.
         const std::string heightPath = ctx.ModernBackend ? ResolveResourcePath( textureName, "_HEIGHT.DDS", ctx.GameName ) : std::string{};
 
-        set.Normal = normalPath.empty() ? nullptr : AcquireAdditionalTexture( normalPath );
-        set.Fx = materialPath.empty() ? nullptr : AcquireAdditionalTexture( materialPath );
-        set.Height = heightPath.empty() ? nullptr : AcquireAdditionalTexture( heightPath );
+        set.Normal = normalPath.empty() ? nullptr : AcquireAdditionalTexture( normalPath, skipMips );
+        set.Fx = materialPath.empty() ? nullptr : AcquireAdditionalTexture( materialPath, skipMips );
+        set.Height = heightPath.empty() ? nullptr : AcquireAdditionalTexture( heightPath, skipMips );
         return set;
     }
 
@@ -346,6 +449,21 @@ namespace AdditionalTextures {
     }
 
     bool IsResolved( const std::shared_ptr<SharedAdditionalTexture>& entry ) { return IsAdditionalTextureResolved( entry ); }
+
+    uint64_t BytesOf( const Set& set ) {
+        uint64_t bytes = 0;
+        for ( const auto* e : { &set.Normal, &set.Fx, &set.Height } ) {
+            if ( !*e ) continue;
+            std::scoped_lock lock( ( *e )->LoadMutex );
+            if ( ( *e )->Texture ) bytes += ( *e )->Bytes;
+        }
+        return bytes;
+    }
+
+    Stats GetStats() {
+        return { s_AdditionalCount.load( std::memory_order_relaxed ), s_AdditionalReduced.load( std::memory_order_relaxed ),
+                 s_AdditionalBytes.load( std::memory_order_relaxed ) };
+    }
     GfxTexture* Peek( const std::shared_ptr<SharedAdditionalTexture>& entry ) { return PeekAdditionalTexture( entry ); }
 }
 
