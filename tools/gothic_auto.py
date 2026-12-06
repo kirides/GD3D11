@@ -333,7 +333,7 @@ class Game:
         pending = b''
         while time.time() - t0 < timeout:
             if not self.alive():
-                raise RuntimeError(f'game died while waiting for {cond}')
+                raise RuntimeError(f'game died while waiting for {cond} (exit code {self.proc.returncode:#x})' if self.proc is not None and self.proc.returncode is not None else f'game died while waiting for {cond}')
             if by_frame:
                 s = self.state()
                 if s and test(s):
