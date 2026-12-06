@@ -98,6 +98,15 @@ namespace GpuDebug {
     inline bool D3D12MemLog() { static const bool s = CommandLineHas( "-D3D12MEMLOG" ); return s; }
     /** D3D12/Vulkan: per-frame upload rings start at 4 KiB, to exercise their growth. */
     inline bool TinyUploadRings() { static const bool s = CommandLineHas( "-TINYUPLOADRINGS" ); return s; }
+    /** D3D12: a capture tool (RenderDoc) is in the process, or -CAPTUREFRIENDLY forces the same behaviour for testing;
+        -NOCAPTUREFRIENDLY turns it off (A/B under RenderDoc).
+        The capture tool shadows and serialises memory we keep mapped, so staging chunks are mapped only while a batch
+        fills them and the idle pool and upload rings shrink quickly. */
+    inline bool CaptureFriendly() {
+        static const bool s = !CommandLineHas( "-NOCAPTUREFRIENDLY" )
+            && ( GetModuleHandleA( "renderdoc.dll" ) != nullptr || CommandLineHas( "-CAPTUREFRIENDLY" ) );
+        return s;
+    }
     /** D3D12: timestamp queries around the main passes, averages logged every few seconds (D3D12GpuTimers). */
     inline bool GpuTimers() { static const bool s = CommandLineHas( "-GPUTIMERS" ); return s; }
 }
