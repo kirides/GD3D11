@@ -2,6 +2,7 @@
 #include "../pch.h"
 #include "D3D12GraphicsEngine.h"
 #include "UploadPeaks.h"
+#include <thread>
 #include "D3D12Fsr1Late.h"
 #include "D3D12LineRenderer.h"
 #include "D3D12Ocean.h"
@@ -747,6 +748,65 @@ bool D3D12GraphicsEngine::UploadTextureSubresources( Rhi::Resource* dst, const D
     UINT64 totalBytes = 0;
     device->GetCopyableFootprints( &desc, 0, numSubresources, 0, layouts.data(), numRows.data(), rowSizes.data(), &totalBytes );
 
+    // `base` is the staging buffer's CPU address; the footprints' offsets are relative to it.
+    auto writeRows = [&]( BYTE* base ) {
+        for ( UINT i = 0; i < numSubresources; ++i ) {
+            BYTE* dstSlice = base + layouts[i].Offset;
+            const BYTE* srcData = reinterpret_cast<const BYTE*>( subresources[i].pData );
+            for ( UINT row = 0; row < numRows[i]; ++row ) {
+                memcpy( dstSlice + static_cast<SIZE_T>( layouts[i].Footprint.RowPitch ) * row,
+                    srcData + static_cast<SIZE_T>( subresources[i].RowPitch ) * row,
+                    static_cast<SIZE_T>( rowSizes[i] ) );
+            }
+        }
+    };
+    auto recordCopies = [&]( Rhi::Resource* staging ) {
+        for ( UINT i = 0; i < numSubresources; ++i ) {
+            Rhi::TextureCopyLocation dstLoc = {};
+            dstLoc.pResource = dst;
+            dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            dstLoc.SubresourceIndex = i;
+            Rhi::TextureCopyLocation srcLoc = {};
+            srcLoc.pResource = staging;
+            srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            srcLoc.PlacedFootprint = layouts[i];
+            m_CopyBatchList->CopyTextureRegion( &dstLoc, 0, 0, 0, &srcLoc, nullptr );
+        }
+        m_CopyBatchDestResources.emplace_back( dst );   // see PendingCopyRelease::DestResources
+        m_CopyBatchBytes += totalBytes;
+    };
+
+    // Pooled staging: reserve + record under the lock, fill outside it (the flush waits for writers).
+    {
+        BYTE* cpu = nullptr;
+        bool flush = false;
+        {
+            std::scoped_lock lock( m_CopyQueueMutex );
+            if ( !BeginCopyBatch() ) return false;
+            Rhi::Resource* staging = nullptr;
+            UINT64 offset = 0;
+            uint8_t* at = nullptr;
+            if ( AcquireStagingSpaceLocked( totalBytes, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, &staging, &offset, &at ) ) {
+                for ( auto& l : layouts ) l.Offset += offset;
+                recordCopies( staging );
+                m_CopyBatchWriters.fetch_add( 1, std::memory_order_relaxed );
+                cpu = at - offset;
+                flush = m_CopyBatchBytes >= kCopyBatchFlushThresholdBytes;
+                ReleaseCompletedCopyResources( m_CopyFence->GetCompletedValue() );
+            }
+        }
+        if ( cpu ) {
+            writeRows( cpu );
+            m_CopyBatchWriters.fetch_sub( 1, std::memory_order_release );
+            if ( flush ) {
+                std::scoped_lock lock( m_CopyQueueMutex );
+                FlushTextureUploadsLocked();
+            }
+            return true;
+        }
+    }
+
+    // Bigger than a chunk, or the pool is at its cap: a dedicated staging resource, freed after the batch's fence.
     D3D12_RESOURCE_DESC bufDesc = {};
     bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
     bufDesc.Width = totalBytes;
@@ -757,62 +817,26 @@ bool D3D12GraphicsEngine::UploadTextureSubresources( Rhi::Resource* dst, const D
     bufDesc.SampleDesc.Count = 1;
     bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
-    D3D12MA::ALLOCATION_DESC allocDesc = {};
-    allocDesc.HeapType = DefaultUploadHeapType;
+    ComPtr<Rhi::Resource> upload;
+    if ( FAILED( m_Rhi->CreateResource( DefaultUploadHeapType, &bufDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, upload.ReleaseAndGetAddressOf() ) ) )
+        return false;
+    BYTE* mapped = nullptr;
+    D3D12_RANGE noRead = { 0, 0 };
+    if ( FAILED( upload->Map( 0, &noRead, reinterpret_cast<void**>( &mapped ) ) ) )
+        return false;
+    writeRows( mapped );
+    upload->Unmap( 0, nullptr );
 
-	ComPtr<Rhi::Resource> upload;
-	if ( FAILED( m_Rhi->CreateResource( allocDesc.HeapType, &bufDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, upload.ReleaseAndGetAddressOf() ) ) ) {
-		return false;
-	}
-
-	BYTE* mapped = nullptr;
-	D3D12_RANGE noRead = { 0, 0 };
-	if ( FAILED( upload->Map( 0, &noRead, reinterpret_cast<void**>(&mapped) ) ) )
-		return false;
-
-	for ( UINT i = 0; i < numSubresources; ++i ) {
-		BYTE* dstSlice = mapped + layouts[i].Offset;
-		const BYTE* srcData = reinterpret_cast<const BYTE*>( subresources[i].pData );
-		for ( UINT row = 0; row < numRows[i]; ++row ) {
-			memcpy( dstSlice + static_cast<SIZE_T>( layouts[i].Footprint.RowPitch ) * row,
-				srcData + static_cast<SIZE_T>( subresources[i].RowPitch ) * row,
-				static_cast<SIZE_T>( rowSizes[i] ) );
-		}
-	}
-	upload->Unmap( 0, nullptr );
-
-	// Record the copy into the shared, batched copy command list (submitted once at flush). The lock
-	// serializes recording into the single list and guards the batch bookkeeping — see the header note.
     std::scoped_lock lock( m_CopyQueueMutex );
-	if ( !BeginCopyBatch() )
-		return false;
-
-	for ( UINT i = 0; i < numSubresources; ++i ) {
-		Rhi::TextureCopyLocation dstLoc = {};
-		dstLoc.pResource = dst;
-		dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-		dstLoc.SubresourceIndex = i;
-
-		Rhi::TextureCopyLocation srcLoc = {};
-		srcLoc.pResource = upload.Get();
-		srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-		srcLoc.PlacedFootprint = layouts[i];
-
-		m_CopyBatchList->CopyTextureRegion( &dstLoc, 0, 0, 0, &srcLoc, nullptr );
-	}
-
-	// Keep the staging buffer alive until the batch's copies complete (moved to the pending list at flush).
-	m_CopyBatchUploadResources.push_back( std::move( upload ) );
-	m_CopyBatchDestResources.emplace_back( dst );   // and the destination — see PendingCopyRelease::DestResources
-	m_CopyBatchBytes += totalBytes;
-
-	// Bound VA/memory growth during a long world-load burst that never Presents: flush mid-burst once
-	// the accumulated staging crosses the threshold. Still one submit per threshold-worth, not per texture.
-	if ( m_CopyBatchBytes >= kCopyBatchFlushThresholdBytes )
-		FlushTextureUploadsLocked();
-
-	ReleaseCompletedCopyResources( m_CopyFence->GetCompletedValue() );
-	return true;
+    if ( !BeginCopyBatch() )
+        return false;
+    recordCopies( upload.Get() );
+    m_CopyBatchUploadResources.push_back( std::move( upload ) );   // alive until the batch's copies complete
+    // Bound VA/memory growth during a long world-load burst that never Presents.
+    if ( m_CopyBatchBytes >= kCopyBatchFlushThresholdBytes )
+        FlushTextureUploadsLocked();
+    ReleaseCompletedCopyResources( m_CopyFence->GetCompletedValue() );
+    return true;
 }
 
 
@@ -890,29 +914,34 @@ bool D3D12GraphicsEngine::UploadBufferData( Rhi::Resource* dst, UINT64 dstOffset
 
 	// Record into the shared batched copy list (submitted once at flush) — same rationale as
 	// UploadTextureSubresources: no per-call CreateCommandList / ExecuteCommandLists / cross-queue Wait.
-	// Fast path: suballocate from the persistently-mapped staging pool. The memcpy runs under the lock
-	// because the space belongs to the shared pool, but a pooled upload is a mesh's VB/IB — small, and
-	// far cheaper than the CreateResource it replaces.
+	// Fast path: suballocate from the persistently-mapped staging pool. Reserve + record under the lock, memcpy
+	// outside it so loader threads fill in parallel; the flush waits for every writer.
 	{
-		std::unique_lock<std::mutex> lock( m_CopyQueueMutex );
-		if ( !BeginCopyBatch() )
-			return false;
-
-		Rhi::Resource* stagingResource = nullptr;
-		UINT64 stagingOffset = 0;
 		uint8_t* stagingCpu = nullptr;
-
-		// 16-byte alignment: CopyBufferRegion imposes none, this is purely so the memcpy lands aligned.
-		if ( AcquireStagingSpaceLocked( sizeInBytes, 16, &stagingResource, &stagingOffset, &stagingCpu ) ) {
+		bool flush = false;
+		{
+			std::scoped_lock lock( m_CopyQueueMutex );
+			if ( !BeginCopyBatch() )
+				return false;
+			Rhi::Resource* stagingResource = nullptr;
+			UINT64 stagingOffset = 0;
+			// 16-byte alignment: CopyBufferRegion imposes none, this is purely so the memcpy lands aligned.
+			if ( AcquireStagingSpaceLocked( sizeInBytes, 16, &stagingResource, &stagingOffset, &stagingCpu ) ) {
+				m_CopyBatchList->CopyBufferRegion( dst, dstOffset, stagingResource, stagingOffset, sizeInBytes );
+				m_CopyBatchDestResources.emplace_back( dst );   // see PendingCopyRelease::DestResources
+				m_CopyBatchBytes += sizeInBytes;
+				m_CopyBatchWriters.fetch_add( 1, std::memory_order_relaxed );
+				flush = m_CopyBatchBytes >= kCopyBatchFlushThresholdBytes;
+				ReleaseCompletedCopyResources( m_CopyFence->GetCompletedValue() );
+			}
+		}
+		if ( stagingCpu ) {
 			memcpy( stagingCpu, srcData, sizeInBytes );
-			m_CopyBatchList->CopyBufferRegion( dst, dstOffset, stagingResource, stagingOffset, sizeInBytes );
-
-			m_CopyBatchDestResources.emplace_back( dst );   // see PendingCopyRelease::DestResources
-			m_CopyBatchBytes += sizeInBytes;
-			if ( m_CopyBatchBytes >= kCopyBatchFlushThresholdBytes )
+			m_CopyBatchWriters.fetch_sub( 1, std::memory_order_release );
+			if ( flush ) {
+				std::scoped_lock lock( m_CopyQueueMutex );
 				FlushTextureUploadsLocked();
-
-			ReleaseCompletedCopyResources( m_CopyFence->GetCompletedValue() );
+			}
 			return true;
 		}
 	}
@@ -1026,6 +1055,8 @@ bool D3D12GraphicsEngine::BeginCopyBatch() {
 
 void D3D12GraphicsEngine::FlushTextureUploadsLocked() {
 	if ( !m_CopyBatchOpen ) return;
+	// Uploaders fill reserved staging space outside the lock; the batch may only go out once they are done.
+	while ( m_CopyBatchWriters.load( std::memory_order_acquire ) != 0 ) std::this_thread::yield();
 	m_CopyBatchOpen = false;
 
 	if ( FAILED( m_CopyBatchList->Close() ) ) {

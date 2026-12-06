@@ -685,6 +685,7 @@ private:
     Microsoft::WRL::ComPtr<Rhi::CommandList> m_CopyBatchList;
     bool   m_CopyBatchOpen = false;   // m_CopyBatchList is Reset+recording with >=1 queued copy
     UINT64 m_CopyBatchBytes = 0;      // upload bytes accumulated in the currently open batch
+    std::atomic<uint32_t> m_CopyBatchWriters{ 0 };   // uploaders still filling staging space of the open batch
     std::vector<Microsoft::WRL::ComPtr<Rhi::Resource>>      m_CopyBatchUploadResources;  // "
     std::vector<Microsoft::WRL::ComPtr<Rhi::Resource>>      m_CopyBatchDestResources;    // copy targets, see PendingCopyRelease::DestResources
 
