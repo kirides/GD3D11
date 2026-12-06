@@ -5782,6 +5782,7 @@ void D3D11GraphicsEngine::DrawWaterSurfaces() {
         oc.Params[3] = Engine::GAPI->GetTimeSeconds();   // PS_Water's RI_Time: the shore swell must match its normals
         oc.Direction[0] = OceanFFT::GetSurface().WindDrift();
         oc.Direction[1] = OceanFFT::GetSurface().SwellHeight();
+        oc.Direction[2] = OceanFFT::GetSurface().SwellPhase();   // the swell's clock: time / period jumps when the height changes
         if ( ShoreField* shoreField = Engine::GAPI->GetShoreField() ) {
             oceanShoreSrv = D3D11Texture::From( shoreField->GetTexture() )->GetShaderResourceView().Get();
             const XMFLOAT4 map = shoreField->GetMapping();
