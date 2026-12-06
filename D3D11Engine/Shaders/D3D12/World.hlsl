@@ -240,7 +240,7 @@ VS_OUT_QUADMARK VSQuadMark( VS_IN_QUADMARK i )
 // Lit color in .rgb, the diffuse texture's alpha in .a. i.uv comes in before the material scroll; g holds the screen
 // gradients of the scrolled uv and of i.wpos (the scroll is a constant offset, so the uv gradients are the same).
 // No implicit derivatives in here: the visibility-buffer resolve calls it with analytic gradients.
-float4 ShadeWorld( VS_OUT i, SurfGrad g, uniform bool alphaTest )
+float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest )
 {
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     const uint heightSlot = MaterialHeightSlot( MatDiffuseIndex );

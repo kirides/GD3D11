@@ -707,8 +707,16 @@ namespace AutomationInput {
         if ( !IsActive() ) return;
         // Every window of this (Gothic's main) thread is refused activation, from its splash on: the game never
         // takes the foreground or keyboard focus, whatever Gothic, the engine or a click on it asks for.
-        g_ActivationBlock = SetWindowsHookExA( WH_CBT, ActivationBlockProc, nullptr, GetCurrentThreadId() );
-        if ( !g_ActivationBlock ) Logging::Err( "Automation: activation block failed ({})", GetLastError() );
+        // -GAUTOMATIONFG (attended runs only: the game takes the foreground) leaves activation alone: Gothic opens
+        // its inventory, status, log and game menu only while it is the active app, keys still come from the block.
+        std::string upper = GetCommandLineA();
+        for ( auto& c : upper ) c = static_cast<char>(toupper( static_cast<unsigned char>(c) ));
+        if ( upper.find( "-GAUTOMATIONFG" ) == std::string::npos ) {
+            g_ActivationBlock = SetWindowsHookExA( WH_CBT, ActivationBlockProc, nullptr, GetCurrentThreadId() );
+            if ( !g_ActivationBlock ) Logging::Err( "Automation: activation block failed ({})", GetLastError() );
+        } else {
+            Logging::Wrn( "Automation: -GAUTOMATIONFG, the game window may take the foreground" );
+        }
 #ifdef AUTOMATION_HAS_BEAM
         // -GLOADSAVE:<slot>: the start of the new game that -nomenu begins loads that savegame instead.
         std::string cmd = GetCommandLineA();
