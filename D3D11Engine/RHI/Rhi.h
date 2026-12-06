@@ -269,9 +269,9 @@ namespace Rhi {
         bool CacheCoherentUma = false;
         /** Vulkan: root constants with an explicit push offset (D3D12RootLayout::AddConstantsAt, the shared
             include/RootLayout_*.hlsli headers) are pushed there, SPIR-V is compiled with those headers' push blocks,
-            per-draw constants without one are pushed too, and every other root constant stays a uniform buffer.
-            Needs 256 push-constant bytes; off with -VKNOPUSHLAYOUTS, and then every root constant is pushed while
-            the budget lasts and the SPIR-V rewrite lowers the shaders, as before. Unused on D3D12. */
+            and every other root constant is a uniform buffer. Needs 256 push-constant bytes (every
+            desktop GPU has them); without, every root constant is a uniform buffer and GPU-written ExecuteIndirects
+            with root-constant tokens are skipped, so the frame misses geometry. Unused on D3D12. */
         bool PushLayouts = false;
         UINT VendorId = 0;
         LUID AdapterLuid = {};
@@ -323,7 +323,7 @@ namespace Rhi {
 
         // --- Pipelines ---
         /** Takes the 1.1 form; a device without 1.1 drops the per-parameter promises (always valid, see D3D12RootLayout).
-            Bit i of `perDrawConstants` marks root constants i as set per draw: Vulkan pushes them, D3D12 ignores the hint.
+            Bit i of `perDrawConstants` marks root constants i as set per draw (ExecuteIndirect tokens); D3D12 ignores it.
             `pushOffsets` is null or holds, per root parameter, the push-constant offset in dwords of root constants
             (kAutoPushOffset: none; kUboPushOffset: keep a uniform buffer). Vulkan uses them when Caps::PushLayouts
             is on; D3D12 ignores them. */

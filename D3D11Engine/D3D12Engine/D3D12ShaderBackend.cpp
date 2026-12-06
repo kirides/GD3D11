@@ -828,7 +828,7 @@ bool D3D12ShaderBackend::CompileImpl( const std::string& fileName, const char* e
     }
     AppendGlobalMacros( macros, fileName, target );
     if ( il == ShaderIL::DXIL && !g_Native16Bit ) macros.push_back( { "USE_FP16_LIGHTING", "0" } );   // also keys the cache
-    // The root signatures ignore their fixed push offsets then, so the cbuffers stay for the SPIR-V rewrite (PushLayout.hlsli).
+    // The root signatures ignore their fixed push offsets then: every block a uniform buffer, so the cbuffers stay (PushLayout.hlsli).
     if ( il == ShaderIL::SPIRV && !g_PushLayouts ) macros.push_back( { "GD_PUSH_LAYOUT_OFF", "1" } );
     char shaderId[16] = {};
     if ( g_HeapCheck ) {

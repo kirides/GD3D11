@@ -1172,7 +1172,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="D3D12Engine\D3D12Rhi.h" />
     <ClInclude Include="VulkanEngine\VulkanRhi.h" />
     <ClInclude Include="VulkanEngine\VulkanRhiInternal.h" />
-    <ClInclude Include="VulkanEngine\VulkanSpirvPatch.h" />
+    <ClInclude Include="VulkanEngine\VulkanSpirvReflect.h" />
     <ClInclude Include="GothicAPIState.h" />
     <ClInclude Include="UIRenderer2DTypes.h" />
     <ClInclude Include="GothicStateCache.h" />

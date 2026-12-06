@@ -87,9 +87,9 @@ public:
     // SetGraphicsRoot*/SetComputeRoot* at bind time). Parameters are assigned in call order.
     UINT AddConstants( UINT shaderRegister, UINT num32BitValues, D3D12_SHADER_VISIBILITY vis, UINT space = 0 );
     // Root constants rewritten per draw or dispatch (command-signature constants included). D3D12 treats them like
-    // AddConstants; Vulkan pushes them, where root constants set once per frame or pass (AddConstants) stay uniform
-    // buffers. A layout header (Shaders/D3D12/include/RootLayout_*.hlsli) fixes their push offsets for the shaders;
-    // without one the SPIR-V rewrite lowers the shaders' matching cbuffer to push constants.
+    // AddConstants. Vulkan pushes them at the offset a layout header (Shaders/D3D12/include/RootLayout_*.hlsli) gives
+    // them and the shaders, through the GdPushSlot overload below; without one they are a uniform buffer, like the
+    // root constants set once per frame or pass (AddConstants).
     UINT AddPerDrawConstants( UINT shaderRegister, UINT num32BitValues, D3D12_SHADER_VISIBILITY vis, UINT space = 0 );
     // The same at a fixed Vulkan push-constant offset in dwords, from a layout header the shaders share
     // (Shaders/D3D12/include/RootLayout_*.hlsli); Rhi::kUboPushOffset keeps the block a uniform buffer on Vulkan.

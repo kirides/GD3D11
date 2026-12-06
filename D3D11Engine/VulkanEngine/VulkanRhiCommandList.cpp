@@ -927,8 +927,8 @@ namespace VulkanRhi {
             || ( count && !count->m_DeviceAddress ) || argOffset >= args->m_Size ) {
             return false;
         }
-        // Tokens only write push constants. A stage that still reads one of them as a uniform buffer (a block the
-        // SPIR-V rewrite couldn't lower) would draw with stale values: replay those on the CPU instead.
+        // Tokens only write push constants. A stage that still reads one of them as a uniform buffer (a shader that
+        // disagrees with its layout header, logged at pipeline creation) would draw with stale values: replay instead.
         if ( m_Gfx.Pso->m_UboFallback & s.m_ConstantParams ) {
             ++m_Stats.DgcUboFallbacks;
             if ( !m_LoggedDgcFallback ) {

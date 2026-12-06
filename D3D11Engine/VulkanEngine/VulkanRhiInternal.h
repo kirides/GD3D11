@@ -277,7 +277,7 @@ namespace VulkanRhi {
             uint32_t ConstOffset = 0;      // DWORD offset into the command list's constant shadow
             uint32_t PushOffset = kNoPush; // byte offset in the push-constant range (per-draw constants)
             bool PerDraw = false;          // 32BIT_CONSTANTS marked per draw (ExecuteIndirect constants)
-            VkShaderStageFlags PushStages = 0;      // stages that read the block (whose uniform is lowered)
+            VkShaderStageFlags PushStages = 0;      // stages its push range reaches (their push block declares it)
             VkShaderStageFlags PushCmdStages = 0;   // stages to name when pushing it: every range over its bytes
             std::vector<TableSlot> Table;  // DESCRIPTOR_TABLE
         };

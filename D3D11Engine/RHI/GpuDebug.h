@@ -91,15 +91,10 @@ namespace GpuDebug {
         pending/held deferred destructions and the debug name tables. For finding leaks across world loads. */
     inline bool VkMemLog() { static const bool s = CommandLineHas( "-VKMEMLOG" ); return s; }
     /** Vulkan: root-signature lowering report. Logs every root signature's parameters (kind, size, visibility, pushed
-        or uniform buffer, push offset, push bytes used vs. the device limit) and, once per distinct shader stage, every
-        root-constant block a pipeline still reads as a uniform buffer with the SPIR-V rewrite's reason. */
+        or uniform buffer, push offset, push bytes used vs. the device limit), once per distinct shader stage its push
+        block and which root constants it reads pushed or as uniform buffers, and every 3000 frames how often each root
+        constant is set and flushed. */
     inline bool VkLowerLog() { static const bool s = CommandLineHas( "-VKLOWERLOG" ); return s; }
-    /** Vulkan: push only the root signatures' per-draw constants (the old lowering); every other root constant is
-        read as a uniform buffer from the upload ring. For A/B tests of the lowering. */
-    inline bool VkPushPerDrawOnly() { static const bool s = CommandLineHas( "-VKPUSHPERDRAWONLY" ); return s; }
-    /** Vulkan: ignore the shared root-constant layouts (include/RootLayout_*.hlsli): their shaders compile with
-        GD_PUSH_LAYOUT_OFF and the SPIR-V rewrite lowers their cbuffers like any other. For A/B tests. */
-    inline bool VkNoPushLayouts() { static const bool s = CommandLineHas( "-VKNOPUSHLAYOUTS" ); return s; }
     inline bool D3D12MemLog() { static const bool s = CommandLineHas( "-D3D12MEMLOG" ); return s; }
     /** D3D12: timestamp queries around the main passes, averages logged every few seconds (D3D12GpuTimers). */
     inline bool GpuTimers() { static const bool s = CommandLineHas( "-GPUTIMERS" ); return s; }
