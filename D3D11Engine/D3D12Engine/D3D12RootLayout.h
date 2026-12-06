@@ -88,6 +88,10 @@ public:
     // Root constants rewritten per draw (command-signature constants included). D3D12 treats them like AddConstants;
     // Vulkan pushes them and lowers the shaders' matching cbuffer to push constants.
     UINT AddPerDrawConstants( UINT shaderRegister, UINT num32BitValues, D3D12_SHADER_VISIBILITY vis, UINT space = 0 );
+    // The same at a fixed Vulkan push-constant offset in dwords, from a layout header the shaders share
+    // (Shaders/D3D12/include/RootLayout_*.hlsli). D3D12 ignores the offset.
+    UINT AddConstantsAt( UINT shaderRegister, UINT num32BitValues, UINT pushOffsetDwords, D3D12_SHADER_VISIBILITY vis );
+    UINT AddPerDrawConstantsAt( UINT shaderRegister, UINT num32BitValues, UINT pushOffsetDwords, D3D12_SHADER_VISIBILITY vis );
     UINT AddCBV( UINT shaderRegister, D3D12_SHADER_VISIBILITY vis, UINT space = 0,
         D3D12_ROOT_DESCRIPTOR_FLAGS flags = RootVolatile );
     UINT AddSRV( UINT shaderRegister, D3D12_SHADER_VISIBILITY vis, UINT space = 0,
@@ -166,6 +170,7 @@ private:
         UINT ShaderRegister;      // Constants/CBV/SRV/UAV only
         UINT Space;
         UINT Num32BitValues;      // Constants only
+        UINT PushOffset;          // Constants only: Vulkan push offset in dwords, Rhi::kAutoPushOffset if none
         size_t FirstRange;        // Table only: index into m_Ranges
         size_t RangeCount;
         D3D12_ROOT_DESCRIPTOR_FLAGS DescriptorFlags;   // CBV/SRV/UAV only; 1.1, ignored when serializing as 1.0

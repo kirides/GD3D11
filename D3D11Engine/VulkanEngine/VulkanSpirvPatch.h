@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -501,6 +502,49 @@ namespace SpirvPatch {
             code.swap( out );
             return true;
         }
+    }
+
+    /** A push-constant block the shader declares itself ([[vk::push_constant]], e.g. include/RootLayout_*.hlsli). */
+    struct NativePushBlock {
+        bool Present = false;
+        uint32_t Begin = 0, End = 0;   // bytes its members span; End 0 if a member size is not derivable
+        std::string TypeName;          // the block struct's OpName, e.g. "type.PushConstant.GdPush_World"
+    };
+    inline NativePushBlock FindNativePushBlock( const std::vector<uint32_t>& code ) {
+        using namespace detail;
+        NativePushBlock r;
+        Module m;
+        if ( !Parse( code, m ) ) return r;
+        uint32_t block = 0;
+        for ( const Module::Inst& in : m.Insts ) {
+            const uint32_t* w = &code[in.At];
+            if ( in.Op != OpVariable || in.Words < 4 || w[3] != StoragePushConstant ) continue;
+            auto ptr = m.Types.find( w[1] );
+            if ( ptr != m.Types.end() && ptr->second.size() >= 2 ) block = ptr->second[1];
+            break;
+        }
+        auto members = m.Types.find( block );
+        if ( !block || members == m.Types.end() || m.TypeOp[block] != OpTypeStruct ) return r;
+        r.Present = true;
+        r.Begin = UINT32_MAX;
+        for ( uint32_t i = 0; i < members->second.size(); ++i ) {
+            auto off = m.MemberOffset.find( Module::Key( block, i ) );
+            auto ms = m.MemberMatrixStride.find( Module::Key( block, i ) );
+            const uint32_t size = m.SizeOf( members->second[i], ms != m.MemberMatrixStride.end() ? ms->second : 0,
+                m.MemberRowMajor.count( Module::Key( block, i ) ) != 0 );
+            if ( off == m.MemberOffset.end() || size == kUnknownSize ) { r.End = 0; r.Begin = 0; break; }
+            r.Begin = std::min( r.Begin, off->second );
+            r.End = std::max( r.End, off->second + size );
+        }
+        if ( r.Begin == UINT32_MAX ) r.Begin = 0;
+        for ( const Module::Inst& in : m.Insts ) {
+            const uint32_t* w = &code[in.At];
+            if ( in.Op != OpName || in.Words < 3 || w[1] != block ) continue;
+            const char* s = reinterpret_cast<const char*>( w + 2 );
+            r.TypeName.assign( s, strnlen( s, ( in.Words - 2 ) * 4 ) );
+            break;
+        }
+        return r;
     }
 
     /** Lowers each of `blocks` the module reads to push constants. A module gets one push-constant block: with two

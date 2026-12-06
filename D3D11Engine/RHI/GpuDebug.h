@@ -97,6 +97,9 @@ namespace GpuDebug {
     /** Vulkan: push only the root signatures' per-draw constants (the old lowering); every other root constant is
         read as a uniform buffer from the upload ring. For A/B tests of the lowering. */
     inline bool VkPushPerDrawOnly() { static const bool s = CommandLineHas( "-VKPUSHPERDRAWONLY" ); return s; }
+    /** Vulkan: ignore the shared root-constant layouts (include/RootLayout_*.hlsli): their shaders compile with
+        GD_PUSH_LAYOUT_OFF and the SPIR-V rewrite lowers their cbuffers like any other. For A/B tests. */
+    inline bool VkNoPushLayouts() { static const bool s = CommandLineHas( "-VKNOPUSHLAYOUTS" ); return s; }
     inline bool D3D12MemLog() { static const bool s = CommandLineHas( "-D3D12MEMLOG" ); return s; }
     /** D3D12: timestamp queries around the main passes, averages logged every few seconds (D3D12GpuTimers). */
     inline bool GpuTimers() { static const bool s = CommandLineHas( "-GPUTIMERS" ); return s; }

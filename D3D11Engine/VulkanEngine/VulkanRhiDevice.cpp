@@ -282,6 +282,7 @@ namespace VulkanRhi {
         m_Caps.TypedUAVLoadAdditionalFormats = ( r11g11b10.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT ) != 0;
         m_Caps.RootSignature11 = true;
         m_Caps.ShaderStoresAllStages = vk.VertexStoresAndAtomics && vk.FragmentStoresAndAtomics;
+        m_Caps.PushLayouts = vk.MaxPushConstantsSize >= 256 && !GpuDebug::VkNoPushLayouts();
         m_Caps.Tessellation = vk.TessellationShader;
         m_Caps.Integrated = vk.DeviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
         // GPU_UPLOAD = device-local + host-visible + coherent: the 256 MB BAR, or all of VRAM with ReBAR.

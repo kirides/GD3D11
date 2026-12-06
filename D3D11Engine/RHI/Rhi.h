@@ -238,6 +238,9 @@ namespace Rhi {
         virtual bool GetContainingOutputHdr( float& maxNits, float& minNits, float& maxFullFrameNits ) = 0;
     };
 
+    /** CreateRootSignature: a root-constant parameter without a fixed push offset. */
+    constexpr uint32_t kAutoPushOffset = 0xFFFFFFFFu;
+
     /** What the device can do; filled once at creation. */
     struct Caps {
         Backend      Api = Backend::D3D12;
@@ -261,6 +264,11 @@ namespace Rhi {
         bool Integrated = false;
         /** D3D12 only: the UMA's CPU and GPU caches are coherent (ARCHITECTURE1.CacheCoherentUMA). Logged for now. */
         bool CacheCoherentUma = false;
+        /** Vulkan: root constants with an explicit push offset (D3D12RootLayout::AddConstantsAt, the shared
+            include/RootLayout_*.hlsli headers) are pushed there, and SPIR-V is compiled with those headers' push blocks.
+            Needs 256 push-constant bytes; off with -VKNOPUSHLAYOUTS, and then the SPIR-V rewrite lowers them as before.
+            Unused on D3D12. */
+        bool PushLayouts = false;
         UINT VendorId = 0;
         LUID AdapterLuid = {};
     };
@@ -311,9 +319,11 @@ namespace Rhi {
 
         // --- Pipelines ---
         /** Takes the 1.1 form; a device without 1.1 drops the per-parameter promises (always valid, see D3D12RootLayout).
-            Bit i of `perDrawConstants` marks root constants i as set per draw: Vulkan pushes them, D3D12 ignores the hint. */
+            Bit i of `perDrawConstants` marks root constants i as set per draw: Vulkan pushes them, D3D12 ignores the hint.
+            `pushOffsets` is null or holds, per root parameter, the push-constant offset in dwords of root constants
+            (kAutoPushOffset: none). Vulkan uses them when Caps::PushLayouts is on; D3D12 ignores them. */
         virtual HRESULT CreateRootSignature( const D3D12_ROOT_SIGNATURE_DESC1& desc, const char* debugName, RootSignature** outRootSig,
-            uint32_t perDrawConstants ) = 0;
+            uint32_t perDrawConstants, const uint32_t* pushOffsets ) = 0;
         virtual HRESULT CreateGraphicsPipelineState( const GraphicsPipelineStateDesc* desc, PipelineState** outPso ) = 0;
         virtual HRESULT CreateComputePipelineState( const ComputePipelineStateDesc* desc, PipelineState** outPso ) = 0;
         virtual HRESULT CreateCommandSignature( const D3D12_COMMAND_SIGNATURE_DESC* desc, RootSignature* rootSig,
