@@ -43,6 +43,19 @@ struct VulkanDeviceCaps {
     bool TimestampQueries = false;
     /** VK_EXT_device_generated_commands (+ maintenance5, buffer device address): ExecuteIndirect runs on the GPU. */
     bool DeviceGeneratedCommands = false;
+    /** VK_EXT_descriptor_heap (+ shader untyped pointers, buffer device address): the D3D12 shader-visible heap is a
+        Vulkan resource heap, root signatures become descriptor mappings and push data (-VKNODESCHEAP turns it off). */
+    bool DescriptorHeap = false;
+    uint32_t HeapSlotStride = 0;                // bytes per D3D12 heap slot; the -fvk-resource-heap-stride shaders get
+    VkDeviceSize HeapImageDescriptorSize = 0;
+    VkDeviceSize HeapBufferDescriptorSize = 0;
+    VkDeviceSize HeapSamplerDescriptorSize = 0;
+    VkDeviceSize HeapResourceAlignment = 0;     // heap base address alignment
+    VkDeviceSize HeapSamplerAlignment = 0;
+    VkDeviceSize HeapResourceReserved = 0;      // minResourceHeapReservedRange
+    VkDeviceSize HeapSamplerReserved = 0;       // minSamplerHeapReservedRangeWithEmbedded (static samplers are embedded)
+    VkDeviceSize HeapDescriptorAlignment = 0;   // max of the image/buffer/sampler descriptor alignments
+    uint32_t MaxPushDataSize = 0;
     uint32_t DgcMaxIndirectStride = 0;
     uint32_t DgcMaxSequenceCount = 0;
     VkShaderStageFlags DgcShaderStages = 0;

@@ -191,6 +191,7 @@ XRESULT D3D12GraphicsEngine::Init() {
     m_DeviceCapabilities.Native16BitTextures = true;
     D3D12ShaderBackend::SetNative16Bit( caps.Native16BitShaderOps );
     D3D12ShaderBackend::SetPushLayouts( caps.PushLayouts );
+    D3D12ShaderBackend::SetNativeDescriptorHeap( caps.NativeDescriptorHeapStride );
     m_DeviceCapabilities.LayeredRendering = caps.LayeredRendering;
     // Gated at adapter selection (DeviceSupportsBindless), so a device that got this far has it.
     m_DeviceCapabilities.BindlessResources = true;

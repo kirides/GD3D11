@@ -31,6 +31,9 @@ public:
 
     // True when dxcompiler.dll loads and was built with SPIR-V codegen (compiles a trivial shader once).
     static bool IsSpirvCodegenAvailable( std::string* outReason = nullptr );
+    /** Whether dxcompiler.dll lowers heap access to VK_EXT_descriptor_heap (-fspv-use-descriptor-heap, DXC 1.10.2611+),
+        including heap byte-address buffers. Probes once, with the given slot stride. */
+    static bool IsDescriptorHeapCodegenAvailable( uint32_t stride, std::string* outReason = nullptr );
 
     // Logs one "N reused from disk, M compiled" line for the compiles since the last call, then zeroes it.
     static void LogAndResetCacheStats( const char* context );
@@ -72,6 +75,10 @@ public:
     static void SetNative16Bit( bool enabled );
     // false: SPIR-V compiles with GD_PUSH_LAYOUT_OFF (include/PushLayout.hlsli), as Rhi::Caps::PushLayouts says. Set before the first compile.
     static void SetPushLayouts( bool enabled );
+    // Non-zero: SPIR-V lowers ResourceDescriptorHeap onto VK_EXT_descriptor_heap (-fspv-use-descriptor-heap) with this
+    // slot stride, and compiles with GD_NATIVE_HEAP (include/HeapCheck.hlsl). Rhi::Caps::NativeDescriptorHeapStride.
+    // Set before the first compile.
+    static void SetNativeDescriptorHeap( uint32_t stride );
     static bool IsHeapCheckEnabled();
     // "File.hlsl:Entry" for a GD_SHADER_ID a heap-check report carries.
     static std::string ShaderNameForId( uint32_t id );

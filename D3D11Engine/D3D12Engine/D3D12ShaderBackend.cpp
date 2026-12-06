@@ -80,9 +80,12 @@ namespace {
         return ResolveDxcCompiler();
     }
 
+    uint32_t g_NativeHeapStride = 0;   // SPIR-V only: Rhi::Caps::NativeDescriptorHeapStride
+    wchar_t g_NativeHeapStrideArg[16] = {};
+
     // Vulkan lowering of the D3D12 binding model (VULKAN_IMPLEMENTATION_PLAN.md 5.3/5.7): space-0 registers
-    // shift into disjoint set-0 ranges, ResourceDescriptorHeap becomes set 1 binding 0. Keep in sync with
-    // tools/validate_spirv.py.
+    // shift into disjoint set-0 ranges. ResourceDescriptorHeap becomes set 1 binding 0 (emulated heap), or the
+    // VK_EXT_descriptor_heap resource heap with a fixed slot stride. Keep in sync with tools/validate_spirv.py.
     void AppendSpirvArguments( std::vector<LPCWSTR>& arguments ) {
         static const LPCWSTR kArgs[] = {
             L"-spirv", L"-fspv-target-env=vulkan1.3", L"-fvk-use-dx-layout",
@@ -90,9 +93,13 @@ namespace {
             L"-fvk-support-nonzero-base-vertex",
             L"-fvk-b-shift", L"0", L"0", L"-fvk-t-shift", L"16", L"0",
             L"-fvk-u-shift", L"32", L"0", L"-fvk-s-shift", L"48", L"0",
-            L"-fvk-bind-resource-heap", L"0", L"1",
         };
         arguments.insert( arguments.end(), std::begin( kArgs ), std::end( kArgs ) );
+        if ( g_NativeHeapStride ) {
+            arguments.insert( arguments.end(), { L"-fspv-use-descriptor-heap", L"-fvk-resource-heap-stride", g_NativeHeapStrideArg } );
+        } else {
+            arguments.insert( arguments.end(), { L"-fvk-bind-resource-heap", L"0", L"1" } );
+        }
     }
 
     std::wstring ToWideString( LPCSTR str ) {
@@ -830,6 +837,13 @@ bool D3D12ShaderBackend::CompileImpl( const std::string& fileName, const char* e
     if ( il == ShaderIL::DXIL && !g_Native16Bit ) macros.push_back( { "USE_FP16_LIGHTING", "0" } );   // also keys the cache
     // The root signatures ignore their fixed push offsets then: every block a uniform buffer, so the cbuffers stay (PushLayout.hlsli).
     if ( il == ShaderIL::SPIRV && !g_PushLayouts ) macros.push_back( { "GD_PUSH_LAYOUT_OFF", "1" } );
+    // Native descriptor heaps (also keys the cache, stride included: it is baked into the SPIR-V).
+    char heapStride[16] = {};
+    if ( il == ShaderIL::SPIRV && g_NativeHeapStride ) {
+        snprintf( heapStride, sizeof( heapStride ), "%u", g_NativeHeapStride );
+        macros.push_back( { "GD_NATIVE_HEAP", "1" } );
+        macros.push_back( { "GD_NATIVE_HEAP_STRIDE", heapStride } );
+    }
     char shaderId[16] = {};
     if ( g_HeapCheck ) {
         snprintf( shaderId, sizeof( shaderId ), "0x%08Xu", RegisterShaderId( shaderName ) );
@@ -883,6 +897,11 @@ void D3D12ShaderBackend::SetPushLayouts( bool enabled ) {
     g_PushLayouts = enabled;
 }
 
+void D3D12ShaderBackend::SetNativeDescriptorHeap( uint32_t stride ) {
+    g_NativeHeapStride = stride;
+    swprintf_s( g_NativeHeapStrideArg, L"%u", stride );
+}
+
 void D3D12ShaderBackend::SetHeapCheck( bool enabled ) {
     g_HeapCheck = enabled;
 }
@@ -922,6 +941,28 @@ bool D3D12ShaderBackend::IsSpirvCodegenAvailable( std::string* outReason ) {
             return false;
         }
         return true;
+    }();
+    if ( !s_available && outReason ) *outReason = s_reason;
+    return s_available;
+}
+
+bool D3D12ShaderBackend::IsDescriptorHeapCodegenAvailable( uint32_t stride, std::string* outReason ) {
+    static std::string s_reason;
+    static const bool s_available = [stride] {
+        if ( !IsSpirvCodegenAvailable( &s_reason ) ) return false;
+        // Runs at device creation, before any shader compiles: the heap flags are switched on for this probe only.
+        const uint32_t savedStride = g_NativeHeapStride;
+        SetNativeDescriptorHeap( stride );
+        static const char kProbe[] =
+            "float4 main( float4 p : SV_Position ) : SV_Target {"
+            " Texture2D t = ResourceDescriptorHeap[0]; ByteAddressBuffer b = ResourceDescriptorHeap[1];"
+            " return t.Load( int3( p.xy, 0 ) ) + asfloat( b.Load( 0 ) ); }";
+        ComPtr<ID3DBlob> code;
+        const bool ok = CompileSource( kProbe, sizeof( kProbe ) - 1, "SpirvHeapProbe.hlsl", nullptr, "main", "ps_6_6",
+            code.GetAddressOf(), nullptr, ShaderIL::SPIRV );
+        SetNativeDescriptorHeap( savedStride );
+        if ( !ok ) s_reason = "dxcompiler.dll rejects -fspv-use-descriptor-heap or heap buffers";
+        return ok;
     }();
     if ( !s_available && outReason ) *outReason = s_reason;
     return s_available;

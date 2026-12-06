@@ -200,7 +200,15 @@ namespace VulkanRhi {
             if ( m_Id && m_Id <= device->m_Heaps.size() ) device->m_Heaps[m_Id - 1] = nullptr;
         }
         VkDescriptorPool pool = m_Pool;
-        device->DeferDestroy( [device, pool]() { if ( pool ) vkDestroyDescriptorPool( device->Vk(), pool, nullptr ); } );
+        VkBuffer heapBuffer = m_HeapBuffer;
+        VmaAllocation heapAllocation = m_HeapAllocation;
+        device->DeferDestroy( [device, pool, heapBuffer, heapAllocation]() {
+            if ( pool ) vkDestroyDescriptorPool( device->Vk(), pool, nullptr );
+            if ( heapBuffer ) {
+                vmaUnmapMemory( device->Allocator(), heapAllocation );
+                vmaDestroyBuffer( device->Allocator(), heapBuffer, heapAllocation );
+            }
+        } );
     }
 
     // ---- Device ---------------------------------------------------------------------------------
@@ -220,6 +228,8 @@ namespace VulkanRhi {
         }
         if ( m_Scratch ) vmaDestroyBuffer( m_Allocator, m_Scratch, m_ScratchAllocation );
         if ( m_MarkerBuffer ) vmaDestroyBuffer( m_Allocator, m_MarkerBuffer, m_MarkerAllocation );
+        if ( m_SamplerHeap ) vmaDestroyBuffer( m_Allocator, m_SamplerHeap, m_SamplerHeapAllocation );
+        if ( m_NullBuffer ) vmaDestroyBuffer( m_Allocator, m_NullBuffer, m_NullBufferAllocation );
         for ( InitCommands& c : m_InitCommands ) vkDestroyCommandPool( Vk(), c.Pool, nullptr );
         m_InitCommands.clear();
         if ( m_BindlessLayout ) vkDestroyDescriptorSetLayout( Vk(), m_BindlessLayout, nullptr );
@@ -256,7 +266,8 @@ namespace VulkanRhi {
         ci.preferredLargeHeapBlockSize = 16ull * 1024 * 1024;
         if ( VkCaps().MemoryBudget ) ci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
         if ( VkCaps().MemoryPriority ) ci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
-        if ( VkCaps().DeviceGeneratedCommands ) ci.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+        m_HeapMode = VkCaps().DescriptorHeap;
+        if ( VkCaps().DeviceGeneratedCommands || m_HeapMode ) ci.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
         VmaVulkanFunctions functions = {};
         if ( VkUtil::Failed( vmaImportVulkanFunctionsFromVolk( &ci, &functions ), "vmaImportVulkanFunctionsFromVolk" ) ) return false;
         ci.pVulkanFunctions = &functions;
@@ -265,6 +276,7 @@ namespace VulkanRhi {
             return false;
         }
         if ( !CreateBindlessLayout() ) return false;
+        if ( m_HeapMode && !CreateHeapResources() ) return false;
         CreateScopeMarkers();
         LoadPipelineCache();
 
@@ -286,6 +298,7 @@ namespace VulkanRhi {
         if ( !m_Caps.PushLayouts )
             Logging::Err( "Vulkan: the device has {} push-constant bytes, 256 needed: root constants fall back to uniform buffers "
                 "and GPU-culled draws are skipped.", vk.MaxPushConstantsSize );
+        m_Caps.NativeDescriptorHeapStride = m_HeapMode ? vk.HeapSlotStride : 0;
         m_Caps.Tessellation = vk.TessellationShader;
         m_Caps.Integrated = vk.DeviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
         // GPU_UPLOAD = device-local + host-visible + coherent: the 256 MB BAR, or all of VRAM with ReBAR.
@@ -874,6 +887,58 @@ namespace VulkanRhi {
         return true;
     }
 
+    bool DeviceImpl::CreateHeapResources() {
+        const VulkanDeviceCaps& caps = VkCaps();
+        // The sampler heap only holds the implementation's reserved range: every sampler is an embedded static sampler.
+        m_SamplerHeapSize = AlignUp( std::max<VkDeviceSize>( caps.HeapSamplerReserved, 4096 ), 4096 );
+        VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        bi.size = m_SamplerHeapSize;
+        bi.usage = VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        VmaAllocationCreateInfo ai = {};
+        ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        if ( VkUtil::Failed( vmaCreateBufferWithAlignment( m_Allocator, &bi, &ai, std::max<VkDeviceSize>( caps.HeapSamplerAlignment, 1 ),
+                &m_SamplerHeap, &m_SamplerHeapAllocation, nullptr ), "vmaCreateBuffer (sampler heap)" ) ) {
+            m_SamplerHeap = VK_NULL_HANDLE;
+            return false;
+        }
+        VkBufferDeviceAddressInfo addr = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+        addr.buffer = m_SamplerHeap;
+        m_SamplerHeapAddress = vkGetBufferDeviceAddress( Vk(), &addr );
+        SetObjectName( VK_OBJECT_TYPE_BUFFER, VkUtil::HandleToU64( m_SamplerHeap ), "SamplerHeap" );
+
+        // Root descriptors left unbound read zeros from here (D3D12 hardware returns 0 for them too).
+        bi.size = 65536;
+        bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        VmaAllocationInfo info = {};
+        if ( VkUtil::Failed( vmaCreateBuffer( m_Allocator, &bi, &ai, &m_NullBuffer, &m_NullBufferAllocation, &info ), "vmaCreateBuffer (null buffer)" ) ) {
+            m_NullBuffer = VK_NULL_HANDLE;
+            return false;
+        }
+        if ( info.pMappedData ) {
+            std::memset( info.pMappedData, 0, static_cast<size_t>( bi.size ) );
+            vmaFlushAllocation( m_Allocator, m_NullBufferAllocation, 0, VK_WHOLE_SIZE );
+        }
+        addr.buffer = m_NullBuffer;
+        m_NullBufferAddress = vkGetBufferDeviceAddress( Vk(), &addr );
+        SetObjectName( VK_OBJECT_TYPE_BUFFER, VkUtil::HandleToU64( m_NullBuffer ), "NullRootBuffer" );
+        return true;
+    }
+
+    void DeviceImpl::BindDescriptorHeaps( VkCommandBuffer cmd, const DescriptorHeapImpl* heap ) const {
+        VkBindHeapInfoEXT samplers = { VK_STRUCTURE_TYPE_BIND_HEAP_INFO_EXT };
+        samplers.heapRange = { m_SamplerHeapAddress, m_SamplerHeapSize };
+        samplers.reservedRangeOffset = 0;
+        samplers.reservedRangeSize = VkCaps().HeapSamplerReserved;
+        vkCmdBindSamplerHeapEXT( cmd, &samplers );
+        if ( !heap || !heap->m_HeapBuffer ) return;
+        VkBindHeapInfoEXT resources = { VK_STRUCTURE_TYPE_BIND_HEAP_INFO_EXT };
+        resources.heapRange = { heap->m_HeapAddress, heap->m_HeapSize };
+        resources.reservedRangeOffset = heap->m_ReservedOffset;
+        resources.reservedRangeSize = VkCaps().HeapResourceReserved;
+        vkCmdBindResourceHeapEXT( cmd, &resources );
+    }
+
     // ---- Buffer addresses -----------------------------------------------------------------------
 
     uint32_t DeviceImpl::RegisterBuffer( ResourceImpl* resource ) {
@@ -1076,7 +1141,8 @@ namespace VulkanRhi {
         if ( desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER ) {
             VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
             bi.size = std::max<UINT64>( desc->Width, 4 );
-            bi.usage = kBufferUsage | ( VkCaps().DeviceGeneratedCommands ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0u );
+            const bool addressed = VkCaps().DeviceGeneratedCommands || m_HeapMode;
+            bi.usage = kBufferUsage | ( addressed ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0u );
             bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             if ( CheckResult( vmaCreateBuffer( m_Allocator, &bi, &ai, &r->m_Buffer, &r->m_Allocation, nullptr ), "vmaCreateBuffer" ) )
                 return E_OUTOFMEMORY;
@@ -1087,7 +1153,7 @@ namespace VulkanRhi {
                 if ( !( props & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT ) && !s_logged.exchange( true ) )
                     Logging::Wrn( "Vulkan: a GPU_UPLOAD buffer ({} KiB) landed in system memory; the BAR is full.", desc->Width / 1024 );
             }
-            if ( VkCaps().DeviceGeneratedCommands ) {
+            if ( addressed ) {
                 VkBufferDeviceAddressInfo ai2 = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
                 ai2.buffer = r->m_Buffer;
                 r->m_DeviceAddress = vkGetBufferDeviceAddress( Vk(), &ai2 );
@@ -1323,7 +1389,38 @@ namespace VulkanRhi {
 
         const bool bindless = desc->Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
             && ( desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE );
-        if ( bindless ) {
+        if ( bindless && m_HeapMode ) {
+            // The Vulkan resource heap: slot i at i * stride (the stride the SPIR-V was compiled with), then the
+            // reserved range. Host-visible so records are written straight into it; zeroed so unwritten slots are inert.
+            const VulkanDeviceCaps& caps = VkCaps();
+            heap->m_ReservedOffset = AlignUp( static_cast<VkDeviceSize>( desc->NumDescriptors ) * caps.HeapSlotStride,
+                std::max<VkDeviceSize>( caps.HeapDescriptorAlignment, 256 ) );
+            heap->m_HeapSize = heap->m_ReservedOffset + caps.HeapResourceReserved;
+            VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+            bi.size = heap->m_HeapSize;
+            bi.usage = VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+            VmaAllocationCreateInfo ai = {};
+            ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+            ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+            ai.requiredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;   // records are written while lists record
+            if ( CheckResult( vmaCreateBufferWithAlignment( m_Allocator, &bi, &ai, std::max<VkDeviceSize>( caps.HeapResourceAlignment, 1 ),
+                    &heap->m_HeapBuffer, &heap->m_HeapAllocation, nullptr ), "vmaCreateBuffer (resource heap)" ) ) {
+                heap->m_HeapBuffer = VK_NULL_HANDLE;
+                return E_OUTOFMEMORY;
+            }
+            void* cpu = nullptr;
+            if ( CheckResult( vmaMapMemory( m_Allocator, heap->m_HeapAllocation, &cpu ), "vmaMapMemory (resource heap)" ) ) {
+                vmaDestroyBuffer( m_Allocator, heap->m_HeapBuffer, heap->m_HeapAllocation );
+                heap->m_HeapBuffer = VK_NULL_HANDLE;
+                return E_OUTOFMEMORY;
+            }
+            heap->m_HeapCpu = static_cast<uint8_t*>( cpu );
+            std::memset( heap->m_HeapCpu, 0, static_cast<size_t>( heap->m_ReservedOffset ) );
+            VkBufferDeviceAddressInfo addr = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+            addr.buffer = heap->m_HeapBuffer;
+            heap->m_HeapAddress = vkGetBufferDeviceAddress( Vk(), &addr );
+            SetObjectName( VK_OBJECT_TYPE_BUFFER, VkUtil::HandleToU64( heap->m_HeapBuffer ), "ResourceHeap" );
+        } else if ( bindless ) {
             if ( desc->NumDescriptors > VulkanDevice::kBindlessHeapSize ) {
                 Logging::Err( "Vulkan: shader-visible heap of {} exceeds the bindless array ({}).", desc->NumDescriptors,
                     VulkanDevice::kBindlessHeapSize );
@@ -1389,6 +1486,15 @@ namespace VulkanRhi {
         std::lock_guard<std::mutex> lock( m_HeapMutex );
         *reinterpret_cast<Descriptor*>( dest.ptr ) = descriptor;
 
+        if ( m_HeapMode ) {
+            for ( DescriptorHeapImpl* heap : m_Heaps ) {
+                if ( !heap || !heap->m_HeapCpu || !heap->Contains( dest.ptr ) ) continue;
+                WriteHeapSlot( heap, heap->IndexOf( dest.ptr ), descriptor );
+                m_HeapWrites.fetch_add( 1, std::memory_order_relaxed );
+                return;
+            }
+            return;
+        }
         for ( DescriptorHeapImpl* heap : m_Heaps ) {
             if ( !heap || !heap->m_Set || !heap->Contains( dest.ptr ) ) continue;
             VkDescriptorImageInfo image = {};
@@ -1435,6 +1541,63 @@ namespace VulkanRhi {
             m_HeapWrites.fetch_add( 1, std::memory_order_relaxed );
             return;
         }
+    }
+
+    void DeviceImpl::WriteHeapSlot( DescriptorHeapImpl* heap, uint32_t index, const Descriptor& d ) {
+        const uint32_t stride = VkCaps().HeapSlotStride;
+        VkHostAddressRangeEXT dst = { heap->m_HeapCpu + static_cast<size_t>( index ) * stride, stride };
+        VkResourceDescriptorInfoEXT info = { VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT };
+        VkImageViewUsageCreateInfo usage = { VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO };
+        VkImageViewCreateInfo view = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+        VkImageDescriptorInfoEXT image = { VK_STRUCTURE_TYPE_IMAGE_DESCRIPTOR_INFO_EXT };
+        VkDeviceAddressRangeEXT range = {};
+        const ResourceImpl* r = d.Resource;
+        switch ( d.Type ) {
+        case Descriptor::Kind::SampledImage:
+        case Descriptor::Kind::StorageImage: {
+            if ( !r || !r->m_Image ) break;
+            const bool storage = d.Type == Descriptor::Kind::StorageImage;
+            // The same view ResourceImpl::GetView creates for the key, described instead of created.
+            usage.usage = d.Key.Usage & r->m_Usage;
+            view.pNext = usage.usage ? &usage : nullptr;
+            view.image = r->m_Image;
+            view.viewType = d.Key.Type;
+            view.format = d.Key.Format;
+            view.components = d.Key.Components();
+            view.subresourceRange = { d.Key.Aspect, d.Key.BaseMip, d.Key.MipCount, d.Key.BaseLayer, d.Key.LayerCount };
+            image.pView = &view;
+            image.layout = storage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
+            info.type = storage ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            info.data.pImage = &image;
+            break;
+        }
+        case Descriptor::Kind::UniformBuffer:
+        case Descriptor::Kind::StorageBuffer: {
+            if ( !r || !r->m_DeviceAddress ) break;
+            const bool uniform = d.Type == Descriptor::Kind::UniformBuffer;
+            const VkDeviceSize rest = r->m_Size > d.Offset ? r->m_Size - d.Offset : 0;
+            range.address = r->m_DeviceAddress + d.Offset;
+            range.size = std::min<VkDeviceSize>( d.Range ? d.Range : rest, rest );
+            if ( uniform ) range.size = std::min<VkDeviceSize>( range.size, 65536 );
+            info.type = uniform ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            info.data.pAddressRange = &range;
+            break;
+        }
+        default:
+            break;
+        }
+        if ( !info.data.pImage && !info.data.pAddressRange ) {
+            // A cleared slot: a null image descriptor reads zero with robustness2, like a D3D12 null SRV.
+            if ( VkCaps().NullDescriptor ) {
+                info.type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+                info.data.pImage = nullptr;
+            } else {
+                std::memset( dst.address, 0, stride );
+                return;
+            }
+        }
+        if ( VkUtil::Failed( vkWriteResourceDescriptorsEXT( Vk(), 1, &info, &dst ), "vkWriteResourceDescriptorsEXT" ) )
+            std::memset( dst.address, 0, stride );
     }
 
     namespace {

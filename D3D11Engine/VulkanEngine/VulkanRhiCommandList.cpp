@@ -148,6 +148,9 @@ namespace VulkanRhi {
             uint32_t ConstBound = 0;      // params whose uniform binding holds ConstBuffer/ConstOffset under this root signature
             D3D12_GPU_VIRTUAL_ADDRESS RootVa[kMaxParams] = {};
             D3D12_GPU_DESCRIPTOR_HANDLE Tables[kMaxParams] = {};
+            // Descriptor heaps: the bind point's push data (RootSignatureImpl::m_PushDataBytes) and the uniform copies' addresses.
+            VkDeviceAddress ConstAddress[kMaxParams] = {};
+            alignas( 8 ) uint8_t PushData[kMaxHeapPushData] = {};
         };
 
         struct BarrierBatch {
@@ -204,6 +207,12 @@ namespace VulkanRhi {
         BindState m_Gfx;
         BindState m_Compute;
         DescriptorHeapImpl* m_Heap = nullptr;
+        // Descriptor heaps: bound once per list (and after raw recording); push data is shared by both bind points,
+        // so a bind point that did not push last re-pushes its whole range.
+        bool m_HeapsBound = false;
+        DescriptorHeapImpl* m_BoundHeap = nullptr;
+        int m_PushOwner = -1;   // 0 graphics, 1 compute, -1 nobody (undefined)
+        bool FlushHeapBindings( BindState& b, VkPipelineBindPoint point );
 
         D3D12_PRIMITIVE_TOPOLOGY m_Topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
         bool m_TopologyDirty = true;
@@ -254,12 +263,12 @@ namespace VulkanRhi {
         /** Root-constant uniform copies uploaded by this list, by content: a block set to the same bytes again (frame
             constants re-set after a root-signature switch, the same values on another signature) reuses the copy.
             The upload ring keeps them until the allocator resets, which is after this list's Close. */
-        struct UboCopy { VkBuffer Buffer; VkDeviceSize Offset; uint32_t DataBegin; uint32_t Dwords; };
+        struct UboCopy { VkBuffer Buffer; VkDeviceSize Offset; uint32_t DataBegin; uint32_t Dwords; VkDeviceAddress Address; };
         std::unordered_multimap<uint64_t, UboCopy> m_UboCopies;
         std::vector<uint32_t> m_UboCopyData;   // the copies' bytes, for an exact match
         static constexpr size_t kMaxUboCopies = 4096;
         bool UploadConstUbo( const uint32_t* data, uint32_t dwords, VkDeviceSize size, VkDeviceSize align, VkBuffer& buffer,
-            VkDeviceSize& offset );
+            VkDeviceSize& offset, VkDeviceAddress* address = nullptr );
         std::vector<uint8_t> m_ReplayScratch;   // ExecuteIndirect commands copied out of host memory; grows only
         LiveTag<Live::CommandList> m_LiveTag;
         bool m_InIndirect = false;     // draws replayed by ExecuteIndirect count as its time
@@ -307,6 +316,9 @@ namespace VulkanRhi {
         m_Gfx = BindState();
         m_Compute = BindState();
         m_Heap = nullptr;
+        m_HeapsBound = false;
+        m_BoundHeap = nullptr;
+        m_PushOwner = -1;
         m_Topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
         m_TopologyDirty = m_ViewportDirty = m_ScissorDirty = true;
         m_StaticDynamicsSet = false;
@@ -328,7 +340,7 @@ namespace VulkanRhi {
     }
 
     bool CommandListImpl::UploadConstUbo( const uint32_t* data, uint32_t dwords, VkDeviceSize size, VkDeviceSize align, VkBuffer& buffer,
-        VkDeviceSize& offset ) {
+        VkDeviceSize& offset, VkDeviceAddress* address ) {
         uint64_t h = 1469598103934665603ull ^ dwords;   // FNV-1a over the dwords
         for ( uint32_t k = 0; k < dwords; ++k ) h = ( h ^ data[k] ) * 1099511628211ull;
         auto range = m_UboCopies.equal_range( h );
@@ -337,16 +349,19 @@ namespace VulkanRhi {
             if ( c.Dwords != dwords || std::memcmp( &m_UboCopyData[c.DataBegin], data, dwords * 4 ) ) continue;
             buffer = c.Buffer;
             offset = c.Offset;
+            if ( address ) *address = c.Address;
             ++m_Stats.ConstUboReused;
             return true;
         }
         void* cpu = nullptr;
-        if ( !m_Allocator->AllocateUpload( size, align, buffer, offset, cpu ) ) return false;
+        VkDeviceAddress where = 0;
+        if ( !m_Allocator->AllocateUpload( size, align, buffer, offset, cpu, &where ) ) return false;
+        if ( address ) *address = where;
         std::memcpy( cpu, data, dwords * 4 );
         ++m_Stats.ConstUploads;
         m_Stats.ConstUploadBytes += static_cast<uint32_t>( size );
         if ( m_UboCopies.size() < kMaxUboCopies ) {
-            m_UboCopies.emplace( h, UboCopy{ buffer, offset, static_cast<uint32_t>( m_UboCopyData.size() ), dwords } );
+            m_UboCopies.emplace( h, UboCopy{ buffer, offset, static_cast<uint32_t>( m_UboCopyData.size() ), dwords, where } );
             m_UboCopyData.insert( m_UboCopyData.end(), data, data + dwords );
         }
         return true;
@@ -413,6 +428,7 @@ namespace VulkanRhi {
         for ( uint32_t i = 0; i < kMaxParams; ++i ) {
             b.ConstDirty[i] = true;
             b.ConstBuffer[i] = VK_NULL_HANDLE;
+            b.ConstAddress[i] = 0;
             b.RootVa[i] = 0;
             b.Tables[i] = {};
         }
@@ -443,7 +459,7 @@ namespace VulkanRhi {
     void CommandListImpl::SetDescriptorHeaps( UINT numHeaps, Rhi::DescriptorHeap* const* heaps ) {
         for ( UINT i = 0; i < numHeaps; ++i ) {
             DescriptorHeapImpl* h = static_cast<DescriptorHeapImpl*>( heaps[i] );
-            if ( h && h->m_Set && h != m_Heap ) {
+            if ( h && h->ShaderVisible() && h != m_Heap ) {
                 m_Heap = h;
                 m_Gfx.HeapDirty = m_Compute.HeapDirty = true;
             }
@@ -579,6 +595,7 @@ namespace VulkanRhi {
             }
             b.PsoDirty = false;
         }
+        if ( m_Device->HeapMode() ) return FlushHeapBindings( b, point );
         if ( b.HeapDirty && m_Heap ) {
             vkCmdBindDescriptorSets( m_Cmd, point, rs->m_Layout, 1, 1, &m_Heap->m_Set, 0, nullptr );
             b.HeapDirty = false;
@@ -727,6 +744,89 @@ namespace VulkanRhi {
             m_Stats.Writes += n;
         }
         b.DirtyParams = 0;
+        return true;
+    }
+
+    bool CommandListImpl::FlushHeapBindings( BindState& b, VkPipelineBindPoint point ) {
+        RootSignatureImpl* rs = b.RootSig;
+        if ( !m_HeapsBound || m_BoundHeap != m_Heap ) {
+            m_Device->BindDescriptorHeaps( m_Cmd, m_Heap );
+            m_HeapsBound = true;
+            m_BoundHeap = m_Heap;
+        }
+        const int owner = point == VK_PIPELINE_BIND_POINT_COMPUTE ? 1 : 0;
+        const bool whole = m_PushOwner != owner;
+        if ( !b.DirtyParams && !whole ) return true;
+
+        const VkDeviceSize uboAlign = std::max<VkDeviceSize>( 16, m_Device->VkCaps().MinUniformBufferOffsetAlignment );
+        uint32_t lo = UINT32_MAX, hi = 0;
+        auto put = [&]( uint32_t at, const void* data, uint32_t size ) {
+            if ( at == RootSignatureImpl::kNoPush || at + size > kMaxHeapPushData ) return;
+            std::memcpy( &b.PushData[at], data, size );
+            lo = std::min( lo, at );
+            hi = std::max( hi, at + size );
+        };
+        for ( uint32_t i = 0; i < rs->m_Params.size() && i < kMaxParams; ++i ) {
+            if ( !( b.DirtyParams & ( 1u << i ) ) ) continue;
+            const RootSignatureImpl::Param& p = rs->m_Params[i];
+            switch ( p.Kind ) {
+            case D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS:
+                if ( p.PushOffset != RootSignatureImpl::kNoPush ) {
+                    put( p.PushOffset, &b.Consts[p.ConstOffset], p.ConstDwords * 4 );
+                    ++m_Stats.PushConstants;
+                    m_Stats.PushConstantBytes += p.ConstDwords * 4;
+                    break;
+                }
+                if ( b.ConstDirty[i] || !b.ConstAddress[i] ) {
+                    VkBuffer buffer = VK_NULL_HANDLE;
+                    VkDeviceSize offset = 0;
+                    VkDeviceAddress address = 0;
+                    const VkDeviceSize size = ( p.ConstDwords * 4 + 15 ) & ~15u;
+                    if ( !UploadConstUbo( &b.Consts[p.ConstOffset], p.ConstDwords, size, uboAlign, buffer, offset, &address ) ) return false;
+                    b.ConstDirty[i] = false;
+                    b.ConstAddress[i] = address;
+                    ++m_Stats.WritesConstUbo;
+                }
+                put( p.DataOffset, &b.ConstAddress[i], 8 );
+                break;
+            case D3D12_ROOT_PARAMETER_TYPE_CBV:
+            case D3D12_ROOT_PARAMETER_TYPE_SRV:
+            case D3D12_ROOT_PARAMETER_TYPE_UAV: {
+                VkDeviceSize offset = 0;
+                ResourceImpl* r = b.RootVa[i] ? m_Device->ResolveAddress( b.RootVa[i], offset ) : nullptr;
+                // Unbound: a zero-filled buffer, so reads return 0 like on D3D12 hardware (push addresses have no null).
+                const VkDeviceAddress address = r && r->m_DeviceAddress ? r->m_DeviceAddress + offset : m_Device->NullBufferAddress();
+                put( p.DataOffset, &address, 8 );
+                ++( p.Kind == D3D12_ROOT_PARAMETER_TYPE_CBV ? m_Stats.WritesRootCbv : m_Stats.WritesRootBuffer );
+                break;
+            }
+            case D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE: {
+                // GPU handles are (heap id << 32) | slot * sizeof( Descriptor ); the bound heap is the table's.
+                const uint32_t index = static_cast<uint32_t>( ( b.Tables[i].ptr & 0xffffffffull ) / sizeof( Descriptor ) );
+                put( p.DataOffset, &index, 4 );
+                ++m_Stats.WritesTable;
+                break;
+            }
+            default:
+                break;
+            }
+        }
+        b.DirtyParams = 0;
+        if ( whole ) {
+            lo = 0;
+            hi = std::min( rs->m_PushDataBytes, kMaxHeapPushData );
+        }
+        if ( hi > lo ) {
+            VkPushDataInfoEXT info = { VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT };
+            info.offset = lo;
+            info.data = { &b.PushData[lo], hi - lo };
+            {
+                TickScope timer( m_Stats.PushTicks );
+                vkCmdPushDataEXT( m_Cmd, &info );
+            }
+            ++m_Stats.Pushes;
+        }
+        m_PushOwner = owner;
         return true;
     }
 
@@ -971,8 +1071,9 @@ namespace VulkanRhi {
             TickScope driver( m_Stats.DriverDrawTicks );
             vkCmdExecuteGeneratedCommandsEXT( m_Cmd, VK_FALSE, &info );
         }
-        // Push constants the tokens wrote are undefined afterwards.
+        // Push constants (push data) the tokens wrote are undefined afterwards.
         m_Gfx.DirtyParams |= s.m_RootSig->m_PushConstantParams;
+        m_PushOwner = -1;
         ++m_Stats.Generated;
         ++m_Stats.Draws;
         return true;
@@ -1622,6 +1723,8 @@ namespace VulkanRhi {
             b->PsoDirty = b->HeapDirty = true;
             b->DirtyParams = ~0u;   // its descriptor sets disturbed our push set
         }
+        m_HeapsBound = false;   // its descriptor sets and push constants unbound the heaps and push data
+        m_PushOwner = -1;
         m_ViewportDirty = m_ScissorDirty = m_TopologyDirty = true;
         m_StaticDynamicsSet = false;
         m_DynValid = false;   // the raw recorder's pipelines had these states static

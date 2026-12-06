@@ -316,7 +316,7 @@ namespace VulkanRhi {
     }
 
     bool CommandAllocatorImpl::AllocateUpload( VkDeviceSize size, VkDeviceSize alignment, VkBuffer& outBuffer, VkDeviceSize& outOffset,
-        void*& outCpu ) {
+        void*& outCpu, VkDeviceAddress* outAddress ) {
         if ( size > kChunkSize ) return false;
         for ( ;; ) {
             if ( m_CurrentChunk < m_Chunks.size() ) {
@@ -327,6 +327,7 @@ namespace VulkanRhi {
                     outBuffer = c.Buffer;
                     outOffset = offset;
                     outCpu = c.Cpu + offset;
+                    if ( outAddress ) *outAddress = c.Address ? c.Address + offset : 0;
                     return true;
                 }
                 ++m_CurrentChunk;
@@ -344,6 +345,7 @@ namespace VulkanRhi {
             VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
             bi.size = kChunkSize;
             bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+            if ( m_Device->HeapMode() ) bi.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
             VmaAllocationCreateInfo ai = {};
             ai.usage = VMA_MEMORY_USAGE_AUTO;
             ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
@@ -357,6 +359,11 @@ namespace VulkanRhi {
                 return false;
             }
             c.Cpu = static_cast<uint8_t*>( cpu );
+            if ( m_Device->HeapMode() ) {
+                VkBufferDeviceAddressInfo addr = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+                addr.buffer = c.Buffer;
+                c.Address = vkGetBufferDeviceAddress( m_Device->Vk(), &addr );
+            }
             m_Chunks.push_back( c );
         }
     }
