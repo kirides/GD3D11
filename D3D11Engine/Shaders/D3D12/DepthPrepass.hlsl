@@ -44,7 +44,7 @@ VS_IN FetchWorldVertex( VS_ENTRY_IN e ) { return e; }
 // precise: see World.hlsl VS_OUT. wpos/wnrm/wtan/pom feed PomResolve (PSClip) and match World.hlsl's VS_OUT; PSShadowClip ignores them.
 struct VS_OUT { precise float4 clip : SV_POSITION; precise float2 uv : TEXCOORD0; precise float3 wpos : TEXCOORD1; precise float3 wnrm : TEXCOORD2; precise float4 wtan : TEXCOORD3; precise float4 pom : TEXCOORD4; };
 
-VS_OUT WorldDepthVS( VS_ENTRY_IN e, uniform bool pom )
+VS_OUT WorldDepthVS( VS_ENTRY_IN e, bool pom )
 {
     const VS_IN i = FetchWorldVertex( e );
     VS_OUT o;
