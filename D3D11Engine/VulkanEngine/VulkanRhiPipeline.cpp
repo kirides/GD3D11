@@ -473,13 +473,16 @@ namespace VulkanRhi {
         if ( CheckResult( vkCreateDescriptorSetLayout( Vk(), &lci, nullptr, &rs->m_PushLayout ), "vkCreateDescriptorSetLayout (push)" ) )
             return E_FAIL;
 
-        // Root constants become push constants while the device's budget lasts; they keep their uniform binding for
-        // shader stages the SPIR-V rewrite can't lower (VulkanSpirvPatch.h). Per-draw constants come first, in
-        // parameter order: ExecuteIndirect's push-constant tokens address them, and at the front no range of a
-        // stage DGC can't name (HS/DS/GS, which read the later ALL blocks) reaches their bytes. The remaining
-        // constants (set per pass or per frame: ViewProj, fog, ...) follow, smallest first, so most of them fit.
-        // Constants with an explicit offset (a shared include/RootLayout_*.hlsli, whose shaders declare the push block
-        // themselves) go exactly there instead; the automatic ones follow the last of them.
+        // Which root constants are push constants. With Caps::PushLayouts (the include/RootLayout_*.hlsli headers):
+        // the blocks a header places (per draw, or changing per draw/dispatch; the shaders declare the push block
+        // themselves) go exactly there, per-draw constants without a header follow, and every other block stays a
+        // uniform buffer: set once per frame or pass, it is uploaded once per distinct value and bound when it
+        // changes (CommandListImpl::FlushBindings), and its shaders keep their cbuffer. Without push layouts
+        // (-VKNOPUSHLAYOUTS) every root constant is pushed while the budget lasts, the SPIR-V rewrite lowering the
+        // shaders (VulkanSpirvPatch.h), and blocks it can't lower keep their uniform binding. Per-draw constants come
+        // first, in parameter order: ExecuteIndirect's push-constant tokens address them, and at the front no range
+        // of a stage DGC can't name (HS/DS/GS, which read the later ALL blocks) reaches their bytes. The remaining
+        // constants follow, smallest first, so most of them fit.
         const bool inputAssembler = ( desc.Flags & D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT ) != 0;
         auto pushStagesOf = [&]( uint32_t i, bool perDraw ) {
             VkShaderStageFlags s = StagesOf( desc.pParameters[i].ShaderVisibility );
@@ -491,8 +494,13 @@ namespace VulkanRhi {
             return s;
         };
         auto isConstants = [&]( uint32_t i ) { return rs->m_Params[i].Kind == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; };
+        // A layout header's blocks: a fixed push offset, or kept a uniform buffer (frame-static data; the shaders
+        // declare it as their cbuffer, so the SPIR-V rewrite must not lower it either).
+        auto keepsUbo = [&]( uint32_t i ) {
+            return m_Caps.PushLayouts && pushOffsets && pushOffsets[i] == Rhi::kUboPushOffset && isConstants( i );
+        };
         auto hasFixedOffset = [&]( uint32_t i ) {
-            return m_Caps.PushLayouts && pushOffsets && pushOffsets[i] != Rhi::kAutoPushOffset && isConstants( i );
+            return m_Caps.PushLayouts && pushOffsets && pushOffsets[i] != Rhi::kAutoPushOffset && !keepsUbo( i ) && isConstants( i );
         };
         std::vector<VkPushConstantRange> blocks;
         uint32_t pushBytes = 0;
@@ -518,11 +526,11 @@ namespace VulkanRhi {
         }
         std::vector<uint32_t> order;
         for ( uint32_t i = 0; i < rs->m_Params.size() && i < 32; ++i )
-            if ( ( perDrawConstants & ( 1u << i ) ) && isConstants( i ) && !hasFixedOffset( i ) ) order.push_back( i );
+            if ( ( perDrawConstants & ( 1u << i ) ) && isConstants( i ) && !hasFixedOffset( i ) && !keepsUbo( i ) ) order.push_back( i );
         const size_t perDrawCount = order.size();
-        if ( !GpuDebug::VkPushPerDrawOnly() ) {
+        if ( !GpuDebug::VkPushPerDrawOnly() && !m_Caps.PushLayouts ) {
             for ( uint32_t i = 0; i < rs->m_Params.size() && i < 32; ++i )
-                if ( !( perDrawConstants & ( 1u << i ) ) && isConstants( i ) && !hasFixedOffset( i ) ) order.push_back( i );
+                if ( !( perDrawConstants & ( 1u << i ) ) && isConstants( i ) && !hasFixedOffset( i ) && !keepsUbo( i ) ) order.push_back( i );
             std::stable_sort( order.begin() + perDrawCount, order.end(),
                 [&]( uint32_t a, uint32_t b ) { return rs->m_Params[a].ConstDwords < rs->m_Params[b].ConstDwords; } );
         }
@@ -583,7 +591,7 @@ namespace VulkanRhi {
                         p.PushOffset != RootSignatureImpl::kNoPush
                             ? std::format( "push @{}{} stages {} cmd {}", p.PushOffset, hasFixedOffset( i ) ? " (fixed)" : "",
                                 StageNames( p.PushStages ), StageNames( p.PushCmdStages ) )
-                            : std::string( "UBO (upload ring)" ) );
+                            : std::string( keepsUbo( i ) ? "UBO (layout header)" : "UBO" ) );
                 } else if ( p.Kind == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE ) {
                     what = std::format( "{} slots", p.Table.size() );
                 } else {

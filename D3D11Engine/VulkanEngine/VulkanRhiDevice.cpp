@@ -487,6 +487,8 @@ namespace VulkanRhi {
         m_Stats.PushConstantBytes += s.PushConstantBytes;
         m_Stats.ConstUploads += s.ConstUploads;
         m_Stats.ConstUploadBytes += s.ConstUploadBytes;
+        m_Stats.ConstUboReused += s.ConstUboReused;
+        m_Stats.ConstUboWritesSkipped += s.ConstUboWritesSkipped;
         m_Stats.WritesConstUbo += s.WritesConstUbo;
         m_Stats.WritesRootCbv += s.WritesRootCbv;
         m_Stats.WritesRootBuffer += s.WritesRootBuffer;
@@ -600,9 +602,9 @@ namespace VulkanRhi {
                 waited( Wait::Acquire ), waited( Wait::Present ), waited( Wait::Submit ), waited( Wait::Latency ),
                 s.Draws / f, s.Replayed / f, s.Pushes / f, s.Writes / f, s.PushConstants / f, s.Generated / f, s.Scopes / f, submits / f,
                 f, pipelines, m_SharedPipelineHits.exchange( 0 ), m_ResourcesCreated.exchange( 0 ), m_HeapWrites.exchange( 0 ) );
-            Logging::Inf( "Vulkan root bindings per frame: {} root-constant UBO uploads ({} bytes); descriptor writes: {} root-constant "
-                "UBOs, {} root CBVs, {} root SRV/UAVs, {} table slots; {} push-constant bytes; {} ExecuteIndirects replayed for UBO-read constants.",
-                s.ConstUploads / f, s.ConstUploadBytes / f, s.WritesConstUbo / f, s.WritesRootCbv / f, s.WritesRootBuffer / f,
+            Logging::Inf( "Vulkan root bindings per frame: {} root-constant UBO uploads ({} bytes), {} reused, {} rebinds skipped; descriptor "
+                "writes: {} root-constant UBOs, {} root CBVs, {} root SRV/UAVs, {} table slots; {} push-constant bytes; {} ExecuteIndirects replayed for UBO-read constants.",
+                s.ConstUploads / f, s.ConstUploadBytes / f, s.ConstUboReused / f, s.ConstUboWritesSkipped / f, s.WritesConstUbo / f, s.WritesRootCbv / f, s.WritesRootBuffer / f,
                 s.WritesTable / f, s.PushConstantBytes / f, s.DgcUboFallbacks / f );
             Logging::Inf( "Vulkan recording per frame, summed over threads: ExecuteIndirect {:.2f} ms, direct draws/dispatches {:.2f} ms; "
                 "of both, driver push descriptors {:.2f} ms and driver draw calls {:.2f} ms.",

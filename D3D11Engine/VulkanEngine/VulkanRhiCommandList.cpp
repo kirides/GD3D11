@@ -145,6 +145,7 @@ namespace VulkanRhi {
             bool ConstDirty[kMaxParams] = {};
             VkBuffer ConstBuffer[kMaxParams] = {};
             VkDeviceSize ConstOffset[kMaxParams] = {};
+            uint32_t ConstBound = 0;      // params whose uniform binding holds ConstBuffer/ConstOffset under this root signature
             D3D12_GPU_VIRTUAL_ADDRESS RootVa[kMaxParams] = {};
             D3D12_GPU_DESCRIPTOR_HANDLE Tables[kMaxParams] = {};
         };
@@ -250,6 +251,15 @@ namespace VulkanRhi {
             u.Param = param;
             return u;
         }
+        /** Root-constant uniform copies uploaded by this list, by content: a block set to the same bytes again (frame
+            constants re-set after a root-signature switch, the same values on another signature) reuses the copy.
+            The upload ring keeps them until the allocator resets, which is after this list's Close. */
+        struct UboCopy { VkBuffer Buffer; VkDeviceSize Offset; uint32_t DataBegin; uint32_t Dwords; };
+        std::unordered_multimap<uint64_t, UboCopy> m_UboCopies;
+        std::vector<uint32_t> m_UboCopyData;   // the copies' bytes, for an exact match
+        static constexpr size_t kMaxUboCopies = 4096;
+        bool UploadConstUbo( const uint32_t* data, uint32_t dwords, VkDeviceSize size, VkDeviceSize align, VkBuffer& buffer,
+            VkDeviceSize& offset );
         std::vector<uint8_t> m_ReplayScratch;   // ExecuteIndirect commands copied out of host memory; grows only
         LiveTag<Live::CommandList> m_LiveTag;
         bool m_InIndirect = false;     // draws replayed by ExecuteIndirect count as its time
@@ -313,6 +323,33 @@ namespace VulkanRhi {
         m_LabelDepth = 0;
         m_PromotedCount = 0;
         m_CopyTouched.clear();
+        m_UboCopies.clear();
+        m_UboCopyData.clear();
+    }
+
+    bool CommandListImpl::UploadConstUbo( const uint32_t* data, uint32_t dwords, VkDeviceSize size, VkDeviceSize align, VkBuffer& buffer,
+        VkDeviceSize& offset ) {
+        uint64_t h = 1469598103934665603ull ^ dwords;   // FNV-1a over the dwords
+        for ( uint32_t k = 0; k < dwords; ++k ) h = ( h ^ data[k] ) * 1099511628211ull;
+        auto range = m_UboCopies.equal_range( h );
+        for ( auto it = range.first; it != range.second; ++it ) {
+            const UboCopy& c = it->second;
+            if ( c.Dwords != dwords || std::memcmp( &m_UboCopyData[c.DataBegin], data, dwords * 4 ) ) continue;
+            buffer = c.Buffer;
+            offset = c.Offset;
+            ++m_Stats.ConstUboReused;
+            return true;
+        }
+        void* cpu = nullptr;
+        if ( !m_Allocator->AllocateUpload( size, align, buffer, offset, cpu ) ) return false;
+        std::memcpy( cpu, data, dwords * 4 );
+        ++m_Stats.ConstUploads;
+        m_Stats.ConstUploadBytes += static_cast<uint32_t>( size );
+        if ( m_UboCopies.size() < kMaxUboCopies ) {
+            m_UboCopies.emplace( h, UboCopy{ buffer, offset, static_cast<uint32_t>( m_UboCopyData.size() ), dwords } );
+            m_UboCopyData.insert( m_UboCopyData.end(), data, data + dwords );
+        }
+        return true;
     }
 
     HRESULT CommandListImpl::Reset( Rhi::CommandAllocator* allocator, Rhi::PipelineState* initialState ) {
@@ -370,6 +407,7 @@ namespace VulkanRhi {
         }
         b.RootSig = r;
         b.DirtyParams = ~0u;   // a new set layout leaves every push descriptor undefined
+        b.ConstBound = 0;
         b.SetPushed = false;
         b.HeapDirty = true;
         for ( uint32_t i = 0; i < kMaxParams; ++i ) {
@@ -572,18 +610,25 @@ namespace VulkanRhi {
             }
         };
 
-        // A root constant's uniform-buffer copy: uploaded when its data changed, then written to its binding.
+        // A root constant's uniform-buffer copy: found or uploaded when its data changed, then written to its binding
+        // unless the binding already holds it.
         auto writeConstUbo = [&]( uint32_t i ) -> bool {
             const RootSignatureImpl::Param& p = rs->m_Params[i];
             const VkDeviceSize size = ( p.ConstDwords * 4 + 15 ) & ~15u;
             if ( b.ConstDirty[i] || !b.ConstBuffer[i] ) {
-                void* cpu = nullptr;
-                if ( !m_Allocator->AllocateUpload( size, uboAlign, b.ConstBuffer[i], b.ConstOffset[i], cpu ) ) return false;
-                std::memcpy( cpu, &b.Consts[p.ConstOffset], p.ConstDwords * 4 );
+                VkBuffer buffer = VK_NULL_HANDLE;
+                VkDeviceSize offset = 0;
+                if ( !UploadConstUbo( &b.Consts[p.ConstOffset], p.ConstDwords, size, uboAlign, buffer, offset ) ) return false;
                 b.ConstDirty[i] = false;
-                ++m_Stats.ConstUploads;
-                m_Stats.ConstUploadBytes += static_cast<uint32_t>( size );
+                if ( buffer != b.ConstBuffer[i] || offset != b.ConstOffset[i] ) b.ConstBound &= ~( 1u << i );
+                b.ConstBuffer[i] = buffer;
+                b.ConstOffset[i] = offset;
             }
+            if ( b.ConstBound & ( 1u << i ) ) {
+                ++m_Stats.ConstUboWritesSkipped;
+                return true;
+            }
+            b.ConstBound |= 1u << i;
             write( p.Binding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER );
             ++m_Stats.WritesConstUbo;
             buffers[n++] = { b.ConstBuffer[i], b.ConstOffset[i], size };
@@ -595,14 +640,13 @@ namespace VulkanRhi {
             const RootSignatureImpl::Param& p = rs->m_Params[i];
             switch ( p.Kind ) {
             case D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS: {
-                if ( GpuDebug::VkLowerLog() && b.ConstDirty[i] ) {
+                if ( GpuDebug::VkLowerLog() ) {   // flushed: set since the last draw, or the signature changed
                     ConstUse& u = Use( rs, i );
                     ++u.Flushes;
                     uint64_t h = 1469598103934665603ull;   // FNV-1a of the block
                     const uint8_t* bytes = reinterpret_cast<const uint8_t*>( &b.Consts[p.ConstOffset] );
                     for ( uint32_t k = 0; k < p.ConstDwords * 4; ++k ) h = ( h ^ bytes[k] ) * 1099511628211ull;
                     u.Values.push_back( h );
-                    if ( p.PushOffset != RootSignatureImpl::kNoPush && !( b.Pso->m_UboFallback & ( 1u << i ) ) ) b.ConstDirty[i] = false;
                 }
                 if ( p.PushOffset != RootSignatureImpl::kNoPush ) {
                     vkCmdPushConstants( m_Cmd, rs->m_Layout, p.PushCmdStages, p.PushOffset, p.ConstDwords * 4, &b.Consts[p.ConstOffset] );

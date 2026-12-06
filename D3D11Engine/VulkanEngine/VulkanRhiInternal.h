@@ -116,6 +116,8 @@ namespace VulkanRhi {
         uint32_t PushConstantBytes = 0;
         uint32_t ConstUploads = 0;        // root constants copied to the upload ring for a uniform-buffer read
         uint32_t ConstUploadBytes = 0;
+        uint32_t ConstUboReused = 0;      // uniform copies served by an earlier upload of the same bytes in the list
+        uint32_t ConstUboWritesSkipped = 0;   // their binding already held that copy
         uint32_t WritesConstUbo = 0;      // push-descriptor writes by kind: root constants read as uniform buffers,
         uint32_t WritesRootCbv = 0;       // root CBVs, root SRV/UAVs, descriptor table slots
         uint32_t WritesRootBuffer = 0;
