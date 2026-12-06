@@ -746,6 +746,8 @@ namespace VulkanRhi {
         VmaAllocation m_SamplerHeapAllocation = VK_NULL_HANDLE;
         VkDeviceAddress m_SamplerHeapAddress = 0;
         VkDeviceSize m_SamplerHeapSize = 0;
+        // Descriptor heaps: one resource heap and one sampler heap per device, like the D3D12 path (binding is expensive).
+        std::atomic<uint32_t> m_ResourceHeaps{ 0 };
         VkBuffer m_NullBuffer = VK_NULL_HANDLE;
         VmaAllocation m_NullBufferAllocation = VK_NULL_HANDLE;
         VkDeviceAddress m_NullBufferAddress = 0;

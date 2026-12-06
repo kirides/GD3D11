@@ -199,6 +199,7 @@ namespace VulkanRhi {
             std::lock_guard<std::mutex> lock( device->m_HeapMutex );
             if ( m_Id && m_Id <= device->m_Heaps.size() ) device->m_Heaps[m_Id - 1] = nullptr;
         }
+        if ( m_HeapBuffer ) --device->m_ResourceHeaps;
         VkDescriptorPool pool = m_Pool;
         VkBuffer heapBuffer = m_HeapBuffer;
         VmaAllocation heapAllocation = m_HeapAllocation;
@@ -1389,6 +1390,15 @@ namespace VulkanRhi {
 
         const bool bindless = desc->Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
             && ( desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE );
+        if ( m_HeapMode && desc->Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER && ( desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE ) ) {
+            // The device's one sampler heap holds only embedded (static) samplers; sampler tables are not lowered.
+            Logging::Err( "Vulkan: shader-visible sampler heaps are not supported with descriptor heaps (static samplers only)." );
+            return E_INVALIDARG;
+        }
+        if ( bindless && m_HeapMode && m_ResourceHeaps.load() != 0 ) {
+            Logging::Err( "Vulkan: a second shader-visible CBV/SRV/UAV heap was requested; descriptor heaps keep exactly one." );
+            return E_INVALIDARG;
+        }
         if ( bindless && m_HeapMode ) {
             // The Vulkan resource heap: slot i at i * stride (the stride the SPIR-V was compiled with), then the
             // reserved range. Host-visible so records are written straight into it; zeroed so unwritten slots are inert.
@@ -1420,6 +1430,7 @@ namespace VulkanRhi {
             addr.buffer = heap->m_HeapBuffer;
             heap->m_HeapAddress = vkGetBufferDeviceAddress( Vk(), &addr );
             SetObjectName( VK_OBJECT_TYPE_BUFFER, VkUtil::HandleToU64( heap->m_HeapBuffer ), "ResourceHeap" );
+            ++m_ResourceHeaps;
         } else if ( bindless ) {
             if ( desc->NumDescriptors > VulkanDevice::kBindlessHeapSize ) {
                 Logging::Err( "Vulkan: shader-visible heap of {} exceeds the bindless array ({}).", desc->NumDescriptors,
