@@ -38,7 +38,7 @@ StructuredBuffer<RtGeom> RtsGeoms() { StructuredBuffer<RtGeom> r = GD_HEAP( RT_S
 StructuredBuffer<RtInstance> RtsInstances() { StructuredBuffer<RtInstance> r = GD_HEAP( RT_SCENE_HEAP_BASE + 2u ); return r; }
 StructuredBuffer<uint2> RtsWorldGeoms() { StructuredBuffer<uint2> r = GD_HEAP( RT_SCENE_HEAP_BASE + 3u ); return r; }
 StructuredBuffer<uint> RtsWorldMats() { StructuredBuffer<uint> r = GD_HEAP( RT_SCENE_HEAP_BASE + 4u ); return r; }
-ByteAddressBuffer RtsBuffer( uint t ) { ByteAddressBuffer r = GD_HEAP( RT_SCENE_HEAP_BASE + t ); return r; }
+GD_HEAP_BAB_T RtsBuffer( uint t ) { return GD_HEAP_BAB( RT_SCENE_HEAP_BASE + t ); }
 // Undefined again at the end of this file
 #define Scene      RtsScene()
 #define Geoms      RtsGeoms()
@@ -72,7 +72,8 @@ ByteAddressBuffer SkelIB     : register( t12 );
 SamplerState smpWrap : register( s0 );
 #endif
 
-uint LoadIndex16( ByteAddressBuffer ib, uint index )
+template<typename Buf1>
+uint LoadIndex16( Buf1 ib, uint index )
 {
     uint addr = index * 2u;
     uint w = ib.Load( addr & ~3u );

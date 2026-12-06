@@ -9,8 +9,8 @@ static const uint kStreamSkelVB         = 6;
 static const uint kStreamSkinnedPosUv   = 8;
 static const uint kStreamSkinnedNrmPrev = 9;
 
-ByteAddressBuffer PosedPosUvVb( uint streamBase )   { return GD_HEAP( streamBase + kStreamSkinnedPosUv ); }
-ByteAddressBuffer PosedNrmPrevVb( uint streamBase ) { return GD_HEAP( streamBase + kStreamSkinnedNrmPrev ); }
-ByteAddressBuffer SkelArenaVb( uint streamBase )    { return GD_HEAP( streamBase + kStreamSkelVB ); }
+GD_HEAP_BAB_T PosedPosUvVb( uint streamBase )   { return GD_HEAP_BAB( streamBase + kStreamSkinnedPosUv ); }
+GD_HEAP_BAB_T PosedNrmPrevVb( uint streamBase ) { return GD_HEAP_BAB( streamBase + kStreamSkinnedNrmPrev ); }
+GD_HEAP_BAB_T SkelArenaVb( uint streamBase )    { return GD_HEAP_BAB( streamBase + kStreamSkelVB ); }
 
 #endif // SKINNED_VERTEX_PULL_HLSL

@@ -46,7 +46,8 @@ struct WorldCommand
     float normalStrength;
 };
 
-WorldCommand LoadWorldCommand( ByteAddressBuffer args, ByteAddressBuffer ib, uint index, uint prim )
+template<typename Buf1, typename Buf2>
+WorldCommand LoadWorldCommand( Buf1 args, Buf2 ib, uint index, uint prim )
 {
     const uint at = index * kVisWorldStride;
     WorldCommand c;

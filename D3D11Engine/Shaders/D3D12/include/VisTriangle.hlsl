@@ -66,7 +66,8 @@ static const uint kVisSkelStride  = 44u;   // D3D12GraphicsEngine::SkeletalDrawC
 static const uint kVisFarRun      = 0x80000000u;   // VobDrawCommand::InstanceBase: the run is walked backward
 
 // A world command's triangle as three absolute vertex indices into the wrapped world VB.
-uint3 VisWorldTriangle( ByteAddressBuffer args, ByteAddressBuffer ib, uint index, uint prim )
+template<typename Buf1, typename Buf2>
+uint3 VisWorldTriangle( Buf1 args, Buf2 ib, uint index, uint prim )
 {
     const uint at = index * kVisWorldStride;
     const uint startIndex = args.Load( at + 28u );
@@ -76,32 +77,37 @@ uint3 VisWorldTriangle( ByteAddressBuffer args, ByteAddressBuffer ib, uint index
 }
 
 // The packed diffuse index (MaterialFx.hlsl) of a world or VOB command: both keep it at @8.
-uint VisCommandMaterial( ByteAddressBuffer args, uint index, uint stride )
+template<typename Buf1>
+uint VisCommandMaterial( Buf1 args, uint index, uint stride )
 {
     return args.Load( index * stride + 8u );
 }
 
 // VobDrawCommand::WindMinHeight / WindMaxHeight: the visual's sway bounds, b4[4..5] of its draw.
-float2 VisVobWindHeights( ByteAddressBuffer args, uint index )
+template<typename Buf1>
+float2 VisVobWindHeights( Buf1 args, uint index )
 {
     return asfloat( args.Load2( index * kVisVobStride + 20u ) );
 }
 
-uint VisIndex16( ByteAddressBuffer ib, uint i )
+template<typename Buf1>
+uint VisIndex16( Buf1 ib, uint i )
 {
     const uint w = ib.Load( ( i * 2u ) & ~3u );
     return ( i & 1u ) ? ( w >> 16 ) : ( w & 0xFFFFu );
 }
 
 // A triangle of the R16 arenas (VOB, attachment, skeletal): three absolute vertex indices.
-uint3 VisArenaTriangle( ByteAddressBuffer ib, uint startIndex, int baseVertex, uint prim )
+template<typename Buf1>
+uint3 VisArenaTriangle( Buf1 ib, uint startIndex, int baseVertex, uint prim )
 {
     const uint first = startIndex + prim * 3u;
     return uint3( int3( VisIndex16( ib, first ), VisIndex16( ib, first + 1u ), VisIndex16( ib, first + 2u ) ) + baseVertex );
 }
 
 // VobDrawCommand fields: StartIndexLocation, BaseVertexLocation, InstanceBase.
-void VisVobCommand( ByteAddressBuffer args, uint index, out uint startIndex, out int baseVertex, out uint instanceBase )
+template<typename Buf1>
+void VisVobCommand( Buf1 args, uint index, out uint startIndex, out int baseVertex, out uint instanceBase )
 {
     const uint at = index * kVisVobStride;
     startIndex = args.Load( at + 44u );

@@ -14,7 +14,7 @@ ByteAddressBuffer VobInstances : register(t6);
 
 static const uint kVobFarRun = 0x80000000u;   // InstanceBase top bit: the run is walked backward from its last element
 
-ByteAddressBuffer VobVb() { return GD_HEAP( WorldVbIndex + ( PackedVobInfo >> 16 ) ); }
+GD_HEAP_BAB_T VobVb() { return GD_HEAP_BAB( WorldVbIndex + ( PackedVobInfo >> 16 ) ); }
 
 uint VobVertexIndex( uint vid ) { return vid + VobVertexBase; }
 

@@ -99,7 +99,7 @@ VS_POSED_IN FetchPosed( VS_POSED_ENTRY_IN e )
     const uint v = e.vid + SkelVertexBase;
     VS_POSED_IN i;
     LoadPosUv( PosedPosUvVb( SkelStreamBase ), VF_POSED, v, i.pos, i.uv );
-    const ByteAddressBuffer nrmPrev = PosedNrmPrevVb( SkelStreamBase );
+    const GD_HEAP_BAB_T nrmPrev = PosedNrmPrevVb( SkelStreamBase );
     i.nrm = LoadPosedOct( nrmPrev, v );
     i.prevPos = LoadPosedPrevPos( nrmPrev, v );
     return i;
