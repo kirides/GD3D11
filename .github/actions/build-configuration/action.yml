@@ -20,7 +20,7 @@ runs:
     - name: Setup vcpkg
       uses: lukka/run-vcpkg@v11
       with:
-        vcpkgGitCommitId: 0e5030f583a5427123cd3b714255e5ae62faa3ba
+        vcpkgGitCommitId: 0e54c56a29db185d784a3afeb864b8ca822c1866
         # Only clone/bootstrap vcpkg and export VCPKG_ROOT here; the actual manifest
         # install (with the x86-windows-static-md triplet) happens automatically
         # during MSBuild via vcpkg's own MSBuild integration (vcpkg.props/targets),
@@ -36,7 +36,7 @@ runs:
     # Cached downloads also keep the MSYS2 tarballs, so a miss doesn't hit mirror.msys2.org.
     - name: Restore vcpkg binaries and downloads
       id: vcpkg-cache
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: |
           ${{ github.workspace }}/vcpkg_binary_cache
@@ -57,7 +57,7 @@ runs:
 
     - name: Save vcpkg binaries and downloads
       if: steps.vcpkg-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         path: |
           ${{ github.workspace }}/vcpkg_binary_cache
