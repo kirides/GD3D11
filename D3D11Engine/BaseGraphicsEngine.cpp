@@ -430,6 +430,20 @@ void BaseGraphicsEngine::PlaceOutputWindow( INT2 size, bool borderless ) {
         y = std::max<int>( workRect.top, std::min<int>( y, workRect.bottom - h ) );
 
         ApplyWindowStyle( WindowModes::WINDOW_MODE_WINDOWED, RECT{ x, y, x + w, y + h } );
+
+        // Safety net: if something still keeps the window from taking this size (Gothic's minimum track size did,
+        // see GameWindowHold), the client area differs from the target. D3D11/D3D12 stretch over that, but a Vulkan
+        // swapchain must be the client size, so measure the client area and correct the outer size by the difference.
+        RECT client = {};
+        if ( GetClientRect( m_OutputWindow, &client ) ) {
+            const int dx = size.x - ( client.right - client.left );
+            const int dy = size.y - ( client.bottom - client.top );
+            if ( dx || dy ) {
+                Logging::Inf( "Output window: client {}x{} for {}x{}; correcting the window size by {},{}.",
+                    client.right - client.left, client.bottom - client.top, size.x, size.y, dx, dy );
+                SetWindowPos( m_OutputWindow, nullptr, 0, 0, w + dx, h + dy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE );
+            }
+        }
     }
 
     m_OutputMonitor = MonitorFromWindow( m_OutputWindow, MONITOR_DEFAULTTONEAREST );
