@@ -2337,7 +2337,7 @@ private:
         XMFLOAT4X4 RainViewProj;
         float SceneWetness; float RainFxWeight; float RainTime; UINT RainShadowIndex;
         UINT  DistortionIndex; float RainShadowMapSize; float WetLightReflections;
-        float IndoorAmbientStrength;   // flat ambient under cover (ComputeSunLightingPBR): the moonlit night level
+        float IndoorAmbientStrength;   // flat ambient under cover (ComputeSunLightingPBR): unhalved, white sun; capped by the open-sky level
     };
     // Also written by UploadWetnessConstants, after the sky-IBL block: the height-fog tint wet ground reflects,
     // AC_LightPos.y, and the world-space moon direction + above-horizon fade (Wetness.hlsl ApplyWetCoat).
