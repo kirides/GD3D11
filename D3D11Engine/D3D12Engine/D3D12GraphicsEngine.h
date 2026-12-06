@@ -798,7 +798,9 @@ private:
     static constexpr UINT kFarFieldVertexSlot = 65532;
     // Below that, the per-material map table: StructuredBuffer<uint2> by diffuse slot (Shaders/D3D12/include/MaterialMaps.hlsl).
     static constexpr UINT kMaterialMapsSlot = 65531;
-    static constexpr UINT kReservedTopSlots = 5;
+    // Below that, the mip feedback buffer: RWByteAddressBuffer, one uint per heap slot (D3D12MipFeedback.h).
+    static constexpr UINT kMipFeedbackSlot = 65530;
+    static constexpr UINT kReservedTopSlots = 6;
     static constexpr UINT kMaterialMapsNone = 0xFFFFFFFFu;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_MaterialFxTable;    // DEFAULT, MaterialFx::Entry[kMaxSlots]
     Microsoft::WRL::ComPtr<Rhi::Resource> m_MaterialFxUpload;   // UPLOAD, one table per frame in flight
@@ -1096,6 +1098,7 @@ private:
     void BindVobPull( D3D12CmdList& cmdList, const D3D12PipelineState::VobPullRoots& pull, Rhi::Resource* instances, UINT instanceStride,
         bool attachArena ) const;
     std::unique_ptr<D3D12HeapCheck> m_HeapCheck;   // -GPUHEAPCHECK only
+    std::unique_ptr<class D3D12MipFeedback> m_MipFeedback;   // null if the device can't store from pixel shaders
     std::unique_ptr<D3D12GpuTimers> m_GpuTimers;   // -GPUTIMERS only (D3D12)
     UINT m_GpuFrameZone = UINT_MAX;
     // This frame's ray-traced point shadows, decided before the light buffer is built

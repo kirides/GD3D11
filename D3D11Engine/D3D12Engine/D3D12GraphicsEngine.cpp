@@ -37,6 +37,7 @@ using Microsoft::WRL::ComPtr;
 #include "D3D12GpuScene.h"
 #include "D3D12GpuWorld.h"
 #include "D3D12HeapCheck.h"
+#include "D3D12MipFeedback.h"
 #include "D3D12GpuTimers.h"
 #include "../TextureStreamer.h"
 #include "../RHI/GpuDebug.h"
@@ -248,6 +249,12 @@ XRESULT D3D12GraphicsEngine::Init() {
         }
         D3D12ShaderBackend::SetHeapCheck( m_HeapCheck != nullptr );
     }
+    // Also before any shader compiles: GD_MIP_FEEDBACK is a shader define. The slot is reserved either way.
+    if ( caps.ShaderStoresAllStages ) {
+        m_MipFeedback = std::make_unique<D3D12MipFeedback>();
+        if ( !m_MipFeedback->Init( m_Rhi.Get(), GetSrvCpuHandle( kMipFeedbackSlot ), kBackBufferMax ) ) m_MipFeedback.reset();
+    }
+    D3D12ShaderBackend::SetMipFeedback( m_MipFeedback != nullptr );
     if ( GpuDebug::GpuTimers() ) {
         m_GpuTimers = std::make_unique<D3D12GpuTimers>();
         if ( !m_GpuTimers->Init( m_Rhi.Get(), kBackBufferMax, m_Api == Rhi::Backend::Vulkan ) ) m_GpuTimers.reset();
@@ -1158,8 +1165,9 @@ bool D3D12GraphicsEngine::CreateSrvHeap() {
 	static_assert( kMaterialFxTableSlot == kSrvHeapCapacity - 1, "the MaterialFx table owns the heap's last slot" );
 	static_assert( kSrvHeapCapacity - 1 <= MaterialFx::kDiffuseSlotMask, "packed diffuse indices hold 16-bit slots" );
 	static_assert( D3D12HeapCheck::kReportSlot == kSrvHeapCapacity - 3 && D3D12HeapCheck::kLiveSlot == kSrvHeapCapacity - 2
-		&& kMaterialMapsSlot == kSrvHeapCapacity - kReservedTopSlots && kFarFieldVertexSlot == kMaterialMapsSlot + 1
-		&& D3D12HeapCheck::kFirstReservedSlot == kMaterialMapsSlot
+		&& kMipFeedbackSlot == kSrvHeapCapacity - kReservedTopSlots && kMaterialMapsSlot == kMipFeedbackSlot + 1
+		&& kFarFieldVertexSlot == kMaterialMapsSlot + 1 && D3D12MipFeedback::kSlot == kMipFeedbackSlot
+		&& D3D12HeapCheck::kFirstReservedSlot == kMipFeedbackSlot
 		&& D3D12HeapCheck::kHeapSize == kSrvHeapCapacity, "heap-check slots sit just below the MaterialFx table" );
 	m_SrvHeapCapacity = kSrvHeapCapacity - kReservedTopSlots;
 	m_SrvAllocated = 0;
@@ -1222,7 +1230,7 @@ bool D3D12GraphicsEngine::CreateMaterialFxTable() {
 	// Material maps: all "none"; the first world frame uploads the table (UpdateMaterialMaps) before any pass reads it
 	{
 		std::lock_guard<std::mutex> lock( m_SrvHeapMutex );
-		m_MaterialMaps.assign( static_cast<size_t>( kMaterialMapsSlot + kReservedTopSlots ) * 2, 0u );
+		m_MaterialMaps.assign( static_cast<size_t>( kSrvHeapCapacity ) * 2, 0u );
 		for ( size_t i = 0; i < m_MaterialMaps.size(); i += 2 ) m_MaterialMaps[i] = kMaterialMapsNone;
 		m_MaterialMapsDirty = true;
 	}
@@ -2561,6 +2569,7 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     m_CmdList.ResetStats();
     for ( UINT s = 0; s < kShadowRecordSlots; ++s ) m_ShadowCmdLists[s][m_FrameIndex].ResetStats();
     if ( m_HeapCheck ) m_HeapCheck->BeginFrame( m_CmdList, m_FrameIndex );
+    if ( m_MipFeedback ) m_MipFeedback->BeginFrame( m_CmdList, m_FrameIndex, TextureStreamer::IsActive() );
     if ( m_GpuTimers ) {
         m_GpuTimers->BeginFrame( m_FrameIndex );
         m_GpuFrameZone = m_GpuTimers->Begin( m_CmdList, "frame" );

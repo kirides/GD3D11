@@ -1904,6 +1904,8 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
             ImGui::Text( "%u textures, %u full (%.0f MB), %u not ours", st.Entries, st.FullResident, st.FullBytes / 1048576.0, st.Unsupported );
             ImGui::Text( "queued %u low / %u full, loaded %llu low / %llu full (avg %.2f ms), evicted %llu",
                 st.QueuedLow, st.QueuedFull, st.LoadedLowTotal, st.LoadedFullTotal, st.AvgFullLoadMs, st.EvictedTotal );
+            ImGui::Text( "mip feedback %s: %u textures sized by it, %llu trimmed", st.FeedbackActive ? "on" : "off",
+                st.WithFeedback, st.TrimmedTotal );
             ImGui::Unindent();
         }
         ImGui::Checkbox( "Vertex pulling (world mesh)", &settings.VertexPulling );

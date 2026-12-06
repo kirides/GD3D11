@@ -20,6 +20,9 @@ namespace {
     constexpr uint32_t kLowMaxDim = 64;            // the always-resident small mips
     constexpr uint32_t kKeepFrames = 120;          // a full chain used this recently is never evicted
     constexpr uint32_t kGraveyardFrames = 4;       // frames a replaced texture outlives readers on pool threads
+    constexpr uint32_t kFeedbackWaitFrames = 6;    // a first full load waits this long for mip feedback
+    constexpr uint32_t kNeedHoldFrames = 90;       // a feedback value counts this long without being renewed
+    constexpr uint32_t kMinFullDim = 2 * kLowMaxDim;
     constexpr size_t kScratchRetainBytes = 24ull * 1024 * 1024;
     constexpr char kCompiledDir[] = R"(\_WORK\DATA\TEXTURES\_COMPILED\)";
 
@@ -35,6 +38,11 @@ namespace {
         AdditionalTextures::Set Maps;
         uint32_t LastUsedFrame = 0;
         uint64_t FullBytes = 0;
+        uint32_t SrcDim = 0;        // larger side of mip 0 in the file (header)
+        uint32_t FullDim = 0;       // larger side of the resident full chain's top mip
+        uint32_t LowFrame = 0;      // frame the small mips were published
+        uint32_t NeedFrame = 0;     // frame of the last mip feedback for this texture
+        uint8_t NeedLog2 = 0xFF;    // largest log2 size drawn recently (0xFF = no feedback)
         bool LowQueued = false;
         bool FullQueued = false;
         bool HasAlpha = false;
@@ -76,6 +84,7 @@ namespace {
         bool HasAlpha = false;
         std::unique_ptr<GfxTexture> Texture;  // null on failure
         AdditionalTextures::Set Maps;
+        uint32_t Dim = 0;             // larger side of the loaded top mip
         uint64_t Bytes = 0;
         double Ms = 0.0;
     };
@@ -111,7 +120,8 @@ namespace {
     uint64_t s_FullBytes = 0;
     bool s_ShutDown = false;
 
-    std::atomic<uint64_t> s_LoadedLow{ 0 }, s_LoadedFull{ 0 }, s_Evicted{ 0 };
+    std::atomic<uint64_t> s_LoadedLow{ 0 }, s_LoadedFull{ 0 }, s_Evicted{ 0 }, s_Trimmed{ 0 };
+    uint32_t s_FeedbackFrame = 0;   // last frame mip feedback arrived; 0 = never
     std::atomic<uint64_t> s_FullLoadMicros{ 0 };
 
     const GothicRendererSettings& Settings() { return Engine::GAPI->GetRendererState().RendererSettings; }
@@ -173,6 +183,7 @@ namespace {
         const INT2 size( static_cast<int>( ZTex::MipDim( h.Width, first ) ), static_cast<int>( ZTex::MipDim( h.Height, first ) ) );
         if ( tex && tex->Init( size, static_cast<GfxTexture::ETextureFormat>( layout.Gpu ), h.MipCount - first, t_Chain.data(), job.E->Name ) == XR_SUCCESS ) {
             r.Texture = std::move( tex );
+            r.Dim = static_cast<uint32_t>( std::max( size.x, size.y ) );
             r.Bytes = t_Chain.size();
         } else {
             Logging::Wrn( "TextureStreamer: upload failed for {} ({}x{}, format {})", job.E->Name, size.x, size.y, h.Format );
@@ -220,9 +231,21 @@ namespace {
         Logging::Inf( "TextureStreamer: started {} worker threads", n );
     }
 
-    void Enqueue( const EntryPtr& e, JobKind kind ) {
+    uint32_t QualityCap() { return static_cast<uint32_t>( std::max( 32, Settings().textureMaxSize ) ); }
+
+    bool FeedbackActive() { return s_FeedbackFrame && s_Frame - s_FeedbackFrame <= kFeedbackWaitFrames; }
+    bool HasRecentNeed( const Entry& e ) { return e.NeedLog2 != 0xFF && s_Frame - e.NeedFrame <= kNeedHoldFrames; }
+
+    /** Size the full chain should have: as large as drawn recently, within the quality cap and the file. */
+    uint32_t TargetDim( const Entry& e ) {
+        uint32_t dim = QualityCap();
+        if ( HasRecentNeed( e ) ) dim = std::min( dim, std::max( kMinFullDim, 1u << e.NeedLog2 ) );
+        return e.SrcDim ? std::min( dim, e.SrcDim ) : dim;
+    }
+
+    void Enqueue( const EntryPtr& e, JobKind kind, uint32_t maxDim = 0 ) {
         EnsureWorkers();
-        Job job{ e, s_Generation.load(), kind, static_cast<uint32_t>( std::max( 32, Settings().textureMaxSize ) ) };
+        Job job{ e, s_Generation.load(), kind, maxDim ? maxDim : QualityCap() };
         if ( kind == JobKind::Full ) job.MapCtx = AdditionalTextures::CaptureContext();
         {
             std::scoped_lock lock( s_QueueMutex );
@@ -258,6 +281,7 @@ namespace {
     void Evict( Entry& e ) {
         s_FullBytes -= e.FullBytes;
         e.FullBytes = 0;
+        e.FullDim = 0;
         std::unique_ptr<GfxTexture> full = std::move( e.Full );
         AdditionalTextures::Set maps = std::move( e.Maps );
         e.Maps = {};
@@ -287,6 +311,7 @@ Result Request( zCTexture* tex, Resident& out ) {
         // pixels arrive, so the first frame already draws the texture with the right alpha handling.
         const TextureHeaders::Info info = TextureHeaders::Get( key );
         e->HasAlpha = info.HasAlpha;
+        e->SrcDim = std::max( info.Width, info.Height );
         e->St.store( info.Valid ? State::Known : State::Unsupported, std::memory_order_release );
         {
             std::unique_lock lock( s_MapMutex );
@@ -310,8 +335,14 @@ Result Request( zCTexture* tex, Resident& out ) {
                 Enqueue( e, JobKind::Low );
             }
         } else if ( !e->Full && !e->FullQueued && !e->LowQueued ) {
-            e->FullQueued = true;
-            Enqueue( e, JobKind::Full );
+            // With feedback running, give the small mips a few frames to be drawn so the first full load is sized.
+            if ( !FeedbackActive() || HasRecentNeed( *e ) || s_Frame - e->LowFrame >= kFeedbackWaitFrames ) {
+                e->FullQueued = true;
+                Enqueue( e, JobKind::Full, TargetDim( *e ) );
+            }
+        } else if ( e->Full && !e->FullQueued && !e->LowQueued && TargetDim( *e ) > e->FullDim ) {
+            e->FullQueued = true;   // drawn larger than loaded: grow
+            Enqueue( e, JobKind::Full, TargetDim( *e ) );
         }
     }
     return Fill( *e, out );
@@ -354,11 +385,16 @@ void OnBeginFrame() {
         if ( r.Kind == JobKind::Low ) {
             Bury( std::move( e.Low ) );
             e.Low = std::move( r.Texture );
+            e.LowFrame = s_Frame;
             s_LoadedLow.fetch_add( 1, std::memory_order_relaxed );
         } else {
-            if ( e.Full ) Evict( e );
+            if ( e.Full ) {   // grown or trimmed: the new chain replaces the old one
+                s_FullBytes -= e.FullBytes;
+                Bury( std::move( e.Full ), std::move( e.Maps ) );
+            }
             e.Full = std::move( r.Texture );
             e.Maps = std::move( r.Maps );
+            e.FullDim = r.Dim;
             e.FullBytes = r.Bytes;
             s_FullBytes += r.Bytes;
             s_LoadedFull.fetch_add( 1, std::memory_order_relaxed );
@@ -373,23 +409,64 @@ void OnBeginFrame() {
     if ( s_Frame % 600 == 0 && s_LoadedLow + s_LoadedFull != s_LastLoggedLoads ) {
         s_LastLoggedLoads = s_LoadedLow + s_LoadedFull;
         const Stats st = GetStats();
-        Logging::Inf( "TextureStreamer: {} textures, {} full ({:.0f} MB), {} not ours, queued {}/{}, loaded {}/{} (avg full {:.2f} ms), evicted {}",
+        Logging::Inf( "TextureStreamer: {} textures, {} full ({:.0f} MB), {} not ours, queued {}/{}, loaded {}/{} (avg full {:.2f} ms), evicted {}, trimmed {}, feedback {} ({} textures; now {} of {} used)",
             st.Entries, st.FullResident, st.FullBytes / 1048576.0, st.Unsupported, st.QueuedLow, st.QueuedFull,
-            st.LoadedLowTotal, st.LoadedFullTotal, st.AvgFullLoadMs, st.EvictedTotal );
+            st.LoadedLowTotal, st.LoadedFullTotal, st.AvgFullLoadMs, st.EvictedTotal, st.TrimmedTotal,
+            st.FeedbackActive ? "on" : "off", st.WithFeedback, st.FeedbackNow, st.UsedNow );
     }
 
-    // Over budget: drop the least recently used full chains; their small mips stay.
+    // Over budget: first reload smaller the chains that are larger than they are drawn (a mip level or more), then
+    // drop the least recently used full chains; their small mips stay.
     const uint64_t budget = static_cast<uint64_t>( std::max( 64, Settings().TextureStreamingBudgetMB ) ) * 1024 * 1024;
-    if ( s_FullBytes > budget ) {
+    uint64_t pendingSavings = 0;
+    if ( s_FullBytes > budget && FeedbackActive() ) {
+        struct Trim { EntryPtr E; uint64_t Savings; };
+        std::vector<Trim> trims;
+        for ( auto& [name, e] : s_Entries ) {
+            if ( !e->Full || e->FullQueued || e->LowQueued || !HasRecentNeed( *e ) ) continue;
+            const uint32_t target = TargetDim( *e );
+            if ( target * 2 > e->FullDim ) continue;
+            const double ratio = static_cast<double>( target ) / e->FullDim;
+            trims.push_back( { e, static_cast<uint64_t>( e->FullBytes * ( 1.0 - ratio * ratio ) ) } );
+        }
+        std::sort( trims.begin(), trims.end(), []( const Trim& a, const Trim& b ) { return a.Savings > b.Savings; } );
+        for ( const Trim& t : trims ) {
+            if ( s_FullBytes - pendingSavings <= budget ) break;
+            t.E->FullQueued = true;
+            Enqueue( t.E, JobKind::Full, TargetDim( *t.E ) );
+            pendingSavings += t.Savings;
+            s_Trimmed.fetch_add( 1, std::memory_order_relaxed );
+        }
+    }
+    if ( s_FullBytes - std::min( s_FullBytes, pendingSavings ) > budget ) {
         std::vector<Entry*> candidates;
         for ( auto& [name, e] : s_Entries ) {
             if ( e->Full && e->Low && s_Frame - e->LastUsedFrame > kKeepFrames ) candidates.push_back( e.get() );
         }
         std::sort( candidates.begin(), candidates.end(), []( const Entry* a, const Entry* b ) { return a->LastUsedFrame < b->LastUsedFrame; } );
         for ( Entry* e : candidates ) {
-            if ( s_FullBytes <= budget ) break;
+            if ( s_FullBytes - std::min( s_FullBytes, pendingSavings ) <= budget ) break;
             Evict( *e );
         }
+    }
+}
+
+void ApplyMipFeedback( const uint32_t* needBySlot, uint32_t slotCount, uint32_t ( *slotOf )( GfxTexture* ) ) {
+    if ( !IsActive() ) return;
+    ZoneScopedN( "TextureStreamer::ApplyMipFeedback" );
+    s_FeedbackFrame = s_Frame;
+    for ( auto& [name, e] : s_Entries ) {
+        uint32_t v = 0;
+        for ( GfxTexture* t : { e->Low.get(), e->Full.get() } ) {
+            const uint32_t slot = t ? slotOf( t ) : UINT32_MAX;
+            if ( slot < slotCount ) v = std::max( v, needBySlot[slot] );
+        }
+        if ( !v ) continue;
+        const uint8_t need = static_cast<uint8_t>( std::min( v - 1, 15u ) );
+        // A smaller value only takes over once the larger one has aged out (kNeedHoldFrames without being seen).
+        if ( HasRecentNeed( *e ) && need < e->NeedLog2 ) continue;
+        e->NeedLog2 = need;
+        e->NeedFrame = s_Frame;
     }
 }
 
@@ -449,6 +526,13 @@ Stats GetStats() {
     s.LoadedLowTotal = s_LoadedLow.load();
     s.LoadedFullTotal = s_LoadedFull.load();
     s.EvictedTotal = s_Evicted.load();
+    s.TrimmedTotal = s_Trimmed.load();
+    s.FeedbackActive = FeedbackActive();
+    for ( auto& [name, e] : s_Entries ) {
+        s.WithFeedback += HasRecentNeed( *e );
+        s.UsedNow += s_Frame - e->LastUsedFrame <= 2;
+        s.FeedbackNow += e->NeedLog2 != 0xFF && s_Frame - e->NeedFrame <= 4;
+    }
     s.AvgFullLoadMs = s.LoadedFullTotal ? s_FullLoadMicros.load() / 1000.0 / static_cast<double>( s.LoadedFullTotal ) : 0.0;
     return s;
 }

@@ -40,6 +40,11 @@ namespace TextureStreamer {
     /** Main thread: drops every streamed texture (texture quality change, purge). */
     void Flush();
 
+    /** Main thread: GPU mip feedback for the frame just read back. `needBySlot[slot]` is log2 + 1 of the texture size
+        at which one texel covers one pixel for whatever used heap slot `slot` (0 = not drawn); slotOf maps a texture to
+        its slot (UINT32_MAX = none). Full chains then load only as large as drawn, and are trimmed under budget. */
+    void ApplyMipFeedback( const uint32_t* needBySlot, uint32_t slotCount, uint32_t ( *slotOf )( GfxTexture* ) );
+
     /** Stops the workers and frees everything. Shutdown only. */
     void Shutdown();
 
@@ -53,6 +58,11 @@ namespace TextureStreamer {
         uint64_t LoadedLowTotal = 0;
         uint64_t LoadedFullTotal = 0;
         uint64_t EvictedTotal = 0;
+        uint64_t TrimmedTotal = 0;      // full chains reloaded smaller under budget pressure
+        uint32_t WithFeedback = 0;      // entries with a recent mip feedback value
+        uint32_t UsedNow = 0;           // entries requested in the last 2 frames
+        uint32_t FeedbackNow = 0;       // entries with mip feedback in the last 4 frames
+        bool FeedbackActive = false;
         double AvgFullLoadMs = 0.0;
     };
     Stats GetStats();

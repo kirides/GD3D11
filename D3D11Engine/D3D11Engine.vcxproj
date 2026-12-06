@@ -1188,6 +1188,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="RHI\ShaderNames.h" />
     <ClInclude Include="RHI\GpuDebug.h" />
     <ClInclude Include="D3D12Engine\D3D12HeapCheck.h" />
+    <ClInclude Include="D3D12Engine\D3D12MipFeedback.h" />
     <ClInclude Include="OceanSpectrum.h" />
     <ClInclude Include="D3D12Engine\D3D12Ocean.h" />
     <ClInclude Include="D3D11Ocean.h" />
@@ -1557,6 +1558,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="WorldObjects.cpp" />
     <ClCompile Include="Widget_TransRot.cpp" />
     <ClCompile Include="D3D12Engine\D3D12HeapCheck.cpp" />
+    <ClCompile Include="D3D12Engine\D3D12MipFeedback.cpp" />
     <ClCompile Include="AsyncVisualExtractor.cpp" />
     <ClCompile Include="LifetimeDebug.cpp" />
     <ClCompile Include="EngineLifetime.cpp" />
