@@ -113,11 +113,30 @@ namespace VulkanRhi {
         uint32_t Writes = 0;     // descriptors those pushes wrote
         uint32_t Scopes = 0;     // vkCmdBeginRendering calls
         uint32_t PushConstants = 0;   // vkCmdPushConstants calls
+        uint32_t PushConstantBytes = 0;
+        uint32_t ConstUploads = 0;        // root constants copied to the upload ring for a uniform-buffer read
+        uint32_t ConstUploadBytes = 0;
+        uint32_t ConstUboReused = 0;      // uniform copies served by an earlier upload of the same bytes in the list
+        uint32_t ConstUboWritesSkipped = 0;   // their binding already held that copy
+        uint32_t WritesConstUbo = 0;      // push-descriptor writes by kind: root constants read as uniform buffers,
+        uint32_t WritesRootCbv = 0;       // root CBVs, root SRV/UAVs, descriptor table slots
+        uint32_t WritesRootBuffer = 0;
+        uint32_t WritesTable = 0;
+        uint32_t DgcUboFallbacks = 0;     // ExecuteIndirects replayed because a shader reads a token's constants as a UBO
         uint32_t Generated = 0;       // ExecuteIndirect calls run as device-generated commands
         int64_t IndirectTicks = 0;     // QPC ticks inside ExecuteIndirect, CPU replay included
         int64_t DrawTicks = 0;         // inside direct draws and dispatches
         int64_t PushTicks = 0;         // inside vkCmdPushDescriptorSetKHR
         int64_t DriverDrawTicks = 0;   // inside the vkCmdDraw*/vkCmdDispatch* calls
+    };
+
+    /** -VKLOWERLOG: one command list's use of one root-constant parameter, merged into the device at Close. */
+    struct ConstUse {
+        const class RootSignatureImpl* Rs = nullptr;
+        uint32_t Param = 0;
+        uint32_t Sets = 0;      // Set*Root32BitConstants calls
+        uint32_t Flushes = 0;   // times changed data reached a draw/dispatch (a uniform-buffer upload each)
+        std::vector<uint64_t> Values;   // content hash per flush
     };
 
     /** Adds the ticks spent in its scope to `sink`. */
@@ -257,7 +276,8 @@ namespace VulkanRhi {
             uint32_t ConstDwords = 0;      // 32BIT_CONSTANTS
             uint32_t ConstOffset = 0;      // DWORD offset into the command list's constant shadow
             uint32_t PushOffset = kNoPush; // byte offset in the push-constant range (per-draw constants)
-            VkShaderStageFlags PushStages = 0;      // stages that read the block (whose uniform is lowered)
+            bool PerDraw = false;          // 32BIT_CONSTANTS marked per draw (ExecuteIndirect constants)
+            VkShaderStageFlags PushStages = 0;      // stages its push range reaches (their push block declares it)
             VkShaderStageFlags PushCmdStages = 0;   // stages to name when pushing it: every range over its bytes
             std::vector<TableSlot> Table;  // DESCRIPTOR_TABLE
         };
@@ -273,6 +293,7 @@ namespace VulkanRhi {
         uint32_t m_ConstDwords = 0;
         uint32_t m_PushDescriptorCount = 0;
         uint32_t m_PushConstantParams = 0;   // parameters with a push-constant range
+        std::string m_Name;                  // debug name, for the -VKLOWERLOG report
         VkDescriptorSetLayout m_PushLayout = VK_NULL_HANDLE;
         VkPipelineLayout m_Layout = VK_NULL_HANDLE;
         std::vector<VkSampler> m_StaticSamplers;
@@ -549,7 +570,7 @@ namespace VulkanRhi {
         void CreateConstantBufferView( const D3D12_CONSTANT_BUFFER_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE dest ) override;
 
         HRESULT CreateRootSignature( const D3D12_ROOT_SIGNATURE_DESC1& desc, const char* debugName, Rhi::RootSignature** outRootSig,
-            uint32_t perDrawConstants ) override;
+            uint32_t perDrawConstants, const uint32_t* pushOffsets ) override;
         HRESULT CreateGraphicsPipelineState( const Rhi::GraphicsPipelineStateDesc* desc, Rhi::PipelineState** outPso ) override;
         HRESULT CreateComputePipelineState( const Rhi::ComputePipelineStateDesc* desc, Rhi::PipelineState** outPso ) override;
         HRESULT CreateCommandSignature( const D3D12_COMMAND_SIGNATURE_DESC* desc, Rhi::RootSignature* rootSig,
@@ -627,6 +648,7 @@ namespace VulkanRhi {
         SharedPipeline* PublishSharedPipeline( const std::string& key, VkPipeline pipeline );
         void ReleaseSharedPipeline( SharedPipeline* shared );
         void AddRecordStats( const RecordStats& stats );
+        void AddConstUse( const std::unordered_map<uint64_t, ConstUse>& uses );
         /** CPU time spent blocked, in QPC ticks, for the per-frame log. */
         enum class Wait : uint32_t { Fence, Acquire, Present, Submit, Latency, Count };
         void AddWait( Wait kind, int64_t ticks ) { m_WaitTicks[static_cast<uint32_t>( kind )].fetch_add( ticks, std::memory_order_relaxed ); }
@@ -701,6 +723,15 @@ namespace VulkanRhi {
 
         std::mutex m_StatsMutex;
         RecordStats m_Stats;
+        struct ConstUseTotal {
+            std::string Rs;
+            uint32_t Param = 0, Register = 0, Dwords = 0, PushOffset = 0;
+            bool PerDraw = false;
+            uint64_t Sets = 0, Flushes = 0, DistinctSum = 0;
+            std::unordered_set<uint64_t> Frame;   // distinct values flushed this frame
+        };
+        std::unordered_map<std::string, ConstUseTotal> m_ConstUse;   // -VKLOWERLOG, under m_StatsMutex
+        uint32_t m_ConstUsePresents = 0;
         std::array<std::atomic<int64_t>, static_cast<size_t>( Wait::Count )> m_WaitTicks{};
         std::atomic<uint32_t> m_ResourcesCreated{ 0 };
         std::atomic<uint32_t> m_SharedPipelineHits{ 0 };

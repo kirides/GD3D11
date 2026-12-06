@@ -8,6 +8,10 @@
 #include <thread>
 #include <system_error>
 #include "../GothicGraphicsState.h"   // GothicBlendStateInfo / GothicDepthBufferStateInfo (full defs for BlendKey/DepthKey)
+#include "../Shaders/D3D12/include/RootLayout_World.hlsli"   // the World root constants, shared with its shaders
+#include "../Shaders/D3D12/include/RootLayout_Skeletal.hlsli"   // Skeletal / GhostSkeletal pushed root constants
+#include "../Shaders/D3D12/include/RootLayout_PointShadow.hlsli"
+#include "../Shaders/D3D12/include/RootLayout_Passes.hlsli"   // the other signatures with pushed root constants
 
 using Microsoft::WRL::ComPtr;
 
@@ -69,6 +73,20 @@ bool D3D12PipelineState::Init( Rhi::Device* device, D3D12ShaderBackend* shaders 
 
 // [Debug] VertexPulling A/B: the pulled VS variants (Shaders/D3D12/include/WorldVertexPull.hlsl).
 static const D3D_SHADER_MACRO kVertexPullDefines[] = { { "VERTEX_PULL", "1" }, { nullptr, nullptr } };
+// Preview.hlsl's root-signature selectors (include/RootLayout_Passes.hlsli).
+static const D3D_SHADER_MACRO kPreviewGhostDefines[] = { { "PREVIEW_GHOST", "1" }, { nullptr, nullptr } };
+static const D3D_SHADER_MACRO kPreviewSkeletalDefines[] = { { "PREVIEW_SKELETAL", "1" }, { nullptr, nullptr } };
+// World.hlsl's entry points on the WorldTransparency root signature: its push layout (include/RootLayout_World.hlsli).
+static const D3D_SHADER_MACRO kWorldTransparencyDefines[] = { { "WORLD_TRANSPARENCY", "1" }, { nullptr, nullptr } };
+static const D3D_SHADER_MACRO kVertexPullWorldTransparencyDefines[] = { { "VERTEX_PULL", "1" }, { "WORLD_TRANSPARENCY", "1" }, { nullptr, nullptr } };
+// Skeletal.hlsl's ghost entry points, on the GhostSkeletal root signature: its push layout (include/RootLayout_Skeletal.hlsli).
+static const D3D_SHADER_MACRO kSkeletalGhostDefines[] = { { "SKELETAL_GHOST", "1" }, { nullptr, nullptr } };
+static const D3D_SHADER_MACRO kSkeletalGhostPullDefines[] = { { "VERTEX_PULL", "1" }, { "SKELETAL_GHOST", "1" }, { nullptr, nullptr } };
+
+// The layout headers' blocks hold what the C++ side sets (each header checks its own push offsets).
+static_assert( sizeof( XMFLOAT4X4 ) == GdLayout_World::VIEWPROJ.Dwords * 4, "World b0 is one row-major float4x4" );
+static_assert( sizeof( FogConstants ) == GdLayout_World::FOG.Dwords * 4, "World b1 is FogConstants" );
+static_assert( sizeof( VS_ExConstantBuffer_Wind ) == GdLayout_World::WIND.Dwords * 4, "World b4 is VS_ExConstantBuffer_Wind" );
 static const D3D_SHADER_MACRO kVisBufferDefines[] = { { "VISBUFFER", "1" }, { nullptr, nullptr } };
 // The G-buffer prepass vertex shaders (and the world tessellation DS) take VISBUFFER too: then they skip last frame's
 // position, since D3D12VisGBuffer writes the velocity of what moved.
@@ -154,6 +172,7 @@ bool D3D12PipelineState::CreateWorld() {
 
     // Root signature: b0 = ViewProj (16 root 32-bit constants, VS); t0 = diffuse SRV table (PS);
     // b1 = fog (8 root 32-bit constants, VS reads CamPosWS, PS reads color/near/far); static sampler s0.
+    // Every root constant comes from include/RootLayout_World.hlsli, which fixes its Vulkan push offset for the shaders.
     D3D12RootLayout& rs = Layout( "World" );
     World.TessFailed = false;
     World.TessPSO.Reset();
@@ -161,9 +180,9 @@ bool D3D12PipelineState::CreateWorld() {
     World.TessDepthPrepassPSO.Reset();
     World.TessDepthPrepassNoAlphaPSO.Reset();
     World.TessDepthPrepassGBufPSO.Reset();
-    rs.AddConstants( 0, 16, D3D12_SHADER_VISIBILITY_ALL );                    // 0: b0 ViewProj (float4x4); ALL: the tessellation DS transforms
+    rs.AddConstants( GdLayout_World::VIEWPROJ, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 ViewProj (float4x4); ALL: the tessellation DS transforms
     rs.AddTable( D3D12RootLayout::SRVRange( 0 ), D3D12_SHADER_VISIBILITY_PIXEL );  // 1: t0 diffuse
-    rs.AddConstants( 1, 8, D3D12_SHADER_VISIBILITY_ALL );                     // 2: b1 fog — VS: CamPosWS; PS: color/near/far
+    rs.AddConstants( GdLayout_World::FOG, D3D12_SHADER_VISIBILITY_ALL );   // 2: b1 fog — VS: CamPosWS; PS: color/near/far
 
     // 3 = point-light StructuredBuffer as a ROOT SRV at t1 (no descriptor slot consumed — a GPU VA
     // straight in the root; aligns with the CPU-offload/bindless direction). 4 = b2 LightCB. 5 = the
@@ -179,7 +198,7 @@ bool D3D12PipelineState::CreateWorld() {
     rs.AddCBV( 2, D3D12_SHADER_VISIBILITY_PIXEL );  // 4: b2 LightCB
     rs.AddSRV( 2, D3D12_SHADER_VISIBILITY_PIXEL );   // 5: t2 per-cluster LightGrid (64-bit mask)
     // 6: b8 OpaqueSceneAddCB, read only by PSAlphaBlendBindless.
-    rs.AddConstants( 8, 1, D3D12_SHADER_VISIBILITY_PIXEL );
+    rs.AddConstants( GdLayout_World::SCENEADD, D3D12_SHADER_VISIBILITY_PIXEL );
 
     // 7 = shadow-sampling CB (b3) as a ROOT CBV (cascade view-projs are too big for root constants).
     // 8 = the CSM shadow-map Texture2DArray SRV (t4) via a one-entry descriptor table off the shared
@@ -204,18 +223,18 @@ bool D3D12PipelineState::CreateWorld() {
     // Vob.hlsl/Skeletal.hlsl's own MaterialCB declarations just don't read it). The world/VOB VSs read the
     // diffuse index for the material's waves (MaterialWaveOffset).
     // The 5th is the visibility-buffer draw key (DepthPrepass.hlsl / Vob.hlsl MatDrawKey).
-    rs.AddPerDrawConstants( 6, 5, D3D12_SHADER_VISIBILITY_ALL );  // 10: b6 MaterialCB
+    rs.AddPerDrawConstants( GdLayout_World::MATERIAL, D3D12_SHADER_VISIBILITY_ALL );  // 10: b6 MaterialCB
 
     // 11 = wind sway CB (b4, VS only) — read by Vob.hlsl's VSMain (flags/foliage sway + hero-affects-
     // bushes push); World.hlsl/Skeletal.hlsl don't declare b4 so they simply never read it. Only
     // DrawVobsInstanced needs to bind it before its draws; other users of this root sig leave it unbound.
-    rs.AddPerDrawConstants( 4, 12, D3D12_SHADER_VISIBILITY_VERTEX );  // 11: b4 WindCB (VS_ExConstantBuffer_Wind, 48 bytes)
+    rs.AddPerDrawConstants( GdLayout_World::WIND, D3D12_SHADER_VISIBILITY_VERTEX );  // 11: b4 WindCB (VS_ExConstantBuffer_Wind, 48 bytes)
 
     // 12 = simple-SSAO mask bindless SRV-heap index (b7 AOCB, PS only), set ONCE per frame (not per
     // draw/ExecuteIndirect command) by DrawWorldMesh/DrawVobsInstanced/DrawSkeletalColor's attachment pass —
     // World.hlsl/Vob.hlsl's PSMain(Bindless) read it via ResourceDescriptorHeap[AoMaskIndex]. Points at the
     // white texture's SRV slot when SSAO is disabled/unavailable (mask = no occlusion, matches D3D11's default).
-    rs.AddConstants( 7, 1, D3D12_SHADER_VISIBILITY_PIXEL );    // 12: b7 AOCB { AoMaskIndex }
+    rs.AddConstants( GdLayout_World::AO, D3D12_SHADER_VISIBILITY_PIXEL );    // 12: b7 AOCB { AoMaskIndex }
 
     // 13 = motion-vector CB (b5, VS only) as a ROOT CBV: { PrevViewProj, UnjitteredViewProj }, two matrices — far
     // past the root-constant budget, hence a CBV. Read ONLY by the G-buffer prepass entry points
@@ -229,9 +248,9 @@ bool D3D12PipelineState::CreateWorld() {
     // 14 = b9 WorldPullCB { stream-table base = world VB heap index, PackedVobInfo }, set once per pass by the pulled VSs
     // (include/WorldVertexPull.hlsl). 15 = b10 { VertexBase, InstanceBase } per draw and 16 = t6 the instance buffer, for the
     // pulled VOB / attachment arena draws (include/VobVertexPull.hlsl); 15 is a command-signature argument, so it stays last of those.
-    World.PullRootParam = rs.AddConstants( 9, 2, D3D12_SHADER_VISIBILITY_VERTEX );
+    World.PullRootParam = rs.AddConstants( GdLayout_World::WORLDPULL, D3D12_SHADER_VISIBILITY_VERTEX );
     World.VobPull.Cb = World.PullRootParam;
-    World.VobPull.Draw = rs.AddPerDrawConstants( 10, 2, D3D12_SHADER_VISIBILITY_VERTEX );
+    World.VobPull.Draw = rs.AddPerDrawConstants( GdLayout_World::VOBDRAW, D3D12_SHADER_VISIBILITY_VERTEX );
     World.VobPull.InstSrv = rs.AddSRV( 6, D3D12_SHADER_VISIBILITY_VERTEX );
     // 17 = b11 WorldTessCB root CBV (HS/DS/VS read it); appended last so no existing index moves. Total 64 of 64 DWORDs.
     World.TessRootParam = rs.AddCBV( 11, D3D12_SHADER_VISIBILITY_ALL, 0, D3D12RootLayout::RootDataStatic );
@@ -416,7 +435,7 @@ bool D3D12PipelineState::CreateWorldTransparency() {
     // 1: b5 TransparencyCB { float4 TextureFactor; float SunHeight; float3 EnvCamPosWS; uint EnvCubeIndex; float3 pad }
     // The env tail is written only by the env-map overlay draw; the first 5 DWORDs keep their old meaning.
     rs.AddConstants( 5, 12, D3D12_SHADER_VISIBILITY_PIXEL );
-    rs.AddPerDrawConstants( 6, 4, D3D12_SHADER_VISIBILITY_ALL );      // 2: b6 MaterialCB { normal, orm, diffuse, normalStrength }
+    rs.AddPerDrawConstants( GdLayout_WorldTransparency::MATERIAL, D3D12_SHADER_VISIBILITY_ALL );   // 2: b6 MaterialCB { normal, orm, diffuse, normalStrength }
     // 3: b4 TransparencyViewCB { float4x4 View } — portal VS only
     rs.AddConstants( 4, 16, D3D12_SHADER_VISIBILITY_VERTEX );
     // 4: b9 WorldPullCB { world VB heap index } — [Debug] VertexPulling A/B (include/WorldVertexPull.hlsl)
@@ -435,37 +454,37 @@ bool D3D12PipelineState::CreateWorldTransparency() {
     WorldTransparency.BlendPipelinesPull.clear();
     WorldTransparency.DepthFillPSOPull.Reset();
 
-    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparent", Shadermodel_VS, WorldTransparency.VsBlob.ReleaseAndGetAddressOf() ) ) {
+    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparent", Shadermodel_VS, WorldTransparency.VsBlob.ReleaseAndGetAddressOf(), kWorldTransparencyDefines ) ) {
         return false;
     }
-    if ( !m_Shaders->CompileFromFile( "World.hlsl", "PSTransparent", Shadermodel_PS, WorldTransparency.PsBlob.ReleaseAndGetAddressOf() ) ) {
+    if ( !m_Shaders->CompileFromFile( "World.hlsl", "PSTransparent", Shadermodel_PS, WorldTransparency.PsBlob.ReleaseAndGetAddressOf(), kWorldTransparencyDefines ) ) {
         return false;
     }
     // MT_WaterfallFoam + MT_Portal variants (D3D11's PS_WaterfallFoam / PS_PortalDiffuse). Non-fatal: the
     // pass falls back to the plain PS_Simple_FF-equivalent for a kind whose blob is missing, which is what
     // those surfaces got before they were peeled out at all.
-    if ( !m_Shaders->CompileFromFile( "World.hlsl", "PSTransparentFoam", Shadermodel_PS, WorldTransparency.FoamPsBlob.ReleaseAndGetAddressOf() ) ) {
+    if ( !m_Shaders->CompileFromFile( "World.hlsl", "PSTransparentFoam", Shadermodel_PS, WorldTransparency.FoamPsBlob.ReleaseAndGetAddressOf(), kWorldTransparencyDefines ) ) {
         Logging::Wrn( "D3D12: PSTransparentFoam failed to compile — waterfall foam falls back to the plain transparent shader." );
         WorldTransparency.FoamPsBlob.Reset();
     }
-    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparentPortal", Shadermodel_VS, WorldTransparency.PortalVsBlob.ReleaseAndGetAddressOf() )
-      || !m_Shaders->CompileFromFile( "World.hlsl", "PSTransparentPortal", Shadermodel_PS, WorldTransparency.PortalPsBlob.ReleaseAndGetAddressOf() ) ) {
+    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparentPortal", Shadermodel_VS, WorldTransparency.PortalVsBlob.ReleaseAndGetAddressOf(), kWorldTransparencyDefines )
+      || !m_Shaders->CompileFromFile( "World.hlsl", "PSTransparentPortal", Shadermodel_PS, WorldTransparency.PortalPsBlob.ReleaseAndGetAddressOf(), kWorldTransparencyDefines ) ) {
         Logging::Wrn( "D3D12: the portal transparency shaders failed to compile — G1 forest portals will not be drawn." );
         WorldTransparency.PortalVsBlob.Reset();
         WorldTransparency.PortalPsBlob.Reset();
     }
     // Env-map overlay stage. Non-fatal in the same way: the caller checks these blobs and simply skips the
     // overlay, leaving the base blended surface — which is exactly what shipped before the stage existed.
-    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparentEnv", Shadermodel_VS, WorldTransparency.EnvVsBlob.ReleaseAndGetAddressOf() )
-      || !m_Shaders->CompileFromFile( "World.hlsl", "PSTransparentEnv", Shadermodel_PS, WorldTransparency.EnvPsBlob.ReleaseAndGetAddressOf() ) ) {
+    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparentEnv", Shadermodel_VS, WorldTransparency.EnvVsBlob.ReleaseAndGetAddressOf(), kWorldTransparencyDefines )
+      || !m_Shaders->CompileFromFile( "World.hlsl", "PSTransparentEnv", Shadermodel_PS, WorldTransparency.EnvPsBlob.ReleaseAndGetAddressOf(), kWorldTransparencyDefines ) ) {
         Logging::Wrn( "D3D12: the env-map transparency shaders failed to compile — env-mapped surfaces lose their sheen." );
         WorldTransparency.EnvVsBlob.Reset();
         WorldTransparency.EnvPsBlob.Reset();
     }
 
-    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparent", Shadermodel_VS, WorldTransparency.VsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines )
-      || !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparentPortal", Shadermodel_VS, WorldTransparency.PortalVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines )
-      || !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparentEnv", Shadermodel_VS, WorldTransparency.EnvVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
+    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparent", Shadermodel_VS, WorldTransparency.VsBlobPull.ReleaseAndGetAddressOf(), kVertexPullWorldTransparencyDefines )
+      || !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparentPortal", Shadermodel_VS, WorldTransparency.PortalVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullWorldTransparencyDefines )
+      || !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparentEnv", Shadermodel_VS, WorldTransparency.EnvVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullWorldTransparencyDefines ) )
         VertexPullFailed = true;
 
     rs.ValidateShaders( {
@@ -604,7 +623,7 @@ bool D3D12PipelineState::CreatePreview() {
     D3D12RootLayout& rs = Layout( "Preview" );
     rs.AddConstants( 0, 16, D3D12_SHADER_VISIBILITY_VERTEX );  // 0: b0 ViewProj
     // 1: b1 World (per-instance, single draw — no instance buffer needed) + texAniMap offset
-    rs.AddConstants( 1, 18, D3D12_SHADER_VISIBILITY_VERTEX );
+    rs.AddPerDrawConstants( GdLayout_Preview::WORLD, D3D12_SHADER_VISIBILITY_VERTEX );
     rs.AddTable( D3D12RootLayout::SRVRange( 0 ), D3D12_SHADER_VISIBILITY_PIXEL );   // 2: t0 diffuse
     // s0 diffuse: 16x anisotropic wrap, matches D3D11's DefaultSamplerState used for this draw.
     rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
@@ -673,7 +692,7 @@ bool D3D12PipelineState::CreatePreviewSkeletal() {
 
     D3D12RootLayout& rs = Layout( "PreviewSkeletal" );
     rs.AddConstants( 0, 16, D3D12_SHADER_VISIBILITY_VERTEX );  // 0: b0 ViewProj
-    rs.AddConstants( 1, 18, D3D12_SHADER_VISIBILITY_VERTEX );  // 1: b1 World + texAniMap offset
+    rs.AddPerDrawConstants( GdLayout_PreviewSkeletal::WORLD, D3D12_SHADER_VISIBILITY_VERTEX );  // 1: b1 World + texAniMap offset
     // 2: b2 bone palette. Points into the per-frame skeletal ring, whose cursor only ADVANCES within a
     // frame, so the handed-out address stays valid until Present.
     rs.AddCBV( 2, D3D12_SHADER_VISIBILITY_VERTEX, 0, D3D12RootLayout::RootDataStatic );
@@ -684,7 +703,8 @@ bool D3D12PipelineState::CreatePreviewSkeletal() {
         return false;
     PreviewSkeletal.RootSig = rs.RootSig();
 
-    if ( !m_Shaders->CompileFromFile( "Preview.hlsl", "VSSkeletal", Shadermodel_VS, PreviewSkeletal.VsBlob.ReleaseAndGetAddressOf() ) ) {
+    if ( !m_Shaders->CompileFromFile( "Preview.hlsl", "VSSkeletal", Shadermodel_VS, PreviewSkeletal.VsBlob.ReleaseAndGetAddressOf(),
+             kPreviewSkeletalDefines ) ) {
         return false;
     }
     if ( !m_Shaders->CompileFromFile( "Preview.hlsl", "PSMain", Shadermodel_PS, PreviewSkeletal.PsBlob.ReleaseAndGetAddressOf() ) ) {
@@ -752,8 +772,8 @@ bool D3D12PipelineState::CreateGhost() {
     D3D12RootLayout& rs = Layout( "Ghost" );
     rs.AddConstants( 0, 16, D3D12_SHADER_VISIBILITY_VERTEX );  // 0: b0 ViewProj
     // 1: b1 World (per-instance, single draw — no instance buffer needed) + texAniMap offset
-    rs.AddConstants( 1, 18, D3D12_SHADER_VISIBILITY_VERTEX );
-    rs.AddConstants( 2, 1, D3D12_SHADER_VISIBILITY_PIXEL );    // 2: b2 GhostAlpha
+    rs.AddPerDrawConstants( GdLayout_Ghost::WORLD, D3D12_SHADER_VISIBILITY_VERTEX );
+    rs.AddPerDrawConstants( GdLayout_Ghost::GHOST, D3D12_SHADER_VISIBILITY_PIXEL );    // 2: b2 GhostAlpha
     rs.AddTable( D3D12RootLayout::SRVRange( 0 ), D3D12_SHADER_VISIBILITY_PIXEL );  // 3: t0 diffuse
     // s0 diffuse: matches Preview's sampler (16x anisotropic wrap).
     rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
@@ -762,10 +782,11 @@ bool D3D12PipelineState::CreateGhost() {
         return false;
     Ghost.RootSig = rs.RootSig();
 
-    if ( !m_Shaders->CompileFromFile( "Preview.hlsl", "VSMain", Shadermodel_VS, Ghost.VsBlob.ReleaseAndGetAddressOf() ) ) {
+    // PREVIEW_GHOST: Preview.hlsl declares this root signature's layout (its own VSMain compile for that).
+    if ( !m_Shaders->CompileFromFile( "Preview.hlsl", "VSMain", Shadermodel_VS, Ghost.VsBlob.ReleaseAndGetAddressOf(), kPreviewGhostDefines ) ) {
         return false;
     }
-    if ( !m_Shaders->CompileFromFile( "Preview.hlsl", "PSGhost", Shadermodel_PS, Ghost.PsBlob.ReleaseAndGetAddressOf() ) ) {
+    if ( !m_Shaders->CompileFromFile( "Preview.hlsl", "PSGhost", Shadermodel_PS, Ghost.PsBlob.ReleaseAndGetAddressOf(), kPreviewGhostDefines ) ) {
         return false;
     }
 
@@ -830,13 +851,13 @@ bool D3D12PipelineState::CreateGhostSkeletal() {
     rs.AddConstants( 0, 16, D3D12_SHADER_VISIBILITY_VERTEX );  // 0: b0 ViewProj
     // Same skeletal ring + instance row as Skeletal.RootSig's t3/b10 — see there.
     rs.AddSRV( 3, D3D12_SHADER_VISIBILITY_VERTEX );                // 1: t3 SkelData
-    rs.AddConstants( 10, 3, D3D12_SHADER_VISIBILITY_VERTEX );     // 2: b10 SkelDrawCB { SkelInstanceRow, SkelVertexBase, SkelDrawKey }
+    rs.AddPerDrawConstants( GdLayout_GhostSkeletal::DRAW, D3D12_SHADER_VISIBILITY_VERTEX );     // 2: b10 SkelDrawCB { SkelInstanceRow, SkelVertexBase, SkelDrawKey }
     // 3: b7 GhostAlpha (Skeletal.hlsl's b0..b6 are all spoken for)
-    rs.AddConstants( 7, 1, D3D12_SHADER_VISIBILITY_PIXEL );
+    rs.AddPerDrawConstants( GdLayout_GhostSkeletal::GHOST, D3D12_SHADER_VISIBILITY_PIXEL );
     // 4: b6 MaterialCB { normal, ORM, DIFFUSE } — the same bindless material block Skeletal.RootSig uses, so
     // PSGhost shares SampleSkelDiffuse with the lit/prepass/shadow entry points and no skeletal pass needs a
     // diffuse descriptor table any more. PSGhost only reads the diffuse index; the other two ride along.
-    rs.AddConstants( 6, 3, D3D12_SHADER_VISIBILITY_PIXEL );
+    rs.AddPerDrawConstants( GdLayout_GhostSkeletal::MATERIAL, D3D12_SHADER_VISIBILITY_PIXEL );
     // 5: b11 SkelPullCB { stream-table base } for the pulled VSGhost, A/B-only.
     GhostSkeletal.PullRootParam = rs.AddConstants( 11, 1, D3D12_SHADER_VISIBILITY_VERTEX );
     rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
@@ -846,14 +867,14 @@ bool D3D12PipelineState::CreateGhostSkeletal() {
         return false;
     GhostSkeletal.RootSig = rs.RootSig();
 
-    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSGhost", Shadermodel_VS, GhostSkeletal.VsBlob.ReleaseAndGetAddressOf() ) ) {
+    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSGhost", Shadermodel_VS, GhostSkeletal.VsBlob.ReleaseAndGetAddressOf(), kSkeletalGhostDefines ) ) {
         return false;
     }
-    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "PSGhost", Shadermodel_PS, GhostSkeletal.PsBlob.ReleaseAndGetAddressOf() ) ) {
+    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "PSGhost", Shadermodel_PS, GhostSkeletal.PsBlob.ReleaseAndGetAddressOf(), kSkeletalGhostDefines ) ) {
         return false;
     }
 
-    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSGhost", Shadermodel_VS, GhostSkeletal.VsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
+    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSGhost", Shadermodel_VS, GhostSkeletal.VsBlobPull.ReleaseAndGetAddressOf(), kSkeletalGhostPullDefines ) )
         VertexPullFailed = true;
 
     rs.ValidateShaders( {
@@ -929,7 +950,7 @@ bool D3D12PipelineState::CreateGrass() {
     rs.AddTable( D3D12RootLayout::SRVRange( 1 ), D3D12_SHADER_VISIBILITY_PIXEL );  // 2: t1 ground/undercoat texture
     // 3: b1 GrassCB { Time, WindStrength, HeroAffectStrength, pad, PlayerPosWS, pad }
     // VS: all of it; PS: none currently, but cheap to keep visible.
-    rs.AddConstants( 1, 8, D3D12_SHADER_VISIBILITY_ALL );
+    rs.AddPerDrawConstants( GdLayout_Grass::GRASS, D3D12_SHADER_VISIBILITY_ALL );
     rs.AddConstants( 2, 8, D3D12_SHADER_VISIBILITY_ALL );      // 4: b2 fog — VS: CamPosWS; PS: color/near/far
     // t2 + b4 carry World.RootSig's RootDataStatic promises; the GPU-written grid (t3) stays volatile.
     rs.AddSRV( 2, D3D12_SHADER_VISIBILITY_PIXEL, 0, D3D12RootLayout::RootDataStatic );   // 5: t2 light StructuredBuffer (root SRV)
@@ -1619,10 +1640,11 @@ bool D3D12PipelineState::CreateUI() {
     static_assert( sizeof( GothicGraphicsState ) == 144, "FF constant layout must match FFPipelineConstantBuffer" );
 
     D3D12RootLayout& rs = Layout( "UI" );
-    rs.AddConstants( 0, 4, D3D12_SHADER_VISIBILITY_VERTEX );   // 0: b0 float2 pos + float2 size
+    rs.AddPerDrawConstants( GdLayout_UI::VIEWPORT, D3D12_SHADER_VISIBILITY_VERTEX );   // 0: b0 float2 pos + float2 size
     rs.AddTable( D3D12RootLayout::SRVRange( 0 ), D3D12_SHADER_VISIBILITY_PIXEL );   // 1: t0
     // 2: b1 FF state (36 DWORDs)
-    rs.AddConstants( 1, sizeof( GothicGraphicsState ) / 4, D3D12_SHADER_VISIBILITY_PIXEL );
+    static_assert( sizeof( GothicGraphicsState ) == GdLayout_UI::FF.Dwords * 4, "UI b1 is GothicGraphicsState" );
+    rs.AddPerDrawConstants( GdLayout_UI::FF, D3D12_SHADER_VISIBILITY_PIXEL );
     rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 0, D3D12_SHADER_VISIBILITY_PIXEL,
         D3D12_TEXTURE_ADDRESS_MODE_WRAP ) );   // s0
 
@@ -1784,10 +1806,10 @@ bool D3D12PipelineState::CreateParticle() {
     rs.AddConstants( 0, 16, D3D12_SHADER_VISIBILITY_VERTEX );  // 0: b0 ViewProj
     rs.AddConstants( 1, 4, D3D12_SHADER_VISIBILITY_VERTEX );   // 1: b1 camera pos
     rs.AddTable( D3D12RootLayout::SRVRange( 0 ), D3D12_SHADER_VISIBILITY_PIXEL );  // 2: t0 diffuse
-    rs.AddConstants( 2, 2, D3D12_SHADER_VISIBILITY_PIXEL );    // 3: b2 { opaque scene index, gamma-space add }
+    rs.AddPerDrawConstants( GdLayout_Particle::PS, D3D12_SHADER_VISIBILITY_PIXEL );    // 3: b2 { opaque scene index, gamma-space add }
     // 4/5: t1 instance-ring root SRV (offset 0), b3 { first instance } (VERTEX_PULL only). 26 DWORDs.
     Particle.PullRootParam = rs.AddSRV( 1, D3D12_SHADER_VISIBILITY_VERTEX );
-    rs.AddConstants( 3, 1, D3D12_SHADER_VISIBILITY_VERTEX );
+    rs.AddPerDrawConstants( GdLayout_Particle::PULL, D3D12_SHADER_VISIBILITY_VERTEX );
     rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );  // s0
 
     if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
@@ -1910,7 +1932,7 @@ bool D3D12PipelineState::CreateDecal() {
     // 10..12: t6 quad VB, t7 instance ring (root SRVs at offset 0), b8 { first instance } (VERTEX_PULL only). 41 DWORDs.
     Decal.PullRootParam = rs.AddSRV( 6, D3D12_SHADER_VISIBILITY_VERTEX );
     rs.AddSRV( 7, D3D12_SHADER_VISIBILITY_VERTEX );
-    rs.AddConstants( 8, 1, D3D12_SHADER_VISIBILITY_VERTEX );
+    rs.AddPerDrawConstants( GdLayout_Decal::PULL, D3D12_SHADER_VISIBILITY_VERTEX );
     rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );  // s0
     // s2 PCF comparison for the CSM, s1 point-clamp for the SSAO mask — same roles as in the World layout;
     // ComputeSunShadow / SampleScreenSpaceAO hard-code those registers.
@@ -2065,7 +2087,7 @@ bool D3D12PipelineState::CreateSkeletal() {
     // Volatile: the ring keeps receiving records (ghosts, inventory) after a pass binds it.
     rs.AddSRV( 3, D3D12_SHADER_VISIBILITY_VERTEX );                    // 1: t3 SkelData
     // Per-draw, like b6: the skeletal ExecuteIndirect writes both, which keeps it DGC-able on Vulkan.
-    rs.AddPerDrawConstants( 10, 3, D3D12_SHADER_VISIBILITY_VERTEX );  // 2: b10 SkelDrawCB { SkelInstanceRow, SkelVertexBase, SkelDrawKey }
+    rs.AddPerDrawConstants( GdLayout_Skeletal::DRAW, D3D12_SHADER_VISIBILITY_VERTEX );  // 2: b10 SkelDrawCB { SkelInstanceRow, SkelVertexBase, SkelDrawKey }
     // 3: b3 fog — FogConstants (8 DWORDs); VS: CamPosWS; PS: color/near/far
     rs.AddConstants( 3, 8, D3D12_SHADER_VISIBILITY_ALL );
     // Forward+ point lights (mirrors World.RootSig params 3/4/5, here at 4..6 — see BindFrameLights). All
@@ -2084,7 +2106,7 @@ bool D3D12PipelineState::CreateSkeletal() {
     rs.AddTable( D3D12RootLayout::SRVRange( 5, 1, 0, D3D12RootLayout::RangeStatic ), D3D12_SHADER_VISIBILITY_PIXEL );  // 10: t5 point-shadow cube array
     // 11: b6 MaterialCB { MatNormalIndex, MatOrmIndex, MatDiffuseIndex } — bindless indices. The diffuse index
     // is the third constant, matching World.RootSig's b6 layout so BindMaterialMaps serves both.
-    rs.AddPerDrawConstants( 6, 3, D3D12_SHADER_VISIBILITY_PIXEL );
+    rs.AddPerDrawConstants( GdLayout_Skeletal::MATERIAL, D3D12_SHADER_VISIBILITY_PIXEL );
     // 12 = simple-SSAO mask bindless SRV-heap index (b8 AOCB — b7 is GhostCB, used only by the separate
     // GhostSkeletal root sig/PSO, not this one). Set once per frame by DrawSkeletalColor before the base-mesh
     // draws; Skeletal.hlsl's PSMain reads it via ResourceDescriptorHeap[AoMaskIndex].
@@ -2236,12 +2258,12 @@ bool D3D12PipelineState::CreatePointShadow() {
     // launches the recorders that bind them; the recorders only ever replay already-final addresses.
     rs.AddCBV( 0, D3D12_SHADER_VISIBILITY_VERTEX, 0, D3D12RootLayout::RootDataStatic );   // 0: b0 PCR_ViewProj[6]
     // Per draw, so the skinned/attachment casters' command signature stays DGC-able on Vulkan.
-    rs.AddPerDrawConstants( 1, 1, D3D12_SHADER_VISIBILITY_PIXEL );   // 1: b1 CasterCB { DiffuseIndex }
+    rs.AddPerDrawConstants( GdLayout_PointShadow::CASTER, D3D12_SHADER_VISIBILITY_PIXEL );   // 1: b1 CasterCB { DiffuseIndex }
     // 2: b9 WorldPullCB { stream-table base, PackedVobInfo } for the pulled casters, A/B-only. Not per draw.
     PointShadow.PullRootParam = rs.AddConstants( 9, 2, D3D12_SHADER_VISIBILITY_VERTEX );
     PointShadow.VobPull.Cb = PointShadow.PullRootParam;
     // 3: b10 { VertexBase, InstanceBase } per draw (the cube command signature writes it), 4: t6 the instance buffer (VSCubeVobPull).
-    PointShadow.VobPull.Draw = rs.AddPerDrawConstants( 10, 2, D3D12_SHADER_VISIBILITY_VERTEX );
+    PointShadow.VobPull.Draw = rs.AddPerDrawConstants( GdLayout_PointShadow::VOBDRAW, D3D12_SHADER_VISIBILITY_VERTEX );
     PointShadow.VobPull.InstSrv = rs.AddSRV( 6, D3D12_SHADER_VISIBILITY_VERTEX );
     rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 0, D3D12_SHADER_VISIBILITY_PIXEL,
         D3D12_TEXTURE_ADDRESS_MODE_WRAP ) );   // s0
@@ -2778,7 +2800,7 @@ bool D3D12PipelineState::CreateWater() {
     // DrawWaterSurfaces completes before it binds them, and no later pass rewrites them this frame.
     rs.AddCBV( 2, D3D12_SHADER_VISIBILITY_ALL, 0, D3D12RootLayout::RootDataStatic );
     rs.AddCBV( 1, D3D12_SHADER_VISIBILITY_PIXEL, 0, D3D12RootLayout::RootDataStatic );   // 3: b1 AtmosphereConstantBuffer
-    rs.AddConstants( 3, 1, D3D12_SHADER_VISIBILITY_PIXEL );   // 4: b3 IsOcean, per texture batch
+    rs.AddPerDrawConstants( GdLayout_Water::BATCH, D3D12_SHADER_VISIBILITY_PIXEL );   // 4: b3 IsOcean, per texture batch
     // 5: b9 WorldPullCB { world VB heap index }, A/B-only (include/WorldVertexPull.hlsl)
     Water.PullRootParam = rs.AddConstants( 9, 2, D3D12_SHADER_VISIBILITY_VERTEX );
 
@@ -3407,9 +3429,9 @@ bool D3D12PipelineState::CreateFx() {
     D3D12RootLayout& rs = Layout( "Fx" );
     rs.AddConstants( 0, 16, D3D12_SHADER_VISIBILITY_VERTEX );   // 0: b0 ViewProj
     // 1: b1 World (identity for poly strips, per-mark for quad marks)
-    rs.AddConstants( 1, 16, D3D12_SHADER_VISIBILITY_VERTEX );
+    rs.AddPerDrawConstants( GdLayout_Fx::WORLD, D3D12_SHADER_VISIBILITY_VERTEX );
     // 2: b2 { bindless diffuse index, alpha-test flag }
-    rs.AddConstants( 2, 4, D3D12_SHADER_VISIBILITY_PIXEL );
+    rs.AddPerDrawConstants( GdLayout_Fx::MATERIAL, D3D12_SHADER_VISIBILITY_PIXEL );
     // s0: same 16x aniso wrap the world/VOB passes use for diffuse maps.
     rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
 
@@ -4458,21 +4480,23 @@ bool D3D12PipelineState::CreateCull() {
 
     // --- Hi-Z build root sig: b0 4 root consts (src/dst heap indices), fully bindless, no tables ---
     D3D12RootLayout& hiZRs = Layout( "CullHiZ" );
-    hiZRs.AddConstants( 0, 4, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 HiZCopyCB / HiZReduceCB
+    hiZRs.AddPerDrawConstants( GdLayout_CullHiZ::CB, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 HiZCopyCB / HiZReduceCB, per mip
     if ( !hiZRs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )   // SM6.6 ResourceDescriptorHeap
         return false;
     Cull.HiZRootSig = hiZRs.RootSig();
 
     if ( !makeComputePSO( "HiZ.hlsl", "CSCopyDepth", hiZRs,
         Cull.HiZCopyCsBlob.ReleaseAndGetAddressOf(), Cull.HiZCopyPSO.ReleaseAndGetAddressOf() ) ) return false;
+    // HIZ_REDUCE: HiZReduceCB is this entry point's (pushed) block, not HiZCopyCB (HiZ.hlsl).
+    const D3D_SHADER_MACRO reduceDefines[] = { { "HIZ_REDUCE", "1" }, { nullptr, nullptr } };
     if ( !makeComputePSO( "HiZ.hlsl", "CSReduce", hiZRs,
-        Cull.HiZReduceCsBlob.ReleaseAndGetAddressOf(), Cull.HiZReducePSO.ReleaseAndGetAddressOf() ) ) return false;
+        Cull.HiZReduceCsBlob.ReleaseAndGetAddressOf(), Cull.HiZReducePSO.ReleaseAndGetAddressOf(), reduceDefines ) ) return false;
 
     // --- VOB cull root sig: b0 36 consts (ViewProj + Hi-Z params + LOD + scene), t0/t1 root SRVs, u0/u1 root UAVs ---
     // The visual records + instance streams are plain structured buffers, so they ride as root descriptors
     // (no heap slots). Only the Hi-Z pyramid is a texture and it comes in bindlessly by heap index.
     D3D12RootLayout& vobCullRs = Layout( "CullVob" );
-    vobCullRs.AddConstants( 0, 36, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 VobCullCB — float4x4 ViewProj + 20
+    vobCullRs.AddPerDrawConstants( GdLayout_CullVob::CB, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 VobCullCB — float4x4 ViewProj + 20
     // Volatile: the GPU-scene variants bind its records/table, which in-frame copies patch.
     vobCullRs.AddSRV( 0, D3D12_SHADER_VISIBILITY_ALL );   // 1: t0 Visuals
     vobCullRs.AddSRV( 1, D3D12_SHADER_VISIBILITY_ALL );   // 2: t1 InInstances
@@ -4532,7 +4556,7 @@ bool D3D12PipelineState::CreateCull() {
     }
 
     D3D12RootLayout& sceneArgsRs = Layout( "CullSceneArgs" );
-    sceneArgsRs.AddConstants( 0, 7, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 SceneArgsCB
+    sceneArgsRs.AddPerDrawConstants( GdLayout_CullSceneArgs::CB, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 SceneArgsCB
     // Volatile: in-frame copies patch the templates/records, and the scene cull writes the counts.
     sceneArgsRs.AddSRV( 0, D3D12_SHADER_VISIBILITY_ALL );   // 1: t0 Templates
     sceneArgsRs.AddSRV( 1, D3D12_SHADER_VISIBILITY_ALL );   // 2: t1 SceneVisuals
@@ -4542,18 +4566,20 @@ bool D3D12PipelineState::CreateCull() {
     sceneArgsRs.AddUAV( 2, D3D12_SHADER_VISIBILITY_ALL );   // 6: u2 BakeReport (cube commands only)
     if ( !sceneArgsRs.Build( device ) ) return true;
     Cull.SceneArgsRootSig = sceneArgsRs.RootSig();
+    // VOBCULL_SCENE_ARGS: SceneArgsCB is these entry points' (pushed) block, not VobCullCB (VobCull.hlsl).
+    const D3D_SHADER_MACRO sceneArgsDefines[] = { { "VOBCULL_SCENE_ARGS", "1" }, { nullptr, nullptr } };
     if ( !makeComputePSO( "VobCull.hlsl", "CSBuildArgs", sceneArgsRs,
-            Cull.SceneArgsCsBlob.ReleaseAndGetAddressOf(), Cull.SceneArgsPSO.ReleaseAndGetAddressOf() )
+            Cull.SceneArgsCsBlob.ReleaseAndGetAddressOf(), Cull.SceneArgsPSO.ReleaseAndGetAddressOf(), sceneArgsDefines )
         || !makeComputePSO( "VobCull.hlsl", "CSClearCounts", sceneArgsRs,
-            Cull.SceneClearCsBlob.ReleaseAndGetAddressOf(), Cull.SceneClearPSO.ReleaseAndGetAddressOf() ) ) {
+            Cull.SceneClearCsBlob.ReleaseAndGetAddressOf(), Cull.SceneClearPSO.ReleaseAndGetAddressOf(), sceneArgsDefines ) ) {
         Cull.SceneArgsPSO.Reset();
         Cull.SceneClearPSO.Reset();
     }
     if ( !makeComputePSO( "VobCull.hlsl", "CSBuildCasterArgs", sceneArgsRs,
-            Cull.SceneCasterArgsCsBlob.ReleaseAndGetAddressOf(), Cull.SceneCasterArgsPSO.ReleaseAndGetAddressOf() ) )
+            Cull.SceneCasterArgsCsBlob.ReleaseAndGetAddressOf(), Cull.SceneCasterArgsPSO.ReleaseAndGetAddressOf(), sceneArgsDefines ) )
         Cull.SceneCasterArgsPSO.Reset();
     if ( !makeComputePSO( "VobCull.hlsl", "CSBuildCubeArgs", sceneArgsRs,
-            Cull.SceneCubeArgsCsBlob.ReleaseAndGetAddressOf(), Cull.SceneCubeArgsPSO.ReleaseAndGetAddressOf() ) )
+            Cull.SceneCubeArgsCsBlob.ReleaseAndGetAddressOf(), Cull.SceneCubeArgsPSO.ReleaseAndGetAddressOf(), sceneArgsDefines ) )
         Cull.SceneCubeArgsPSO.Reset();
     return true;
 }
@@ -4563,7 +4589,7 @@ bool D3D12PipelineState::CreateWorldCull() {
     Rhi::Device* device = m_Device;
     if ( !device ) return false;
     D3D12RootLayout& rs = Layout( "CullWorld" );
-    rs.AddConstants( 0, 31, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 WorldCullCB
+    rs.AddPerDrawConstants( GdLayout_CullWorld::CB, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 WorldCullCB
     for ( UINT t = 0; t < 3; ++t )   // 1-3: t0 Sections, t1 Meshes, t2 Clusters (uploaded once)
         rs.AddSRV( t, D3D12_SHADER_VISIBILITY_ALL, 0, D3D12RootLayout::RootDataStatic );
     rs.AddSRV( 3, D3D12_SHADER_VISIBILITY_ALL );   // 4: t3 Materials, patched by in-frame copies
@@ -4608,7 +4634,7 @@ bool D3D12PipelineState::CreateMorphFold() {
     if ( !device ) return false;
 
     D3D12RootLayout& rs = Layout( "MorphFold" );
-    rs.AddConstants( 0, 8, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 MorphFoldCB
+    rs.AddPerDrawConstants( GdLayout_MorphFold::CB, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 MorphFoldCB
     // t0/t1 are the immutable per-prototype tables — uploaded once, never rewritten, so DATA_STATIC is safe.
     rs.AddSRV( 0, D3D12_SHADER_VISIBILITY_ALL, 0, D3D12RootLayout::RootDataStatic );   // 1: t0 Positions
     rs.AddSRV( 1, D3D12_SHADER_VISIBILITY_ALL, 0, D3D12RootLayout::RootDataStatic );   // 2: t1 Indices

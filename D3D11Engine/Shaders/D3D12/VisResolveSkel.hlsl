@@ -8,6 +8,7 @@
 #define SURFGRAD_ANALYTIC 1
 #define MATERIALCB_STATIC 1
 #define SHADE_SKEL_NO_CLIP 1
+#define GD_PUSH_LAYOUT_OFF 1   // its own root signature, not Skeletal's push layout
 #include "Skeletal.hlsl"
 #include "include/VertexFetch.hlsl"
 // Skeletal.hlsl holds t1..t5; the skeletal list of include/VisTriangle.hlsl moves above them.

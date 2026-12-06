@@ -1,3 +1,5 @@
+// Root constants: include/RootLayout_Skeletal.hlsli pushes the per-draw blocks (SkelDrawCB, MaterialCB, GhostCB).
+#include "include/RootLayout_Skeletal.hlsli"
 cbuffer FrameCB    : register(b0) { float4x4 ViewProj; };
 // Instance record + bone palettes (t3) and the per-draw SkelInstanceRow (b10) — see include/SkeletalInstance.hlsl.
 #include "include/SkeletalInstance.hlsl"

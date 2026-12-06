@@ -834,7 +834,7 @@
     <ClInclude Include="VulkanEngine\VulkanRhiInternal.h">
       <Filter>Engine\Vulkan</Filter>
     </ClInclude>
-    <ClInclude Include="VulkanEngine\VulkanSpirvPatch.h">
+    <ClInclude Include="VulkanEngine\VulkanSpirvReflect.h">
       <Filter>Engine\Vulkan</Filter>
     </ClInclude>
     <ClInclude Include="GothicAPIState.h">

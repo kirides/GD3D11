@@ -16,6 +16,39 @@
 
 #include "include/HiZTest.hlsl"
 
+// Root constants (include/RootLayout_Passes.hlsli). On Vulkan VobCullCB (CullVob) and SceneArgsCB (CullSceneArgs)
+// are pushed and VobPatchCB (CullPatch, once per frame) stays a uniform buffer. A module has one push block: the
+// CullSceneArgs entry points (CSClearCounts, CSBuild*Args) compile with VOBCULL_SCENE_ARGS, which switches the
+// CullVob layout off; the others switch CullSceneArgs off.
+//   VobCullCB: CullViewProj = the reversed-Z ViewProj the VOB passes use; HiZIndex = SRV heap slot of the Hi-Z
+//   pyramid (full mip chain), HiZWidth/Height its mip 0 (half the render resolution); EnableOcclusion 0 = frustum
+//   only (debug toggle / no Hi-Z). LodDistance @88, 0 = no LOD split (bucketing is per INSTANCE: Gothic reuses a
+//   few hundred visuals map-wide, so a per-visual decision would let one nearby barrel force full detail on every
+//   barrel in the world). MinMeshSize @92: GPU scene casters skip visuals with a smaller bbox diagonal.
+//   CullCamPosWS @96. OutputOffset @108: added to InstanceBase for the output element, 0 for the ring.
+//   Indoor/Outdoor/SmallRadius @112..120: GPU scene draw distances (pivot to camera). FocusSlot @124: GPU scene
+//   table index of the focused vob, 0xFFFFFFFF = none. MobRadius @128: GPU scene MOB snapshots, 0 = none.
+//   -> 144 B == 36 root constants.
+#define CULLVOB_FIELDS_CB( F, S ) F( S, float4x4, CullViewProj ) F( S, uint, VisualCount ) \
+    F( S, uint, HiZIndex ) F( S, uint, HiZWidth ) F( S, uint, HiZHeight ) F( S, uint, HiZMipCount ) \
+    F( S, uint, EnableOcclusion ) F( S, float, LodDistance ) F( S, float, MinMeshSize ) \
+    F( S, float3, CullCamPosWS ) F( S, uint, OutputOffset ) F( S, float, IndoorRadius ) \
+    F( S, float, OutdoorRadius ) F( S, float, SmallRadius ) F( S, uint, FocusSlot ) F( S, float, MobRadius ) \
+    F( S, float3, CullPad )
+//   SceneArgsCB: Opaque/AlphaCapacity = commands in the opaque list (from command 0) / the alpha list (from
+//   OpaqueCapacity); SceneOutputOffset = the cull's OutputOffset; UseLodIndices: casters draw the LOD range (outer
+//   cascades); FillCounter / InstanceCapacity: cube commands, CSCullSphere's fill counter in SceneCounts / the
+//   view's instance region.
+#define CULLSCENE_FIELDS_CB( F, S ) F( S, uint, TemplateCount ) F( S, uint, OpaqueCapacity ) \
+    F( S, uint, AlphaCapacity ) F( S, uint, SceneOutputOffset ) F( S, uint, UseLodIndices ) \
+    F( S, uint, FillCounter ) F( S, uint, InstanceCapacity )
+#ifdef VOBCULL_SCENE_ARGS
+#define GD_INACTIVE_CULLVOB GD_PROBE
+#else
+#define GD_INACTIVE_CULLSCENE GD_PROBE
+#endif
+#include "include/RootLayout_Passes.hlsli"
+
 // Mirrors D3D12GraphicsEngine::VobCullVisual (32 B) — one record per visible VISUAL, describing where its
 // instances live in the ring and the LOCAL-space bounding box shared by all of them.
 struct VobCullVisual
@@ -68,28 +101,7 @@ struct SceneInstanceGpu
 //--------------------------------------------------------------------------------------
 // Pass 1 — cull + compact
 //--------------------------------------------------------------------------------------
-cbuffer VobCullCB : register( b0 )
-{
-    float4x4 CullViewProj;      // same reversed-Z ViewProj the VOB passes use
-    uint     VisualCount;
-    uint     HiZIndex;          // SRV heap slot of the Hi-Z pyramid (full mip chain)
-    uint     HiZWidth;          // Hi-Z mip-0 dimensions (half the render resolution)
-    uint     HiZHeight;
-    uint     HiZMipCount;
-    uint     EnableOcclusion;   // 0 -> frustum cull only (debug toggle / no Hi-Z available)
-    // 0 = no LOD split. Bucketing must be per INSTANCE: Gothic reuses a few hundred visuals map-wide, so a
-    // per-visual decision would let one nearby barrel force full detail on every barrel in the world.
-    float    LodDistance;       // @88
-    float    MinMeshSize;       // @92  GPU scene casters: visuals with a smaller bbox diagonal are skipped
-    float3   CullCamPosWS;      // @96
-    uint     OutputOffset;      // @108 added to InstanceBase for the output element; 0 for the ring
-    float    IndoorRadius;      // @112 GPU scene draw distances (pivot to camera)
-    float    OutdoorRadius;     // @116
-    float    SmallRadius;       // @120
-    uint     FocusSlot;         // @124 GPU scene: table index of the focused vob, 0xFFFFFFFF = none
-    float    MobRadius;         // @128 GPU scene: MOB snapshots, 0 = none in this view
-    float3   CullPad;
-};                              // -> 144 B == 36 root constants
+GD_SLOT_CBUFFER( CULLVOB, CB, VobCullCB )                              // -> 144 B == 36 root constants
 
 StructuredBuffer<VobCullVisual>    Visuals       : register( t0 );
 #if VOB_SCENE
@@ -471,16 +483,7 @@ struct SceneTemplate
 #define SCENE_TEMPLATE_CASTER  4u   // a shadow-caster template; IndexCount/StartIndex name its near-cascade range
 #define SCENE_TEMPLATE_RESOLVED 8u  // caster: its diffuse is resident (or it has none)
 
-cbuffer SceneArgsCB : register( b0 )
-{
-    uint TemplateCount;
-    uint OpaqueCapacity;    // commands in the opaque list, which starts at command 0
-    uint AlphaCapacity;     // commands in the alpha list, which starts at command OpaqueCapacity
-    uint SceneOutputOffset; // the cull's OutputOffset
-    uint UseLodIndices;     // casters: draw the LOD range (outer cascades)
-    uint FillCounter;       // cube commands: index of CSCullSphere's fill counter in SceneCounts
-    uint InstanceCapacity;  // cube commands: the view's instance region
-};
+GD_SLOT_CBUFFER( CULLSCENE, CB, SceneArgsCB )
 
 StructuredBuffer<SceneTemplate> Templates     : register( t0 );
 StructuredBuffer<VobCullVisual> SceneVisuals  : register( t1 );

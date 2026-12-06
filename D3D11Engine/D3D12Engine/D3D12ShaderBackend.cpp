@@ -135,6 +135,7 @@ namespace {
     // GD_SHADER_ID -> "File.hlsl:Entry", for the heap-check reports.
     bool g_HeapCheck = false;
     bool g_Native16Bit = true;   // DXIL only; false on Polaris-class GPUs
+    bool g_PushLayouts = true;   // SPIR-V only: Rhi::Caps::PushLayouts
     std::mutex g_ShaderIdMutex;
     std::unordered_map<uint32_t, std::string> g_ShaderIds;
 
@@ -827,6 +828,8 @@ bool D3D12ShaderBackend::CompileImpl( const std::string& fileName, const char* e
     }
     AppendGlobalMacros( macros, fileName, target );
     if ( il == ShaderIL::DXIL && !g_Native16Bit ) macros.push_back( { "USE_FP16_LIGHTING", "0" } );   // also keys the cache
+    // The root signatures ignore their fixed push offsets then: every block a uniform buffer, so the cbuffers stay (PushLayout.hlsli).
+    if ( il == ShaderIL::SPIRV && !g_PushLayouts ) macros.push_back( { "GD_PUSH_LAYOUT_OFF", "1" } );
     char shaderId[16] = {};
     if ( g_HeapCheck ) {
         snprintf( shaderId, sizeof( shaderId ), "0x%08Xu", RegisterShaderId( shaderName ) );
@@ -874,6 +877,10 @@ bool D3D12ShaderBackend::CompileImpl( const std::string& fileName, const char* e
 
 void D3D12ShaderBackend::SetNative16Bit( bool enabled ) {
     g_Native16Bit = enabled;
+}
+
+void D3D12ShaderBackend::SetPushLayouts( bool enabled ) {
+    g_PushLayouts = enabled;
 }
 
 void D3D12ShaderBackend::SetHeapCheck( bool enabled ) {

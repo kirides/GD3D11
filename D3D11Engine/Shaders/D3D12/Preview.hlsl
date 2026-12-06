@@ -1,8 +1,34 @@
 // Single-VOB inventory-item preview (GInventory::DrawVobSingle). Mirrors D3D11's VS_Ex + PS_Preview_Textured
 // (RENDERMODE==1: plain textured, alpha-clip, no lighting/fog) — default (column-major) matrix packing, same
 // as World.hlsl/Vob.hlsl, so mul(float4(pos,1), M) is byte-for-byte identical to the row-major upload.
-cbuffer ViewProjCB : register(b0) { float4x4 ViewProj; };
-cbuffer WorldCB    : register(b1) { float4x4 World; float2 TexAniOffset; };   // material texAniMap scroll
+//
+// Three root signatures use this file (include/RootLayout_Passes.hlsli): Preview (VSMain, PSMain), PreviewSkeletal
+// (VSSkeletal with PREVIEW_SKELETAL, PSMain) and Ghost (VSMain, PSGhost, both with PREVIEW_GHOST). The define picks
+// the layout whose push block the module declares on Vulkan; the others are switched off.
+#define PREVIEW_FIELDS_WORLD( F, S ) F( S, float4x4, World ) F( S, float2, TexAniOffset )   // + material texAniMap scroll
+#define PREVSKEL_FIELDS_WORLD PREVIEW_FIELDS_WORLD
+#define GHOST_FIELDS_WORLD PREVIEW_FIELDS_WORLD
+#define GHOST_FIELDS_GHOST( F, S ) F( S, float, GhostAlpha )
+#if defined( PREVIEW_GHOST )
+#define PREVIEW_LAYOUT GHOST
+#define GD_INACTIVE_PREVIEW GD_PROBE
+#define GD_INACTIVE_PREVSKEL GD_PROBE
+#elif defined( PREVIEW_SKELETAL )
+#define PREVIEW_LAYOUT PREVSKEL
+#define GD_INACTIVE_PREVIEW GD_PROBE
+#define GD_INACTIVE_GHOST GD_PROBE
+#else
+#define PREVIEW_LAYOUT PREVIEW
+#define GD_INACTIVE_PREVSKEL GD_PROBE
+#define GD_INACTIVE_GHOST GD_PROBE
+#endif
+#include "include/RootLayout_Passes.hlsli"
+#define PREVIEW_CBUFFER_( prefix, slot, name ) GD_SLOT_CBUFFER( prefix, slot, name )
+#define PREVIEW_CBUFFER( slot, name ) PREVIEW_CBUFFER_( PREVIEW_LAYOUT, slot, name )
+#define GHOSTCB_DECL GD_SLOT_CBUFFER( GHOST, GHOST, GhostCB )   // include/GhostCB.hlsl
+
+cbuffer ViewProjCB : register(b0) { float4x4 ViewProj; };   // set once per pass: a uniform buffer on Vulkan
+PREVIEW_CBUFFER( WORLD, WorldCB )
 
 Texture2D    tx  : register(t0);
 SamplerState smp : register(s0);

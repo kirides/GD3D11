@@ -1,10 +1,13 @@
-cbuffer WorldCB : register(b0) { float4x4 ViewProj; };   // default column-major packing (see world shader)
+// Root constants: include/RootLayout_World.hlsli declares them for the World root signature (lists below + shared ones).
+#define WORLD_FIELDS_MATERIAL( F, S ) F( S, uint, _matN ) F( S, uint, _matO ) F( S, uint, MatDiffuseIndex ) F( S, float, _matStrength ) F( S, uint, MatDrawKey )
+#include "include/RootLayout_World.hlsli"
+WORLD_CBUFFER( VIEWPROJ, WorldCB )   // default column-major packing (see world shader)
 Texture2D    tx  : register(t0);                          // CSM shadow caster (PSShadowClip) still binds diffuse here
 SamplerState smp : register(s0);
 // b6 material indices (ExecuteIndirect, P2.11): the world depth prepass (PSClip) samples its diffuse bindless so
 // it can be driven by ExecuteIndirect like the color pass. Only MatDiffuseIndex (DWORD 2) is read here; the
 // normal/ORM slots share the layout with the world color shader's MaterialCB so ONE command signature drives both.
-cbuffer MaterialCB : register(b6) { uint _matN; uint _matO; uint MatDiffuseIndex; float _matStrength; uint MatDrawKey; };
+WORLD_CBUFFER( MATERIAL, MaterialCB )   // { _matN, _matO, MatDiffuseIndex, _matStrength, MatDrawKey }
 #include "include/MaterialFx.hlsl"
 #include "include/MotionVectors.hlsl"
 #include "include/WorldTessCB.hlsl"
@@ -41,7 +44,7 @@ VS_IN FetchWorldVertex( VS_ENTRY_IN e ) { return e; }
 // precise: see World.hlsl VS_OUT. wpos/wnrm/wtan/pom feed PomResolve (PSClip) and match World.hlsl's VS_OUT; PSShadowClip ignores them.
 struct VS_OUT { precise float4 clip : SV_POSITION; precise float2 uv : TEXCOORD0; precise float3 wpos : TEXCOORD1; precise float3 wnrm : TEXCOORD2; precise float4 wtan : TEXCOORD3; precise float4 pom : TEXCOORD4; };
 
-VS_OUT WorldDepthVS( VS_ENTRY_IN e, uniform bool pom )
+VS_OUT WorldDepthVS( VS_ENTRY_IN e, bool pom )
 {
     const VS_IN i = FetchWorldVertex( e );
     VS_OUT o;

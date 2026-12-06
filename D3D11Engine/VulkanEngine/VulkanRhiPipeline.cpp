@@ -1,13 +1,16 @@
 #include "../pch.h"
 #include "VulkanRhiInternal.h"
-#include "VulkanSpirvPatch.h"
+#include "VulkanSpirvReflect.h"
 #include "../Logger.h"
 #include "../RHI/ShaderNames.h"
+#include "../RHI/GpuDebug.h"
 
 #include <algorithm>
 #include <cctype>
 #include <string>
+#include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace VulkanRhi {
 
@@ -106,25 +109,95 @@ namespace VulkanRhi {
             return module;
         }
 
-        /** The stage's SPIR-V with the root signature's per-draw constants it reads lowered to push constants;
-            parameters the stage still reads as uniform buffers are added to `uboFallback`. */
-        std::vector<uint32_t> LowerStage( const D3D12_SHADER_BYTECODE& code, const RootSignatureImpl& rs, VkShaderStageFlags stage,
-            uint32_t& uboFallback ) {
+        uint64_t HashWords( const std::vector<uint32_t>& words );
+
+        std::string StageNames( VkShaderStageFlags s ) {
+            if ( ( s & VK_SHADER_STAGE_ALL ) == VK_SHADER_STAGE_ALL ) return "ALL";
+            std::string out;
+            auto add = [&]( VkShaderStageFlags bit, const char* n ) { if ( s & bit ) { if ( !out.empty() ) out += '|'; out += n; } };
+            add( VK_SHADER_STAGE_VERTEX_BIT, "VS" );
+            add( VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, "HS" );
+            add( VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, "DS" );
+            add( VK_SHADER_STAGE_GEOMETRY_BIT, "GS" );
+            add( VK_SHADER_STAGE_FRAGMENT_BIT, "PS" );
+            add( VK_SHADER_STAGE_COMPUTE_BIT, "CS" );
+            return out.empty() ? "-" : out;
+        }
+
+        /** -VKLOWERLOG, once per distinct (root signature, stage, module): the stage's push block and, per root constant
+            it reads, whether it gets it pushed or as a uniform buffer. */
+        void LogStage( const std::vector<uint32_t>& words, const RootSignatureImpl& rs, VkShaderStageFlags stage,
+            const std::vector<uint32_t>& uniforms, const std::string& psoName, const std::string& own ) {
+            static std::mutex mutex;
+            static std::unordered_set<uint64_t> seen;
+            const uint64_t hash = HashWords( words );
+            const uint64_t key = hash ^ ( std::hash<std::string>()( rs.m_Name ) * 31 ) ^ ( static_cast<uint64_t>( stage ) << 56 );
+            {
+                std::lock_guard<std::mutex> lock( mutex );
+                if ( !seen.insert( key ).second ) return;
+            }
+            std::string line = own;
+            for ( uint32_t i = 0; i < rs.m_Params.size(); ++i ) {
+                const RootSignatureImpl::Param& p = rs.m_Params[i];
+                if ( p.Kind != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS ) continue;
+                const bool ubo = std::find( uniforms.begin(), uniforms.end(), p.Binding ) != uniforms.end();
+                const bool pushed = ( rs.m_PushConstantParams & ( 1u << i ) ) && ( p.PushStages & stage );
+                if ( !ubo && !pushed ) continue;
+                line += std::format( " p{}(b{}, {} B): {};", i, p.Binding, p.ConstDwords * 4,
+                    ubo ? ( pushed ? "PUSHED BUT READ AS UBO" : "UBO" ) : std::format( "push @{}", p.PushOffset ) );
+            }
+            if ( line.empty() ) line = " no root constants";
+            // GD3D11_VKLOWER_DUMP=<dir>: the module as the pipeline gets it, for offline analysis.
+            char dir[MAX_PATH] = {};
+            std::string dumped;
+            if ( GetEnvironmentVariableA( "GD3D11_VKLOWER_DUMP", dir, MAX_PATH ) > 0 ) {
+                if ( FILE* f = fopen( std::format( "{}/{:016x}_{}.spv", dir, hash, StageNames( stage ) ).c_str(), "wb" ) ) {
+                    fwrite( words.data(), 4, words.size(), f );
+                    fclose( f );
+                }
+                dumped = std::format( " [dump {:016x}]", hash );
+            }
+            Logging::Inf( "VkLower pso '{}' rs '{}' {}:{}{}", psoName, rs.m_Name, StageNames( stage ), line, dumped );
+        }
+
+        /** The stage's SPIR-V, checked against the root signature (the RHI never rewrites it): a push block the shader
+            declares (include/RootLayout_*.hlsli) must be the root signature's and lie inside the stage's push range,
+            and a pushed root constant the stage reads as a uniform buffer instead is an error; it is added to
+            `uboFallback`, so command lists bind its uniform copy too and it still reads the right values. */
+        std::vector<uint32_t> CheckStage( const D3D12_SHADER_BYTECODE& code, const RootSignatureImpl& rs, VkShaderStageFlags stage,
+            uint32_t& uboFallback, const std::string& psoName ) {
             const uint32_t* first = static_cast<const uint32_t*>( code.pShaderBytecode );
             std::vector<uint32_t> words( first, first + code.BytecodeLength / 4 );
-            if ( !rs.m_PushConstantParams ) return words;
-            std::vector<SpirvPatch::PushBlock> blocks;
-            std::vector<uint32_t> params;
+            uint32_t rangeBegin = UINT32_MAX, rangeEnd = 0;   // the stage's push-constant range in the pipeline layout
             for ( uint32_t i = 0; i < rs.m_Params.size(); ++i ) {
                 const RootSignatureImpl::Param& p = rs.m_Params[i];
                 if ( !( rs.m_PushConstantParams & ( 1u << i ) ) || !( p.PushStages & stage ) ) continue;
-                blocks.push_back( { p.Binding, p.PushOffset, p.ConstDwords * 4 } );
-                params.push_back( i );
+                rangeBegin = std::min( rangeBegin, p.PushOffset );
+                rangeEnd = std::max( rangeEnd, p.PushOffset + p.ConstDwords * 4 );
             }
-            if ( blocks.empty() ) return words;
-            const std::vector<SpirvPatch::LowerResult> results = SpirvPatch::LowerUniformsToPushConstant( words, blocks );
-            for ( size_t b = 0; b < results.size(); ++b )
-                if ( results[b] == SpirvPatch::LowerResult::Unsupported ) uboFallback |= 1u << params[b];
+            std::string own;
+            const SpirvReflect::NativePushBlock block = SpirvReflect::FindNativePushBlock( words );
+            if ( block.Present ) {
+                const std::string expected = "type.PushConstant.GdPush_" + rs.m_Name;
+                const bool inside = block.End && rangeBegin <= block.Begin && block.End <= rangeEnd;
+                if ( block.TypeName != expected || !inside ) {
+                    Logging::Err( "Vulkan: '{}' {} declares push block '{}' ({}..{} B) but root signature '{}' gives the stage {}..{} B.",
+                        psoName, StageNames( stage ), block.TypeName, block.Begin, block.End, rs.m_Name,
+                        rangeBegin == UINT32_MAX ? 0 : rangeBegin, rangeEnd );
+                }
+                own = std::format( " own push block {} {}..{} B{};", block.TypeName.substr( block.TypeName.rfind( '.' ) + 1 ),
+                    block.Begin, block.End, block.TypeName == expected && inside ? "" : " MISMATCH" );
+            }
+            const std::vector<uint32_t> uniforms = SpirvReflect::UniformBindings( words );
+            for ( uint32_t i = 0; i < rs.m_Params.size(); ++i ) {
+                const RootSignatureImpl::Param& p = rs.m_Params[i];
+                if ( !( rs.m_PushConstantParams & ( 1u << i ) ) || !( p.PushStages & stage ) ) continue;
+                if ( std::find( uniforms.begin(), uniforms.end(), p.Binding ) == uniforms.end() ) continue;
+                Logging::Err( "Vulkan: '{}' {} reads b{} as a uniform buffer, but root signature '{}' pushes it (its layout header and "
+                    "the shader disagree).", psoName, StageNames( stage ), p.Binding, rs.m_Name );
+                uboFallback |= 1u << i;
+            }
+            if ( GpuDebug::VkLowerLog() ) LogStage( words, rs, stage, uniforms, psoName, own );
             return words;
         }
 
@@ -196,10 +269,11 @@ namespace VulkanRhi {
     void RootSignatureImpl::SetName( LPCWSTR ) {}
 
     HRESULT DeviceImpl::CreateRootSignature( const D3D12_ROOT_SIGNATURE_DESC1& desc, const char* debugName, Rhi::RootSignature** outRootSig,
-        uint32_t perDrawConstants ) {
+        uint32_t perDrawConstants, const uint32_t* pushOffsets ) {
         const char* name = debugName ? debugName : "?";
         ComPtr<RootSignatureImpl> rs;
         rs.Attach( new RootSignatureImpl( this ) );
+        rs->m_Name = name;
         std::vector<VkDescriptorSetLayoutBinding> bindings;
         std::vector<int> bindingOwner;   // root parameter per binding (-1: static sampler)
         int currentParam = -1;
@@ -245,6 +319,7 @@ namespace VulkanRhi {
             p.Kind = src.ParameterType;
             switch ( src.ParameterType ) {
             case D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS:
+                p.PerDraw = i < 32 && ( perDrawConstants & ( 1u << i ) ) != 0;
                 p.Binding = shiftOf( kShiftB, src.Constants.ShaderRegister, src.Constants.RegisterSpace );
                 p.Type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
                 p.ConstDwords = src.Constants.Num32BitValues;
@@ -370,27 +445,61 @@ namespace VulkanRhi {
         if ( CheckResult( vkCreateDescriptorSetLayout( Vk(), &lci, nullptr, &rs->m_PushLayout ), "vkCreateDescriptorSetLayout (push)" ) )
             return E_FAIL;
 
-        // Per-draw constants are packed into the push constants in parameter order; they keep their uniform
-        // binding for shader stages the SPIR-V rewrite can't lower (VulkanSpirvPatch.h).
+        // Which root constants are push constants: with Caps::PushLayouts, the blocks a layout header places
+        // (include/RootLayout_*.hlsli: blocks set per draw or dispatch; the shaders declare the push block themselves),
+        // at the header's offsets. Every other root constant is a uniform buffer: set once per frame or pass, it is
+        // uploaded once per distinct value and bound when it changes (CommandListImpl::FlushBindings), and its shaders
+        // keep their cbuffer. Without push layouts (< 256 B) nothing is pushed. A header puts per-draw blocks
+        // first, reaching VS/PS only: ExecuteIndirect's push-constant tokens address them, and no range of a stage DGC
+        // can't name (HS/DS/GS) may reach their bytes.
+        const bool inputAssembler = ( desc.Flags & D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT ) != 0;
+        auto pushStagesOf = [&]( uint32_t i, bool perDraw ) {
+            VkShaderStageFlags s = StagesOf( desc.pParameters[i].ShaderVisibility );
+            // An ALL per-draw block of a vertex-input (graphics) signature only reaches VS and PS, which keeps it
+            // DGC-able; other ALL blocks reach every graphics stage (the tessellation DS reads ViewProj) and compute.
+            if ( s == VK_SHADER_STAGE_ALL )
+                s = perDraw && inputAssembler ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+                    : VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT;
+            return s;
+        };
+        auto isConstants = [&]( uint32_t i ) { return rs->m_Params[i].Kind == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; };
+        // A layout header's blocks: a fixed push offset, or kept a uniform buffer (frame-static data).
+        auto keepsUbo = [&]( uint32_t i ) {
+            return m_Caps.PushLayouts && pushOffsets && pushOffsets[i] == Rhi::kUboPushOffset && isConstants( i );
+        };
+        auto hasFixedOffset = [&]( uint32_t i ) {
+            return m_Caps.PushLayouts && pushOffsets && pushOffsets[i] != Rhi::kAutoPushOffset && !keepsUbo( i ) && isConstants( i );
+        };
         std::vector<VkPushConstantRange> blocks;
         uint32_t pushBytes = 0;
         for ( uint32_t i = 0; i < rs->m_Params.size() && i < 32; ++i ) {
+            if ( !hasFixedOffset( i ) ) continue;
             RootSignatureImpl::Param& p = rs->m_Params[i];
-            if ( !( perDrawConstants & ( 1u << i ) ) || p.Kind != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS ) continue;
-            const uint32_t bytes = p.ConstDwords * 4;
-            if ( pushBytes + bytes > VkCaps().MaxPushConstantsSize ) {
-                Logging::Wrn( "Vulkan: root signature '{}' parameter {} exceeds the {}-byte push constants; it stays a uniform buffer.",
-                    name, i, VkCaps().MaxPushConstantsSize );
-                continue;
+            const uint32_t offset = pushOffsets[i] * 4, bytes = p.ConstDwords * 4;
+            bool fits = offset + bytes <= VkCaps().MaxPushConstantsSize;
+            for ( const VkPushConstantRange& b : blocks )
+                if ( offset < b.offset + b.size && b.offset < offset + bytes ) fits = false;
+            if ( !fits ) {
+                // The layout header and the root signature disagree (overlap, or past the device limit): the shaders'
+                // push blocks would read the wrong bytes, and they have no uniform buffer to fall back to.
+                Logging::Err( "Vulkan: root signature '{}' parameter {} has push offset {} B ({} B) that overlaps another or exceeds {} B.",
+                    name, i, offset, bytes, VkCaps().MaxPushConstantsSize );
+                return E_INVALIDARG;
             }
-            p.PushOffset = pushBytes;
-            p.PushStages = StagesOf( desc.pParameters[i].ShaderVisibility );
-            // An ALL block of a vertex-input (graphics) signature only reaches VS and PS here, which keeps it DGC-able
-            if ( p.PushStages == VK_SHADER_STAGE_ALL && ( desc.Flags & D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT ) )
-                p.PushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-            blocks.push_back( { p.PushStages, pushBytes, bytes } );
-            pushBytes += bytes;
+            p.PushOffset = offset;
+            p.PushStages = pushStagesOf( i, ( perDrawConstants & ( 1u << i ) ) != 0 );
+            blocks.push_back( { p.PushStages, offset, bytes } );
+            pushBytes = std::max( pushBytes, offset + bytes );
             rs->m_PushConstantParams |= 1u << i;
+        }
+        if ( m_Caps.PushLayouts ) {
+            for ( uint32_t i = 0; i < rs->m_Params.size() && i < 32; ++i ) {
+                // A per-draw block without a header slot works as a uniform buffer, but ExecuteIndirect then replays
+                // its draws one by one (CommandListImpl::ExecuteIndirect): give it a slot.
+                if ( ( perDrawConstants & ( 1u << i ) ) && isConstants( i ) && !hasFixedOffset( i ) )
+                    Logging::Wrn( "Vulkan: root signature '{}' parameter {} is set per draw but has no push slot in a layout header; "
+                        "it is a uniform buffer.", name, i );
+            }
         }
         // Vulkan allows each stage in one range only: give every stage one range from its first block to the end
         // of its last, and merge stages whose ranges match. A push then names every stage whose range covers it.
@@ -412,6 +521,32 @@ namespace VulkanRhi {
             if ( p.PushOffset == RootSignatureImpl::kNoPush ) continue;
             for ( const VkPushConstantRange& r : pushRanges )
                 if ( r.offset < p.PushOffset + p.ConstDwords * 4 && p.PushOffset < r.offset + r.size ) p.PushCmdStages |= r.stageFlags;
+        }
+
+        if ( GpuDebug::VkLowerLog() ) {
+            uint32_t constBytes = 0;
+            for ( const RootSignatureImpl::Param& p : rs->m_Params ) constBytes += p.ConstDwords * 4;
+            Logging::Inf( "VkLower rs '{}': {} params, {} root-constant bytes, {} pushed of {} push-constant bytes; flags 0x{:x}",
+                name, rs->m_Params.size(), constBytes, pushBytes, VkCaps().MaxPushConstantsSize, static_cast<uint32_t>( desc.Flags ) );
+            static const char* const kKinds[] = { "table", "constants", "CBV", "SRV", "UAV" };
+            for ( uint32_t i = 0; i < rs->m_Params.size(); ++i ) {
+                const RootSignatureImpl::Param& p = rs->m_Params[i];
+                const D3D12_ROOT_PARAMETER1& src = desc.pParameters[i];
+                const char* kind = static_cast<uint32_t>( p.Kind ) < 5 ? kKinds[p.Kind] : "?";
+                std::string what;
+                if ( p.Kind == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS ) {
+                    what = std::format( "b{} {} dwords{} -> {}", src.Constants.ShaderRegister, p.ConstDwords,
+                        ( perDrawConstants & ( 1u << i ) ) ? " per-draw" : "",
+                        p.PushOffset != RootSignatureImpl::kNoPush
+                            ? std::format( "push @{} stages {} cmd {}", p.PushOffset, StageNames( p.PushStages ), StageNames( p.PushCmdStages ) )
+                            : std::string( keepsUbo( i ) ? "UBO (layout header)" : "UBO" ) );
+                } else if ( p.Kind == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE ) {
+                    what = std::format( "{} slots", p.Table.size() );
+                } else {
+                    what = std::format( "reg {}", src.Descriptor.ShaderRegister );
+                }
+                Logging::Inf( "VkLower rs '{}'   p{} {} vis {}: {}", name, i, kind, StageNames( StagesOf( src.ShaderVisibility ) ), what );
+            }
         }
 
         const VkDescriptorSetLayout sets[] = { rs->m_PushLayout, m_BindlessLayout };
@@ -464,6 +599,8 @@ namespace VulkanRhi {
             { &desc->DS, VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT }, { &desc->GS, VK_SHADER_STAGE_GEOMETRY_BIT },
             { &desc->PS, VK_SHADER_STAGE_FRAGMENT_BIT },
         };
+        const std::string psoName = GpuDebug::VkLowerLog() ? ShaderNames::Describe( desc->VS.pShaderBytecode, desc->VS.BytecodeLength,
+            desc->PS.pShaderBytecode, desc->PS.BytecodeLength ) : std::string();
         SpirvInfo infos[5];
         std::vector<uint32_t> words[5];
         VkShaderStageFlagBits bits[5] = {};
@@ -476,7 +613,7 @@ namespace VulkanRhi {
                 Logging::Wrn( "Vulkan: a pipeline was handed a shader that is not SPIR-V." );
                 return E_INVALIDARG;
             }
-            words[stageCount] = LowerStage( *s.Code, *rs, s.Bit, uboFallback );
+            words[stageCount] = CheckStage( *s.Code, *rs, s.Bit, uboFallback, psoName );
             bits[stageCount] = s.Bit;
             if ( s.Bit == VK_SHADER_STAGE_VERTEX_BIT ) vsInfo = infos[stageCount];
             ++stageCount;
@@ -725,7 +862,8 @@ namespace VulkanRhi {
             return E_INVALIDARG;
         }
         uint32_t uboFallback = 0;
-        const std::vector<uint32_t> words = LowerStage( desc->CS, *rs, VK_SHADER_STAGE_COMPUTE_BIT, uboFallback );
+        const std::vector<uint32_t> words = CheckStage( desc->CS, *rs, VK_SHADER_STAGE_COMPUTE_BIT, uboFallback,
+            GpuDebug::VkLowerLog() ? ShaderNames::Lookup( desc->CS.pShaderBytecode, desc->CS.BytecodeLength ) : std::string() );
         VkShaderModule module = CreateModule( this, { words.data(), words.size() * sizeof( uint32_t ) } );
         if ( !module ) return E_FAIL;
         VkComputePipelineCreateInfo ci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };

@@ -282,6 +282,10 @@ namespace VulkanRhi {
         m_Caps.TypedUAVLoadAdditionalFormats = ( r11g11b10.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT ) != 0;
         m_Caps.RootSignature11 = true;
         m_Caps.ShaderStoresAllStages = vk.VertexStoresAndAtomics && vk.FragmentStoresAndAtomics;
+        m_Caps.PushLayouts = vk.MaxPushConstantsSize >= 256;
+        if ( !m_Caps.PushLayouts )
+            Logging::Err( "Vulkan: the device has {} push-constant bytes, 256 needed: root constants fall back to uniform buffers "
+                "and GPU-culled draws are skipped.", vk.MaxPushConstantsSize );
         m_Caps.Tessellation = vk.TessellationShader;
         m_Caps.Integrated = vk.DeviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
         // GPU_UPLOAD = device-local + host-visible + coherent: the 256 MB BAR, or all of VRAM with ReBAR.
@@ -483,11 +487,39 @@ namespace VulkanRhi {
         m_Stats.Writes += s.Writes;
         m_Stats.Scopes += s.Scopes;
         m_Stats.PushConstants += s.PushConstants;
+        m_Stats.PushConstantBytes += s.PushConstantBytes;
+        m_Stats.ConstUploads += s.ConstUploads;
+        m_Stats.ConstUploadBytes += s.ConstUploadBytes;
+        m_Stats.ConstUboReused += s.ConstUboReused;
+        m_Stats.ConstUboWritesSkipped += s.ConstUboWritesSkipped;
+        m_Stats.WritesConstUbo += s.WritesConstUbo;
+        m_Stats.WritesRootCbv += s.WritesRootCbv;
+        m_Stats.WritesRootBuffer += s.WritesRootBuffer;
+        m_Stats.WritesTable += s.WritesTable;
+        m_Stats.DgcUboFallbacks += s.DgcUboFallbacks;
         m_Stats.Generated += s.Generated;
         m_Stats.IndirectTicks += s.IndirectTicks;
         m_Stats.DrawTicks += s.DrawTicks;
         m_Stats.PushTicks += s.PushTicks;
         m_Stats.DriverDrawTicks += s.DriverDrawTicks;
+    }
+
+    void DeviceImpl::AddConstUse( const std::unordered_map<uint64_t, ConstUse>& uses ) {
+        std::lock_guard<std::mutex> lock( m_StatsMutex );
+        for ( const auto& kv : uses ) {
+            const ConstUse& u = kv.second;
+            const RootSignatureImpl::Param& p = u.Rs->m_Params[u.Param];
+            ConstUseTotal& t = m_ConstUse[u.Rs->m_Name + "/" + std::to_string( u.Param )];
+            t.Rs = u.Rs->m_Name;
+            t.Param = u.Param;
+            t.Register = p.Binding;
+            t.Dwords = p.ConstDwords;
+            t.PushOffset = p.PushOffset;
+            t.PerDraw = p.PerDraw;
+            t.Sets += u.Sets;
+            t.Flushes += u.Flushes;
+            for ( uint64_t v : u.Values ) t.Frame.insert( v );
+        }
     }
 
     void DeviceImpl::NotePresent() {
@@ -514,6 +546,37 @@ namespace VulkanRhi {
             m_FrameMs[m_FrameSamples++] = static_cast<float>( ( now.QuadPart - m_LastPresentTicks ) * 1000.0 / freq.QuadPart );
         }
         m_LastPresentTicks = now.QuadPart;
+        if ( GpuDebug::VkLowerLog() ) {
+            // Per root-constant parameter: sets, uploads it would cost as a uniform buffer, distinct values, per frame.
+            std::vector<ConstUseTotal> report;
+            {
+                std::lock_guard<std::mutex> lock( m_StatsMutex );
+                for ( auto& kv : m_ConstUse ) {
+                    kv.second.DistinctSum += kv.second.Frame.size();
+                    kv.second.Frame.clear();
+                }
+                if ( ++m_ConstUsePresents >= kStatsPresents * 5 ) {
+                    for ( auto& kv : m_ConstUse ) {
+                        ConstUseTotal t = kv.second;
+                        t.Frame.clear();
+                        report.push_back( std::move( t ) );
+                    }
+                    m_ConstUse.clear();
+                }
+            }
+            if ( !report.empty() ) {
+                const double f = m_ConstUsePresents;
+                m_ConstUsePresents = 0;
+                std::sort( report.begin(), report.end(), []( const ConstUseTotal& a, const ConstUseTotal& b ) {
+                    return a.Flushes * ( ( a.Dwords * 4 + 15 ) & ~15u ) > b.Flushes * ( ( b.Dwords * 4 + 15 ) & ~15u ); } );
+                for ( const ConstUseTotal& t : report ) {
+                    Logging::Inf( "VkLower use rs '{}' p{} b{} {} dwords{} {}: per frame {:.2f} sets, {:.2f} flushes ({:.0f} ring bytes as UBO), "
+                        "{:.2f} distinct values", t.Rs, t.Param, t.Register, t.Dwords, t.PerDraw ? " per-draw" : "",
+                        t.PushOffset != RootSignatureImpl::kNoPush ? std::format( "push@{}", t.PushOffset ) : std::string( "UBO" ),
+                        t.Sets / f, t.Flushes / f, t.Flushes * ( ( t.Dwords * 4 + 15 ) & ~15u ) / f, t.DistinctSum / f );
+                }
+            }
+        }
         if ( ++m_StatsPresents >= kStatsPresents ) {
             RecordStats s;
             {
@@ -542,6 +605,10 @@ namespace VulkanRhi {
                 waited( Wait::Acquire ), waited( Wait::Present ), waited( Wait::Submit ), waited( Wait::Latency ),
                 s.Draws / f, s.Replayed / f, s.Pushes / f, s.Writes / f, s.PushConstants / f, s.Generated / f, s.Scopes / f, submits / f,
                 f, pipelines, m_SharedPipelineHits.exchange( 0 ), m_ResourcesCreated.exchange( 0 ), m_HeapWrites.exchange( 0 ) );
+            Logging::Inf( "Vulkan root bindings per frame: {} root-constant UBO uploads ({} bytes), {} reused, {} rebinds skipped; descriptor "
+                "writes: {} root-constant UBOs, {} root CBVs, {} root SRV/UAVs, {} table slots; {} push-constant bytes; {} ExecuteIndirects replayed for UBO-read constants.",
+                s.ConstUploads / f, s.ConstUploadBytes / f, s.ConstUboReused / f, s.ConstUboWritesSkipped / f, s.WritesConstUbo / f, s.WritesRootCbv / f, s.WritesRootBuffer / f,
+                s.WritesTable / f, s.PushConstantBytes / f, s.DgcUboFallbacks / f );
             Logging::Inf( "Vulkan recording per frame, summed over threads: ExecuteIndirect {:.2f} ms, direct draws/dispatches {:.2f} ms; "
                 "of both, driver push descriptors {:.2f} ms and driver draw calls {:.2f} ms.",
                 ms( s.IndirectTicks ), ms( s.DrawTicks ), ms( s.PushTicks ), ms( s.DriverDrawTicks ) );

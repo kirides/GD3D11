@@ -22,6 +22,7 @@
 #define VIS_REG_WORLD_IB   t9
 #define VIS_REG_EARLY_IB   t10
 #define VIS_REG_LATE_IB    t11
+#define GD_PUSH_LAYOUT_OFF 1   // its own root signature, not World's push layout
 #include "World.hlsl"
 #include "include/VisTriangle.hlsl"
 

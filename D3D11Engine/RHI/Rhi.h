@@ -238,6 +238,12 @@ namespace Rhi {
         virtual bool GetContainingOutputHdr( float& maxNits, float& minNits, float& maxFullFrameNits ) = 0;
     };
 
+    /** CreateRootSignature: a root-constant parameter without a fixed push offset. */
+    constexpr uint32_t kAutoPushOffset = 0xFFFFFFFFu;
+    /** CreateRootSignature: root constants kept a uniform buffer on Vulkan (set once or a few times per frame), never
+        pushed; = GD_PUSH_KEEP_UBO of Shaders/D3D12/include/PushLayout.hlsli. */
+    constexpr uint32_t kUboPushOffset = 0xFFFFFFFEu;
+
     /** What the device can do; filled once at creation. */
     struct Caps {
         Backend      Api = Backend::D3D12;
@@ -261,6 +267,12 @@ namespace Rhi {
         bool Integrated = false;
         /** D3D12 only: the UMA's CPU and GPU caches are coherent (ARCHITECTURE1.CacheCoherentUMA). Logged for now. */
         bool CacheCoherentUma = false;
+        /** Vulkan: root constants with an explicit push offset (D3D12RootLayout::AddConstantsAt, the shared
+            include/RootLayout_*.hlsli headers) are pushed there, SPIR-V is compiled with those headers' push blocks,
+            and every other root constant is a uniform buffer. Needs 256 push-constant bytes (every
+            desktop GPU has them); without, every root constant is a uniform buffer and GPU-written ExecuteIndirects
+            with root-constant tokens are skipped, so the frame misses geometry. Unused on D3D12. */
+        bool PushLayouts = false;
         UINT VendorId = 0;
         LUID AdapterLuid = {};
     };
@@ -311,9 +323,12 @@ namespace Rhi {
 
         // --- Pipelines ---
         /** Takes the 1.1 form; a device without 1.1 drops the per-parameter promises (always valid, see D3D12RootLayout).
-            Bit i of `perDrawConstants` marks root constants i as set per draw: Vulkan pushes them, D3D12 ignores the hint. */
+            Bit i of `perDrawConstants` marks root constants i as set per draw (ExecuteIndirect tokens); D3D12 ignores it.
+            `pushOffsets` is null or holds, per root parameter, the push-constant offset in dwords of root constants
+            (kAutoPushOffset: none; kUboPushOffset: keep a uniform buffer). Vulkan uses them when Caps::PushLayouts
+            is on; D3D12 ignores them. */
         virtual HRESULT CreateRootSignature( const D3D12_ROOT_SIGNATURE_DESC1& desc, const char* debugName, RootSignature** outRootSig,
-            uint32_t perDrawConstants ) = 0;
+            uint32_t perDrawConstants, const uint32_t* pushOffsets ) = 0;
         virtual HRESULT CreateGraphicsPipelineState( const GraphicsPipelineStateDesc* desc, PipelineState** outPso ) = 0;
         virtual HRESULT CreateComputePipelineState( const ComputePipelineStateDesc* desc, PipelineState** outPso ) = 0;
         virtual HRESULT CreateCommandSignature( const D3D12_COMMAND_SIGNATURE_DESC* desc, RootSignature* rootSig,

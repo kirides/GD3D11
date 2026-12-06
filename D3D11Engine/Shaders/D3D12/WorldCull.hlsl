@@ -56,23 +56,20 @@ struct WorldMaterial
 #define WORLD_MATERIAL_ALPHA  1u
 #define WORLD_MATERIAL_READY  2u   // its texture is resident (or it has none)
 
-cbuffer WorldCullCB : register( b0 )
-{
-    float4x4 CullViewProj;      // world -> D3D clip space (x,y in [-w,w], z in [0,w])
-    float3   CamPos;
-    float    SectionRadiusSq;   // main view: sections farther than this are skipped; 0 = no limit
-    uint     MeshCount;
-    uint     ViewFlags;         // VIEW_*
-    uint     OpaqueCapacity;    // commands in the opaque list, which starts at command 0
-    uint     AlphaCapacity;     // commands in the alpha list, which starts at command OpaqueCapacity
-    uint     WetNormalSlot;     // rain normal for materials without one; 0xFFFFFFFF = dry
-    float    WetNormalStrength;
-    uint     DefaultOrm;
-    uint     MaterialCount;
-    int      CamSectionX;       // VIEW_GRID_RADIUS: the camera's section and the radius in sections
-    int      CamSectionY;
-    int      SectionGridRadius;
-};
+// b0 WorldCullCB, pushed (include/RootLayout_Passes.hlsli):
+//   CullViewProj       world -> D3D clip space (x,y in [-w,w], z in [0,w])
+//   SectionRadiusSq    main view: sections farther than this are skipped; 0 = no limit
+//   ViewFlags          VIEW_*
+//   OpaqueCapacity     commands in the opaque list, which starts at command 0
+//   AlphaCapacity      commands in the alpha list, which starts at command OpaqueCapacity
+//   WetNormalSlot      rain normal for materials without one; 0xFFFFFFFF = dry
+//   CamSectionX/Y, SectionGridRadius   VIEW_GRID_RADIUS: the camera's section and the radius in sections
+#define CULLWORLD_FIELDS_CB( F, S ) F( S, float4x4, CullViewProj ) F( S, float3, CamPos ) F( S, float, SectionRadiusSq ) \
+    F( S, uint, MeshCount ) F( S, uint, ViewFlags ) F( S, uint, OpaqueCapacity ) F( S, uint, AlphaCapacity ) \
+    F( S, uint, WetNormalSlot ) F( S, float, WetNormalStrength ) F( S, uint, DefaultOrm ) F( S, uint, MaterialCount ) \
+    F( S, int, CamSectionX ) F( S, int, CamSectionY ) F( S, int, SectionGridRadius )
+#include "include/RootLayout_Passes.hlsli"
+GD_SLOT_CBUFFER( CULLWORLD, CB, WorldCullCB )
 #define VIEW_MAIN         1u   // WORLD_MESH_MAIN meshes with full materials, else casters with diffuse only
 #define VIEW_NO_FRUSTUM   2u
 #define VIEW_FEEDBACK     4u   // mark the materials of drawn meshes in MaterialSeen

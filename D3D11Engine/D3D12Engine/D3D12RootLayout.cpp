@@ -6,6 +6,8 @@
 
 using Microsoft::WRL::ComPtr;
 
+static_assert( GD_UBO == Rhi::kUboPushOffset, "PushLayout.hlsli GD_UBO must match Rhi::kUboPushOffset" );
+
 namespace {
     D3D12_STATIC_SAMPLER_DESC MakeSampler( UINT shaderRegister, D3D12_SHADER_VISIBILITY vis,
         D3D12_FILTER filter, D3D12_TEXTURE_ADDRESS_MODE address ) {
@@ -45,6 +47,7 @@ UINT D3D12RootLayout::AddConstants( UINT shaderRegister, UINT num32BitValues, D3
     p.ShaderRegister = shaderRegister;
     p.Space = space;
     p.Num32BitValues = num32BitValues;
+    p.PushOffset = Rhi::kAutoPushOffset;
     m_Params.push_back( p );
     return static_cast<UINT>( m_Params.size() - 1 );
 }
@@ -52,6 +55,18 @@ UINT D3D12RootLayout::AddConstants( UINT shaderRegister, UINT num32BitValues, D3
 UINT D3D12RootLayout::AddPerDrawConstants( UINT shaderRegister, UINT num32BitValues, D3D12_SHADER_VISIBILITY vis, UINT space ) {
     const UINT index = AddConstants( shaderRegister, num32BitValues, vis, space );
     if ( index < 32 ) m_PerDrawConstants |= 1u << index;
+    return index;
+}
+
+UINT D3D12RootLayout::AddConstantsAt( UINT shaderRegister, UINT num32BitValues, UINT pushOffsetDwords, D3D12_SHADER_VISIBILITY vis ) {
+    const UINT index = AddConstants( shaderRegister, num32BitValues, vis );
+    m_Params[index].PushOffset = pushOffsetDwords;
+    return index;
+}
+
+UINT D3D12RootLayout::AddPerDrawConstantsAt( UINT shaderRegister, UINT num32BitValues, UINT pushOffsetDwords, D3D12_SHADER_VISIBILITY vis ) {
+    const UINT index = AddPerDrawConstants( shaderRegister, num32BitValues, vis );
+    m_Params[index].PushOffset = pushOffsetDwords;
     return index;
 }
 
@@ -167,8 +182,14 @@ bool D3D12RootLayout::Build( Rhi::Device* device, D3D12_ROOT_SIGNATURE_FLAGS fla
     }
 
     std::vector<D3D12_ROOT_PARAMETER1> params1( m_Params.size() );
+    std::vector<uint32_t> pushOffsets( m_Params.size(), Rhi::kAutoPushOffset );
+    bool anyPushOffset = false;
     for ( size_t i = 0; i < m_Params.size(); ++i ) {
         const ParamInfo& src = m_Params[i];
+        if ( src.Type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS && src.PushOffset != Rhi::kAutoPushOffset ) {
+            pushOffsets[i] = src.PushOffset;
+            anyPushOffset = true;
+        }
         D3D12_ROOT_PARAMETER1& dst1 = params1[i];
         dst1 = {};
         dst1.ParameterType = src.Type;
@@ -197,7 +218,8 @@ bool D3D12RootLayout::Build( Rhi::Device* device, D3D12_ROOT_SIGNATURE_FLAGS fla
     desc1.NumStaticSamplers = static_cast<UINT>( m_StaticSamplers.size() );
     desc1.pStaticSamplers = m_StaticSamplers.empty() ? nullptr : m_StaticSamplers.data();
     desc1.Flags = flags;
-    return SUCCEEDED( device->CreateRootSignature( desc1, m_DebugName, m_RootSig.ReleaseAndGetAddressOf(), m_PerDrawConstants ) );
+    return SUCCEEDED( device->CreateRootSignature( desc1, m_DebugName, m_RootSig.ReleaseAndGetAddressOf(), m_PerDrawConstants,
+        anyPushOffset ? pushOffsets.data() : nullptr ) );
 }
 
 // ---- Validation -------------------------------------------------------------------------------
@@ -265,7 +287,7 @@ namespace {
     //
     // Two things are deliberately not used here. The cbuffer's own Size is rounded up to 16 bytes, which
     // would flag every 1-DWORD constant block (World.hlsl's b7 AOCB). The full set of DECLARED members
-    // would flag explicit trailing padding — `cbuffer GhostCB { float GhostAlpha; float3 _GhostPad; }`
+    // would flag explicit trailing padding — `cbuffer CB { float Alpha; float3 _Pad; }`
     // reaches 16 bytes on paper while the shader only ever reads the first 4, and supplying 1 root
     // constant for it is correct. So only D3D_SVF_USED members count: that is exactly the set whose
     // contents have to be real, and it still catches the actual bug (a member the shader reads sitting

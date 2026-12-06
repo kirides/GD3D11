@@ -70,6 +70,8 @@ public:
     static void SetHeapCheck( bool enabled );
     // false: DXIL compiles without -enable-16bit-types and with USE_FP16_LIGHTING=0. Set before the first compile.
     static void SetNative16Bit( bool enabled );
+    // false: SPIR-V compiles with GD_PUSH_LAYOUT_OFF (include/PushLayout.hlsli), as Rhi::Caps::PushLayouts says. Set before the first compile.
+    static void SetPushLayouts( bool enabled );
     static bool IsHeapCheckEnabled();
     // "File.hlsl:Entry" for a GD_SHADER_ID a heap-check report carries.
     static std::string ShaderNameForId( uint32_t id );

@@ -16,7 +16,11 @@
 //--------------------------------------------------------------------------------------
 
 cbuffer FxViewProjCB : register( b0 ) { float4x4 ViewProj; };
-cbuffer FxWorldCB    : register( b1 ) { float4x4 World; };
+// FxWorldCB and FxMaterialCB (below) are pushed per draw (include/RootLayout_Passes.hlsli).
+#define FX_FIELDS_WORLD( F, S ) F( S, float4x4, World )
+#define FX_FIELDS_MATERIAL( F, S ) F( S, uint, DiffuseIndex ) F( S, uint, Flags ) F( S, float, AlphaRef ) F( S, uint, TransparencyFrameIndex )
+#include "include/RootLayout_Passes.hlsli"
+GD_SLOT_CBUFFER( FX, WORLD, FxWorldCB )
 // Per-pass behaviour flags. Each D3D11 pass binds a different pixel shader; rather than two D3D12 shader
 // permutations for four lines of difference, the caller selects the behaviour it needs:
 //   FX_ALPHA_TEST    — PS_World's unconditional DoAlphaTest(color.a) against FF_AlphaRef (quad marks)
@@ -28,13 +32,10 @@ cbuffer FxWorldCB    : register( b1 ) { float4x4 World; };
 // Bits 2-3: TF_MODE_* fog/blend mode of the draw (include/TransparencyFog.hlsl).
 #define FX_FOG_MODE( f ) ( ( ( f ) >> 2 ) & 3u )
 
-cbuffer FxMaterialCB : register( b2 )
-{
-    uint  DiffuseIndex;     // SRV heap slot of the diffuse texture (bindless)
-    uint  Flags;            // FX_* bits above
-    float AlphaRef;         // Gothic's live FF_AlphaRef (GraphicsState), the same value D3D11 uploads
-    uint  TransparencyFrameIndex;   // heap CBV of TransparencyFrameData, 0xFFFFFFFF = unavailable
-};
+// FxMaterialCB: DiffuseIndex = SRV heap slot of the diffuse texture (bindless), Flags = FX_* bits above, AlphaRef =
+// Gothic's live FF_AlphaRef (GraphicsState, the same value D3D11 uploads), TransparencyFrameIndex = heap CBV of
+// TransparencyFrameData, 0xFFFFFFFF = unavailable.
+GD_SLOT_CBUFFER( FX, MATERIAL, FxMaterialCB )
 
 #include "include/TransparencyFog.hlsl"
 #include "include/MaterialFx.hlsl"
