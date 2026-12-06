@@ -39,6 +39,7 @@
 #include "ImGuiShim.h"
 #include "zCInput.h"
 #include "TextureStreamer.h"
+#include "TextureHeaders.h"
 #include "zCBspTree.h"
 #include "BaseLineRenderer.h"
 #include "D3D11PShader.h"
@@ -1620,6 +1621,26 @@ void GothicAPI::OnWorldLoaded() {
     }
 
     LoadedWorldInfo->BspTree = oCGame::GetGame()->_zCSession_world->GetBspTree();
+
+    // Know which world textures have alpha before any of them is loaded (see TextureHeaders.h). Vob textures are
+    // read on demand as their visuals are converted.
+    if ( Engine::IsModernBackend() ) {
+        std::vector<std::string> keys;
+        std::unordered_set<zCTexture*> seen;
+        auto add = [&]( auto&& self, zCTexture* tex ) -> void {
+            if ( !tex || !seen.insert( tex ).second ) return;
+            keys.emplace_back( TextureHeaders::KeyOf( tex ) );
+            for ( int i = 0; i < zCTexture::zTEX_MAX_ANIS; ++i ) {
+                if ( tex->GetNumAniFrames()[i] ) self( self, tex->GetNextAni()[i] );
+            }
+        };
+        for ( auto& [x, row] : State->WorldSections ) {
+            for ( auto& [y, section] : row ) {
+                for ( auto& [key, mesh] : section.WorldMeshes ) add( add, key.Texture );
+            }
+        }
+        TextureHeaders::Prefetch( std::move( keys ) );
+    }
 
     // Get all VOBs
     zCTree<zCVob>* vobTree = oCGame::GetGame()->_zCSession_world->GetGlobalVobTree();

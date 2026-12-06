@@ -2,6 +2,7 @@
 #include "TextureStreamer.h"
 #include "ZTexFile.h"
 #include "AdditionalTextures.h"
+#include "TextureHeaders.h"
 #include "Engine.h"
 #include "GothicAPI.h"
 #include "BaseGraphicsEngine.h"
@@ -239,12 +240,7 @@ namespace {
         if ( !tex ) return {};
         const unsigned char flags = *reinterpret_cast<unsigned char*>( reinterpret_cast<char*>( tex ) + GothicMemoryLocations::zCTexture::Offset_Flags );
         if ( flags & 0x0C ) return {};   // changingRealtime | isTextureTile
-        const std::string_view name = tex->GetNameView();
-        // LoadResourceData only loads names with a 3-letter extension.
-        if ( name.size() < 5 || name[name.size() - 4] != '.' ) return {};
-        std::string_view key = name.substr( 0, name.size() - 4 );
-        if ( const size_t slash = key.find_last_of( "\\/" ); slash != std::string_view::npos ) key.remove_prefix( slash + 1 );
-        return key;
+        return TextureHeaders::KeyOf( tex );
     }
 
     Result Fill( const Entry& e, Resident& out ) {
@@ -287,12 +283,15 @@ Result Request( zCTexture* tex, Resident& out ) {
     } else {
         e = std::make_shared<Entry>();
         e->Name = std::string( key );
+        // The header (usually prefetched at world load) settles alpha and whether we can load it at all before any
+        // pixels arrive, so the first frame already draws the texture with the right alpha handling.
+        const TextureHeaders::Info info = TextureHeaders::Get( key );
+        e->HasAlpha = info.HasAlpha;
+        e->St.store( info.Valid ? State::Known : State::Unsupported, std::memory_order_release );
         {
             std::unique_lock lock( s_MapMutex );
             s_Entries.emplace( e->Name, e );
         }
-        e->LowQueued = true;
-        Enqueue( e, JobKind::Low );
     }
     e->LastUsedFrame = s_Frame;
 
@@ -305,7 +304,12 @@ Result Request( zCTexture* tex, Resident& out ) {
             *reinterpret_cast<unsigned char*>( reinterpret_cast<char*>( tex ) + GothicMemoryLocations::zCTexture::Offset_Flags )
                 |= GothicMemoryLocations::zCTexture::Mask_FlagHasAlpha;
         }
-        if ( !e->Full && !e->FullQueued && !e->LowQueued ) {
+        if ( !e->Low && !e->Full ) {
+            if ( !e->LowQueued ) {   // first use, or a small texture whose only copy was evicted
+                e->LowQueued = true;
+                Enqueue( e, JobKind::Low );
+            }
+        } else if ( !e->Full && !e->FullQueued && !e->LowQueued ) {
             e->FullQueued = true;
             Enqueue( e, JobKind::Full );
         }
@@ -341,7 +345,7 @@ void OnBeginFrame() {
         ( r.Queued == JobKind::Low ? e.LowQueued : e.FullQueued ) = false;
 
         // A failed first load hands the texture back to ZENGIN; a failed full load is retried by Request.
-        if ( r.Unsupported || ( !r.Texture && e.St.load( std::memory_order_relaxed ) == State::New ) ) {
+        if ( r.Unsupported || ( !r.Texture && r.Queued == JobKind::Low && !e.Low && !e.Full ) ) {
             e.St.store( State::Unsupported, std::memory_order_release );
             continue;
         }
@@ -362,6 +366,16 @@ void OnBeginFrame() {
         }
         e.Publish();
         e.St.store( State::Known, std::memory_order_release );
+    }
+
+    // Activity summary every ~10 s while textures load, for logs from automated runs.
+    static uint64_t s_LastLoggedLoads = 0;
+    if ( s_Frame % 600 == 0 && s_LoadedLow + s_LoadedFull != s_LastLoggedLoads ) {
+        s_LastLoggedLoads = s_LoadedLow + s_LoadedFull;
+        const Stats st = GetStats();
+        Logging::Inf( "TextureStreamer: {} textures, {} full ({:.0f} MB), {} not ours, queued {}/{}, loaded {}/{} (avg full {:.2f} ms), evicted {}",
+            st.Entries, st.FullResident, st.FullBytes / 1048576.0, st.Unsupported, st.QueuedLow, st.QueuedFull,
+            st.LoadedLowTotal, st.LoadedFullTotal, st.AvgFullLoadMs, st.EvictedTotal );
     }
 
     // Over budget: drop the least recently used full chains; their small mips stay.

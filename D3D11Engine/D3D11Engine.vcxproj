@@ -1205,6 +1205,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="D3D12Engine\D3D12VisGBuffer.h" />
     <ClInclude Include="D3D12Engine\D3D12VisResolve.h" />
     <ClInclude Include="TextureStreamer.h" />
+    <ClInclude Include="TextureHeaders.h" />
     <ClInclude Include="ZTexFile.h" />
     <ClInclude Include="AdditionalTextures.h" />
     <ClInclude Include="D3D12Engine\D3D12Device.h" />
@@ -1458,6 +1459,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D12Engine\D3D12VisGBuffer.cpp" />
     <ClCompile Include="D3D12Engine\D3D12VisResolve.cpp" />
     <ClCompile Include="TextureStreamer.cpp" />
+    <ClCompile Include="TextureHeaders.cpp" />
     <ClCompile Include="D3D12Engine\D3D12Device.cpp" />
     <ClCompile Include="HookedFunctions.cpp" />
     <ClCompile Include="include\meshoptimizer\src\indexgenerator.cpp">

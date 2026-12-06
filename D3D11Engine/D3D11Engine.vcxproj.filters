@@ -933,6 +933,9 @@
     <ClInclude Include="TextureStreamer.h">
       <Filter>Engine</Filter>
     </ClInclude>
+    <ClInclude Include="TextureHeaders.h">
+      <Filter>Engine</Filter>
+    </ClInclude>
     <ClInclude Include="ZTexFile.h">
       <Filter>Engine</Filter>
     </ClInclude>
@@ -1353,6 +1356,9 @@
       <Filter>Engine\D3D12</Filter>
     </ClCompile>
     <ClCompile Include="TextureStreamer.cpp">
+      <Filter>Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="TextureHeaders.cpp">
       <Filter>Engine</Filter>
     </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12Device.cpp">
