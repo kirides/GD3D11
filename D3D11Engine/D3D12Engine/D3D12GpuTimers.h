@@ -9,14 +9,15 @@
 
 namespace Rhi { class CmdList; }
 
-/** -GPUTIMERS (D3D12 only): timestamp pairs around named passes on the direct queue. Each frame slot's results are
+/** -GPUTIMERS (D3D12 and Vulkan): timestamp pairs around named passes on the direct queue. Each frame slot's results are
     read when the slot comes round again; averages are logged every few seconds together with Note() counters. */
 class D3D12GpuTimers {
 public:
     static constexpr UINT kMaxZones = 48;
 
-    bool Init( Rhi::Device* device, UINT frameSlots );
-    bool IsActive() const { return m_Heap != nullptr; }
+    bool Init( Rhi::Device* device, UINT frameSlots, bool vulkan = false );
+    ~D3D12GpuTimers();
+    bool IsActive() const { return m_Heap != nullptr || m_VkPool != 0; }
 
     /** After the slot's fence wait: accumulate what the slot measured last time round. */
     void BeginFrame( UINT frameIndex );
@@ -35,6 +36,9 @@ private:
     void MaybeLog();
 
     Microsoft::WRL::ComPtr<ID3D12QueryHeap> m_Heap;
+    uint64_t m_VkPool = 0;            // Vulkan: VkQueryPool, read and reset from the host
+    Rhi::Device* m_Device = nullptr;
+    std::vector<uint64_t> m_VkTimes;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_Readback;
     const uint64_t* m_ReadbackPtr = nullptr;
     double m_TicksPerMs = 0.0;

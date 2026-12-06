@@ -1075,7 +1075,7 @@ namespace VulkanRhi {
                     if ( param >= rs->m_Params.size() || rs->m_Params[param].PushOffset == RootSignatureImpl::kNoPush ) return VK_NULL_HANDLE;
                     const RootSignatureImpl::Param& p = rs->m_Params[param];
                     if ( !heap && ( p.PushCmdStages & ~device->VkCaps().DgcShaderStages ) ) return VK_NULL_HANDLE;   // e.g. an ALL-visible block
-                    pushes[i].updateRange = { heap ? device->VkCaps().DgcShaderStages : p.PushCmdStages,
+                    pushes[i].updateRange = { heap ? VkShaderStageFlags( VK_SHADER_STAGE_ALL ) : p.PushCmdStages,   // push data: ALL (VUID-11333)
                         p.PushOffset + a.Constant.DestOffsetIn32BitValues * 4, a.Constant.Num32BitValuesToSet * 4 };
                     t.type = heap ? VK_INDIRECT_COMMANDS_TOKEN_TYPE_PUSH_DATA_EXT : VK_INDIRECT_COMMANDS_TOKEN_TYPE_PUSH_CONSTANT_EXT;
                     t.data.pPushConstant = &pushes[i];

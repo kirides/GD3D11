@@ -1431,6 +1431,11 @@ namespace VulkanRhi {
             heap->m_HeapAddress = vkGetBufferDeviceAddress( Vk(), &addr );
             SetObjectName( VK_OBJECT_TYPE_BUFFER, VkUtil::HandleToU64( heap->m_HeapBuffer ), "ResourceHeap" );
             ++m_ResourceHeaps;
+            VkMemoryPropertyFlags memFlags = 0;
+            vmaGetAllocationMemoryProperties( m_Allocator, heap->m_HeapAllocation, &memFlags );
+            Logging::Inf( "Vulkan: resource heap {} slots x {} B = {} KiB, memory 0x{:X} ({}).", desc->NumDescriptors, caps.HeapSlotStride,
+                heap->m_HeapSize / 1024, static_cast<uint32_t>( memFlags ),
+                ( memFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT ) ? "VRAM" : "system memory" );
         } else if ( bindless ) {
             if ( desc->NumDescriptors > VulkanDevice::kBindlessHeapSize ) {
                 Logging::Err( "Vulkan: shader-visible heap of {} exceeds the bindless array ({}).", desc->NumDescriptors,
@@ -1824,6 +1829,49 @@ namespace VulkanRhi {
 
 namespace VulkanRhi {
     VulkanDevice& NativeDevice( Rhi::Device* device ) { return static_cast<DeviceImpl*>( device )->Base(); }
+
+    template <typename Handle = VkQueryPool>
+    static Handle PoolOf( uint64_t v ) {   // 32-bit: non-dispatchable handles are already uint64_t
+        if constexpr ( std::is_pointer_v<Handle> ) return reinterpret_cast<Handle>( static_cast<uintptr_t>( v ) );
+        else return static_cast<Handle>( v );
+    }
+
+    uint64_t CreateTimestampPool( Rhi::Device* device, uint32_t count, double& outTicksPerMs ) {
+        DeviceImpl* d = static_cast<DeviceImpl*>( device );
+        if ( !d || !d->VkCaps().TimestampQueries || d->VkCaps().TimestampPeriod <= 0.0f || !count ) return 0;
+        VkQueryPoolCreateInfo ci = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+        ci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        ci.queryCount = count;
+        VkQueryPool pool = VK_NULL_HANDLE;
+        if ( d->CheckResult( vkCreateQueryPool( d->Vk(), &ci, nullptr, &pool ), "vkCreateQueryPool (GPU timers)" ) ) return 0;
+        vkResetQueryPool( d->Vk(), pool, 0, count );
+        outTicksPerMs = 1.0e6 / d->VkCaps().TimestampPeriod;   // period: ns per tick
+        return VkUtil::HandleToU64( pool );
+    }
+
+    void DestroyTimestampPool( Rhi::Device* device, uint64_t pool ) {
+        DeviceImpl* d = static_cast<DeviceImpl*>( device );
+        if ( !d || !pool ) return;
+        const VkQueryPool p = PoolOf( pool );
+        d->DeferDestroy( [d, p]() { vkDestroyQueryPool( d->Vk(), p, nullptr ); } );
+    }
+
+    void WriteTimestamp( Rhi::CommandList* list, uint64_t pool, uint32_t query ) {
+        VkCommandBuffer cmd = CommandBufferOf( list );
+        if ( !cmd || !pool ) return;
+        vkCmdWriteTimestamp2( cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, PoolOf( pool ), query );
+    }
+
+    void ReadTimestamps( Rhi::Device* device, uint64_t pool, uint32_t first, uint32_t count, uint64_t* out ) {
+        DeviceImpl* d = static_cast<DeviceImpl*>( device );
+        if ( !d || !pool || !count ) return;
+        const VkQueryPool p = PoolOf( pool );
+        std::vector<uint64_t> pairs( count * 2u );   // value, availability
+        vkGetQueryPoolResults( d->Vk(), p, first, count, pairs.size() * sizeof( uint64_t ), pairs.data(), 2 * sizeof( uint64_t ),
+            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT );
+        for ( uint32_t i = 0; i < count; ++i ) out[i] = pairs[i * 2 + 1] ? pairs[i * 2] : 0;
+        vkResetQueryPool( d->Vk(), p, first, count );
+    }
     int VkFormatOf( DXGI_FORMAT format ) { return static_cast<int>( ToVkFormat( format ) ); }
     std::mutex& QueueMutex( Rhi::Device* device ) { return static_cast<DeviceImpl*>( device )->Base().GetGraphicsQueueMutex(); }
 

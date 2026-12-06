@@ -244,9 +244,9 @@ XRESULT D3D12GraphicsEngine::Init() {
         }
         D3D12ShaderBackend::SetHeapCheck( m_HeapCheck != nullptr );
     }
-    if ( GpuDebug::GpuTimers() && m_Api == Rhi::Backend::D3D12 ) {
+    if ( GpuDebug::GpuTimers() ) {
         m_GpuTimers = std::make_unique<D3D12GpuTimers>();
-        if ( !m_GpuTimers->Init( m_Rhi.Get(), kBackBufferMax ) ) m_GpuTimers.reset();
+        if ( !m_GpuTimers->Init( m_Rhi.Get(), kBackBufferMax, m_Api == Rhi::Backend::Vulkan ) ) m_GpuTimers.reset();
     }
     if ( !m_TexturePool.Attach( *this ) ) {
         // Non-fatal: nothing consumes the pool yet (see D3D12RenderGraph.h), so a failure here just means
