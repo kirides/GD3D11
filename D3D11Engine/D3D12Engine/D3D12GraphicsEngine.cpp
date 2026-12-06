@@ -2551,6 +2551,7 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     Rhi::DescriptorHeap* heaps[] = { m_SrvHeap.Get() };
     m_CmdList->SetDescriptorHeaps( 1, heaps );
 
+    GrowUploadRings();
     {
         using UploadPeaks::Ring;
         UploadPeaks::Note( Ring::UI, m_UIVertexBufferOffset, m_UIVertexBufferCapacity );
@@ -3261,6 +3262,104 @@ HRESULT D3D12GraphicsEngine::CreateGpuReadRing( const D3D12_RESOURCE_DESC& desc,
             kNames[idx], static_cast<uint32_t>( hr ) );
     }
     return m_Rhi->CreateResource( DefaultUploadHeapType, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, out.ReleaseAndGetAddressOf(), 0 );
+}
+
+
+namespace {
+    struct UploadRingInfo { UINT Initial, Max; GpuRing Class; const char* Name; };
+    // Initial sizes are several times the busiest measured frame; caps are the old fixed sizes.
+    constexpr UploadRingInfo kUploadRings[] = {
+        { 1u << 20,   16u << 20, GpuRing::Vertices,  "UIVertexRing" },
+        { 256u << 10, 4u << 20,  GpuRing::Vertices,  "LineVertexRing" },
+        { 256u << 10, 2u << 20,  GpuRing::Vertices,  "FxVertexRing" },
+        { 1u << 20,   8u << 20,  GpuRing::Instances, "VobInstanceRing" },
+        { 256u << 10, 2u << 20,  GpuRing::Instances, "ShadowVobInstanceRing" },   // per slice
+        { 1u << 20,   8u << 20,  GpuRing::Instances, "SkeletalCBRing" },
+        { 1u << 20,   8u << 20,  GpuRing::Instances, "ParticleInstanceRing" },
+        { 512u << 10, 4u << 20,  GpuRing::Instances, "DecalInstanceRing" },
+    };
+    static_assert( std::size( kUploadRings ) == static_cast<size_t>( UploadRing::Count ) );
+}
+
+
+bool D3D12GraphicsEngine::CreateUploadRing( UploadRing ring ) {
+    return CreateUploadRing( ring, GpuDebug::TinyUploadRings() ? 4096u : kUploadRings[static_cast<size_t>( ring )].Initial );
+}
+
+
+bool D3D12GraphicsEngine::CreateUploadRing( UploadRing ring, UINT capacity ) {
+    ComPtr<Rhi::Resource>* res = nullptr;
+    uint8_t** ptr = nullptr;
+    UINT* cap = nullptr;
+    UINT slices = 1;
+    switch ( ring ) {
+    case UploadRing::UI:              res = m_UIVertexBuffer; ptr = m_UIVertexBufferPtr; cap = &m_UIVertexBufferCapacity; break;
+    case UploadRing::Lines:           res = m_LineVertexBuffer; ptr = m_LineVertexBufferPtr; cap = &m_LineVertexBufferCapacity; break;
+    case UploadRing::Fx:              res = m_FxVertexBuffer; ptr = m_FxVertexBufferPtr; cap = &m_FxVertexBufferCapacity; break;
+    case UploadRing::VobInstances:    res = m_VobInstanceBuffer; ptr = m_VobInstanceBufferPtr; cap = &m_VobInstanceBufferCapacity; break;
+    case UploadRing::ShadowInstances: res = m_ShadowVobInstanceBuffer; ptr = m_ShadowVobInstanceBufferPtr; cap = &m_ShadowInstanceSliceCapacity;
+        slices = kShadowInstanceRingSlots; break;
+    case UploadRing::Skeletal:        res = m_SkeletalCBBuffer; ptr = m_SkeletalCBBufferPtr; cap = &m_SkeletalCBBufferCapacity; break;
+    case UploadRing::Particles:       res = m_ParticleInstanceBuffer; ptr = m_ParticleInstanceBufferPtr; cap = &m_ParticleInstanceBufferCapacity; break;
+    case UploadRing::Decals:          res = m_DecalInstanceBuffer; ptr = m_DecalInstanceBufferPtr; cap = &m_DecalInstanceBufferCapacity; break;
+    default: return false;
+    }
+    const UploadRingInfo& info = kUploadRings[static_cast<size_t>( ring )];
+    D3D12_RESOURCE_DESC desc = {};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = static_cast<UINT64>( capacity ) * slices;
+    desc.Height = 1;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.Format = DXGI_FORMAT_UNKNOWN;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    // Build every slot first: a failed grow keeps the old ring whole.
+    ComPtr<Rhi::Resource> fresh[kBackBufferMax];
+    uint8_t* freshPtr[kBackBufferMax] = {};
+    for ( UINT i = 0; i < kBackBufferCount; ++i ) {
+        if ( FAILED( CreateGpuReadRing( desc, fresh[i], info.Class ) ) ) return false;
+        const std::string name = std::format( "{}{}", info.Name, i );
+        fresh[i]->SetNameA( name.c_str(), static_cast<UINT>( name.size() ) );
+        D3D12_RANGE noRead = { 0, 0 };
+        if ( FAILED( fresh[i]->Map( 0, &noRead, reinterpret_cast<void**>( &freshPtr[i] ) ) ) ) return false;
+    }
+    for ( UINT i = 0; i < kBackBufferCount; ++i ) {
+        if ( res[i] ) QueueResourceForRelease( std::move( res[i] ) );
+        res[i] = std::move( fresh[i] );
+        ptr[i] = freshPtr[i];
+    }
+    *cap = capacity;
+    return true;
+}
+
+
+void D3D12GraphicsEngine::GrowUploadRings() {
+    bool shadowOverflow = false;
+    for ( bool logged : m_ShadowInstanceOverflowLogged ) shadowOverflow |= logged;
+    const struct { UploadRing Ring; UINT Used, Capacity; bool Overflowed; } rings[] = {
+        { UploadRing::UI, m_UIVertexBufferOffset, m_UIVertexBufferCapacity, m_UIOverflowLogged },
+        { UploadRing::Lines, m_LineVertexBufferOffset, m_LineVertexBufferCapacity, m_LineOverflowLogged },
+        { UploadRing::Fx, m_FxVertexBufferOffset, m_FxVertexBufferCapacity, m_FxOverflowLogged },
+        { UploadRing::VobInstances, m_VobInstanceBufferOffset, m_VobInstanceBufferCapacity, m_VobInstanceOverflowLogged },
+        { UploadRing::ShadowInstances, m_ShadowInstanceSliceUsed.exchange( 0, std::memory_order_relaxed ), m_ShadowInstanceSliceCapacity,
+            shadowOverflow },
+        { UploadRing::Skeletal, m_SkeletalCBBufferOffset, m_SkeletalCBBufferCapacity, m_SkeletalCBOverflowLogged },
+        { UploadRing::Particles, m_ParticleInstanceBufferOffset, m_ParticleInstanceBufferCapacity, m_ParticleInstanceOverflowLogged },
+        { UploadRing::Decals, m_DecalInstanceBufferOffset, m_DecalInstanceBufferCapacity, m_DecalInstanceOverflowLogged },
+    };
+    for ( const auto& r : rings ) {
+        const UINT max = kUploadRings[static_cast<size_t>( r.Ring )].Max;
+        if ( r.Capacity == 0 || r.Capacity >= max || ( !r.Overflowed && r.Used <= r.Capacity / 2 ) ) continue;
+        // Overflow: the dropped bytes are unknown, so jump 4x; else double.
+        const UINT grown = static_cast<UINT>( std::min<UINT64>( max, static_cast<UINT64>( r.Capacity ) * ( r.Overflowed ? 4u : 2u ) ) );
+        if ( CreateUploadRing( r.Ring, grown ) )
+            Logging::Inf( "D3D12: {} grew {} -> {} KiB per frame (used {} KiB{}).", kUploadRings[static_cast<size_t>( r.Ring )].Name,
+                r.Capacity / 1024, grown / 1024, r.Used / 1024, r.Overflowed ? ", overflowed" : "" );
+        else if ( !std::exchange( m_UploadRingGrowFailed[static_cast<size_t>( r.Ring )], true ) )
+            Logging::Wrn( "D3D12: failed to grow {} to {} KiB; it keeps {} KiB.", kUploadRings[static_cast<size_t>( r.Ring )].Name,
+                grown / 1024, r.Capacity / 1024 );
+    }
 }
 
 

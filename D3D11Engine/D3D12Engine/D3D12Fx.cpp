@@ -31,11 +31,6 @@ using Microsoft::WRL::ComPtr;
 #include "../MaterialFx.h"
 
 namespace {
-    // Per-frame poly-strip vertex ring. 2 MB / frame-in-flight is ~34k ExVertexStruct verts — well above what
-    // Gothic's trails and lightning flashes produce (a few hundred verts per strip), and overflow drops the
-    // rest of the frame's strips with a one-shot warning rather than reallocating on the frame path.
-    constexpr UINT kFxVertexBufferBytes = 2 * 1024 * 1024;
-
     // b2 Flags — must match Fx.hlsl's FX_* defines. Each D3D11 pass binds a different pixel shader; these
     // pick the matching behaviour. Never combined: PS_World alpha-tests and ignores the vertex color for RGB,
     // PS_Simple modulates by the vertex color and does not alpha-test.
@@ -82,29 +77,7 @@ namespace {
 
 
 bool D3D12GraphicsEngine::CreateFxVertexBuffers() {
-    D3D12MA::ALLOCATION_DESC allocDesc = {};
-    allocDesc.HeapType = DefaultUploadHeapType;
-
-    D3D12_RESOURCE_DESC bufDesc = {};
-    bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    bufDesc.Width = kFxVertexBufferBytes;
-    bufDesc.Height = 1;
-    bufDesc.DepthOrArraySize = 1;
-    bufDesc.MipLevels = 1;
-    bufDesc.Format = DXGI_FORMAT_UNKNOWN;
-    bufDesc.SampleDesc.Count = 1;
-    bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
-    for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-        if ( FAILED( CreateGpuReadRing( bufDesc, m_FxVertexBuffer[i], GpuRing::Vertices ) ) )
-            return false;
-        m_FxVertexBuffer[i]->SetName( i == 0 ? L"FxVertexRing0" : L"FxVertexRing1" );
-        D3D12_RANGE noRead = { 0, 0 };
-        if ( FAILED( m_FxVertexBuffer[i]->Map( 0, &noRead, reinterpret_cast<void**>( &m_FxVertexBufferPtr[i] ) ) ) )
-            return false;
-    }
-    m_FxVertexBufferCapacity = kFxVertexBufferBytes;
-    return true;
+    return CreateUploadRing( UploadRing::Fx );
 }
 
 

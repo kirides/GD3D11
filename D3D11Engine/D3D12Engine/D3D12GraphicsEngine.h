@@ -69,6 +69,9 @@ class D3D12GpuTimers;
     original UseGpuUploadRings set). Constants: root CBVs (shadow, fog, sky, water, motion, ...). Vertices: UI, FX
     and line streams. DrawArgs: ExecuteIndirect argument rings (D3D12 only: Vulkan's CPU replay reads them back). */
 enum class GpuRing : uint8_t { Instances, Constants, Vertices, DrawArgs, Count };
+/** Per-frame upload rings that start small and grow at frame start (every slot at once, up to a cap) after a frame
+    used more than half of one or overflowed it. */
+enum class UploadRing : uint8_t { UI, Lines, Fx, VobInstances, ShadowInstances, Skeletal, Particles, Decals, Count };
 struct FrameSkelDraw;
 struct FrameAttachDraw;
 struct TransparentItem;
@@ -1422,6 +1425,12 @@ private:
         GpuRing ring = GpuRing::Instances );
     // The heap CreateGpuReadRing would try first for `ring` (GPU_UPLOAD or UPLOAD).
     D3D12_HEAP_TYPE GpuReadRingHeap( GpuRing ring ) const;
+    // (Re)creates every frame slot of `ring` at `capacity` bytes (per slice); replaced buffers retire after their frames.
+    bool CreateUploadRing( UploadRing ring, UINT capacity );
+    bool CreateUploadRing( UploadRing ring );                 // at its initial size
+    void GrowUploadRings();                                   // OnBeginFrame, before the cursors reset
+    std::atomic<UINT> m_ShadowInstanceSliceUsed{ 0 };         // largest shadow slice cursor this frame
+    bool m_UploadRingGrowFailed[static_cast<size_t>( UploadRing::Count )] = {};   // warn once per ring
     // True once the GPU finished every earlier frame, i.e. what this frame submitted is all it has left.
     bool GpuCaughtUp() const;
     // Submits the scene so far when the GPU would otherwise run dry, then restores the scene RT/viewport.
@@ -2476,8 +2485,10 @@ private:
     // data). Lit PSO/blobs now live in m_Pipelines.World (VobPSO/VobVsBlob/VobPsBlob); the buffers stay here.
     Microsoft::WRL::ComPtr<Rhi::Resource> m_VobInstanceBuffer[kBackBufferMax]; // persistently-mapped upload ring
     uint8_t* m_VobInstanceBufferPtr[kBackBufferMax] = {};
-    UINT m_VobInstanceBufferCapacity = 0;
+    UINT m_VobInstanceBufferCapacity = 0;                          // grows, see UploadRing
     UINT m_VobInstanceBufferOffset = 0;                            // reset each OnBeginFrame
+    // The compacted instance buffer keeps the ring's largest size as its fixed layout (GPU scene region behind it).
+    static constexpr UINT kVobInstanceLayoutBytes = 8 * 1024 * 1024;
     bool m_VobInstanceOverflowLogged = false;
 
     // ---- Shadow-caster VOB instance ring ----------------------------------------------------------------

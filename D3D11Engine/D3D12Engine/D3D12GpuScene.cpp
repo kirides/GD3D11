@@ -689,7 +689,7 @@ bool D3D12GpuScene::Build( Rhi::CmdList& cmd ) {
     m_DirtyVisuals.clear();
 
     // The scene's survivors land behind the CPU ring's in the shared compacted buffer.
-    if ( !m_E.EnsureCulledInstanceCapacity( static_cast<UINT64>( m_E.m_VobInstanceBufferCapacity )
+    if ( !m_E.EnsureCulledInstanceCapacity( static_cast<UINT64>( m_E.kVobInstanceLayoutBytes )
         + static_cast<UINT64>( SlotCount() + 1 ) * sizeof( VobInstanceInfo ) ) ) {
         Logging::Wrn( "D3D12: GPU scene could not grow the compacted instance buffer; static VOBs stay on the CPU path." );
         return false;

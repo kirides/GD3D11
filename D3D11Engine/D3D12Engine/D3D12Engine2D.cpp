@@ -41,37 +41,12 @@
 using Microsoft::WRL::ComPtr;
 #include "D3D12EngineCommon.h"
 
-namespace {
-    constexpr UINT kUIVertexBufferBytes = 16 * 1024 * 1024;
-}
 
 
 
 
 bool D3D12GraphicsEngine::CreateUIVertexBuffers() {
-	D3D12MA::ALLOCATION_DESC allocDesc = {};
-	allocDesc.HeapType = DefaultUploadHeapType;
-
-	D3D12_RESOURCE_DESC bufDesc = {};
-	bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-	bufDesc.Width = kUIVertexBufferBytes;
-	bufDesc.Height = 1;
-	bufDesc.DepthOrArraySize = 1;
-	bufDesc.MipLevels = 1;
-	bufDesc.Format = DXGI_FORMAT_UNKNOWN;
-	bufDesc.SampleDesc.Count = 1;
-	bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
-	for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-		if ( FAILED( CreateGpuReadRing( bufDesc, m_UIVertexBuffer[i], GpuRing::Vertices ) ) )
-			return false;
-		m_UIVertexBuffer[i]->SetName( i == 0 ? L"UIVertexRing0" : L"UIVertexRing1" );
-		D3D12_RANGE noRead = { 0, 0 };
-		if ( FAILED( m_UIVertexBuffer[i]->Map( 0, &noRead, reinterpret_cast<void**>( &m_UIVertexBufferPtr[i] ) ) ) )
-			return false;
-	}
-	m_UIVertexBufferCapacity = kUIVertexBufferBytes;
-	return true;
+	return CreateUploadRing( UploadRing::UI );
 }
 
 

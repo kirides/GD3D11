@@ -12,10 +12,6 @@ using Microsoft::WRL::ComPtr;
 #include "D3D12EngineCommon.h"
 
 namespace {
-    // 4 MB per frame-in-flight = 65536 lines. Debug overlays (wireframe meshes, editor brushes, BSP
-    // visualizations) are the heaviest consumers; anything past this is dropped and logged, never grown.
-    constexpr UINT kLineVertexBufferBytes = 4 * 1024 * 1024;
-
     // The active backend, or nullptr if it isn't ours. Gothic can swap engines (D3D12 init failure falls
     // back to D3D11), and this object is reachable through BaseGraphicsEngine::GetLineRenderer either way.
     D3D12GraphicsEngine* ActiveD3D12Engine() {
@@ -61,29 +57,7 @@ XRESULT D3D12LineRenderer::FlushScreenSpace() {
 
 
 bool D3D12GraphicsEngine::CreateLineVertexBuffers() {
-    D3D12MA::ALLOCATION_DESC allocDesc = {};
-    allocDesc.HeapType = DefaultUploadHeapType;
-
-    D3D12_RESOURCE_DESC bufDesc = {};
-    bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    bufDesc.Width = kLineVertexBufferBytes;
-    bufDesc.Height = 1;
-    bufDesc.DepthOrArraySize = 1;
-    bufDesc.MipLevels = 1;
-    bufDesc.Format = DXGI_FORMAT_UNKNOWN;
-    bufDesc.SampleDesc.Count = 1;
-    bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
-    for ( UINT i = 0; i < kBackBufferCount; ++i ) {
-        if ( FAILED( CreateGpuReadRing( bufDesc, m_LineVertexBuffer[i], GpuRing::Vertices ) ) )
-            return false;
-        m_LineVertexBuffer[i]->SetName( i == 0 ? L"LineVertexRing0" : L"LineVertexRing1" );
-        D3D12_RANGE noRead = { 0, 0 };
-        if ( FAILED( m_LineVertexBuffer[i]->Map( 0, &noRead, reinterpret_cast<void**>( &m_LineVertexBufferPtr[i] ) ) ) )
-            return false;
-    }
-    m_LineVertexBufferCapacity = kLineVertexBufferBytes;
-    return true;
+    return CreateUploadRing( UploadRing::Lines );
 }
 
 

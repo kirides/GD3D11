@@ -180,13 +180,13 @@ bool D3D12GraphicsEngine::CreateVobCullResources() {
     {
         // Compacted instance output. Same byte layout/offsets as the UPLOAD instance ring, so each command's
         // InstVBV is just "the same offset, different base address" and never needs GPU patching.
-        D3D12_RESOURCE_DESC bd = makeBufferDesc( m_VobInstanceBufferCapacity, true );
+        D3D12_RESOURCE_DESC bd = makeBufferDesc( kVobInstanceLayoutBytes, true );
         if ( FAILED( m_Rhi->CreateResource( heapDefault.HeapType, &bd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, m_VobCulledInstances.ReleaseAndGetAddressOf() ) ) ) {
             Logging::Wrn( "D3D12: failed to create the compacted VOB instance buffer." );
             return false;
         }
         m_VobCulledInstances->SetName( L"VobCulledInstances" );
-        m_VobCulledInstancesBytes = m_VobInstanceBufferCapacity;
+        m_VobCulledInstancesBytes = kVobInstanceLayoutBytes;
     }
     {
         // TWO counts per visual (near, far); CSPatchArgs indexes (visualIndex * 2 + LodBucket).
@@ -278,7 +278,7 @@ bool D3D12GraphicsEngine::EnsureCulledInstanceCapacity( UINT64 bytes ) {
 
 UINT D3D12GraphicsEngine::GpuSceneOutputOffset() const {
     const UINT stride = VobInstanceStride();
-    return ( m_VobInstanceBufferCapacity + stride - 1 ) / stride;
+    return ( kVobInstanceLayoutBytes + stride - 1 ) / stride;
 }
 
 
