@@ -853,9 +853,13 @@ bool VulkanDevice::Init() {
             m_Caps.DgcMaxSequenceCount = info->DgcProps.maxIndirectSequenceCount;
             m_Caps.DgcShaderStages = kDgcStages;
         }
-        // Native descriptor heaps (VK_EXT_descriptor_heap); -VKNODESCHEAP / GD3D11_VULKAN_NO_DESCRIPTOR_HEAP=1 keep the
-        // emulated heap (push descriptors + a mutable descriptor array), for A/B tests and driver trouble.
-        const bool heapDisabled = safe || CommandLineHas( "-VKNODESCHEAP", "-vknodescheap" )
+        // Native descriptor heaps (VK_EXT_descriptor_heap) are opt-in: -VKDESCHEAP / GD3D11_VULKAN_DESCRIPTOR_HEAP=1.
+        // On RDNA3 (driver 26.11.2) heap buffers (OpBufferPointerEXT) compile to per-lane descriptor loads plus
+        // waterfall loops, which made the World passes up to 4x slower than the emulated heap (push descriptors + a
+        // mutable descriptor array). -VKNODESCHEAP / GD3D11_VULKAN_NO_DESCRIPTOR_HEAP=1 still force it off.
+        const bool heapWanted = CommandLineHas( "-VKDESCHEAP", "-vkdescheap" )
+            || GetEnvironmentVariableA( "GD3D11_VULKAN_DESCRIPTOR_HEAP", nullptr, 0 ) > 0;
+        const bool heapDisabled = safe || !heapWanted || CommandLineHas( "-VKNODESCHEAP", "-vknodescheap" )
             || GetEnvironmentVariableA( "GD3D11_VULKAN_NO_DESCRIPTOR_HEAP", nullptr, 0 ) > 0;
         m_Caps.DescriptorHeap = false;
         if ( !heapDisabled && info->DescriptorHeapSupported() && m_Caps.Maintenance5 ) {
