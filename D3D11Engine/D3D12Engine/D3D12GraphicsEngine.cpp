@@ -1,6 +1,7 @@
 // D3D12GraphicsEngine — core: device/queues/swapchain/frame/present/uploads/resources.
 #include "../pch.h"
 #include "D3D12GraphicsEngine.h"
+#include "UploadPeaks.h"
 #include "D3D12Fsr1Late.h"
 #include "D3D12LineRenderer.h"
 #include "D3D12Ocean.h"
@@ -2550,6 +2551,20 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     Rhi::DescriptorHeap* heaps[] = { m_SrvHeap.Get() };
     m_CmdList->SetDescriptorHeaps( 1, heaps );
 
+    {
+        using UploadPeaks::Ring;
+        UploadPeaks::Note( Ring::UI, m_UIVertexBufferOffset, m_UIVertexBufferCapacity );
+        UploadPeaks::Note( Ring::Lines, m_LineVertexBufferOffset, m_LineVertexBufferCapacity );
+        UploadPeaks::Note( Ring::Fx, m_FxVertexBufferOffset, m_FxVertexBufferCapacity );
+        UploadPeaks::Note( Ring::VobInstances, m_VobInstanceBufferOffset, m_VobInstanceBufferCapacity );
+        UploadPeaks::Note( Ring::Skeletal, m_SkeletalCBBufferOffset, m_SkeletalCBBufferCapacity );
+        UploadPeaks::Note( Ring::Particles, m_ParticleInstanceBufferOffset, m_ParticleInstanceBufferCapacity );
+        UploadPeaks::Note( Ring::Decals, m_DecalInstanceBufferOffset, m_DecalInstanceBufferCapacity );
+        UploadPeaks::Note( Ring::WorldDraws, uint64_t( m_WorldDrawCount ) * sizeof( WorldDrawCommand ),
+            uint64_t( kMaxWorldDrawCommands ) * sizeof( WorldDrawCommand ) );
+        UploadPeaks::Note( Ring::VobDraws, uint64_t( m_VobDrawCount ) * sizeof( VobDrawCommand ),
+            uint64_t( kMaxVobDrawCommands ) * sizeof( VobDrawCommand ) );
+    }
     // Reset the per-frame 2D vertex ring + VOB instance ring + default the viewport to the full backbuffer.
     m_UIVertexBufferOffset = 0;
     m_UIOverflowLogged = false;

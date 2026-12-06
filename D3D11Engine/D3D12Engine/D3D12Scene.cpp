@@ -1,6 +1,7 @@
 // D3D12GraphicsEngine — scene renderer: world/vob/skeletal/water/particles/decals/ghost/veg/sky/shadows/lightcull.
 #include "../pch.h"
 #include "D3D12GraphicsEngine.h"
+#include "UploadPeaks.h"
 #include "D3D12LineRenderer.h"
 #include "D3D12VertexBuffer.h"
 #include "D3D12Texture.h"
@@ -5395,6 +5396,7 @@ bool D3D12GraphicsEngine::UploadVobs(
         // Stride-aware: without the motion G-buffer the ring holds 64-byte records, not sizeof(VobInstanceInfo)
         CopyVobInstances( m_ShadowVobInstanceBufferPtr[frame] + instOffset, instances.data(), numInstances, kInstStride );
         sliceCursor += instBytes;
+        UploadPeaks::Note( UploadPeaks::Ring::ShadowInstances, sliceCursor, sliceCapacity );
 
         FrameVobUpload up;
         up.visual = reinterpret_cast<MeshVisualInfo*>(g_vobInfoVisualIndexToVisualInfo[i]);

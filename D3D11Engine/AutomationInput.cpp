@@ -10,6 +10,7 @@
 #include "Engine.h"
 #include "GothicAPI.h"
 #include "BaseGraphicsEngine.h"
+#include "D3D12Engine/UploadPeaks.h"
 #include "ImGuiSettingsWindow.h"
 #include "ImGuiShim.h"
 #include "oCGame.h"
@@ -493,6 +494,7 @@ namespace AutomationInput {
 
         std::string Execute( const std::string& cmd, const std::string& arg ) {
             if ( cmd == "frametimes" ) return FrameTimes();
+            if ( cmd == "uploadpeaks" ) return "OK " + UploadPeaks::TakeReport();
 #ifdef AUTOMATION_HAS_GAME_CALLS
             if ( cmd == "applyini" ) return ApplyRuntimeSettings( arg == "reload" );
             if ( cmd == "reload" ) {
