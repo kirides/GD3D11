@@ -191,6 +191,7 @@ XRESULT D3D12GraphicsEngine::Init() {
     m_DeviceCapabilities.Native16BitTextures = true;
     D3D12ShaderBackend::SetNative16Bit( caps.Native16BitShaderOps );
     D3D12ShaderBackend::SetPushLayouts( caps.PushLayouts );
+    D3D12ShaderBackend::SetNativeDescriptorHeap( caps.NativeDescriptorHeapStride );
     m_DeviceCapabilities.LayeredRendering = caps.LayeredRendering;
     // Gated at adapter selection (DeviceSupportsBindless), so a device that got this far has it.
     m_DeviceCapabilities.BindlessResources = true;
@@ -243,9 +244,9 @@ XRESULT D3D12GraphicsEngine::Init() {
         }
         D3D12ShaderBackend::SetHeapCheck( m_HeapCheck != nullptr );
     }
-    if ( GpuDebug::GpuTimers() && m_Api == Rhi::Backend::D3D12 ) {
+    if ( GpuDebug::GpuTimers() ) {
         m_GpuTimers = std::make_unique<D3D12GpuTimers>();
-        if ( !m_GpuTimers->Init( m_Rhi.Get(), kBackBufferMax ) ) m_GpuTimers.reset();
+        if ( !m_GpuTimers->Init( m_Rhi.Get(), kBackBufferMax, m_Api == Rhi::Backend::Vulkan ) ) m_GpuTimers.reset();
     }
     if ( !m_TexturePool.Attach( *this ) ) {
         // Non-fatal: nothing consumes the pool yet (see D3D12RenderGraph.h), so a failure here just means
@@ -2378,12 +2379,27 @@ XRESULT D3D12GraphicsEngine::OnBeginFrame() {
 
 
 bool D3D12GraphicsEngine::EnsureMenuBackdrop() {
-    if ( m_MenuBackdrop ) return true;
-    if ( m_BackbufferResolution.x < 4 || m_BackbufferResolution.y < 4 ) return false;
+    // CopyResource needs identical sizes, so the backdrop takes the real display target's: a Vulkan swapchain
+    // image is the window's client size (e.g. 815x615 for an 800x600 request), not m_BackbufferResolution.
+    Rhi::Resource* display = RealDisplayTarget();
+    UINT64 width = static_cast<UINT64>( m_BackbufferResolution.x );
+    UINT height = static_cast<UINT>( m_BackbufferResolution.y );
+    if ( display ) {
+        const D3D12_RESOURCE_DESC real = display->GetDesc();
+        width = real.Width;
+        height = real.Height;
+    }
+    if ( m_MenuBackdrop ) {
+        const D3D12_RESOURCE_DESC have = m_MenuBackdrop->GetDesc();
+        if ( have.Width == width && have.Height == height ) return true;
+        m_MenuBackdrop.Reset();   // the display target changed size
+        m_MenuBackdropValid = false;
+    }
+    if ( width < 4 || height < 4 ) return false;
     D3D12_RESOURCE_DESC dd = {};
     dd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    dd.Width = static_cast<UINT64>( m_BackbufferResolution.x );
-    dd.Height = static_cast<UINT>( m_BackbufferResolution.y );
+    dd.Width = width;
+    dd.Height = height;
     dd.DepthOrArraySize = 1;
     dd.MipLevels = 1;
     dd.Format = m_Pipelines.DisplayFormat;   // same as the display target, so CopyResource is legal

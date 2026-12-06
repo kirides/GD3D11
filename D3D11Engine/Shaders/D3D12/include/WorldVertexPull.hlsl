@@ -11,7 +11,7 @@ WORLDPULLCB_DECL
 cbuffer WorldPullCB : register(b9) { uint WorldVbIndex; uint PackedVobInfo; };
 #endif
 
-ByteAddressBuffer WorldVb() { return GD_HEAP( WorldVbIndex ); }
+GD_HEAP_BAB_T WorldVb() { return GD_HEAP_BAB( WorldVbIndex ); }
 
 // The fields as the input assembler delivers them (R16G16_SNORM, R10G10B10A2_UNORM, R16G16_FLOAT, R8G8B8A8_UNORM).
 struct WorldRawVertex
@@ -26,7 +26,7 @@ struct WorldRawVertex
 
 WorldRawVertex LoadWorldRaw( uint vid )
 {
-    const ByteAddressBuffer b = WorldVb();
+    const GD_HEAP_BAB_T b = WorldVb();
     const uint a = vid * kStridePacked36;
     WorldRawVertex o;
     o.pos    = asfloat( b.Load3( a ) );

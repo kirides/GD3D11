@@ -83,12 +83,14 @@ uint VfStride( uint fmt )
 }
 
 // Position is @0 in every format that has one.
-float3 LoadPosition( ByteAddressBuffer b, uint fmt, uint v )
+template<typename Buf1>
+float3 LoadPosition( Buf1 b, uint fmt, uint v )
 {
     return asfloat( b.Load3( v * VfStride( fmt ) ) );
 }
 
-void LoadPosUv( ByteAddressBuffer b, uint fmt, uint v, out float3 pos, out float2 uv )
+template<typename Buf1>
+void LoadPosUv( Buf1 b, uint fmt, uint v, out float3 pos, out float2 uv )
 {
     const uint a = v * VfStride( fmt );
     pos = asfloat( b.Load3( a ) );
@@ -101,7 +103,8 @@ void LoadPosUv( ByteAddressBuffer b, uint fmt, uint v, out float3 pos, out float
 }
 
 // PACKED36 and EX60 only; posed streams use LoadPosed* (their data spans two buffers).
-FetchedVertex LoadFull( ByteAddressBuffer b, uint fmt, uint v )
+template<typename Buf1>
+FetchedVertex LoadFull( Buf1 b, uint fmt, uint v )
 {
     FetchedVertex o;
     if ( fmt == VF_PACKED36 )
@@ -128,23 +131,27 @@ FetchedVertex LoadFull( ByteAddressBuffer b, uint fmt, uint v )
 }
 
 // Compute-skinned streams: A = {pos f3, uv f2} (20 B), B = {octN snorm16x2, prevPos f3} (16 B).
-float2 LoadPosedOct( ByteAddressBuffer b, uint v )
+template<typename Buf1>
+float2 LoadPosedOct( Buf1 b, uint v )
 {
     return VfUnpackSnorm2x16( b.Load( v * kStridePosedB ) );
 }
 
-float3 LoadPosedNormal( ByteAddressBuffer b, uint v )
+template<typename Buf1>
+float3 LoadPosedNormal( Buf1 b, uint v )
 {
     return VfDecodeOctNormal( LoadPosedOct( b, v ) );
 }
 
-float3 LoadPosedPrevPos( ByteAddressBuffer b, uint v )
+template<typename Buf1>
+float3 LoadPosedPrevPos( Buf1 b, uint v )
 {
     return asfloat( b.Load3( v * kStridePosedB + 4 ) );
 }
 
 // Tangent is not stored; col is white.
-FetchedVertex LoadPosedFull( ByteAddressBuffer bufA, ByteAddressBuffer bufB, uint v )
+template<typename Buf1, typename Buf2>
+FetchedVertex LoadPosedFull( Buf1 bufA, Buf2 bufB, uint v )
 {
     FetchedVertex o;
     LoadPosUv( bufA, VF_POSED, v, o.pos, o.uv );
@@ -157,7 +164,8 @@ FetchedVertex LoadPosedFull( ByteAddressBuffer bufA, ByteAddressBuffer bufB, uin
 
 // ExSkelVertexStruct: Position[4] half4 @0, Normal float3 @32, BindPoseNormal @44, TexCoord @56,
 // boneIndices uint8x4 @64, weights half4 @68.
-float4 LoadHalf4( ByteAddressBuffer b, uint address )
+template<typename Buf1>
+float4 LoadHalf4( Buf1 b, uint address )
 {
     const uint2 h = b.Load2( address );
     return float4( f16tof32( h.x ), f16tof32( h.x >> 16 ), f16tof32( h.y ), f16tof32( h.y >> 16 ) );
@@ -172,7 +180,8 @@ struct SkelVertexIn
     float4 weights;
 };
 
-SkelVertexIn LoadSkel76( ByteAddressBuffer b, uint v )
+template<typename Buf1>
+SkelVertexIn LoadSkel76( Buf1 b, uint v )
 {
     const uint src = v * kStrideSkel76;
     SkelVertexIn o;
@@ -198,7 +207,8 @@ struct VobInstance
     uint     gpSlot;
 };
 
-VobInstance LoadVobInstance( ByteAddressBuffer b, uint strideBytes, uint i )
+template<typename Buf1>
+VobInstance LoadVobInstance( Buf1 b, uint strideBytes, uint i )
 {
     const uint a = i * strideBytes;
     VobInstance o;
@@ -214,7 +224,8 @@ VobInstance LoadVobInstance( ByteAddressBuffer b, uint strideBytes, uint i )
 }
 
 // A row_major float4x4 instance attribute: semantic index k is row k, 16 B apart (grass/decal instance streams).
-float4x4 LoadFloat4x4Rows( ByteAddressBuffer b, uint address )
+template<typename Buf1>
+float4x4 LoadFloat4x4Rows( Buf1 b, uint address )
 {
     return float4x4( asfloat( b.Load4( address ) ), asfloat( b.Load4( address + 16 ) ),
                      asfloat( b.Load4( address + 32 ) ), asfloat( b.Load4( address + 48 ) ) );

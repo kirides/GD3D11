@@ -47,7 +47,8 @@ struct VobCommand
     float2 windHeights;
 };
 
-VobCommand LoadVobCommand( ByteAddressBuffer args, ByteAddressBuffer ib, uint index, uint2 v )
+template<typename Buf1, typename Buf2>
+VobCommand LoadVobCommand( Buf1 args, Buf2 ib, uint index, uint2 v )
 {
     uint startIndex, instanceBase;
     int baseVertex;
@@ -77,9 +78,9 @@ float4 PSResolveVob( VS_RESOLVE_OUT input ) : SV_Target
     const uint kind = VisKind( v ), index = VisDraw( v );
     const bool attach = kind == kVisKindAttach;
     VobCommand c;
-    if ( kind == kVisKindVob ) c = LoadVobCommand( VisVobArgs, GD_HEAP( VobIbSlot ), index, v );
-    else if ( kind == kVisKindVobScene ) c = LoadVobCommand( VisSceneArgs, GD_HEAP( VobIbSlot ), index, v );
-    else c = LoadVobCommand( VisVobArgs, GD_HEAP( AttachIbSlot ), index, v );   // the attachment list, see above
+    if ( kind == kVisKindVob ) c = LoadVobCommand( VisVobArgs, GD_HEAP_BAB( VobIbSlot ), index, v );
+    else if ( kind == kVisKindVobScene ) c = LoadVobCommand( VisSceneArgs, GD_HEAP_BAB( VobIbSlot ), index, v );
+    else c = LoadVobCommand( VisVobArgs, GD_HEAP_BAB( AttachIbSlot ), index, v );   // the attachment list, see above
     MatNormalIndex = c.normal;
     MatOrmIndex = c.orm;
     MatDiffuseIndex = c.diffuse;
@@ -94,7 +95,7 @@ float4 PSResolveVob( VS_RESOLVE_OUT input ) : SV_Target
     w.MaxHeight = c.windHeights.y;
 
     // The three vertices, as VSMain or VSMainAttach output them.
-    const ByteAddressBuffer vb = GD_HEAP_NONUNIFORM( attach ? AttachVbSlot : VobVbSlot );
+    const GD_HEAP_BAB_NONUNIFORM_T vb = GD_HEAP_BAB_NONUNIFORM( attach ? AttachVbSlot : VobVbSlot );
     float3 wpos[3], wnrm[3];
     float2 uv[3];
     float3 hc[3];   // clip x, y, w

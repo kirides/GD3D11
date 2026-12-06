@@ -623,6 +623,18 @@ namespace GameWindowHold {
             }
             return 0;
         }
+        if ( msg == WM_GETMINMAXINFO && lParam ) {
+            // Gothic's window procedure sets a minimum track size of its own 800x600 window (821x644 outer), which
+            // also clamps SetWindowPos: a smaller fixed-frame window for 800x600 (806x629) became 821x644, client
+            // 815x615. Once the renderer owns the window it sizes it itself, so give back the system minimum.
+            const LRESULT result = CallWindowProcA( originalWndProc, hWnd, msg, wParam, lParam );
+            if ( Engine::GraphicsEngine && Engine::GraphicsEngine->GetOutputWindow() == hWnd ) {
+                auto* minMax = reinterpret_cast<MINMAXINFO*>( lParam );
+                minMax->ptMinTrackSize.x = GetSystemMetrics( SM_CXMINTRACK );
+                minMax->ptMinTrackSize.y = GetSystemMetrics( SM_CYMINTRACK );
+            }
+            return result;
+        }
         return CallWindowProcA( originalWndProc, hWnd, msg, wParam, lParam );
     }
 

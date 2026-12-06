@@ -317,6 +317,9 @@ namespace {
         VkPhysicalDevicePresentWait2FeaturesKHR PresentWait2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR };
         VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR SwapchainMaintenance1 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR };
         VkPhysicalDeviceDiagnosticsConfigFeaturesNV DiagnosticsConfig = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DIAGNOSTICS_CONFIG_FEATURES_NV };
+        VkPhysicalDeviceDescriptorHeapFeaturesEXT Heap = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT };
+        VkPhysicalDeviceDescriptorHeapPropertiesEXT HeapProps = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT };
+        VkPhysicalDeviceShaderUntypedPointersFeaturesKHR UntypedPointers = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_UNTYPED_POINTERS_FEATURES_KHR };
         VkPhysicalDeviceMemoryProperties Memory = {};
         std::vector<VkExtensionProperties> Extensions;
 
@@ -345,6 +348,12 @@ namespace {
                 && PresentId2.presentId2 && PresentWait2.presentWait2;
         }
         bool PushDescriptors() const { return PushDescriptorCore() || Has( VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME ); }
+        /** VK_EXT_descriptor_heap with what DXC's -fspv-use-descriptor-heap SPIR-V needs. */
+        bool DescriptorHeapSupported() const {
+            return Has( VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME ) && Heap.descriptorHeap
+                && Has( VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME ) && UntypedPointers.shaderUntypedPointers
+                && Features12.bufferDeviceAddress;
+        }
         uint32_t MaxPushDescriptors() const { return PushDescriptorCore() ? Props14.maxPushDescriptors : PushProps.maxPushDescriptors; }
     };
 
@@ -387,6 +396,7 @@ namespace {
         if ( info.Core14() ) { *propsTail = &info.Props14; propsTail = &info.Props14.pNext; }
         if ( info.Has( VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME ) ) { *propsTail = &info.PushProps; propsTail = &info.PushProps.pNext; }
         if ( info.Has( VK_EXT_DEVICE_GENERATED_COMMANDS_EXTENSION_NAME ) ) { *propsTail = &info.DgcProps; propsTail = &info.DgcProps.pNext; }
+        if ( info.Has( VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME ) ) { *propsTail = &info.HeapProps; propsTail = &info.HeapProps.pNext; }
         vkGetPhysicalDeviceProperties2( device, &info.Props );
 
         void** tail = &info.Features13.pNext;
@@ -415,6 +425,8 @@ namespace {
             *tail = &info.SwapchainMaintenance1; tail = &info.SwapchainMaintenance1.pNext;
         }
         if ( info.Has( VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME ) ) { *tail = &info.DiagnosticsConfig; tail = &info.DiagnosticsConfig.pNext; }
+        if ( info.Has( VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME ) ) { *tail = &info.Heap; tail = &info.Heap.pNext; }
+        if ( info.Has( VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME ) ) { *tail = &info.UntypedPointers; tail = &info.UntypedPointers.pNext; }
         vkGetPhysicalDeviceFeatures2( device, &info.Features );
 
         vkGetPhysicalDeviceQueueFamilyProperties( device, &count, nullptr );
@@ -577,6 +589,7 @@ namespace {
             VK_EXT_DEVICE_GENERATED_COMMANDS_EXTENSION_NAME, VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME,
             VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME, VK_AMD_ANTI_LAG_EXTENSION_NAME, VK_NV_LOW_LATENCY_2_EXTENSION_NAME,
             VK_KHR_MAINTENANCE_6_EXTENSION_NAME, VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME,
+            VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME,
         };
         std::string present, absent;
         for ( const char* ext : kOptionalExtensions ) {
@@ -840,6 +853,57 @@ bool VulkanDevice::Init() {
             m_Caps.DgcMaxSequenceCount = info->DgcProps.maxIndirectSequenceCount;
             m_Caps.DgcShaderStages = kDgcStages;
         }
+        // Native descriptor heaps (VK_EXT_descriptor_heap) are opt-in: -VKDESCHEAP / GD3D11_VULKAN_DESCRIPTOR_HEAP=1.
+        // On RDNA3 (driver 26.11.2) heap buffers (OpBufferPointerEXT) compile to per-lane descriptor loads plus
+        // waterfall loops, which made the World passes up to 4x slower than the emulated heap (push descriptors + a
+        // mutable descriptor array). -VKNODESCHEAP / GD3D11_VULKAN_NO_DESCRIPTOR_HEAP=1 still force it off.
+        const bool heapWanted = CommandLineHas( "-VKDESCHEAP", "-vkdescheap" )
+            || GetEnvironmentVariableA( "GD3D11_VULKAN_DESCRIPTOR_HEAP", nullptr, 0 ) > 0;
+        const bool heapDisabled = safe || !heapWanted || CommandLineHas( "-VKNODESCHEAP", "-vknodescheap" )
+            || GetEnvironmentVariableA( "GD3D11_VULKAN_NO_DESCRIPTOR_HEAP", nullptr, 0 ) > 0;
+        m_Caps.DescriptorHeap = false;
+        if ( !heapDisabled && info->DescriptorHeapSupported() && m_Caps.Maintenance5 ) {
+            const VkPhysicalDeviceDescriptorHeapPropertiesEXT& hp = info->HeapProps;
+            // One stride for every resource slot, like a D3D12 heap: a power of two that holds either descriptor
+            // kind at its alignment (DXC's -fvk-resource-heap-stride range is [8, 256]).
+            const VkDeviceSize need = std::max( { hp.imageDescriptorSize, hp.bufferDescriptorSize, hp.imageDescriptorAlignment,
+                hp.bufferDescriptorAlignment, VkDeviceSize( 8 ) } );
+            VkDeviceSize stride = 8;
+            while ( stride < need ) stride <<= 1;
+            const VkDeviceSize heapBytes = stride * kBindlessHeapSize + hp.minResourceHeapReservedRange;
+            std::string dxcReason;
+            if ( stride > 256 || heapBytes > hp.maxResourceHeapSize || hp.maxPushDataSize < 256 ) {
+                Logging::Wrn( "Vulkan: VK_EXT_descriptor_heap not used: slot stride {} B, heap {} of {} B, push data {} B.", stride,
+                    heapBytes, hp.maxResourceHeapSize, hp.maxPushDataSize );
+            } else if ( !D3D12ShaderBackend::IsDescriptorHeapCodegenAvailable( static_cast<uint32_t>( stride ), &dxcReason ) ) {
+                Logging::Inf( "Vulkan: VK_EXT_descriptor_heap not used: {} (needs DXC 1.10.2611 or newer).", dxcReason );
+            } else {
+                m_Caps.DescriptorHeap = true;
+                extensions.push_back( VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME );
+                extensions.push_back( VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME );
+                m_Caps.HeapSlotStride = static_cast<uint32_t>( stride );
+                m_Caps.HeapImageDescriptorSize = hp.imageDescriptorSize;
+                m_Caps.HeapBufferDescriptorSize = hp.bufferDescriptorSize;
+                m_Caps.HeapSamplerDescriptorSize = hp.samplerDescriptorSize;
+                m_Caps.HeapResourceAlignment = hp.resourceHeapAlignment;
+                m_Caps.HeapSamplerAlignment = hp.samplerHeapAlignment;
+                m_Caps.HeapResourceReserved = hp.minResourceHeapReservedRange;
+                m_Caps.HeapSamplerReserved = hp.minSamplerHeapReservedRangeWithEmbedded;
+                m_Caps.HeapDescriptorAlignment = std::max( { hp.imageDescriptorAlignment, hp.bufferDescriptorAlignment,
+                    hp.samplerDescriptorAlignment, VkDeviceSize( 1 ) } );
+                m_Caps.MaxPushDataSize = static_cast<uint32_t>( std::min<VkDeviceSize>( hp.maxPushDataSize, 4096 ) );
+                Logging::Inf( "Vulkan: VK_EXT_descriptor_heap on: slot stride {} B (image {} B, buffer {} B, sampler {} B), reserved "
+                    "resource {} B / sampler {} B, heap alignment {} / {}, push data {} B, {} embedded samplers.", stride,
+                    hp.imageDescriptorSize, hp.bufferDescriptorSize, hp.samplerDescriptorSize, hp.minResourceHeapReservedRange,
+                    hp.minSamplerHeapReservedRangeWithEmbedded, hp.resourceHeapAlignment, hp.samplerHeapAlignment, hp.maxPushDataSize,
+                    hp.maxDescriptorHeapEmbeddedSamplers );
+            }
+        } else if ( !heapDisabled && info->Has( VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME ) ) {
+            Logging::Inf( "Vulkan: VK_EXT_descriptor_heap present but not usable (descriptorHeap {}, untyped pointers {}, buffer device "
+                "address {}, maintenance5 {}).", info->Heap.descriptorHeap ? "yes" : "no",
+                info->Has( VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME ) && info->UntypedPointers.shaderUntypedPointers ? "yes" : "no",
+                info->Features12.bufferDeviceAddress ? "yes" : "no", m_Caps.Maintenance5 ? "yes" : "no" );
+        }
 
         // --- Features: every requirement from CheckRequirements, plus the supported optional ones ---
         const VkPhysicalDeviceFeatures& sup = info->Features.features;
@@ -897,7 +961,7 @@ bool VulkanDevice::Init() {
         f12.shaderStorageBufferArrayNonUniformIndexing = sup12.shaderStorageBufferArrayNonUniformIndexing;
         f12.hostQueryReset = sup12.hostQueryReset;
         f12.samplerMirrorClampToEdge = sup12.samplerMirrorClampToEdge;
-        f12.bufferDeviceAddress = m_Caps.DeviceGeneratedCommands;
+        f12.bufferDeviceAddress = m_Caps.DeviceGeneratedCommands || m_Caps.DescriptorHeap;
         m_Caps.HeapUniformBuffers = HeapUniformBuffersSupported( *info );
         m_Caps.TimestampQueries = info->TimestampQueries && !CommandLineHas( "-VKNOTIMESTAMPS", "-vknotimestamps" );
 
@@ -945,6 +1009,10 @@ bool VulkanDevice::Init() {
         swapchainM1Features.swapchainMaintenance1 = VK_TRUE;
         VkPhysicalDeviceDiagnosticsConfigFeaturesNV diagnosticsFeatures = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DIAGNOSTICS_CONFIG_FEATURES_NV };
         diagnosticsFeatures.diagnosticsConfig = VK_TRUE;
+        VkPhysicalDeviceDescriptorHeapFeaturesEXT heapFeatures = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_FEATURES_EXT };
+        heapFeatures.descriptorHeap = VK_TRUE;
+        VkPhysicalDeviceShaderUntypedPointersFeaturesKHR untypedPointers = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_UNTYPED_POINTERS_FEATURES_KHR };
+        untypedPointers.shaderUntypedPointers = VK_TRUE;
         m_Caps.InstanceDivisor = ( !safe && divisorCore )
             || enableIf( !safe && info->DivisorExtension && info->Divisor.vertexAttributeInstanceRateDivisor, info->DivisorExtension );
         m_Caps.InstanceDivisorZero = m_Caps.InstanceDivisor && ( ( !safe && divisorCore ) ? info->Features14.vertexAttributeInstanceRateZeroDivisor
@@ -992,6 +1060,9 @@ bool VulkanDevice::Init() {
         }
         if ( m_Caps.SwapchainMaintenance1 ) { *tail = &swapchainM1Features; tail = &swapchainM1Features.pNext; }
         if ( m_Caps.DiagnosticsConfigNV ) { *tail = &diagnosticsFeatures; tail = &diagnosticsFeatures.pNext; }
+        if ( m_Caps.DescriptorHeap ) {
+            *tail = &heapFeatures; heapFeatures.pNext = &untypedPointers; tail = &untypedPointers.pNext;
+        }
 
         // --- Queues ---
         const float priority = 1.0f;
@@ -1055,8 +1126,8 @@ bool VulkanDevice::Init() {
     if ( m_TransferQueue != m_GraphicsQueue )
         SetObjectName( VK_OBJECT_TYPE_QUEUE, VkUtil::HandleToU64( m_TransferQueue ), "TransferQueue" );
 
-    Logging::Inf( "Vulkan device created on: {}{}", m_DeviceDescription,
-        m_Caps.DeviceGeneratedCommands ? " (device-generated commands on)" : "" );
+    Logging::Inf( "Vulkan device created on: {}{}{}", m_DeviceDescription,
+        m_Caps.DeviceGeneratedCommands ? " (device-generated commands on)" : "", m_Caps.DescriptorHeap ? " (descriptor heaps on)" : "" );
     VkUtil::LogAddressSpace( "after Vulkan device creation" );
     return true;
 }

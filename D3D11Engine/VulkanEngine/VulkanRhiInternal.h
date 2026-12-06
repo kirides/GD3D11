@@ -202,7 +202,7 @@ namespace VulkanRhi {
         VmaAllocation m_Allocation = VK_NULL_HANDLE;
         VkBuffer m_Buffer = VK_NULL_HANDLE;
         VkDeviceSize m_Size = 0;
-        VkDeviceAddress m_DeviceAddress = 0;   // with device-generated commands only
+        VkDeviceAddress m_DeviceAddress = 0;   // with device-generated commands or descriptor heaps only
         uint32_t m_BufferId = 0;
         D3D12_GPU_VIRTUAL_ADDRESS m_Va = 0;
         VkImage m_Image = VK_NULL_HANDLE;
@@ -256,12 +256,26 @@ namespace VulkanRhi {
         D3D12_DESCRIPTOR_HEAP_DESC m_Desc = {};
         std::unique_ptr<Descriptor[]> m_Records;
         uint32_t m_Id = 0;
-        VkDescriptorPool m_Pool = VK_NULL_HANDLE;   // shader-visible CBV_SRV_UAV heaps only
+        VkDescriptorPool m_Pool = VK_NULL_HANDLE;   // shader-visible CBV_SRV_UAV heaps only (emulated heap)
         VkDescriptorSet m_Set = VK_NULL_HANDLE;
+        // Shader-visible CBV_SRV_UAV heaps with VK_EXT_descriptor_heap: the Vulkan resource heap, slot i at i * stride,
+        // then the implementation's reserved range. Host-visible and persistently mapped; records are mirrored into it.
+        VkBuffer m_HeapBuffer = VK_NULL_HANDLE;
+        VmaAllocation m_HeapAllocation = VK_NULL_HANDLE;
+        uint8_t* m_HeapCpu = nullptr;
+        VkDeviceAddress m_HeapAddress = 0;
+        VkDeviceSize m_HeapSize = 0;
+        VkDeviceSize m_ReservedOffset = 0;
+        /** Bindable on the GPU: a descriptor set (emulated) or a resource heap (native). */
+        bool ShaderVisible() const { return m_Set != VK_NULL_HANDLE || m_HeapBuffer != VK_NULL_HANDLE; }
         LiveTag<Live::DescriptorHeap> m_LiveTag;
     };
 
-    /** Root signature lowered to a push-descriptor set (set 0) plus the bindless heap (set 1). */
+    /** Push data a root signature may use with descriptor heaps (the command list keeps a shadow of this size). */
+    static constexpr uint32_t kMaxHeapPushData = 512;
+
+    /** Root signature lowered to a push-descriptor set (set 0) plus the bindless heap (set 1), or with descriptor heaps
+        to descriptor mappings plus push data. */
     class RootSignatureImpl final : public Rhi::RootSignature {
     public:
         struct TableSlot {
@@ -280,6 +294,7 @@ namespace VulkanRhi {
             VkShaderStageFlags PushStages = 0;      // stages its push range reaches (their push block declares it)
             VkShaderStageFlags PushCmdStages = 0;   // stages to name when pushing it: every range over its bytes
             std::vector<TableSlot> Table;  // DESCRIPTOR_TABLE
+            uint32_t DataOffset = kNoPush; // descriptor heaps: push-data byte offset of its table index (4 B) or address (8 B)
         };
 
         static constexpr uint32_t kNoPush = UINT32_MAX;
@@ -297,6 +312,11 @@ namespace VulkanRhi {
         VkDescriptorSetLayout m_PushLayout = VK_NULL_HANDLE;
         VkPipelineLayout m_Layout = VK_NULL_HANDLE;
         std::vector<VkSampler> m_StaticSamplers;
+        // Descriptor heaps (no layouts): what each set-0 binding reads, chained into every stage of its pipelines.
+        std::vector<VkDescriptorSetAndBindingMappingEXT> m_Mappings;
+        std::vector<VkSamplerCreateInfo> m_EmbeddedSamplers;   // static samplers; the mappings point into it
+        uint32_t m_PushDataBytes = 0;    // push data each draw needs: push constants, then table indices and addresses
+        uint64_t m_MappingHash = 0;      // keys shared pipelines (they have no layout handle to tell signatures apart)
         LiveTag<Live::RootSignature> m_LiveTag;
     };
 
@@ -421,7 +441,8 @@ namespace VulkanRhi {
 
         VkCommandBuffer AcquireCommandBuffer();
         /** Upload memory valid until the next Reset(); false when the chunk cap is hit. */
-        bool AllocateUpload( VkDeviceSize size, VkDeviceSize alignment, VkBuffer& outBuffer, VkDeviceSize& outOffset, void*& outCpu );
+        bool AllocateUpload( VkDeviceSize size, VkDeviceSize alignment, VkBuffer& outBuffer, VkDeviceSize& outOffset, void*& outCpu,
+            VkDeviceAddress* outAddress = nullptr );
         /** Device-local preprocess memory for one vkCmdExecuteGeneratedCommandsEXT, valid until the next Reset(). */
         bool AllocatePreprocess( VkDeviceSize size, VkDeviceSize alignment, VkDeviceAddress& outAddress );
 
@@ -430,6 +451,7 @@ namespace VulkanRhi {
             VmaAllocation Allocation = VK_NULL_HANDLE;
             uint8_t* Cpu = nullptr;
             VkDeviceSize Offset = 0;
+            VkDeviceAddress Address = 0;   // with descriptor heaps (root constants reach shaders by address)
         };
         static constexpr VkDeviceSize kChunkSize = 1024 * 1024;
         static constexpr size_t kMaxChunks = 16;
@@ -629,6 +651,12 @@ namespace VulkanRhi {
         bool ReadGpuDescriptor( D3D12_GPU_DESCRIPTOR_HANDLE handle, Descriptor& out ) const;
 
         VkDescriptorSetLayout BindlessLayout() const { return m_BindlessLayout; }
+        /** VK_EXT_descriptor_heap in use: root signatures are descriptor mappings + push data, not pipeline layouts. */
+        bool HeapMode() const { return m_HeapMode; }
+        /** Binds the sampler heap (embedded static samplers) and `heap` as the resource heap. */
+        void BindDescriptorHeaps( VkCommandBuffer cmd, const DescriptorHeapImpl* heap ) const;
+        /** A zero-filled buffer for unbound root descriptors: push addresses have no null value. */
+        VkDeviceAddress NullBufferAddress() const { return m_NullBufferAddress; }
         /** Device-local scratch for copies core Vulkan can't do image to image (depth <-> colour). Grows only. */
         VkBuffer CopyScratch( VkDeviceSize size );
         FenceWaiter& Waiter() { return m_Waiter; }
@@ -655,6 +683,11 @@ namespace VulkanRhi {
 
     private:
         bool CreateBindlessLayout();
+        bool CreateHeapResources();   // descriptor heaps: sampler heap + null buffer
+        /** Descriptor heaps: the root signature's set-0 mappings and push-data layout (CreateRootSignature). */
+        bool BuildHeapMappings( RootSignatureImpl& rs, const D3D12_ROOT_SIGNATURE_DESC1& desc, uint32_t pushBytes );
+        /** Writes one record into a native resource heap slot. Caller holds m_HeapMutex. */
+        void WriteHeapSlot( DescriptorHeapImpl* heap, uint32_t index, const Descriptor& descriptor );
         void LogDeviceFault() const;
         void LogBufferOwners( uint64_t address, uint64_t precision ) const;
         void CreateScopeMarkers();
@@ -708,6 +741,16 @@ namespace VulkanRhi {
         std::vector<DescriptorHeapImpl*> m_Heaps;   // index = id - 1
         VkDescriptorSetLayout m_BindlessLayout = VK_NULL_HANDLE;
         std::vector<VkDescriptorType> m_MutableTypes;   // what the bindless array's slots may hold
+        bool m_HeapMode = false;
+        VkBuffer m_SamplerHeap = VK_NULL_HANDLE;
+        VmaAllocation m_SamplerHeapAllocation = VK_NULL_HANDLE;
+        VkDeviceAddress m_SamplerHeapAddress = 0;
+        VkDeviceSize m_SamplerHeapSize = 0;
+        // Descriptor heaps: one resource heap and one sampler heap per device, like the D3D12 path (binding is expensive).
+        std::atomic<uint32_t> m_ResourceHeaps{ 0 };
+        VkBuffer m_NullBuffer = VK_NULL_HANDLE;
+        VmaAllocation m_NullBufferAllocation = VK_NULL_HANDLE;
+        VkDeviceAddress m_NullBufferAddress = 0;
 
         std::mutex m_ScratchMutex;
         VkBuffer m_Scratch = VK_NULL_HANDLE;

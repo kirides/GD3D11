@@ -64,7 +64,8 @@ uint DebugCombine( uint h, uint x )
     return ( h ^ x ) * 0x01000193u + 0x9E3779B9u;
 }
 
-uint WorldDebugId( ByteAddressBuffer args, ByteAddressBuffer ib, uint index, uint prim, bool tri )
+template<typename Buf1, typename Buf2>
+uint WorldDebugId( Buf1 args, Buf2 ib, uint index, uint prim, bool tri )
 {
     uint h = DebugCombine( 1u, VisCommandMaterial( args, index, kVisWorldStride ) );
     if ( tri )
@@ -75,7 +76,8 @@ uint WorldDebugId( ByteAddressBuffer args, ByteAddressBuffer ib, uint index, uin
     return h;
 }
 
-uint ArenaDebugId( ByteAddressBuffer args, ByteAddressBuffer instances, uint index, uint2 v, bool tri )
+template<typename Buf1, typename Buf2>
+uint ArenaDebugId( Buf1 args, Buf2 instances, uint index, uint2 v, bool tri )
 {
     uint startIndex, instanceBase;
     int baseVertex;
@@ -168,11 +170,12 @@ bool Moved( VisVerts t )
     return any( t.move[0] != 0.0 ) || any( t.move[1] != 0.0 ) || any( t.move[2] != 0.0 );
 }
 
-VisVerts WorldVerts( ByteAddressBuffer args, ByteAddressBuffer ib, uint index, uint prim )
+template<typename Buf1, typename Buf2>
+VisVerts WorldVerts( Buf1 args, Buf2 ib, uint index, uint prim )
 {
     const uint3 tri = VisWorldTriangle( args, ib, index, prim );
     const uint mat = VisCommandMaterial( args, index, kVisWorldStride );
-    const ByteAddressBuffer vb = GD_HEAP( WorldVbSlot );
+    const GD_HEAP_BAB_T vb = GD_HEAP_BAB( WorldVbSlot );
     VisVerts t;
     [unroll] for ( uint k = 0; k < 3; ++k )
     {
@@ -186,7 +189,8 @@ VisVerts WorldVerts( ByteAddressBuffer args, ByteAddressBuffer ib, uint index, u
 }
 
 // Vob.hlsl VSDepthGBuf: wind sway at this and last frame's wind clock, the instance matrices, material waves.
-VisVerts VobVerts( ByteAddressBuffer args, uint index, uint2 v )
+template<typename Buf1>
+VisVerts VobVerts( Buf1 args, uint index, uint2 v )
 {
     uint startIndex, instanceBase;
     int baseVertex;
@@ -198,8 +202,8 @@ VisVerts VobVerts( ByteAddressBuffer args, uint index, uint2 v )
     w.PlayerPos = WindPlayerPos;
     w.MinHeight = heights.x;
     w.MaxHeight = heights.y;
-    const ByteAddressBuffer ib = GD_HEAP( VobIbSlot );
-    const ByteAddressBuffer vb = GD_HEAP( VobVbSlot );
+    const GD_HEAP_BAB_T ib = GD_HEAP_BAB( VobIbSlot );
+    const GD_HEAP_BAB_T vb = GD_HEAP_BAB( VobVbSlot );
     const uint3 tri = VisArenaTriangle( ib, startIndex, baseVertex, v.y & 0xFFFFu );
     const VobInstance inst = LoadVobInstance( VisVobInst, InstanceStride, VisVobInstance( instanceBase, v.y >> kVisInstanceShift ) );
     const float3x3 r = (float3x3)inst.world;
@@ -226,8 +230,8 @@ VisVerts AttachVerts( uint index, uint2 v )
     uint startIndex, instanceBase;
     int baseVertex;
     VisVobCommand( VisAttachArgs, index, startIndex, baseVertex, instanceBase );
-    const ByteAddressBuffer ib = GD_HEAP( AttachIbSlot );
-    const ByteAddressBuffer vb = GD_HEAP( AttachVbSlot );
+    const GD_HEAP_BAB_T ib = GD_HEAP_BAB( AttachIbSlot );
+    const GD_HEAP_BAB_T vb = GD_HEAP_BAB( AttachVbSlot );
     const uint3 tri = VisArenaTriangle( ib, startIndex, baseVertex, v.y & 0xFFFFu );
     const VobInstance inst = LoadVobInstance( VisAttachInst, InstanceStride, VisVobInstance( instanceBase, v.y >> kVisInstanceShift ) );
     VisVerts t;
@@ -246,10 +250,10 @@ VisVerts AttachVerts( uint index, uint2 v )
 VisVerts SkeletalVerts( uint index, uint prim )
 {
     const uint at = index * kVisSkelStride;
-    const ByteAddressBuffer ib = GD_HEAP( SkelIbSlot );
+    const GD_HEAP_BAB_T ib = GD_HEAP_BAB( SkelIbSlot );
     const uint3 tri = VisArenaTriangle( ib, VisSkelArgs.Load( at + 32u ), asint( VisSkelArgs.Load( at + 36u ) ), prim );
-    const ByteAddressBuffer posUv = GD_HEAP( PosUvSlot );
-    const ByteAddressBuffer nrmPrev = GD_HEAP( NrmPrevSlot );
+    const GD_HEAP_BAB_T posUv = GD_HEAP_BAB( PosUvSlot );
+    const GD_HEAP_BAB_T nrmPrev = GD_HEAP_BAB( NrmPrevSlot );
     VisVerts t;
     [unroll] for ( uint k = 0; k < 3; ++k )
     {

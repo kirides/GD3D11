@@ -191,6 +191,7 @@ namespace VulkanRhi {
             const std::vector<uint32_t> uniforms = SpirvReflect::UniformBindings( words );
             for ( uint32_t i = 0; i < rs.m_Params.size(); ++i ) {
                 const RootSignatureImpl::Param& p = rs.m_Params[i];
+                if ( !rs.m_Mappings.empty() ) break;   // descriptor heaps map such a uniform buffer onto the push data
                 if ( !( rs.m_PushConstantParams & ( 1u << i ) ) || !( p.PushStages & stage ) ) continue;
                 if ( std::find( uniforms.begin(), uniforms.end(), p.Binding ) == uniforms.end() ) continue;
                 Logging::Err( "Vulkan: '{}' {} reads b{} as a uniform buffer, but root signature '{}' pushes it (its layout header and "
@@ -254,6 +255,28 @@ namespace VulkanRhi {
 
     // ---- Root signature -------------------------------------------------------------------------
 
+    namespace {
+        /** Descriptor heaps: a pipeline has no layout; it gets DESCRIPTOR_HEAP_BIT and each stage the signature's mappings. */
+        struct HeapPipelineInfo {
+            VkPipelineCreateFlags2CreateInfoKHR Flags = { VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR };
+            VkShaderDescriptorSetAndBindingMappingInfoEXT Maps[5] = {};
+
+            template <typename CreateInfo>
+            void Attach( const RootSignatureImpl& rs, VkPipelineShaderStageCreateInfo* stages, uint32_t count, CreateInfo& chainHead ) {
+                Flags.flags = VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT;
+                Flags.pNext = chainHead.pNext;
+                chainHead.pNext = &Flags;
+                for ( uint32_t i = 0; i < count && i < 5; ++i ) {
+                    Maps[i] = { VK_STRUCTURE_TYPE_SHADER_DESCRIPTOR_SET_AND_BINDING_MAPPING_INFO_EXT };
+                    Maps[i].pNext = stages[i].pNext;
+                    Maps[i].mappingCount = static_cast<uint32_t>( rs.m_Mappings.size() );
+                    Maps[i].pMappings = rs.m_Mappings.data();
+                    stages[i].pNext = &Maps[i];
+                }
+            }
+        };
+    }
+
     RootSignatureImpl::~RootSignatureImpl() {
         DeviceImpl* device = m_Device;
         VkDescriptorSetLayout setLayout = m_PushLayout;
@@ -267,6 +290,124 @@ namespace VulkanRhi {
     }
 
     void RootSignatureImpl::SetName( LPCWSTR ) {}
+
+    bool DeviceImpl::BuildHeapMappings( RootSignatureImpl& rs, const D3D12_ROOT_SIGNATURE_DESC1& desc, uint32_t pushBytes ) {
+        // VK_EXT_descriptor_heap: no layouts. Every set-0 binding a shader may declare gets a mapping:
+        //   pushed root constants      -> PUSH_DATA at their push offset (a shader reading the cbuffer sees the pushed bytes)
+        //   other root constants, CBVs -> PUSH_ADDRESS of a uniform buffer (root constants: the list's uploaded copy)
+        //   root SRVs / UAVs           -> PUSH_ADDRESS of a storage buffer
+        //   descriptor table slots     -> HEAP_WITH_PUSH_INDEX: the table's first heap slot is pushed, the slot adds its offset
+        //   static samplers            -> embedded samplers
+        // Push data = the push-constant bytes, then one table index (4 B) or address (8 B) per parameter that needs one.
+        const uint32_t stride = VkCaps().HeapSlotStride;
+        uint32_t cursor = ( pushBytes + 7u ) & ~7u;
+        std::vector<VkDescriptorSetAndBindingMappingEXT>& maps = rs.m_Mappings;
+        std::vector<uint32_t> mapped;   // bindings with a mapping; the first parameter to claim one keeps it
+        auto claim = [&]( uint32_t binding ) {
+            if ( std::find( mapped.begin(), mapped.end(), binding ) != mapped.end() ) return false;
+            mapped.push_back( binding );
+            return true;
+        };
+        auto mapping = [&]( uint32_t binding, VkSpirvResourceTypeFlagsEXT mask, VkDescriptorMappingSourceEXT source ) -> VkDescriptorSetAndBindingMappingEXT& {
+            VkDescriptorSetAndBindingMappingEXT m = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT };
+            m.descriptorSet = 0;
+            m.firstBinding = binding;
+            m.bindingCount = 1;
+            m.resourceMask = mask;
+            m.source = source;
+            maps.push_back( m );
+            return maps.back();
+        };
+        constexpr VkSpirvResourceTypeFlagsEXT kStorage = VK_SPIRV_RESOURCE_TYPE_READ_ONLY_STORAGE_BUFFER_BIT_EXT
+            | VK_SPIRV_RESOURCE_TYPE_READ_WRITE_STORAGE_BUFFER_BIT_EXT;
+        constexpr VkSpirvResourceTypeFlagsEXT kHeapTypes = VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT
+            | VK_SPIRV_RESOURCE_TYPE_READ_ONLY_IMAGE_BIT_EXT | VK_SPIRV_RESOURCE_TYPE_READ_WRITE_IMAGE_BIT_EXT
+            | VK_SPIRV_RESOURCE_TYPE_UNIFORM_BUFFER_BIT_EXT | kStorage;
+        bool ok = true;
+        for ( uint32_t i = 0; i < rs.m_Params.size(); ++i ) {
+            RootSignatureImpl::Param& p = rs.m_Params[i];
+            switch ( p.Kind ) {
+            case D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS:
+                if ( !claim( p.Binding ) ) break;
+                if ( p.PushOffset != RootSignatureImpl::kNoPush ) {
+                    mapping( p.Binding, VK_SPIRV_RESOURCE_TYPE_UNIFORM_BUFFER_BIT_EXT, VK_DESCRIPTOR_MAPPING_SOURCE_PUSH_DATA_EXT )
+                        .sourceData.pushDataOffset = p.PushOffset;
+                    break;
+                }
+                [[fallthrough]];
+            case D3D12_ROOT_PARAMETER_TYPE_CBV:
+            case D3D12_ROOT_PARAMETER_TYPE_SRV:
+            case D3D12_ROOT_PARAMETER_TYPE_UAV: {
+                if ( p.Kind != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS && !claim( p.Binding ) ) break;
+                cursor = ( cursor + 7u ) & ~7u;
+                p.DataOffset = cursor;
+                cursor += 8;
+                const bool uniform = p.Type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+                mapping( p.Binding, uniform ? VK_SPIRV_RESOURCE_TYPE_UNIFORM_BUFFER_BIT_EXT : kStorage,
+                    VK_DESCRIPTOR_MAPPING_SOURCE_PUSH_ADDRESS_EXT ).sourceData.pushAddressOffset = p.DataOffset;
+                break;
+            }
+            case D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE:
+                p.DataOffset = cursor;
+                cursor += 4;
+                for ( const RootSignatureImpl::TableSlot& slot : p.Table ) {
+                    if ( slot.Type == VK_DESCRIPTOR_TYPE_SAMPLER ) {
+                        Logging::Err( "Vulkan: root signature '{}' has a sampler table; descriptor heaps only lower static samplers.", rs.m_Name );
+                        ok = false;
+                        continue;
+                    }
+                    if ( !claim( slot.Binding ) ) continue;
+                    VkDescriptorMappingSourcePushIndexEXT& pi = mapping( slot.Binding, kHeapTypes,
+                        VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_PUSH_INDEX_EXT ).sourceData.pushIndex;
+                    pi = {};
+                    pi.heapOffset = slot.Offset * stride;
+                    pi.pushOffset = p.DataOffset;
+                    pi.heapIndexStride = stride;
+                    pi.heapArrayStride = stride;
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        for ( UINT i = 0; i < desc.NumStaticSamplers && i < rs.m_EmbeddedSamplers.size(); ++i ) {
+            const uint32_t binding = kShiftS + desc.pStaticSamplers[i].ShaderRegister;
+            if ( !claim( binding ) ) continue;
+            VkDescriptorMappingSourceConstantOffsetEXT& co = mapping( binding, VK_SPIRV_RESOURCE_TYPE_SAMPLER_BIT_EXT,
+                VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT ).sourceData.constantOffset;
+            co = {};
+            co.pEmbeddedSampler = &rs.m_EmbeddedSamplers[i];
+        }
+        rs.m_PushDataBytes = cursor;
+        if ( cursor > VkCaps().MaxPushDataSize || cursor > kMaxHeapPushData ) {
+            Logging::Err( "Vulkan: root signature '{}' needs {} push-data bytes; the device allows {} (RHI limit {}).", rs.m_Name, cursor,
+                VkCaps().MaxPushDataSize, kMaxHeapPushData );
+            ok = false;
+        }
+        // The mapping content keys shared pipelines: two signatures that map alike may share them.
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&h]( const void* data, size_t size ) {
+            const uint8_t* b = static_cast<const uint8_t*>( data );
+            for ( size_t k = 0; k < size; ++k ) h = ( h ^ b[k] ) * 1099511628211ull;
+        };
+        for ( const VkDescriptorSetAndBindingMappingEXT& m : maps ) {
+            mix( &m.firstBinding, sizeof( m.firstBinding ) );
+            mix( &m.resourceMask, sizeof( m.resourceMask ) );
+            mix( &m.source, sizeof( m.source ) );
+            if ( m.source == VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT && m.sourceData.constantOffset.pEmbeddedSampler ) {
+                const VkSamplerCreateInfo& s = *m.sourceData.constantOffset.pEmbeddedSampler;
+                mix( &s.magFilter, offsetof( VkSamplerCreateInfo, unnormalizedCoordinates ) - offsetof( VkSamplerCreateInfo, magFilter ) );
+            } else {
+                const VkDescriptorMappingSourcePushIndexEXT& pi = m.sourceData.pushIndex;   // PUSH_DATA/ADDRESS: first dword only
+                mix( &pi.heapOffset, sizeof( uint32_t ) * 4 );
+            }
+        }
+        rs.m_MappingHash = h;
+        if ( GpuDebug::VkLowerLog() )
+            Logging::Inf( "VkLower rs '{}': descriptor heap, {} mappings, {} push-data bytes ({} push constants).", rs.m_Name, maps.size(),
+                cursor, pushBytes );
+        return ok;
+    }
 
     HRESULT DeviceImpl::CreateRootSignature( const D3D12_ROOT_SIGNATURE_DESC1& desc, const char* debugName, Rhi::RootSignature** outRootSig,
         uint32_t perDrawConstants, const uint32_t* pushOffsets ) {
@@ -382,6 +523,7 @@ namespace VulkanRhi {
         }
 
         rs->m_StaticSamplers.reserve( desc.NumStaticSamplers );
+        rs->m_EmbeddedSamplers.reserve( desc.NumStaticSamplers );   // the heap mappings point into it
         const float maxAniso = 16.0f;
         for ( UINT i = 0; i < desc.NumStaticSamplers; ++i ) {
             const D3D12_STATIC_SAMPLER_DESC& s = desc.pStaticSamplers[i];
@@ -403,6 +545,10 @@ namespace VulkanRhi {
             ci.borderColor = s.BorderColor == D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE
                 : s.BorderColor == D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK
                 : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+            if ( m_HeapMode ) {   // embedded in the pipelines' descriptor mappings instead
+                rs->m_EmbeddedSamplers.push_back( ci );
+                continue;
+            }
             VkSampler sampler = VK_NULL_HANDLE;
             if ( CheckResult( vkCreateSampler( Vk(), &ci, nullptr, &sampler ), "vkCreateSampler" ) ) return E_FAIL;
 #ifdef DEBUG_D3D11
@@ -419,14 +565,14 @@ namespace VulkanRhi {
         for ( UINT i = 0; i < desc.NumStaticSamplers; ++i ) {
             const D3D12_STATIC_SAMPLER_DESC& s = desc.pStaticSamplers[i];
             addBinding( shiftOf( kShiftS, s.ShaderRegister, s.RegisterSpace ), VK_DESCRIPTOR_TYPE_SAMPLER,
-                StagesOf( s.ShaderVisibility ), &rs->m_StaticSamplers[i] );
+                StagesOf( s.ShaderVisibility ), m_HeapMode ? nullptr : &rs->m_StaticSamplers[i] );
         }
 
         uint32_t pushed = 0;
         for ( const VkDescriptorSetLayoutBinding& b : bindings )
             if ( b.descriptorType != VK_DESCRIPTOR_TYPE_SAMPLER ) ++pushed;
         rs->m_PushDescriptorCount = pushed;
-        if ( bindings.size() > VkCaps().MaxPushDescriptors ) {
+        if ( !m_HeapMode && bindings.size() > VkCaps().MaxPushDescriptors ) {
             Logging::Err( "Vulkan: root signature '{}' needs {} push descriptors; the device allows {}.", name, bindings.size(),
                 VkCaps().MaxPushDescriptors );
             ok = false;
@@ -442,7 +588,8 @@ namespace VulkanRhi {
         lci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
         lci.bindingCount = static_cast<uint32_t>( bindings.size() );
         lci.pBindings = bindings.data();
-        if ( CheckResult( vkCreateDescriptorSetLayout( Vk(), &lci, nullptr, &rs->m_PushLayout ), "vkCreateDescriptorSetLayout (push)" ) )
+        if ( !m_HeapMode
+            && CheckResult( vkCreateDescriptorSetLayout( Vk(), &lci, nullptr, &rs->m_PushLayout ), "vkCreateDescriptorSetLayout (push)" ) )
             return E_FAIL;
 
         // Which root constants are push constants: with Caps::PushLayouts, the blocks a layout header places
@@ -549,6 +696,11 @@ namespace VulkanRhi {
             }
         }
 
+        if ( m_HeapMode ) {
+            if ( !BuildHeapMappings( *rs.Get(), desc, pushBytes ) ) return E_INVALIDARG;
+            *outRootSig = rs.Detach();
+            return S_OK;
+        }
         const VkDescriptorSetLayout sets[] = { rs->m_PushLayout, m_BindlessLayout };
         VkPipelineLayoutCreateInfo pci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
         pci.setLayoutCount = 2;
@@ -788,7 +940,7 @@ namespace VulkanRhi {
         // Key: everything baked into the pipeline. Static-only state joins it where the device can't make it dynamic.
         std::string key;
         auto add = [&key]( const auto& v ) { key.append( reinterpret_cast<const char*>( &v ), sizeof( v ) ); };
-        add( VkUtil::HandleToU64( rs->m_Layout ) );
+        add( m_HeapMode ? rs->m_MappingHash : VkUtil::HandleToU64( rs->m_Layout ) );
         for ( uint32_t i = 0; i < stageCount; ++i ) {
             add( bits[i] );
             add( words[i].size() );
@@ -825,6 +977,8 @@ namespace VulkanRhi {
                 stages[i].module = modules[i];
                 stages[i].pName = infos[i].Entry.c_str();
             }
+            HeapPipelineInfo heap;
+            if ( m_HeapMode ) heap.Attach( *rs, stages, stageCount, rendering );
             VkGraphicsPipelineCreateInfo ci = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
             ci.pNext = &rendering;
             ci.stageCount = stageCount;
@@ -872,6 +1026,11 @@ namespace VulkanRhi {
         ci.stage.module = module;
         ci.stage.pName = info.Entry.c_str();
         ci.layout = rs->m_Layout;
+        HeapPipelineInfo heap;
+        if ( m_HeapMode ) {
+            heap.Attach( *rs, &ci.stage, 1, ci );
+            ci.layout = VK_NULL_HANDLE;
+        }
 
         ComPtr<PipelineStateImpl> pso;
         pso.Attach( new PipelineStateImpl( this ) );
@@ -902,6 +1061,7 @@ namespace VulkanRhi {
             const RootSignatureImpl* rs = sig.m_RootSig.Get();
             if ( !device->VkCaps().DeviceGeneratedCommands || !rs || sig.m_Args.empty() || sig.m_Stride > device->VkCaps().DgcMaxIndirectStride )
                 return VK_NULL_HANDLE;
+            const bool heap = device->HeapMode();   // push data tokens, no pipeline layout
             std::vector<VkIndirectCommandsLayoutTokenEXT> tokens;
             std::vector<VkIndirectCommandsPushConstantTokenEXT> pushes( sig.m_Args.size() );
             uint32_t offset = 0;
@@ -914,10 +1074,10 @@ namespace VulkanRhi {
                     const UINT param = a.Constant.RootParameterIndex;
                     if ( param >= rs->m_Params.size() || rs->m_Params[param].PushOffset == RootSignatureImpl::kNoPush ) return VK_NULL_HANDLE;
                     const RootSignatureImpl::Param& p = rs->m_Params[param];
-                    if ( p.PushCmdStages & ~device->VkCaps().DgcShaderStages ) return VK_NULL_HANDLE;   // e.g. an ALL-visible block
-                    pushes[i].updateRange = { p.PushCmdStages, p.PushOffset + a.Constant.DestOffsetIn32BitValues * 4,
-                        a.Constant.Num32BitValuesToSet * 4 };
-                    t.type = VK_INDIRECT_COMMANDS_TOKEN_TYPE_PUSH_CONSTANT_EXT;
+                    if ( !heap && ( p.PushCmdStages & ~device->VkCaps().DgcShaderStages ) ) return VK_NULL_HANDLE;   // e.g. an ALL-visible block
+                    pushes[i].updateRange = { heap ? VkShaderStageFlags( VK_SHADER_STAGE_ALL ) : p.PushCmdStages,   // push data: ALL (VUID-11333)
+                        p.PushOffset + a.Constant.DestOffsetIn32BitValues * 4, a.Constant.Num32BitValuesToSet * 4 };
+                    t.type = heap ? VK_INDIRECT_COMMANDS_TOKEN_TYPE_PUSH_DATA_EXT : VK_INDIRECT_COMMANDS_TOKEN_TYPE_PUSH_CONSTANT_EXT;
                     t.data.pPushConstant = &pushes[i];
                     offset += a.Constant.Num32BitValuesToSet * 4;
                 } else if ( a.Type == D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED && last ) {
@@ -932,7 +1092,7 @@ namespace VulkanRhi {
             VkIndirectCommandsLayoutCreateInfoEXT ci = { VK_STRUCTURE_TYPE_INDIRECT_COMMANDS_LAYOUT_CREATE_INFO_EXT };
             ci.shaderStages = device->VkCaps().DgcShaderStages;
             ci.indirectStride = sig.m_Stride;
-            ci.pipelineLayout = rs->m_Layout;
+            ci.pipelineLayout = heap ? VK_NULL_HANDLE : rs->m_Layout;
             ci.tokenCount = static_cast<uint32_t>( tokens.size() );
             ci.pTokens = tokens.data();
             VkIndirectCommandsLayoutEXT layout = VK_NULL_HANDLE;

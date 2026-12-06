@@ -2,6 +2,7 @@
 #include "../pch.h"
 #include "D3D12GpuTimers.h"
 #include "D3D12Rhi.h"
+#include "../VulkanEngine/VulkanRhi.h"
 #include "../RHI/RhiCmdList.h"
 #include "../Logger.h"
 
@@ -11,7 +12,23 @@ namespace {
     constexpr uint64_t kLogIntervalMs = 5000;
 }
 
-bool D3D12GpuTimers::Init( Rhi::Device* device, UINT frameSlots ) {
+D3D12GpuTimers::~D3D12GpuTimers() {
+    if ( m_VkPool ) VulkanRhi::DestroyTimestampPool( m_Device, m_VkPool );
+}
+
+bool D3D12GpuTimers::Init( Rhi::Device* device, UINT frameSlots, bool vulkan ) {
+    if ( vulkan ) {
+        if ( !device || frameSlots == 0 ) return false;
+        m_VkPool = VulkanRhi::CreateTimestampPool( device, 2 * kMaxZones * frameSlots, m_TicksPerMs );
+        if ( !m_VkPool ) return false;
+        m_Device = device;
+        m_FrameSlots = frameSlots;
+        m_Zones.assign( frameSlots, {} );
+        m_VkTimes.resize( 2 * kMaxZones );
+        m_LastLog = GetTickCount64();
+        Logging::Inf( "Vulkan: GPU timers on ({} zones per frame).", kMaxZones );
+        return true;
+    }
     ID3D12Device* native = D3D12Rhi::NativeDevice( device );
     ID3D12CommandQueue* queue = D3D12Rhi::Native( device->GetDirectQueue() );
     if ( !native || !queue || frameSlots == 0 ) return false;
@@ -58,7 +75,11 @@ void D3D12GpuTimers::BeginFrame( UINT frameIndex ) {
     m_Frame = frameIndex % m_FrameSlots;
     std::vector<Zone>& zones = m_Zones[m_Frame];
     if ( !zones.empty() ) {
-        const uint64_t* t = m_ReadbackPtr + 2 * kMaxZones * m_Frame;
+        if ( m_VkPool ) {
+            VulkanRhi::ReadTimestamps( m_Device, m_VkPool, m_Frame * kMaxZones * 2, static_cast<uint32_t>( zones.size() ) * 2,
+                m_VkTimes.data() );
+        }
+        const uint64_t* t = m_VkPool ? m_VkTimes.data() : m_ReadbackPtr + 2 * kMaxZones * m_Frame;
         for ( const Zone& z : zones ) {
             const uint64_t a = t[z.Query * 2], b = t[z.Query * 2 + 1];
             if ( b > a ) Add( m_Times, z.Name, static_cast<double>( b - a ) / m_TicksPerMs );
@@ -79,19 +100,24 @@ UINT D3D12GpuTimers::Begin( Rhi::CmdList& cmd, const char* name ) {
         q = static_cast<UINT>( zones.size() );
         zones.push_back( { name, q } );
     }
-    D3D12Rhi::Native( cmd.Get() )->EndQuery( m_Heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ( m_Frame * kMaxZones + q ) * 2 );
+    if ( m_VkPool ) VulkanRhi::WriteTimestamp( cmd.Get(), m_VkPool, ( m_Frame * kMaxZones + q ) * 2 );
+    else D3D12Rhi::Native( cmd.Get() )->EndQuery( m_Heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ( m_Frame * kMaxZones + q ) * 2 );
     return q;
 }
 
 
 void D3D12GpuTimers::End( Rhi::CmdList& cmd, UINT zone ) {
     if ( zone == UINT_MAX ) return;
+    if ( m_VkPool ) {
+        VulkanRhi::WriteTimestamp( cmd.Get(), m_VkPool, ( m_Frame * kMaxZones + zone ) * 2 + 1 );
+        return;
+    }
     D3D12Rhi::Native( cmd.Get() )->EndQuery( m_Heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ( m_Frame * kMaxZones + zone ) * 2 + 1 );
 }
 
 
 void D3D12GpuTimers::Resolve( Rhi::CmdList& cmd ) {
-    if ( !IsActive() ) return;
+    if ( !IsActive() || m_VkPool ) return;   // Vulkan reads the pool from the host
     const UINT n = static_cast<UINT>( m_Zones[m_Frame].size() );
     if ( n == 0 ) return;
     const UINT first = m_Frame * kMaxZones * 2;

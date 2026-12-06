@@ -273,6 +273,9 @@ namespace Rhi {
             desktop GPU has them); without, every root constant is a uniform buffer and GPU-written ExecuteIndirects
             with root-constant tokens are skipped, so the frame misses geometry. Unused on D3D12. */
         bool PushLayouts = false;
+        /** Vulkan: ResourceDescriptorHeap maps onto VK_EXT_descriptor_heap (DXC -fspv-use-descriptor-heap) with this
+            byte stride per heap slot; 0 = the emulated heap (a mutable descriptor array). Unused on D3D12. */
+        UINT NativeDescriptorHeapStride = 0;
         UINT VendorId = 0;
         LUID AdapterLuid = {};
     };

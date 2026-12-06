@@ -32,9 +32,6 @@ SPIRV_ARGS = [
     "-fvk-u-shift", "32", "0", "-fvk-s-shift", "48", "0",
     "-fvk-bind-resource-heap", "0", "1",
     "-O3", "-enable-16bit-types",
-    # The engine prepends include/HeapCheck.hlsl; these are its unchecked definitions.
-    "-D", "GD_HEAP(i)=ResourceDescriptorHeap[i]",
-    "-D", "GD_HEAP_NONUNIFORM(i)=ResourceDescriptorHeap[NonUniformResourceIndex(i)]",
 ]
 
 # D3D12ShaderBackend::AppendGlobalMacros adds these to every compile; cover each value once.
@@ -134,6 +131,14 @@ def collect_entries():
     return sorted(entries), unresolved
 
 
+def write_wrapper(tmp, file):
+    """Like the engine (D3D12ShaderBackend.cpp), every shader starts with include/HeapCheck.hlsl."""
+    wrapper = os.path.join(tmp, "gd_wrap_" + file)
+    with open(wrapper, "w", encoding="utf-8") as w:
+        w.write(f'#include "include/HeapCheck.hlsl"\n#include "{file}"\n')
+    return wrapper
+
+
 def run_one(dxc, spirv_val, entry, globals_, keep_dir):
     file, ep, target, defines = entry
     macro_args = []
@@ -141,7 +146,7 @@ def run_one(dxc, spirv_val, entry, globals_, keep_dir):
         macro_args += ["-D", f"{name}={value}"]
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(keep_dir or tmp, f"{file}.{ep}.{abs(hash((defines, tuple(globals_))))}.spv")
-        cmd = [dxc, *SPIRV_ARGS, "-I", ".", "-E", ep, "-T", target, *macro_args, file, "-Fo", out]
+        cmd = [dxc, *SPIRV_ARGS, "-I", ".", "-E", ep, "-T", target, *macro_args, write_wrapper(tmp, file), "-Fo", out]
         r = subprocess.run(cmd, cwd=SHADER_DIR, capture_output=True, text=True)
         if r.returncode != 0:
             return False, "compile", (r.stderr or r.stdout).strip()
@@ -160,7 +165,12 @@ def main():
     ap.add_argument("--keep", help="keep the .spv files in this directory")
     ap.add_argument("--list", action="store_true", help="only list the extracted entries")
     ap.add_argument("--debug", action="store_true", help="-Zi -O1 like DEBUG_D3D11 builds instead of -O3")
+    ap.add_argument("--descriptor-heap", action="store_true",
+                    help="native VK_EXT_descriptor_heap lowering (-fspv-use-descriptor-heap) instead of the emulated heap")
     opts = ap.parse_args()
+    if opts.descriptor_heap:
+        i = SPIRV_ARGS.index("-fvk-bind-resource-heap")
+        SPIRV_ARGS[i:i + 3] = ["-fspv-use-descriptor-heap", "-D", "GD_NATIVE_HEAP=1"]
     if opts.debug:
         i = SPIRV_ARGS.index("-O3")
         SPIRV_ARGS[i:i + 1] = ["-Zi", "-O1"]

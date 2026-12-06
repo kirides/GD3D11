@@ -25,7 +25,8 @@ cbuffer PickCB : register( b0 )
 
 RWByteAddressBuffer Result : register( u0 );
 
-uint4 VobCommand( ByteAddressBuffer args, uint index )
+template<typename Buf1>
+uint4 VobCommand( Buf1 args, uint index )
 {
     const uint at = index * kVisVobStride;
     return uint4( args.Load( at + 44u ), args.Load( at + 32u ), args.Load( at + 56u ), args.Load( at + 52u ) );

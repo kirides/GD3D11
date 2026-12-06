@@ -47,12 +47,12 @@ float4 PSResolveSkel( VS_RESOLVE_OUT input ) : SV_Target
     MatNormalIndex = VisSkelArgs.Load( at + 12u );
     MatOrmIndex = VisSkelArgs.Load( at + 16u );
     MatDiffuseIndex = VisSkelArgs.Load( at + 20u );
-    const uint3 tri = VisArenaTriangle( GD_HEAP( SkelIbSlot ), VisSkelArgs.Load( at + 32u ),
+    const uint3 tri = VisArenaTriangle( GD_HEAP_BAB( SkelIbSlot ), VisSkelArgs.Load( at + 32u ),
         asint( VisSkelArgs.Load( at + 36u ) ), v.y );
 
     // The three vertices, as VSMain outputs them.
-    const ByteAddressBuffer posUv = GD_HEAP( PosUvSlot );
-    const ByteAddressBuffer nrmPrev = GD_HEAP( NrmPrevSlot );
+    const GD_HEAP_BAB_T posUv = GD_HEAP_BAB( PosUvSlot );
+    const GD_HEAP_BAB_T nrmPrev = GD_HEAP_BAB( NrmPrevSlot );
     float3 wpos[3], wnrm[3];
     float2 uv[3];
     float3 hc[3];   // clip x, y, w
