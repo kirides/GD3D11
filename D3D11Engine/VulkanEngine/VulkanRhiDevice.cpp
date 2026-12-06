@@ -304,6 +304,7 @@ namespace VulkanRhi {
                 "and GPU-culled draws are skipped.", vk.MaxPushConstantsSize );
         m_Caps.NativeDescriptorHeapStride = m_HeapMode ? vk.HeapSlotStride : 0;
         m_Caps.Tessellation = vk.TessellationShader;
+        m_Caps.TiledResourcesTier = vk.SparseResidency ? 2u : 0u;   // reserved 2D textures; unbound reads only zero if strict
         m_Caps.Integrated = vk.DeviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
         // GPU_UPLOAD = device-local + host-visible + coherent: the 256 MB BAR, or all of VRAM with ReBAR.
         VkPhysicalDeviceMemoryProperties memory = {};
@@ -1290,7 +1291,9 @@ namespace VulkanRhi {
 
     HRESULT DeviceImpl::CreateHeap( const D3D12_HEAP_DESC* desc, Rhi::Heap** outHeap ) {
         if ( !desc || !outHeap ) return E_INVALIDARG;
-        // Memory types come from a representative render target; every placed image is a colour target.
+        // Memory types come from a representative render target; every placed image is a colour target. A texture-only
+        // heap holds tiles of sparse textures instead.
+        const bool tiles = ( desc->Flags & D3D12_HEAP_FLAG_DENY_RT_DS_TEXTURES ) && VkCaps().SparseResidency;
         VkImageCreateInfo probe = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
         probe.imageType = VK_IMAGE_TYPE_2D;
         probe.format = VK_FORMAT_R16G16B16A16_SFLOAT;
@@ -1301,6 +1304,12 @@ namespace VulkanRhi {
         probe.tiling = VK_IMAGE_TILING_OPTIMAL;
         probe.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT
             | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if ( tiles ) {
+            probe.format = VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+            probe.extent = { 1024, 1024, 1 };
+            probe.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            probe.flags = VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT;
+        }
         VkDeviceImageMemoryRequirements query = { VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS };
         query.pCreateInfo = &probe;
         VkMemoryRequirements2 req2 = { VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2 };
@@ -1313,7 +1322,7 @@ namespace VulkanRhi {
         VmaAllocationCreateInfo ai = {};
         ai.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
         ai.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-        ai.priority = 1.0f;   // aliased render targets
+        ai.priority = tiles ? 0.5f : 1.0f;   // aliased render targets; texture tiles page out like textures
         ComPtr<HeapImpl> heap;
         heap.Attach( new HeapImpl( this ) );
         if ( CheckResult( vmaAllocateMemory( m_Allocator, &req, &ai, &heap->m_Allocation, nullptr ), "vmaAllocateMemory (heap)" ) )
@@ -1322,6 +1331,105 @@ namespace VulkanRhi {
         g_LiveBytes[4].fetch_add( static_cast<int64_t>( heap->m_Size ), std::memory_order_relaxed );
         *outHeap = heap.Detach();
         return S_OK;
+    }
+
+    HRESULT DeviceImpl::CreateReservedResource( const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES initialState,
+        Rhi::Resource** outResource ) {
+        if ( !desc || !outResource ) return E_INVALIDARG;
+        if ( !VkCaps().SparseResidency || desc->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc->DepthOrArraySize > 1 )
+            return E_NOTIMPL;
+        constexpr VkDeviceSize kTile = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+        ComPtr<ResourceImpl> r;
+        r.Attach( new ResourceImpl( this ) );
+        r->m_Desc = *desc;
+        VkImageCreateInfo ii = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+        ii.flags = VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT;
+        ii.imageType = VK_IMAGE_TYPE_2D;
+        ii.format = ToVkImageFormat( desc->Format, false );
+        ii.extent = { static_cast<uint32_t>( desc->Width ), desc->Height, 1 };
+        ii.mipLevels = std::max<uint32_t>( 1, desc->MipLevels );
+        ii.arrayLayers = 1;
+        ii.samples = VK_SAMPLE_COUNT_1_BIT;
+        ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if ( ii.format == VK_FORMAT_UNDEFINED || IsTypeless( desc->Format ) ) return E_INVALIDARG;
+        if ( vkCreateImage( Vk(), &ii, nullptr, &r->m_Image ) != VK_SUCCESS ) return E_OUTOFMEMORY;
+
+        // Only 64 KB blocks map onto the D3D12 tile model (one block = one tile from the pool).
+        VkMemoryRequirements req = {};
+        vkGetImageMemoryRequirements( Vk(), r->m_Image, &req );
+        uint32_t count = 0;
+        vkGetImageSparseMemoryRequirements( Vk(), r->m_Image, &count, nullptr );
+        std::vector<VkSparseImageMemoryRequirements> sparse( count );
+        vkGetImageSparseMemoryRequirements( Vk(), r->m_Image, &count, sparse.data() );
+        const VkSparseImageMemoryRequirements* color = nullptr;
+        for ( const auto& s : sparse ) if ( s.formatProperties.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT ) color = &s;
+        if ( !color || req.alignment != kTile || ( color->formatProperties.flags & VK_SPARSE_IMAGE_FORMAT_NONSTANDARD_BLOCK_SIZE_BIT )
+            || ( color->imageMipTailSize % kTile ) ) {
+            static std::atomic<bool> s_logged{ false };
+            if ( !s_logged.exchange( true ) )
+                Logging::Wrn( "Vulkan: sparse image of format {} has no 64 KB blocks (alignment {}, tail {}); tiled textures off for it.",
+                    static_cast<int>( ii.format ), req.alignment, color ? color->imageMipTailSize : 0 );
+            vkDestroyImage( Vk(), r->m_Image, nullptr );
+            r->m_Image = VK_NULL_HANDLE;
+            return E_NOTIMPL;
+        }
+        r->m_Sparse = true;
+        r->m_SparseGranularity = color->formatProperties.imageGranularity;
+        r->m_MipTailFirstLod = std::min( color->imageMipTailFirstLod, ii.mipLevels );
+        r->m_MipTailOffset = color->imageMipTailOffset;
+        r->m_MipTailSize = r->m_MipTailFirstLod < ii.mipLevels ? color->imageMipTailSize : 0;
+        r->m_Format = ii.format;
+        r->m_Aspect = AspectOf( ii.format );
+        r->m_Usage = ii.usage;
+        r->m_Extent = ii.extent;
+        r->m_Mips = ii.mipLevels;
+        r->m_Layers = 1;
+        const VkImageLayout layout = MapState( initialState, r.Get() ).Layout;
+        r->m_Layouts.assign( r->SubresourceCount(), layout );
+        QueueInitialLayout( r.Get(), layout );
+        *outResource = r.Detach();
+        return S_OK;
+    }
+
+    void DeviceImpl::GetResourceTiling( Rhi::Resource* resource, UINT* numTiles, D3D12_PACKED_MIP_INFO* packed, D3D12_TILE_SHAPE* shape,
+        UINT* numSubresourceTilings, D3D12_SUBRESOURCE_TILING* tilings ) const {
+        const ResourceImpl* r = static_cast<const ResourceImpl*>( resource );
+        if ( !r || !r->m_Sparse ) {
+            Rhi::Device::GetResourceTiling( resource, numTiles, packed, shape, numSubresourceTilings, tilings );
+            return;
+        }
+        constexpr UINT kTile = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+        const VkExtent3D g = r->m_SparseGranularity;
+        const UINT tailTiles = static_cast<UINT>( r->m_MipTailSize / kTile );
+        UINT total = 0;
+        const UINT wanted = numSubresourceTilings ? *numSubresourceTilings : 0;
+        for ( uint32_t m = 0; m < r->m_Mips; ++m ) {
+            D3D12_SUBRESOURCE_TILING t = {};
+            if ( m < r->m_MipTailFirstLod ) {
+                const uint32_t w = std::max( 1u, r->m_Extent.width >> m ), h = std::max( 1u, r->m_Extent.height >> m );
+                t.WidthInTiles = ( w + g.width - 1 ) / g.width;
+                t.HeightInTiles = static_cast<UINT16>( ( h + g.height - 1 ) / g.height );
+                t.DepthInTiles = 1;
+                t.StartTileIndexInOverallResource = total;
+                total += t.WidthInTiles * t.HeightInTiles;
+            } else {
+                t.StartTileIndexInOverallResource = D3D12_PACKED_TILE;
+            }
+            if ( tilings && m < wanted ) tilings[m] = t;
+        }
+        if ( packed ) {
+            *packed = {};
+            packed->NumStandardMips = static_cast<UINT8>( r->m_MipTailFirstLod );
+            packed->NumPackedMips = static_cast<UINT8>( r->m_Mips - r->m_MipTailFirstLod );
+            packed->NumTilesForPackedMips = tailTiles;
+            packed->StartTileIndexInOverallResource = total;
+        }
+        if ( shape ) *shape = { g.width, g.height, g.depth };
+        if ( numTiles ) *numTiles = total + tailTiles;
+        if ( numSubresourceTilings ) *numSubresourceTilings = std::min<UINT>( wanted, r->m_Mips );
     }
 
     HRESULT DeviceImpl::CreatePlacedRenderTarget( Rhi::Heap* heap, UINT64 offset, const D3D12_RESOURCE_DESC* desc,
@@ -1721,6 +1829,15 @@ namespace VulkanRhi {
             case D3D12_SRV_DIMENSION_TEXTURE2D:
                 key.Type = VK_IMAGE_VIEW_TYPE_2D; key.LayerCount = 1;
                 mips( desc->Texture2D.MostDetailedMip, desc->Texture2D.MipLevels );
+                // A view has no min-LOD clamp here: starting it at the clamp samples the same mips (the LOD is relative
+                // to the base level), only GetDimensions sees the smaller size. Tiled textures use this.
+                if ( desc->Texture2D.ResourceMinLODClamp >= 1.0f ) {
+                    const uint32_t clamp = std::min<uint32_t>( static_cast<uint32_t>( desc->Texture2D.ResourceMinLODClamp ), r->m_Mips - 1 );
+                    if ( clamp > key.BaseMip ) {
+                        key.MipCount -= std::min( key.MipCount - 1, clamp - key.BaseMip );
+                        key.BaseMip = clamp;
+                    }
+                }
                 break;
             case D3D12_SRV_DIMENSION_TEXTURE2DARRAY:
                 key.Type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
