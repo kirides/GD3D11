@@ -164,93 +164,11 @@ bool D3D12PointShadows::Init() {
 	Rhi::Device* device = m_E->m_Rhi.Get();
 	if ( !device ) return false;
 
-	// --- STATIC (core) cube array: Texture2DArray with kMaxStaticCubes*6 R16 slices, NORMAL-Z (clear 1.0,
-	// LESS_EQUAL). Born in PIXEL_SHADER_RESOURCE, the resting state Phase D returns slots to: barriers here are
-	// per-slot, so a slot the pass never touches must already be in the state the lit pass can sample.
-	D3D12MA::ALLOCATION_DESC defaultAlloc = {};
-	defaultAlloc.HeapType = D3D12_HEAP_TYPE_DEFAULT;
-
-	D3D12_RESOURCE_DESC dd = {};
-	dd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-	dd.Width = kStaticCubeSize;
-	dd.Height = kStaticCubeSize;
-	dd.DepthOrArraySize = static_cast<UINT16>(kMaxStaticCubes * 6);
-	dd.MipLevels = 1;
-	dd.Format = DXGI_FORMAT_R16_TYPELESS;
-	dd.SampleDesc.Count = 1;
-	dd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-	dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-	D3D12_CLEAR_VALUE clear = {};
-	clear.Format = DXGI_FORMAT_D16_UNORM;
-	clear.DepthStencil.Depth = 1.0f;
-	if ( FAILED( m_E->m_Rhi->CreateResource( defaultAlloc.HeapType, &dd, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, m_StaticCube.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) )
+	// The cube arrays (~200 MB) exist only while point-light shadows are on; otherwise tiny placeholders keep the SRVs
+	// valid. SyncCubeArrays() swaps them when the setting changes.
+	if ( !CreateCubeArrays( Engine::GAPI->GetRendererState().RendererSettings.EnablePointlightShadows
+		!= GothicRendererSettings::PLS_DISABLED ) )
 		return false;
-	m_StaticCube->SetName( L"PointShadowStaticCubeArray(D16)" );
-	for ( D3D12_RESOURCE_STATES& s : m_StaticSlotState ) s = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-
-	// One DSV per cube slot: a 6-slice Texture2DArray view (FirstArraySlice = slot*6). SV_RenderTargetArrayIndex
-	// 0..5 from the VS then selects the face within the bound slot.
-	D3D12_DESCRIPTOR_HEAP_DESC dsvHeapDesc = {};
-	dsvHeapDesc.NumDescriptors = kMaxStaticCubes;
-	dsvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-	if ( FAILED( m_E->m_Rhi->CreateDescriptorHeap( &dsvHeapDesc, m_StaticDsvHeap.ReleaseAndGetAddressOf() ) ) )
-		return false;
-	m_DsvSize = m_E->m_Rhi->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_DSV );
-	D3D12_CPU_DESCRIPTOR_HANDLE dsvH = m_StaticDsvHeap->GetCPUDescriptorHandleForHeapStart();
-	for ( UINT s = 0; s < kMaxStaticCubes; ++s ) {
-		D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {};
-		dsv.Format = DXGI_FORMAT_D16_UNORM;
-		dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
-		dsv.Texture2DArray.FirstArraySlice = s * 6;
-		dsv.Texture2DArray.ArraySize = 6;
-		device->CreateDepthStencilView( m_StaticCube.Get(), &dsv, dsvH );
-		dsvH.ptr += m_DsvSize;
-	}
-
-	// TextureCubeArray SRV (R16_UNORM), fetched bindlessly (SM6.6 ResourceDescriptorHeap) through LightCB's
-	// PointShadowStaticIndex root constant rather than a declared t-register - see PBRLighting.hlsl.
-	m_StaticSrvSlot = m_E->AllocateSrvSlot();
-	if ( m_StaticSrvSlot == UINT_MAX ) return false;
-	D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
-	srv.Format = DXGI_FORMAT_R16_UNORM;
-	srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
-	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-	srv.TextureCubeArray.MipLevels = 1;
-	srv.TextureCubeArray.NumCubes = kMaxStaticCubes;
-	device->CreateShaderResourceView( m_StaticCube.Get(), &srv, m_E->GetSrvCpuHandle( m_StaticSrvSlot ) );
-
-	// --- DYNAMIC overlay cube array: ONLY the movers, never a composite. Cleared to far on creation, so a
-	// slot that has never had an overlay reads as fully unoccluded.
-	D3D12_RESOURCE_DESC yd = dd;
-	yd.Width = kDynCubeSize;
-	yd.Height = kDynCubeSize;
-	yd.DepthOrArraySize = static_cast<UINT16>(kMaxDynCubes * 6);
-	if ( FAILED( m_E->m_Rhi->CreateResource( defaultAlloc.HeapType, &yd, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, m_DynCube.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) )
-		return false;
-	m_DynCube->SetName( L"PointShadowDynCubeArray(D16)" );
-	for ( D3D12_RESOURCE_STATES& s : m_DynSlotState ) s = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-
-	D3D12_DESCRIPTOR_HEAP_DESC dynDsvHeapDesc = {};
-	dynDsvHeapDesc.NumDescriptors = kMaxDynCubes;
-	dynDsvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-	if ( FAILED( m_E->m_Rhi->CreateDescriptorHeap( &dynDsvHeapDesc, m_DynDsvHeap.ReleaseAndGetAddressOf() ) ) )
-		return false;
-	D3D12_CPU_DESCRIPTOR_HANDLE sdsvH = m_DynDsvHeap->GetCPUDescriptorHandleForHeapStart();
-	for ( UINT s = 0; s < kMaxDynCubes; ++s ) {
-		D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {};
-		dsv.Format = DXGI_FORMAT_D16_UNORM;
-		dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
-		dsv.Texture2DArray.FirstArraySlice = s * 6;
-		dsv.Texture2DArray.ArraySize = 6;
-		device->CreateDepthStencilView( m_DynCube.Get(), &dsv, sdsvH );
-		sdsvH.ptr += m_DsvSize;
-	}
-
-	m_DynSrvSlot = m_E->AllocateSrvSlot();
-	if ( m_DynSrvSlot == UINT_MAX ) return false;
-	D3D12_SHADER_RESOURCE_VIEW_DESC dynSrv = srv;
-	dynSrv.TextureCubeArray.NumCubes = kMaxDynCubes;
-	device->CreateShaderResourceView( m_DynCube.Get(), &dynSrv, m_E->GetSrvCpuHandle( m_DynSrvSlot ) );
 
 	// Per-frame ring for the face-matrix CB: one 512-byte (256-aligned; 6 matrices = 384B) slot per shadowed
 	// light, so each light's cube draw binds its own root CBV without clobbering earlier same-frame draws.
@@ -326,6 +244,148 @@ bool D3D12PointShadows::Init() {
 }
 
 
+bool D3D12PointShadows::CreateCubeArrays( bool full ) {
+	// full: the real arrays (kMaxStaticCubes x 64 px + kMaxDynCubes x 128 px, ~200 MB of D16). Otherwise one 16 px
+	// cube per array, so every lit pass still binds a valid TextureCubeArray while point-light shadows are off.
+	constexpr UINT kPlaceholderSize = 16;
+	Rhi::Device* device = m_E->m_Rhi.Get();
+	const UINT staticSize = full ? kStaticCubeSize : kPlaceholderSize, staticCount = full ? kMaxStaticCubes : 1;
+	const UINT dynSize = full ? kDynCubeSize : kPlaceholderSize, dynCount = full ? kMaxDynCubes : 1;
+
+	// Born in PIXEL_SHADER_RESOURCE, the resting state Phase D returns slots to: barriers are per-slot, so a slot
+	// the pass never touches must already be in the state the lit pass can sample. NORMAL-Z: clear 1.0, LESS_EQUAL.
+	D3D12_RESOURCE_DESC dd = {};
+	dd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+	dd.Width = staticSize;
+	dd.Height = staticSize;
+	dd.DepthOrArraySize = static_cast<UINT16>( staticCount * 6 );
+	dd.MipLevels = 1;
+	dd.Format = DXGI_FORMAT_R16_TYPELESS;
+	dd.SampleDesc.Count = 1;
+	dd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+	dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+	D3D12_CLEAR_VALUE clear = {};
+	clear.Format = DXGI_FORMAT_D16_UNORM;
+	clear.DepthStencil.Depth = 1.0f;
+	Microsoft::WRL::ComPtr<Rhi::Resource> newStatic, newDyn;
+	if ( FAILED( m_E->m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &dd, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear,
+		newStatic.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) )
+		return false;
+	newStatic->SetName( full ? L"PointShadowStaticCubeArray(D16)" : L"PointShadowStaticCubePlaceholder(D16)" );
+	D3D12_RESOURCE_DESC yd = dd;
+	yd.Width = dynSize;
+	yd.Height = dynSize;
+	yd.DepthOrArraySize = static_cast<UINT16>( dynCount * 6 );
+	if ( FAILED( m_E->m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &yd, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear,
+		newDyn.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) )
+		return false;
+	newDyn->SetName( full ? L"PointShadowDynCubeArray(D16)" : L"PointShadowDynCubePlaceholder(D16)" );
+
+	// One DSV per cube slot: a 6-slice Texture2DArray view (FirstArraySlice = slot*6). SV_RenderTargetArrayIndex
+	// 0..5 from the VS then selects the face within the bound slot. CPU-only heaps, consumed at record time, so
+	// rewriting them here does not disturb frames still in flight.
+	if ( !m_StaticDsvHeap || !m_DynDsvHeap ) {
+		D3D12_DESCRIPTOR_HEAP_DESC hd = {};
+		hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+		hd.NumDescriptors = kMaxStaticCubes;
+		if ( FAILED( m_E->m_Rhi->CreateDescriptorHeap( &hd, m_StaticDsvHeap.ReleaseAndGetAddressOf() ) ) ) return false;
+		hd.NumDescriptors = kMaxDynCubes;
+		if ( FAILED( m_E->m_Rhi->CreateDescriptorHeap( &hd, m_DynDsvHeap.ReleaseAndGetAddressOf() ) ) ) return false;
+		m_DsvSize = m_E->m_Rhi->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_DSV );
+	}
+	auto writeDsvs = [&]( Rhi::Resource* res, Rhi::DescriptorHeap* heap, UINT count ) {
+		D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
+		for ( UINT s = 0; s < count; ++s ) {
+			D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {};
+			dsv.Format = DXGI_FORMAT_D16_UNORM;
+			dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+			dsv.Texture2DArray.FirstArraySlice = s * 6;
+			dsv.Texture2DArray.ArraySize = 6;
+			device->CreateDepthStencilView( res, &dsv, h );
+			h.ptr += m_DsvSize;
+		}
+	};
+	writeDsvs( newStatic.Get(), m_StaticDsvHeap.Get(), staticCount );
+	writeDsvs( newDyn.Get(), m_DynDsvHeap.Get(), dynCount );
+
+	// TextureCubeArray SRVs (R16_UNORM): the static one bound as t5, the overlay fetched bindlessly through LightCB's
+	// PointShadowDynIndex - see PBRLighting.hlsl. Fresh slots on every swap: frames in flight still read the old
+	// descriptors, which are freed (with the old arrays) once those frames have completed.
+	const UINT staticSrv = m_E->AllocateSrvSlot();
+	const UINT dynSrv = staticSrv == UINT_MAX ? UINT_MAX : m_E->AllocateSrvSlot();
+	if ( dynSrv == UINT_MAX ) {
+		m_E->FreeSrvSlot( staticSrv );
+		return false;
+	}
+	D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+	srv.Format = DXGI_FORMAT_R16_UNORM;
+	srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	srv.TextureCubeArray.MipLevels = 1;
+	srv.TextureCubeArray.NumCubes = staticCount;
+	device->CreateShaderResourceView( newStatic.Get(), &srv, m_E->GetSrvCpuHandle( staticSrv ) );
+	srv.TextureCubeArray.NumCubes = dynCount;
+	device->CreateShaderResourceView( newDyn.Get(), &srv, m_E->GetSrvCpuHandle( dynSrv ) );
+
+	if ( m_StaticCube ) m_E->QueueResourceForRelease( std::move( m_StaticCube ) );
+	if ( m_DynCube ) m_E->QueueResourceForRelease( std::move( m_DynCube ) );
+	if ( m_StaticSrvSlot != UINT_MAX || m_DynSrvSlot != UINT_MAX ) {
+		m_E->QueueCleanupJob( [e = m_E, a = m_StaticSrvSlot, b = m_DynSrvSlot] { e->FreeSrvSlot( a ); e->FreeSrvSlot( b ); } );
+	}
+	m_StaticCube = std::move( newStatic );
+	m_DynCube = std::move( newDyn );
+	m_StaticSrvSlot = staticSrv;
+	m_DynSrvSlot = dynSrv;
+	for ( D3D12_RESOURCE_STATES& st : m_StaticSlotState ) st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	for ( D3D12_RESOURCE_STATES& st : m_DynSlotState ) st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	m_CubesFull = full;
+	m_NeedsInitialClear = full;
+	m_NeedsPlaceholderClear = !full;
+	return true;
+}
+
+
+void D3D12PointShadows::RecordPlaceholderClear( D3D12CmdList& cmdList ) {
+	// The placeholders are depth textures born with undefined (not-zeroed) contents: clear their one cube to far
+	// once, so the lit passes that bind them never see uninitialised memory.
+	if ( !cmdList || !m_NeedsPlaceholderClear || m_CubesFull || !m_StaticCube || !m_DynCube ) return;
+	m_NeedsPlaceholderClear = false;
+	D3D12ResourceTransition barriers[12];
+	auto fill = [&]( D3D12ResourceTransition* out, Rhi::Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after ) {
+		for ( UINT face = 0; face < 6; ++face ) out[face] = { res, before, after, face };
+	};
+	fill( barriers, m_StaticCube.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE );
+	fill( barriers + 6, m_DynCube.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE );
+	cmdList->TransitionBarriers( barriers, 12 );
+	cmdList->ClearDepthStencilView( m_StaticDsvHeap->GetCPUDescriptorHandleForHeapStart(), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
+	cmdList->ClearDepthStencilView( m_DynDsvHeap->GetCPUDescriptorHandleForHeapStart(), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
+	fill( barriers, m_StaticCube.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+	fill( barriers + 6, m_DynCube.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+	cmdList->TransitionBarriers( barriers, 12 );
+}
+
+
+void D3D12PointShadows::SyncCubeArrays( bool wanted ) {
+	// Allocate as soon as shadows are wanted; give the ~200 MB back after two seconds' worth of frames without them,
+	// so a mode that flips for a frame does not churn allocations.
+	constexpr UINT kReleaseAfterFrames = 120;
+	if ( wanted ) {
+		m_CubesUnwantedFrames = 0;
+		if ( m_CubesFull || m_CubesCreateFailed ) return;
+		if ( CreateCubeArrays( true ) ) {
+			Logging::Inf( "D3D12: point-light shadow cube arrays allocated." );
+		} else {
+			m_CubesCreateFailed = true;   // stay unshadowed rather than retry every frame
+			Logging::Wrn( "D3D12: point-light shadow cube arrays could not be allocated; point lights stay unshadowed." );
+		}
+		return;
+	}
+	m_CubesCreateFailed = false;
+	if ( !m_CubesFull || ++m_CubesUnwantedFrames < kReleaseAfterFrames ) return;
+	if ( CreateCubeArrays( false ) ) Logging::Inf( "D3D12: point-light shadows off; released the shadow cube arrays." );
+}
+
+
 bool D3D12PointShadows::CreateBakeReports() {
 	Rhi::Device* rhi = m_E->m_Rhi.Get();
 	D3D12_RESOURCE_DESC bd = {};
@@ -397,9 +457,11 @@ void D3D12PointShadows::SelectShadowedLights( GPULight* dst, UINT count, const s
 	const GothicRendererSettings::EPointLightShadowMode shadowMode = noCubes ? GothicRendererSettings::PLS_DISABLED
 		: Engine::GAPI->GetRendererState().RendererSettings.EnablePointlightShadows;
 
-	// `m_StaticCube` is the resources gate: with no cube array there is nothing to own, so the selector only
+	SyncCubeArrays( shadowMode != GothicRendererSettings::PLS_DISABLED );
+
+	// `m_CubesFull` is the resources gate: with only the placeholders there is nothing to own, so the selector only
 	// ticks its PLS_DISABLED wipe and leaves every slot alone.
-	m_Sel.Select( m_Candidates, shadowMode, m_StaticCube != nullptr );
+	m_Sel.Select( m_Candidates, shadowMode, m_CubesFull );
 
 	// Fan the result out to EVERY light, so all members of a clustered key sample the one cube their cluster won.
 	for ( UINT i = 0; i < count; ++i )
@@ -792,7 +854,7 @@ void D3D12PointShadows::Prepare() {
 
 bool D3D12PointShadows::BeginPrepare() {
 	const auto& pipe = m_E->m_Pipelines.PointShadow;
-	if ( !m_E->m_FrameOpen || !m_StaticCube || !m_DynCube || !pipe.CasterWorldPSO
+	if ( !m_E->m_FrameOpen || !m_CubesFull || !m_StaticCube || !m_DynCube || !pipe.CasterWorldPSO
 		|| !m_StaticDsvHeap || !m_DynDsvHeap || !pipe.RootSig )
 		return false;
 	if ( m_Sel.GetAssignments().empty() ) return false;

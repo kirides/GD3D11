@@ -71,6 +71,8 @@ public:
     // init: on failure the point lights simply stay unshadowed.
     bool Init();
     bool CreateCasterSignature();   // again after a pipeline reload (new root signature)
+    bool CreateCubeArrays( bool full );   // full arrays, or 16 px one-cube placeholders; swaps SRV slots, defers frees
+    void SyncCubeArrays( bool wanted );   // per frame: allocate when point-light shadows are on, release when off
 
     UINT GetStaticSrvSlot() const { return m_StaticSrvSlot; }   // bindless heap slot of the static core cube array
     UINT GetDynSrvSlot() const { return m_DynSrvSlot; }         // bindless heap slot of the overlay cube array
@@ -88,6 +90,7 @@ public:
 
     void Prepare();
     void Record( D3D12CmdList& cmdList );
+    void RecordPlaceholderClear( D3D12CmdList& cmdList );   // once after the placeholders replace the arrays
 
     // Commits the static-cube cache stamps Prepare() resolved this frame. MUST be called only once the pass is
     // known to have been recorded AND submitted (end of FinishShadowPasses) — never from Prepare().
@@ -156,6 +159,10 @@ private:
     Microsoft::WRL::ComPtr<Rhi::Resource>       m_DynCube;
     Microsoft::WRL::ComPtr<Rhi::DescriptorHeap> m_DynDsvHeap;
     UINT m_DynSrvSlot = UINT_MAX;
+    bool m_CubesFull = false;            // the real arrays, not the placeholders
+    bool m_NeedsPlaceholderClear = false;
+    bool m_CubesCreateFailed = false;    // allocation failed while wanted; retried after shadows go off and on
+    UINT m_CubesUnwantedFrames = 0;
 
     // PER-SLOT resource state (a slot's DSV views exactly its 6 faces). An ALL_SUBRESOURCES transition out of
     // DEPTH_WRITE makes the driver resummarize depth metadata for EVERY slice whether the frame touched 5

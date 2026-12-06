@@ -885,6 +885,7 @@ void D3D12GraphicsEngine::FinishShadowPasses() {
 				m_ShadowMap.RecordCascade( c, m_CmdList, m_ShadowMap.IsSunUp() );
 		}
 	}
+	m_PointShadows.RecordPlaceholderClear( m_CmdList );
 	// Point cubes and rain map without threaded recording: same place in GPU order as their own lists would take.
 	if ( !m_ShadowThreadedRecord ) {
 		if ( m_PointShadows.IsPassReady() ) m_PointShadows.Record( m_CmdList );

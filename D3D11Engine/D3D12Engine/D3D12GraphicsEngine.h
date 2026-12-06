@@ -698,7 +698,7 @@ private:
     // larger than a chunk still fall back to a dedicated resource.
     struct StagingChunk {
         Microsoft::WRL::ComPtr<Rhi::Resource>      Resource;
-        uint8_t* MappedPtr = nullptr;   // persistently mapped; never unmapped until teardown
+        uint8_t* MappedPtr = nullptr;   // persistently mapped; in capture-friendly mode only while a batch fills it
         UINT64   Capacity = 0;
         UINT64   Offset = 0;            // bump pointer; reset when the chunk returns to the free list
     };

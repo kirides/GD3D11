@@ -869,6 +869,15 @@ bool D3D12GraphicsEngine::AcquireStagingSpaceLocked( UINT64 size, UINT64 alignme
 		StagingChunk chunk = std::move( m_FreeStagingChunks.back() );
 		m_FreeStagingChunks.pop_back();
 		chunk.Offset = 0;
+		if ( !chunk.MappedPtr ) {   // capture-friendly mode unmaps chunks when their batch goes out
+			D3D12_RANGE noRead = { 0, 0 };
+			void* mapped = nullptr;
+			if ( FAILED( chunk.Resource->Map( 0, &noRead, &mapped ) ) ) {
+				--m_LiveStagingChunks;   // drop it; the caller falls back to a dedicated resource
+				return false;
+			}
+			chunk.MappedPtr = static_cast<uint8_t*>( mapped );
+		}
 		m_CopyBatchStagingChunks.push_back( std::move( chunk ) );
 		return tryFit( m_CopyBatchStagingChunks.back() );
 	}
@@ -1060,6 +1069,16 @@ void D3D12GraphicsEngine::FlushTextureUploadsLocked() {
 	// Uploaders fill reserved staging space outside the lock; the batch may only go out once they are done.
 	while ( m_CopyBatchWriters.load( std::memory_order_acquire ) != 0 ) std::this_thread::yield();
 	m_CopyBatchOpen = false;
+
+	// A capture tool shadows mapped memory and serialises it; with every writer done, hand the chunks back unmapped.
+	if ( GpuDebug::CaptureFriendly() ) {
+		for ( auto& chunk : m_CopyBatchStagingChunks ) {
+			if ( !chunk.MappedPtr ) continue;
+			const D3D12_RANGE written = { 0, static_cast<SIZE_T>( chunk.Offset ) };
+			chunk.Resource->Unmap( 0, &written );
+			chunk.MappedPtr = nullptr;
+		}
+	}
 
 	if ( FAILED( m_CopyBatchList->Close() ) ) {
 		// Drop the batch; its staging buffers free with the ComPtr vectors, cmd objects are discarded.
@@ -3383,7 +3402,7 @@ void D3D12GraphicsEngine::ResizeUploadRings() {
         { UploadRing::Decals, m_DecalInstanceBufferOffset, m_DecalInstanceBufferCapacity, m_DecalInstanceOverflowLogged },
     };
     // A ring that grew for a burst shrinks again once a 10 s window never used more than an eighth of it.
-    constexpr uint64_t kShrinkWindowMs = 10000;
+    const uint64_t kShrinkWindowMs = GpuDebug::CaptureFriendly() ? 1000 : 10000;   // capture tools shadow mapped rings
     const uint64_t now = GetTickCount64();
     const bool windowDone = now - m_UploadRingWindowStart >= kShrinkWindowMs;
     for ( const auto& r : rings ) {
@@ -3417,9 +3436,16 @@ void D3D12GraphicsEngine::ResizeUploadRings() {
 
 
 void D3D12GraphicsEngine::TrimStagingPool() {
+    static const bool s_logged = [] {
+        if ( GpuDebug::CaptureFriendly() )
+            Logging::Inf( "D3D12: capture tool present (or -CAPTUREFRIENDLY): staging chunks unmapped between batches, idle memory released after 1 s." );
+        return true;
+    }();
+    (void)s_logged;
     // After 10 s without a pooled upload, keep one idle chunk; a world load's burst grows it again.
-    constexpr uint64_t kIdleMs = 10000;
-    constexpr size_t kKeep = 1;
+    // Capture-friendly: no idle chunk kept, released a second after the last upload.
+    const uint64_t kIdleMs = GpuDebug::CaptureFriendly() ? 1000 : 10000;
+    const size_t kKeep = GpuDebug::CaptureFriendly() ? 0 : 1;
     std::unique_lock lock( m_CopyQueueMutex, std::try_to_lock );
     if ( !lock || m_FreeStagingChunks.size() <= kKeep || GetTickCount64() - m_StagingLastUse < kIdleMs ) return;
     const size_t drop = m_FreeStagingChunks.size() - kKeep;
