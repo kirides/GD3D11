@@ -499,6 +499,24 @@ namespace VulkanRhi {
         m_Stats.DriverDrawTicks += s.DriverDrawTicks;
     }
 
+    void DeviceImpl::AddConstUse( const std::unordered_map<uint64_t, ConstUse>& uses ) {
+        std::lock_guard<std::mutex> lock( m_StatsMutex );
+        for ( const auto& kv : uses ) {
+            const ConstUse& u = kv.second;
+            const RootSignatureImpl::Param& p = u.Rs->m_Params[u.Param];
+            ConstUseTotal& t = m_ConstUse[u.Rs->m_Name + "/" + std::to_string( u.Param )];
+            t.Rs = u.Rs->m_Name;
+            t.Param = u.Param;
+            t.Register = p.Binding;
+            t.Dwords = p.ConstDwords;
+            t.PushOffset = p.PushOffset;
+            t.PerDraw = p.PerDraw;
+            t.Sets += u.Sets;
+            t.Flushes += u.Flushes;
+            for ( uint64_t v : u.Values ) t.Frame.insert( v );
+        }
+    }
+
     void DeviceImpl::NotePresent() {
         {
             // A list left unsubmitted for a whole frame was abandoned; forget it so held garbage can't pile up.
@@ -523,6 +541,37 @@ namespace VulkanRhi {
             m_FrameMs[m_FrameSamples++] = static_cast<float>( ( now.QuadPart - m_LastPresentTicks ) * 1000.0 / freq.QuadPart );
         }
         m_LastPresentTicks = now.QuadPart;
+        if ( GpuDebug::VkLowerLog() ) {
+            // Per root-constant parameter: sets, uploads it would cost as a uniform buffer, distinct values, per frame.
+            std::vector<ConstUseTotal> report;
+            {
+                std::lock_guard<std::mutex> lock( m_StatsMutex );
+                for ( auto& kv : m_ConstUse ) {
+                    kv.second.DistinctSum += kv.second.Frame.size();
+                    kv.second.Frame.clear();
+                }
+                if ( ++m_ConstUsePresents >= kStatsPresents * 5 ) {
+                    for ( auto& kv : m_ConstUse ) {
+                        ConstUseTotal t = kv.second;
+                        t.Frame.clear();
+                        report.push_back( std::move( t ) );
+                    }
+                    m_ConstUse.clear();
+                }
+            }
+            if ( !report.empty() ) {
+                const double f = m_ConstUsePresents;
+                m_ConstUsePresents = 0;
+                std::sort( report.begin(), report.end(), []( const ConstUseTotal& a, const ConstUseTotal& b ) {
+                    return a.Flushes * ( ( a.Dwords * 4 + 15 ) & ~15u ) > b.Flushes * ( ( b.Dwords * 4 + 15 ) & ~15u ); } );
+                for ( const ConstUseTotal& t : report ) {
+                    Logging::Inf( "VkLower use rs '{}' p{} b{} {} dwords{} {}: per frame {:.2f} sets, {:.2f} flushes ({:.0f} ring bytes as UBO), "
+                        "{:.2f} distinct values", t.Rs, t.Param, t.Register, t.Dwords, t.PerDraw ? " per-draw" : "",
+                        t.PushOffset != RootSignatureImpl::kNoPush ? std::format( "push@{}", t.PushOffset ) : std::string( "UBO" ),
+                        t.Sets / f, t.Flushes / f, t.Flushes * ( ( t.Dwords * 4 + 15 ) & ~15u ) / f, t.DistinctSum / f );
+                }
+            }
+        }
         if ( ++m_StatsPresents >= kStatsPresents ) {
             RecordStats s;
             {

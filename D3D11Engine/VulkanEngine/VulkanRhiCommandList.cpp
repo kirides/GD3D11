@@ -2,6 +2,7 @@
 #include "VulkanRhi.h"
 #include "VulkanRhiInternal.h"
 #include "../Logger.h"
+#include "../RHI/GpuDebug.h"
 
 #include <algorithm>
 #include <cstring>
@@ -242,6 +243,13 @@ namespace VulkanRhi {
         const wchar_t* m_Name = L"unnamed command list";
         uint32_t m_ListMarker = DeviceImpl::kNoMarker;   // whole-list breadcrumb, so device loss names the submit
         RecordStats m_Stats;   // handed to the device at Close
+        std::unordered_map<uint64_t, ConstUse> m_ConstUse;   // -VKLOWERLOG, handed to the device at Close
+        ConstUse& Use( const RootSignatureImpl* rs, uint32_t param ) {
+            ConstUse& u = m_ConstUse[( static_cast<uint64_t>( reinterpret_cast<uintptr_t>( rs ) ) << 8 ) | param];
+            u.Rs = rs;
+            u.Param = param;
+            return u;
+        }
         std::vector<uint8_t> m_ReplayScratch;   // ExecuteIndirect commands copied out of host memory; grows only
         LiveTag<Live::CommandList> m_LiveTag;
         bool m_InIndirect = false;     // draws replayed by ExecuteIndirect count as its time
@@ -330,6 +338,10 @@ namespace VulkanRhi {
         DecayCopyListImages();
         m_Device->AddRecordStats( m_Stats );
         m_Stats = {};
+        if ( !m_ConstUse.empty() ) {
+            m_Device->AddConstUse( m_ConstUse );
+            m_ConstUse.clear();
+        }
         while ( m_LabelDepth > 0 ) EndEvent();   // a scope still open continues unrecorded in the next list
         m_Device->EndScopeMarker( m_Cmd, m_ListMarker );
         m_ListMarker = DeviceImpl::kNoMarker;
@@ -375,6 +387,7 @@ namespace VulkanRhi {
         std::memcpy( &b.Consts[p.ConstOffset + destOffset], data, num * sizeof( uint32_t ) );
         b.ConstDirty[param] = true;
         b.DirtyParams |= 1u << param;
+        if ( GpuDebug::VkLowerLog() ) ++Use( b.RootSig, param ).Sets;
     }
 
     void CommandListImpl::SetTable( BindState& b, UINT param, D3D12_GPU_DESCRIPTOR_HANDLE h ) {
@@ -582,6 +595,15 @@ namespace VulkanRhi {
             const RootSignatureImpl::Param& p = rs->m_Params[i];
             switch ( p.Kind ) {
             case D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS: {
+                if ( GpuDebug::VkLowerLog() && b.ConstDirty[i] ) {
+                    ConstUse& u = Use( rs, i );
+                    ++u.Flushes;
+                    uint64_t h = 1469598103934665603ull;   // FNV-1a of the block
+                    const uint8_t* bytes = reinterpret_cast<const uint8_t*>( &b.Consts[p.ConstOffset] );
+                    for ( uint32_t k = 0; k < p.ConstDwords * 4; ++k ) h = ( h ^ bytes[k] ) * 1099511628211ull;
+                    u.Values.push_back( h );
+                    if ( p.PushOffset != RootSignatureImpl::kNoPush && !( b.Pso->m_UboFallback & ( 1u << i ) ) ) b.ConstDirty[i] = false;
+                }
                 if ( p.PushOffset != RootSignatureImpl::kNoPush ) {
                     vkCmdPushConstants( m_Cmd, rs->m_Layout, p.PushCmdStages, p.PushOffset, p.ConstDwords * 4, &b.Consts[p.ConstOffset] );
                     ++m_Stats.PushConstants;

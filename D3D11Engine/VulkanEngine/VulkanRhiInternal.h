@@ -128,6 +128,15 @@ namespace VulkanRhi {
         int64_t DriverDrawTicks = 0;   // inside the vkCmdDraw*/vkCmdDispatch* calls
     };
 
+    /** -VKLOWERLOG: one command list's use of one root-constant parameter, merged into the device at Close. */
+    struct ConstUse {
+        const class RootSignatureImpl* Rs = nullptr;
+        uint32_t Param = 0;
+        uint32_t Sets = 0;      // Set*Root32BitConstants calls
+        uint32_t Flushes = 0;   // times changed data reached a draw/dispatch (a uniform-buffer upload each)
+        std::vector<uint64_t> Values;   // content hash per flush
+    };
+
     /** Adds the ticks spent in its scope to `sink`. */
     struct TickScope {
         explicit TickScope( int64_t& sink ) : Sink( sink ), Start( QpcNow() ) {}
@@ -265,6 +274,7 @@ namespace VulkanRhi {
             uint32_t ConstDwords = 0;      // 32BIT_CONSTANTS
             uint32_t ConstOffset = 0;      // DWORD offset into the command list's constant shadow
             uint32_t PushOffset = kNoPush; // byte offset in the push-constant range (per-draw constants)
+            bool PerDraw = false;          // 32BIT_CONSTANTS marked per draw (ExecuteIndirect constants)
             VkShaderStageFlags PushStages = 0;      // stages that read the block (whose uniform is lowered)
             VkShaderStageFlags PushCmdStages = 0;   // stages to name when pushing it: every range over its bytes
             std::vector<TableSlot> Table;  // DESCRIPTOR_TABLE
@@ -636,6 +646,7 @@ namespace VulkanRhi {
         SharedPipeline* PublishSharedPipeline( const std::string& key, VkPipeline pipeline );
         void ReleaseSharedPipeline( SharedPipeline* shared );
         void AddRecordStats( const RecordStats& stats );
+        void AddConstUse( const std::unordered_map<uint64_t, ConstUse>& uses );
         /** CPU time spent blocked, in QPC ticks, for the per-frame log. */
         enum class Wait : uint32_t { Fence, Acquire, Present, Submit, Latency, Count };
         void AddWait( Wait kind, int64_t ticks ) { m_WaitTicks[static_cast<uint32_t>( kind )].fetch_add( ticks, std::memory_order_relaxed ); }
@@ -710,6 +721,15 @@ namespace VulkanRhi {
 
         std::mutex m_StatsMutex;
         RecordStats m_Stats;
+        struct ConstUseTotal {
+            std::string Rs;
+            uint32_t Param = 0, Register = 0, Dwords = 0, PushOffset = 0;
+            bool PerDraw = false;
+            uint64_t Sets = 0, Flushes = 0, DistinctSum = 0;
+            std::unordered_set<uint64_t> Frame;   // distinct values flushed this frame
+        };
+        std::unordered_map<std::string, ConstUseTotal> m_ConstUse;   // -VKLOWERLOG, under m_StatsMutex
+        uint32_t m_ConstUsePresents = 0;
         std::array<std::atomic<int64_t>, static_cast<size_t>( Wait::Count )> m_WaitTicks{};
         std::atomic<uint32_t> m_ResourcesCreated{ 0 };
         std::atomic<uint32_t> m_SharedPipelineHits{ 0 };

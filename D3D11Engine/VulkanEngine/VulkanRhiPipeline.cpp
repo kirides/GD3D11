@@ -347,6 +347,7 @@ namespace VulkanRhi {
             p.Kind = src.ParameterType;
             switch ( src.ParameterType ) {
             case D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS:
+                p.PerDraw = i < 32 && ( perDrawConstants & ( 1u << i ) ) != 0;
                 p.Binding = shiftOf( kShiftB, src.Constants.ShaderRegister, src.Constants.RegisterSpace );
                 p.Type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
                 p.ConstDwords = src.Constants.Num32BitValues;
