@@ -1626,17 +1626,15 @@ void GothicAPI::OnWorldLoaded() {
     // read on demand as their visuals are converted.
     if ( Engine::IsModernBackend() ) {
         std::vector<std::string> keys;
+        // Base textures only: animation frames are read on demand.
         std::unordered_set<zCTexture*> seen;
-        auto add = [&]( auto&& self, zCTexture* tex ) -> void {
-            if ( !tex || !seen.insert( tex ).second ) return;
-            keys.emplace_back( TextureHeaders::KeyOf( tex ) );
-            for ( int i = 0; i < zCTexture::zTEX_MAX_ANIS; ++i ) {
-                if ( tex->GetNumAniFrames()[i] ) self( self, tex->GetNextAni()[i] );
-            }
-        };
         for ( auto& [x, row] : State->WorldSections ) {
             for ( auto& [y, section] : row ) {
-                for ( auto& [key, mesh] : section.WorldMeshes ) add( add, key.Texture );
+                for ( auto& [key, mesh] : section.WorldMeshes ) {
+                    // World mesh keys only fill in Material; their Texture field is not set.
+                    zCTexture* tex = key.Material ? key.Material->GetTextureSingle() : nullptr;
+                    if ( tex && seen.insert( tex ).second ) keys.emplace_back( TextureHeaders::KeyOf( tex ) );
+                }
             }
         }
         TextureHeaders::Prefetch( std::move( keys ) );
