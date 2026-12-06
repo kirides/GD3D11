@@ -1,7 +1,12 @@
 // Default (column-major) matrix packing — matches D3D11's VS_ExPacked, which reads the same
 // row-major XMFLOAT4X4 bytes we upload here, so mul(float4(pos,1), ViewProj) is byte-for-byte identical.
-cbuffer WorldCB : register(b0) { float4x4 ViewProj; };
-#include "include/FogCB.hlsl"
+// Root constants: include/RootLayout_World.hlsli declares them for the World root signature from these lists (and its
+// shared ones). The transparency entry points below run on WorldTransparency and compile with GD_PUSH_LAYOUT_OFF.
+#define WORLD_FIELDS_MATERIAL( F ) F( uint, MatNormalIndex ) F( uint, MatOrmIndex ) F( uint, MatDiffuseIndex ) F( float, MatNormalStrength )
+#define WORLD_FIELDS_WIND( F ) F( float4, QmWorldRow0 ) F( float4, QmWorldRow1 ) F( float4, QmWorldRow2 )   // QuadMarkCB
+#include "include/RootLayout_World.hlsli"
+WORLD_CBUFFER_VIEWPROJ( WorldCB )
+WORLD_CBUFFER_FOG( FogCB )
 #include "include/ForwardPlusTypes.hlsl"
 // LightCB (LIGHTCB_REGISTER = b2, the default) — light count + tiles/row + cluster Z-slice basis.
 #include "include/LightCB.hlsl"
@@ -29,12 +34,16 @@ SamplerComparisonState  shadowCmp : register(s2);
 // no normal map (skip perturb); MatOrmIndex is always valid (1x1 default = AO 1 / rough 0.5 / metal 0) and its
 // top 2 bits pack the FxMap's channel layout for SampleOrm() to decode (see PBRLighting.hlsl).
 // World also gets MatNormalStrength (the world-only extra field — see include/MaterialCB.hlsl).
+#ifdef MATERIALCB_STATIC   // VisResolve.hlsl: per-pixel statics
 #define MATERIALCB_EXTRA_FIELDS float MatNormalStrength;
 #include "include/MaterialCB.hlsl"
-#include "include/MaterialFx.hlsl"
 #undef MATERIALCB_EXTRA_FIELDS
+#else
+WORLD_CBUFFER_MATERIAL( MaterialCB )
+#endif
+#include "include/MaterialFx.hlsl"
 TextureCubeArray        PointShadowCubes : register(t5);   // point-light shadow cubes (P2.10d), R16 linear depth
-#include "include/AOCB.hlsl"
+WORLD_CBUFFER_AO( AOCB )
 // Point-clamp for the AO mask: MUST be Sample-based (normalized UV, CLAMP addressing), not Load — Load() with
 // raw pixel coords returns 0 out-of-bounds, which the 1x1 "AO disabled" fallback always is at screen res.
 SamplerState smpAoClamp : register(s1);
@@ -194,7 +203,7 @@ VS_OUT DSWorld( WorldTessPatch t, float3 bary : SV_DomainLocation, const OutputP
 // (see Preview.hlsl), `mul(float4(pos,1), World).x` IS `dot(float4(pos,1), row0)` — translation sits at
 // _14/_24/_34 because Gothic's vob matrices are column-vector form. The 4th row is (0,0,0,1) for a rigid
 // transform and contributes nothing to xyz.
-cbuffer QuadMarkCB : register(b4) { float4 QmWorldRow0; float4 QmWorldRow1; float4 QmWorldRow2; };
+WORLD_CBUFFER_WIND( QuadMarkCB )   // { float4 QmWorldRow0, QmWorldRow1, QmWorldRow2 } (WORLD_FIELDS_WIND above)
 
 struct VS_IN_QUADMARK { float3 pos : POSITION; float3 nrm : NORMAL; float2 uv : TEXCOORD0; float4 col : DIFFUSE; };
 

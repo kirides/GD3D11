@@ -1,14 +1,19 @@
-cbuffer WorldCB : register(b0) { float4x4 ViewProj; };   // default column-major packing (see world shader)
-#include "include/FogCB.hlsl"
+// Root constants: include/RootLayout_World.hlsli declares them for the World root signature from these lists (and its
+// shared ones). VisResolveVob.hlsl includes this file with GD_PUSH_LAYOUT_OFF (its own root signature).
+#define WORLD_FIELDS_WIND( F ) F( float3, WindDir ) F( float, WindGlobalTime ) \
+    F( float, WindMinHeight ) F( float, WindMaxHeight ) F( float, WindPrevGlobalTime ) F( float, _windPad0 ) \
+    F( float3, WindPlayerPos ) F( float, _windPad1 )
+#define WORLD_FIELDS_MATERIAL( F ) F( uint, MatNormalIndex ) F( uint, MatOrmIndex ) F( uint, MatDiffuseIndex ) F( float, MatAlpha ) F( uint, MatDrawKey )
+#define WORLD_FIELDS_SCENEADD( F ) F( uint, TransparencyFrameAdd )
+#include "include/RootLayout_World.hlsli"
+WORLD_CBUFFER_VIEWPROJ( WorldCB )   // default column-major packing (see world shader)
+WORLD_CBUFFER_FOG( FogCB )
 // Wind sway for instanced VOBs (flags/foliage). Mirrors D3D11's WindParams cbuffer (VS_ExInstancedObj.hlsl);
 // minHeight/maxHeight are the flat (non-WIND_META_SRV) per-visual bounding-box fallback, refreshed per visual
 // by DrawVobsInstanced before each visual's draw calls (see WindMinHeight/WindMaxHeight below).
-cbuffer WindCB : register(b4)
-{
-    float3 WindDir;        float WindGlobalTime;
-    float  WindMinHeight;  float WindMaxHeight;   float WindPrevGlobalTime; float _windPad0;
-    float3 WindPlayerPos;  float _windPad1;
-};
+// { float3 WindDir; float WindGlobalTime; float WindMinHeight, WindMaxHeight, WindPrevGlobalTime, _windPad0;
+//   float3 WindPlayerPos; float _windPad1; } (WORLD_FIELDS_WIND above)
+WORLD_CBUFFER_WIND( WindCB )
 
 #include "include/ForwardPlusTypes.hlsl"
 #include "include/LightCB.hlsl"
@@ -31,18 +36,18 @@ SamplerComparisonState  shadowCmp : register(s2);
 // whole instanced-VOB pass (color/depth/shadow) submits as one ExecuteIndirect. The classic t0-table PS
 // (PSMain/PSDepthClip/PSShadowClip, used by node attachments) simply never reads the 3rd field.
 // Vob's 4th b6 constant: material color alpha, read only by PSAlphaBlendBindless.
-#ifdef MATERIALCB_STATIC
+#ifdef MATERIALCB_STATIC   // VisResolveVob.hlsl: per-pixel statics
 #define MATERIALCB_EXTRA_FIELDS float MatAlpha; static uint MatDrawKey;   // both static (MaterialCB.hlsl)
-#else
-#define MATERIALCB_EXTRA_FIELDS float MatAlpha; uint MatDrawKey;
-#endif
 #include "include/MaterialCB.hlsl"
-#include "include/MaterialFx.hlsl"
 #undef MATERIALCB_EXTRA_FIELDS
+#else
+WORLD_CBUFFER_MATERIAL( MaterialCB )
+#endif
+#include "include/MaterialFx.hlsl"
 TextureCubeArray        PointShadowCubes : register(t5);
-#include "include/AOCB.hlsl"
+WORLD_CBUFFER_AO( AOCB )
 // PSAlphaBlendBindless only: bits 0-30 = TransparencyFrameData CBV index + 1 (0 = none), bit 31 = ADD.
-cbuffer TransparencyFrameCB : register(b8) { uint TransparencyFrameAdd; };
+WORLD_CBUFFER_SCENEADD( TransparencyFrameCB )
 #include "include/TransparencyFog.hlsl"
 // Point-clamp for the AO mask — see World.hlsl's identical declaration for why Sample (not Load) is required.
 SamplerState smpAoClamp : register(s1);

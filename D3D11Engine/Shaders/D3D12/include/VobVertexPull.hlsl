@@ -5,7 +5,11 @@
 // buffer start). b10 = per-draw { VertexBase, InstanceBase }, since SV_VertexID/SV_InstanceID exclude the draw's bases.
 #include "WorldVertexPull.hlsl"
 
+#ifdef WORLD_CBUFFER_VOBDRAW   // World root signature: include/RootLayout_World.hlsli
+WORLD_CBUFFER_VOBDRAW( VobDrawCB )
+#else
 cbuffer VobDrawCB : register(b10) { uint VobVertexBase; uint VobInstanceBase; };
+#endif
 ByteAddressBuffer VobInstances : register(t6);
 
 static const uint kVobFarRun = 0x80000000u;   // InstanceBase top bit: the run is walked backward from its last element

@@ -9,6 +9,7 @@
 #define SURFGRAD_ANALYTIC 1
 #define MATERIALCB_STATIC 1
 #define SHADE_VOB_NO_CLIP 1
+#define GD_PUSH_LAYOUT_OFF 1   // its own root signature, not World's push layout
 #include "Vob.hlsl"
 #include "include/VertexFetch.hlsl"
 // Vob.hlsl holds t0..t5; the VOB sources of include/VisTriangle.hlsl move above them. The root signature has room
