@@ -683,7 +683,16 @@ namespace VulkanRhi {
 
     private:
         bool CreateBindlessLayout();
-        bool CreateHeapResources();   // descriptor heaps: sampler heap + null buffer
+        bool CreateHeapResources();   // descriptor heaps: sampler heap, null buffer, the resource heap's memory
+        void DestroyHeapResources();
+        struct ResourceHeapMemory {
+            VkBuffer Buffer = VK_NULL_HANDLE;
+            VmaAllocation Allocation = VK_NULL_HANDLE;
+            uint8_t* Cpu = nullptr;
+            VkDeviceAddress Address = 0;
+            VkDeviceSize ReservedOffset = 0, Size = 0;
+        };
+        bool AllocateResourceHeap( uint32_t numDescriptors, ResourceHeapMemory& out );
         /** Descriptor heaps: the root signature's set-0 mappings and push-data layout (CreateRootSignature). */
         bool BuildHeapMappings( RootSignatureImpl& rs, const D3D12_ROOT_SIGNATURE_DESC1& desc, uint32_t pushBytes );
         /** Writes one record into a native resource heap slot. Caller holds m_HeapMutex. */
@@ -751,6 +760,7 @@ namespace VulkanRhi {
         VkBuffer m_NullBuffer = VK_NULL_HANDLE;
         VmaAllocation m_NullBufferAllocation = VK_NULL_HANDLE;
         VkDeviceAddress m_NullBufferAddress = 0;
+        ResourceHeapMemory m_SpareResourceHeap;   // allocated at Init so a failure can still fall back to descriptor sets
 
         std::mutex m_ScratchMutex;
         VkBuffer m_Scratch = VK_NULL_HANDLE;

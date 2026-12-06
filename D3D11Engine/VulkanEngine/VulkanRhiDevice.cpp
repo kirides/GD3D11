@@ -229,8 +229,7 @@ namespace VulkanRhi {
         }
         if ( m_Scratch ) vmaDestroyBuffer( m_Allocator, m_Scratch, m_ScratchAllocation );
         if ( m_MarkerBuffer ) vmaDestroyBuffer( m_Allocator, m_MarkerBuffer, m_MarkerAllocation );
-        if ( m_SamplerHeap ) vmaDestroyBuffer( m_Allocator, m_SamplerHeap, m_SamplerHeapAllocation );
-        if ( m_NullBuffer ) vmaDestroyBuffer( m_Allocator, m_NullBuffer, m_NullBufferAllocation );
+        DestroyHeapResources();
         for ( InitCommands& c : m_InitCommands ) vkDestroyCommandPool( Vk(), c.Pool, nullptr );
         m_InitCommands.clear();
         if ( m_BindlessLayout ) vkDestroyDescriptorSetLayout( Vk(), m_BindlessLayout, nullptr );
@@ -277,7 +276,11 @@ namespace VulkanRhi {
             return false;
         }
         if ( !CreateBindlessLayout() ) return false;
-        if ( m_HeapMode && !CreateHeapResources() ) return false;
+        if ( m_HeapMode && !CreateHeapResources() ) {
+            Logging::Wrn( "Vulkan: descriptor heap resources could not be created; using descriptor sets instead." );
+            DestroyHeapResources();
+            m_HeapMode = false;
+        }
         CreateScopeMarkers();
         LoadPipelineCache();
 
@@ -923,6 +926,52 @@ namespace VulkanRhi {
         addr.buffer = m_NullBuffer;
         m_NullBufferAddress = vkGetBufferDeviceAddress( Vk(), &addr );
         SetObjectName( VK_OBJECT_TYPE_BUFFER, VkUtil::HandleToU64( m_NullBuffer ), "NullRootBuffer" );
+        return AllocateResourceHeap( VulkanDevice::kBindlessHeapSize, m_SpareResourceHeap );
+    }
+
+    void DeviceImpl::DestroyHeapResources() {
+        if ( m_SamplerHeap ) vmaDestroyBuffer( m_Allocator, m_SamplerHeap, m_SamplerHeapAllocation );
+        if ( m_NullBuffer ) vmaDestroyBuffer( m_Allocator, m_NullBuffer, m_NullBufferAllocation );
+        if ( m_SpareResourceHeap.Buffer ) {
+            vmaUnmapMemory( m_Allocator, m_SpareResourceHeap.Allocation );
+            vmaDestroyBuffer( m_Allocator, m_SpareResourceHeap.Buffer, m_SpareResourceHeap.Allocation );
+        }
+        m_SamplerHeap = VK_NULL_HANDLE;
+        m_NullBuffer = VK_NULL_HANDLE;
+        m_SpareResourceHeap = {};
+    }
+
+    bool DeviceImpl::AllocateResourceHeap( uint32_t numDescriptors, ResourceHeapMemory& out ) {
+        // Slot i at i * stride (the stride the SPIR-V was compiled with), then the reserved range. Host-visible so
+        // records are written straight into it; zeroed so unwritten slots are inert.
+        const VulkanDeviceCaps& caps = VkCaps();
+        ResourceHeapMemory heap;
+        heap.ReservedOffset = AlignUp( static_cast<VkDeviceSize>( numDescriptors ) * caps.HeapSlotStride,
+            std::max<VkDeviceSize>( caps.HeapDescriptorAlignment, 256 ) );
+        heap.Size = heap.ReservedOffset + caps.HeapResourceReserved;
+        VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        bi.size = heap.Size;
+        bi.usage = VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        VmaAllocationCreateInfo ai = {};
+        ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+        ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+        ai.requiredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;   // records are written while lists record
+        if ( CheckResult( vmaCreateBufferWithAlignment( m_Allocator, &bi, &ai, std::max<VkDeviceSize>( caps.HeapResourceAlignment, 1 ),
+                &heap.Buffer, &heap.Allocation, nullptr ), "vmaCreateBuffer (resource heap)" ) ) {
+            return false;
+        }
+        void* cpu = nullptr;
+        if ( CheckResult( vmaMapMemory( m_Allocator, heap.Allocation, &cpu ), "vmaMapMemory (resource heap)" ) ) {
+            vmaDestroyBuffer( m_Allocator, heap.Buffer, heap.Allocation );
+            return false;
+        }
+        heap.Cpu = static_cast<uint8_t*>( cpu );
+        std::memset( heap.Cpu, 0, static_cast<size_t>( heap.ReservedOffset ) );
+        VkBufferDeviceAddressInfo addr = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+        addr.buffer = heap.Buffer;
+        heap.Address = vkGetBufferDeviceAddress( Vk(), &addr );
+        SetObjectName( VK_OBJECT_TYPE_BUFFER, VkUtil::HandleToU64( heap.Buffer ), "ResourceHeap" );
+        out = heap;
         return true;
     }
 
@@ -1400,36 +1449,20 @@ namespace VulkanRhi {
             return E_INVALIDARG;
         }
         if ( bindless && m_HeapMode ) {
-            // The Vulkan resource heap: slot i at i * stride (the stride the SPIR-V was compiled with), then the
-            // reserved range. Host-visible so records are written straight into it; zeroed so unwritten slots are inert.
+            // The device's one resource heap: the memory allocated at Init when it fits, else a new allocation.
             const VulkanDeviceCaps& caps = VkCaps();
-            heap->m_ReservedOffset = AlignUp( static_cast<VkDeviceSize>( desc->NumDescriptors ) * caps.HeapSlotStride,
-                std::max<VkDeviceSize>( caps.HeapDescriptorAlignment, 256 ) );
-            heap->m_HeapSize = heap->m_ReservedOffset + caps.HeapResourceReserved;
-            VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-            bi.size = heap->m_HeapSize;
-            bi.usage = VK_BUFFER_USAGE_DESCRIPTOR_HEAP_BIT_EXT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-            VmaAllocationCreateInfo ai = {};
-            ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-            ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
-            ai.requiredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;   // records are written while lists record
-            if ( CheckResult( vmaCreateBufferWithAlignment( m_Allocator, &bi, &ai, std::max<VkDeviceSize>( caps.HeapResourceAlignment, 1 ),
-                    &heap->m_HeapBuffer, &heap->m_HeapAllocation, nullptr ), "vmaCreateBuffer (resource heap)" ) ) {
-                heap->m_HeapBuffer = VK_NULL_HANDLE;
+            ResourceHeapMemory memory;
+            if ( m_SpareResourceHeap.Buffer && desc->NumDescriptors <= VulkanDevice::kBindlessHeapSize ) {
+                memory = std::exchange( m_SpareResourceHeap, ResourceHeapMemory{} );
+            } else if ( !AllocateResourceHeap( desc->NumDescriptors, memory ) ) {
                 return E_OUTOFMEMORY;
             }
-            void* cpu = nullptr;
-            if ( CheckResult( vmaMapMemory( m_Allocator, heap->m_HeapAllocation, &cpu ), "vmaMapMemory (resource heap)" ) ) {
-                vmaDestroyBuffer( m_Allocator, heap->m_HeapBuffer, heap->m_HeapAllocation );
-                heap->m_HeapBuffer = VK_NULL_HANDLE;
-                return E_OUTOFMEMORY;
-            }
-            heap->m_HeapCpu = static_cast<uint8_t*>( cpu );
-            std::memset( heap->m_HeapCpu, 0, static_cast<size_t>( heap->m_ReservedOffset ) );
-            VkBufferDeviceAddressInfo addr = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
-            addr.buffer = heap->m_HeapBuffer;
-            heap->m_HeapAddress = vkGetBufferDeviceAddress( Vk(), &addr );
-            SetObjectName( VK_OBJECT_TYPE_BUFFER, VkUtil::HandleToU64( heap->m_HeapBuffer ), "ResourceHeap" );
+            heap->m_HeapBuffer = memory.Buffer;
+            heap->m_HeapAllocation = memory.Allocation;
+            heap->m_HeapCpu = memory.Cpu;
+            heap->m_HeapAddress = memory.Address;
+            heap->m_ReservedOffset = memory.ReservedOffset;
+            heap->m_HeapSize = memory.Size;
             ++m_ResourceHeaps;
             VkMemoryPropertyFlags memFlags = 0;
             vmaGetAllocationMemoryProperties( m_Allocator, heap->m_HeapAllocation, &memFlags );
