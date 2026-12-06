@@ -191,6 +191,19 @@ bool VulkanSwapchain::BuildSwapchain( INT2 size ) {
         return false;
 
     VkExtent2D extent = caps.currentExtent;
+    if ( m_Window && ( static_cast<int>( extent.width ) != size.x || static_cast<int>( extent.height ) != size.y ) ) {
+        // The surface dictates the extent on Win32 (the client area); say why it differs from the request.
+        RECT client = {}, window = {};
+        GetClientRect( m_Window, &client );
+        GetWindowRect( m_Window, &window );
+        using GetDpiForWindowFn = UINT( WINAPI* )( HWND );
+        static const auto getDpi = reinterpret_cast<GetDpiForWindowFn>( GetProcAddress( GetModuleHandleA( "user32.dll" ), "GetDpiForWindow" ) );
+        Logging::Inf( "Vulkan: surface extent {}x{} for a requested {}x{}: client {}x{}, window {}x{} at {},{}, style 0x{:X}, visible {}, dpi {}.",
+            extent.width, extent.height, size.x, size.y, client.right - client.left, client.bottom - client.top,
+            window.right - window.left, window.bottom - window.top, window.left, window.top,
+            static_cast<uint32_t>( GetWindowLongA( m_Window, GWL_STYLE ) ), IsWindowVisible( m_Window ) ? "yes" : "no",
+            getDpi ? getDpi( m_Window ) : 0u );
+    }
     if ( extent.width == UINT32_MAX ) {
         extent.width = std::clamp<uint32_t>( static_cast<uint32_t>( std::max( 1, size.x ) ), caps.minImageExtent.width, caps.maxImageExtent.width );
         extent.height = std::clamp<uint32_t>( static_cast<uint32_t>( std::max( 1, size.y ) ), caps.minImageExtent.height, caps.maxImageExtent.height );
