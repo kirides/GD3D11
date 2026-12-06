@@ -519,6 +519,10 @@ namespace VulkanRhi {
         m_Stats.DrawTicks += s.DrawTicks;
         m_Stats.PushTicks += s.PushTicks;
         m_Stats.DriverDrawTicks += s.DriverDrawTicks;
+        m_Stats.DgcSetupTicks += s.DgcSetupTicks;
+        m_Stats.DgcPrepareTicks += s.DgcPrepareTicks;
+        m_Stats.DgcExecTicks += s.DgcExecTicks;
+        m_Stats.HostMirrors += s.HostMirrors;
     }
 
     void DeviceImpl::AddConstUse( const std::unordered_map<uint64_t, ConstUse>& uses ) {
@@ -629,6 +633,12 @@ namespace VulkanRhi {
             Logging::Inf( "Vulkan recording per frame, summed over threads: ExecuteIndirect {:.2f} ms, direct draws/dispatches {:.2f} ms; "
                 "of both, driver push descriptors {:.2f} ms and driver draw calls {:.2f} ms.",
                 ms( s.IndirectTicks ), ms( s.DrawTicks ), ms( s.PushTicks ), ms( s.DriverDrawTicks ) );
+            if ( s.Generated || s.HostMirrors ) {
+                Logging::Inf( "Vulkan device-generated ExecuteIndirect per frame: setup {:.3f} ms, draw preparation {:.3f} ms, "
+                    "vkCmdExecuteGeneratedCommandsEXT {:.3f} ms; {} buffer copies tracked for CPU replay{}.",
+                    ms( s.DgcSetupTicks ), ms( s.DgcPrepareTicks ), ms( s.DgcExecTicks ), s.HostMirrors / f,
+                    IndirectGpuOnly() ? " (every signature runs on the GPU)" : "" );
+            }
             if ( m_FrameSamples > 0 ) {
                 // Averages hide missed refreshes; the spread shows them.
                 float* first = m_FrameMs.data();

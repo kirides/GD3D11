@@ -1042,21 +1042,20 @@ namespace VulkanRhi {
         const uint32_t sequences = static_cast<uint32_t>( std::min<UINT64>( { maxCount, fits, m_Device->VkCaps().DgcMaxSequenceCount } ) );
         if ( !sequences ) return true;
 
+        VkMemoryRequirements mem;
+        VkDeviceAddress preprocess = 0;
+        {
+            TickScope setup( m_Stats.DgcSetupTicks );
+            mem = m_Gfx.Pso->PreprocessRequirements( s.m_Generated, sequences );
+            if ( mem.size && !m_Allocator->AllocatePreprocess( mem.size, mem.alignment, preprocess ) ) return false;
+        }
+        {
+            TickScope prepare( m_Stats.DgcPrepareTicks );
+            if ( !PrepareDraw() ) return true;
+        }
+
         VkGeneratedCommandsPipelineInfoEXT pipeline = { VK_STRUCTURE_TYPE_GENERATED_COMMANDS_PIPELINE_INFO_EXT };
         pipeline.pipeline = m_Gfx.Pso->m_Pipeline;
-        VkGeneratedCommandsMemoryRequirementsInfoEXT req = { VK_STRUCTURE_TYPE_GENERATED_COMMANDS_MEMORY_REQUIREMENTS_INFO_EXT };
-        req.pNext = &pipeline;
-        req.indirectCommandsLayout = s.m_Generated;
-        req.maxSequenceCount = sequences;
-        VkMemoryRequirements2 mem = { VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2 };
-        vkGetGeneratedCommandsMemoryRequirementsEXT( m_Device->Vk(), &req, &mem );
-        VkDeviceAddress preprocess = 0;
-        if ( mem.memoryRequirements.size
-            && !m_Allocator->AllocatePreprocess( mem.memoryRequirements.size, mem.memoryRequirements.alignment, preprocess ) ) {
-            return false;
-        }
-        if ( !PrepareDraw() ) return true;
-
         VkGeneratedCommandsInfoEXT info = { VK_STRUCTURE_TYPE_GENERATED_COMMANDS_INFO_EXT };
         info.pNext = &pipeline;
         info.shaderStages = m_Device->VkCaps().DgcShaderStages;
@@ -1064,11 +1063,12 @@ namespace VulkanRhi {
         info.indirectAddress = args->m_DeviceAddress + argOffset;
         info.indirectAddressSize = static_cast<VkDeviceSize>( sequences ) * s.m_Stride;
         info.preprocessAddress = preprocess;
-        info.preprocessSize = mem.memoryRequirements.size;
+        info.preprocessSize = mem.size;
         info.maxSequenceCount = sequences;
         info.sequenceCountAddress = count ? count->m_DeviceAddress + countOffset : 0;
         {
             TickScope driver( m_Stats.DriverDrawTicks );
+            TickScope exec( m_Stats.DgcExecTicks );
             vkCmdExecuteGeneratedCommandsEXT( m_Cmd, VK_FALSE, &info );
         }
         // Push constants (push data) the tokens wrote are undefined afterwards.
@@ -1096,7 +1096,7 @@ namespace VulkanRhi {
         if ( !cmds || ( count && !countPtr ) ) {
             if ( !m_LoggedIndirect ) {
                 m_LoggedIndirect = true;
-                Logging::Wrn( "Vulkan: GPU-written ExecuteIndirect arguments with per-draw root arguments are not lowered yet; skipped." );
+                Logging::Wrn( "Vulkan: ExecuteIndirect with per-draw root arguments in GPU-only memory fell back to CPU replay; skipped." );
             }
             return;
         }
@@ -1592,8 +1592,12 @@ namespace VulkanRhi {
         EndRenderingScope();
         const VkBufferCopy region = { srcOffset, dstOffset, bytes };
         vkCmdCopyBuffer( m_Cmd, s->m_Buffer, d->m_Buffer, 1, &region );
-        // Staged indirect arguments: ExecuteIndirect replays their root arguments from the host copy.
-        if ( d->m_HeapType == D3D12_HEAP_TYPE_DEFAULT ) d->SetHostMirror( s->HostPointer() ? s : nullptr, srcOffset, dstOffset, bytes );
+        // Staged indirect arguments: a CPU replay reads their root arguments from the host copy. With every
+        // signature device-generated nothing reads it back, so the copy stays GPU-only.
+        if ( d->m_HeapType == D3D12_HEAP_TYPE_DEFAULT && !m_Device->IndirectGpuOnly() ) {
+            d->SetHostMirror( s->HostPointer() ? s : nullptr, srcOffset, dstOffset, bytes );
+            ++m_Stats.HostMirrors;
+        }
     }
 
     void CommandListImpl::CopyTextureRegionImpl( const Rhi::TextureCopyLocation* dst, UINT dstX, UINT dstY, UINT dstZ,

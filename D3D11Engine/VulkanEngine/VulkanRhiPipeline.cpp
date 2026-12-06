@@ -6,6 +6,7 @@
 #include "../RHI/GpuDebug.h"
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <string>
 #include <mutex>
@@ -1053,6 +1054,31 @@ namespace VulkanRhi {
         DeviceImpl* device = m_Device;
         VkIndirectCommandsLayoutEXT layout = m_Generated;
         if ( layout ) device->DeferDestroy( [device, layout]() { vkDestroyIndirectCommandsLayoutEXT( device->Vk(), layout, nullptr ); } );
+        if ( m_NeedsReplay ) device->m_ReplaySignatures.fetch_sub( 1, std::memory_order_relaxed );
+    }
+
+    VkMemoryRequirements PipelineStateImpl::PreprocessRequirements( VkIndirectCommandsLayoutEXT layout, uint32_t sequences ) {
+        // Size classes of 1/8 octave: at most 12.5% over, a handful of queries per layout for the whole run.
+        uint32_t cls = std::max( sequences, 16u );
+        const uint32_t shift = static_cast<uint32_t>( std::bit_width( cls ) ) - 4;
+        cls = ( ( cls + ( 1u << shift ) - 1 ) >> shift ) << shift;
+        cls = std::max( sequences, std::min( cls, m_Device->VkCaps().DgcMaxSequenceCount ) );
+        {
+            std::lock_guard<std::mutex> lock( m_PreprocessMutex );
+            for ( const PreprocessSize& p : m_PreprocessSizes )
+                if ( p.Layout == layout && p.Sequences == cls ) return p.Req;
+        }
+        VkGeneratedCommandsPipelineInfoEXT info = { VK_STRUCTURE_TYPE_GENERATED_COMMANDS_PIPELINE_INFO_EXT };
+        info.pipeline = m_Pipeline;
+        VkGeneratedCommandsMemoryRequirementsInfoEXT req = { VK_STRUCTURE_TYPE_GENERATED_COMMANDS_MEMORY_REQUIREMENTS_INFO_EXT };
+        req.pNext = &info;
+        req.indirectCommandsLayout = layout;
+        req.maxSequenceCount = cls;
+        VkMemoryRequirements2 mem = { VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2 };
+        vkGetGeneratedCommandsMemoryRequirementsEXT( m_Device->Vk(), &req, &mem );
+        std::lock_guard<std::mutex> lock( m_PreprocessMutex );
+        m_PreprocessSizes.push_back( { layout, cls, mem.memoryRequirements } );
+        return mem.memoryRequirements;
     }
 
     namespace {
@@ -1114,6 +1140,8 @@ namespace VulkanRhi {
             if ( a.Type == D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT && a.Constant.RootParameterIndex < 32 )
                 sig->m_ConstantParams |= 1u << a.Constant.RootParameterIndex;
         sig->m_Generated = CreateGeneratedLayout( this, *sig.Get() );
+        sig->m_NeedsReplay = sig->m_Args.size() > 1 && !sig->m_Generated;
+        if ( sig->m_NeedsReplay ) m_ReplaySignatures.fetch_add( 1, std::memory_order_relaxed );
         *outSig = sig.Detach();
         return S_OK;
     }
