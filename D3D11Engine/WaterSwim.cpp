@@ -41,7 +41,7 @@ namespace {
         if ( field ) field->Sample( testLocation->x, testLocation->z, shoreDistance, fieldDepth );
         OceanFFT::WaveWeightsForShore( depth, shoreDistance, longWeight, detailWeight );
         float height = sea.HeightAt( testLocation->x, testLocation->z, longWeight, detailWeight );
-        if ( field ) height += field->SwellAt( testLocation->x, testLocation->z, Engine::GAPI->GetTimeSeconds(), sea.SwellHeight() );
+        if ( field ) height += field->SwellAt( testLocation->x, testLocation->z, Engine::GAPI->GetTimeSeconds(), sea.SwellPhase(), sea.SwellHeight() );
         state->WaterY = std::max( state->WaterY + height, state->FloorY + 1.0f );
     }
 }

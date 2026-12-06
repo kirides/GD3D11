@@ -341,6 +341,8 @@ float4 PSMain( PS_INPUT Input ) : SV_TARGET
 	fr.shoreFoam = WP_ShoreFoam;
 	fr.shoreFieldState = WP_ShoreFieldState;
 	fr.swellHeight = WP_OceanFFT > 0.5f ? oc.Direction.y : 22.0f;   // b4 is bound with the simulated sea only
+	// Without the simulated sea the swell height is fixed at 22, whose period is 7 s: plain time is continuous then
+	fr.swellPhase = WP_OceanFFT > 0.5f ? oc.Direction.z : fmod( RI_Time / 7.0f, (float)SWELL_PHASE_WRAP );
 
 	return float4( ShadeWater( px, fr ), 1.0f );
 }

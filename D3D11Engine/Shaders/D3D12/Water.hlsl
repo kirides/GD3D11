@@ -76,7 +76,7 @@ cbuffer WaterCB : register(b2)
 
     float4 OceanTile;            // cascade tile sizes in metres, 0 = unused
     float4 OceanParams;          // x tile texels N, y world units per metre, z unused, w max tess factor of the tessellated wave water
-    float4 OceanDirection;       // x wind drift (rad, rotates the whole sea), y shore swell height (world units), zw unused
+    float4 OceanDirection;       // x wind drift (rad, rotates the whole sea), y shore swell height (world units), z shore swell phase (cycles), w unused
 
     float3 SunGlint;             // sun reflection colour, gamma space (sky coupling: the sun's own colour)
     uint   SkyEnvIndex;          // sky-IBL radiance cube, linear (0xFFFFFFFF = none)
@@ -474,6 +474,7 @@ float4 PSMain( VS_OUT Input ) : SV_TARGET
     fr.shoreFoam = ShoreFoam;
     fr.shoreFieldState = ShoreFieldIndex != 0xFFFFFFFFu ? ShoreFieldState : 0.0f;
     fr.swellHeight = OceanDirection.y;
+    fr.swellPhase = OceanDirection.z;
 
     // Opaque write: the see-through look is composited from the scene copy, exactly like D3D11
     return float4( WaterToLinear( ShadeWater( px, fr ) ), 1.0f );
@@ -561,7 +562,7 @@ VS_OUT DSOcean( PatchTess t, float3 bary : SV_DomainLocation, const OutputPatch<
     pos += s.offset;
     // The coast simulation's swell carries the sea in where the long FFT waves hand over to it
     [branch] if ( ShoreFieldIndex != 0xFFFFFFFFu )
-        pos.y += WaterSurfAt( WaterShoreFromField( field ), o.oxz, RI_Time, true, OceanDirection.y ).swellHeight;
+        pos.y += WaterSurfAt( WaterShoreFromField( field ), o.oxz, RI_Time, OceanDirection.z, true, OceanDirection.y ).swellHeight;
     o.clip = mul( float4( pos, 1.0 ), ViewProj );
     o.uv = p[0].uv * bary.x + p[1].uv * bary.y + p[2].uv * bary.z;
     o.col = p[0].col * bary.x + p[1].col * bary.y + p[2].col * bary.z;
