@@ -11,6 +11,8 @@
 #include "GothicAPI.h"
 #include "BaseGraphicsEngine.h"
 #include "D3D12Engine/UploadPeaks.h"
+#include "RHI/GpuDebug.h"
+#include "vendor/renderdoc_app.h"
 #include "ImGuiSettingsWindow.h"
 #include "ImGuiShim.h"
 #include "oCGame.h"
@@ -492,9 +494,55 @@ namespace AutomationInput {
         }
 #endif
 
+        /** -RENDERDOCLOAD: RenderDoc's 32-bit capture DLL loaded before the graphics device exists, so captures
+            can be taken without a launcher ('rdoccapture', 'rdocstatus'). Test tooling only. */
+        RENDERDOC_API_1_6_0* g_RenderDoc = nullptr;
+
+        void LoadRenderDoc() {
+            if ( !GpuDebug::CommandLineHas( "-RENDERDOCLOAD" ) ) return;
+            HMODULE mod = GetModuleHandleA( "renderdoc.dll" );
+            if ( !mod ) {
+                char pf[MAX_PATH] = {};   // ProgramW6432: the 64-bit Program Files, also from a 32-bit process
+                if ( !GetEnvironmentVariableA( "ProgramW6432", pf, MAX_PATH ) ) strcpy_s( pf, "C:/Program Files" );
+                mod = LoadLibraryA( ( std::string( pf ) + "/RenderDoc/x86/renderdoc.dll" ).c_str() );
+            }
+            auto getApi = mod ? reinterpret_cast<pRENDERDOC_GetAPI>( GetProcAddress( mod, "RENDERDOC_GetAPI" ) ) : nullptr;
+            if ( !getApi || !getApi( eRENDERDOC_API_Version_1_6_0, reinterpret_cast<void**>( &g_RenderDoc ) ) ) {
+                g_RenderDoc = nullptr;
+                Logging::Err( "Automation: -RENDERDOCLOAD could not load RenderDoc" );
+                return;
+            }
+            g_RenderDoc->SetCaptureFilePathTemplate( ( g_Dir + "rdoc/capture" ).c_str() );
+            g_RenderDoc->MaskOverlayBits( 0, 0 );   // keep the overlay out of screenshots
+            Logging::Inf( "Automation: RenderDoc loaded, captures go to {}rdoc", g_Dir );
+        }
+
+        std::string RenderDocStatus() {
+            if ( !g_RenderDoc ) return "ERR RenderDoc not loaded (-RENDERDOCLOAD)";
+            const uint32_t n = g_RenderDoc->GetNumCaptures();
+            std::string text = std::format( "OK captures={} capturing={}", n, g_RenderDoc->IsFrameCapturing() );
+            if ( n ) {
+                char path[1024] = {};
+                uint32_t len = sizeof( path );
+                if ( g_RenderDoc->GetCapture( n - 1, path, &len, nullptr ) ) {
+                    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+                    const uint64_t size = GetFileAttributesExA( path, GetFileExInfoStandard, &fa )
+                        ? ( uint64_t( fa.nFileSizeHigh ) << 32 ) | fa.nFileSizeLow : 0;
+                    text += std::format( " last={} bytes={}", path, size );
+                }
+            }
+            return text;
+        }
+
         std::string Execute( const std::string& cmd, const std::string& arg ) {
             if ( cmd == "frametimes" ) return FrameTimes();
             if ( cmd == "uploadpeaks" ) return "OK " + UploadPeaks::TakeReport();
+            if ( cmd == "rdoccapture" ) {
+                if ( !g_RenderDoc ) return "ERR RenderDoc not loaded (-RENDERDOCLOAD)";
+                g_RenderDoc->TriggerCapture();
+                return "OK";
+            }
+            if ( cmd == "rdocstatus" ) return RenderDocStatus();
 #ifdef AUTOMATION_HAS_GAME_CALLS
             if ( cmd == "applyini" ) return ApplyRuntimeSettings( arg == "reload" );
             if ( cmd == "reload" ) {
@@ -668,6 +716,7 @@ namespace AutomationInput {
         memset( const_cast<BYTE*>(g_Keys), 0, 256 );
         const_cast<BYTE*>(g_Keys)[0] = 0xA5;  // handshake for the driver; DIK 0 is unused
         Logging::Inf( "Automation: key block ready" );
+        LoadRenderDoc();   // before CreateGraphicsEngine makes the device
 
         // The keyboard device is created by the game after our DLL loads; wait for it, then patch its (class-shared) vtable.
         std::thread( [] {
