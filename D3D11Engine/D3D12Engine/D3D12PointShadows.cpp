@@ -593,12 +593,9 @@ namespace {
 	UINT ResolveDiffuseCacheIn( zCTexture* tex ) {
 		if ( !tex ) return g_In.blackSlot;
 		const auto [it, inserted] = s_diffuseSlots.try_emplace( tex, g_In.blackSlot );
-		if ( inserted && tex->CacheIn( 0.6f ) == zRES_CACHED_IN )
-			if ( MyDirectDrawSurface7* surface = tex->GetSurface() )
-				if ( GfxTexture* gfx = surface->GetEngineTexture() ) {
-					D3D12Texture* d12 = D3D12Texture::From( gfx );
-					if ( d12->HasSRV() ) it->second = d12->GetSrvSlot();
-				}
+		if ( D3D12GraphicsEngine::ResidentTexture r; inserted && D3D12GraphicsEngine::ResolveResidentTexture( tex, true, r ) ) {
+			if ( D3D12Texture* d12 = D3D12Texture::From( r.Diffuse ); d12->HasSRV() ) it->second = d12->GetSrvSlot();
+		}
 		return it->second;
 	}
 
@@ -1357,7 +1354,8 @@ bool D3D12PointShadows::RequestResident( const PendingBake& pending ) {
 	bool resident = true;
 	for ( zCTexture* tex : pending.textures ) {
 		if ( m_E->ResolveShadowDiffuseSlot( tex ) != m_E->m_BlackTexture->GetSrvSlot() ) continue;
-		tex->CacheIn( 0.6f );
+		D3D12GraphicsEngine::ResidentTexture ignored;
+		D3D12GraphicsEngine::ResolveResidentTexture( tex, true, ignored );
 		resident = false;
 	}
 	for ( const uint32_t material : pending.worldMaterials )

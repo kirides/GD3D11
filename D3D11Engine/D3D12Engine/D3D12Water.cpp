@@ -727,13 +727,8 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
     m_CmdList->IASetPrimitiveTopology( isTessellated( ocean ) ? D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
     for ( auto const& [tex, meshes] : g_FrameWaterSurfaces[ocean] ) {
         D3D12_GPU_DESCRIPTOR_HANDLE srv = blackSrv;
-        if ( tex && tex->CacheIn( 0.6f ) == zRES_CACHED_IN ) {
-            if ( MyDirectDrawSurface7* surface = tex->GetSurface() ) {
-                if ( GfxTexture* gfx = surface->GetEngineTexture() ) {
-                    D3D12Texture* d12 = D3D12Texture::From( gfx );
-                    if ( d12->HasSRV() ) srv = d12->GetSrvGpuHandle();
-                }
-            }
+        if ( ResidentTexture r; ResolveResidentTexture( tex, true, r ) ) {
+            if ( D3D12Texture* d12 = D3D12Texture::From( r.Diffuse ); d12->HasSRV() ) srv = d12->GetSrvGpuHandle();
         }
         m_CmdList->SetGraphicsRootDescriptorTable( 1, srv );
         m_CmdList->SetGraphicsRoot32BitConstant( 4, ocean, 0 );

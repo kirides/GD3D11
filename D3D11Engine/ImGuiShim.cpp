@@ -37,6 +37,7 @@
 #include "D3D11ShadowMap.h"
 #include "D3D11GraphicsEngine.h"
 #include "D3D11_Helpers.h"
+#include "TextureStreamer.h"
 
 namespace ImGui {
     void TextUnformatted( const wchar_t* text ) {
@@ -1889,6 +1890,22 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
         ImGui::SetItemTooltip( "D3D12/Vulkan, integrated GPUs only: static mesh buffers are written in place in\n"
             "CPU-visible GPU memory instead of through a staging buffer and a copy-queue upload.\n"
             "Ignored on discrete GPUs. Takes effect after a restart. See Log.txt for whether it is active." );
+        if ( ImGui::Checkbox( "Texture streaming", &settings.TextureStreaming ) && !settings.TextureStreaming ) {
+            TextureStreamer::Flush();
+        }
+        ImGui::SetItemTooltip( "D3D12/Vulkan: load world, VOB and NPC textures from the compiled .TEX files on our own\n"
+            "worker threads instead of through ZENGIN's texture cache. Small mips first, then the full chain.\n"
+            "Live; the thread count applies to a fresh start." );
+        if ( settings.TextureStreaming ) {
+            ImGui::Indent();
+            ImGui::SliderInt( "Streaming threads", &settings.TextureStreamingThreads, 1, 8 );
+            ImGui::SliderInt( "Full-res budget (MB)", &settings.TextureStreamingBudgetMB, 64, 8192 );
+            const TextureStreamer::Stats st = TextureStreamer::GetStats();
+            ImGui::Text( "%u textures, %u full (%.0f MB), %u not ours", st.Entries, st.FullResident, st.FullBytes / 1048576.0, st.Unsupported );
+            ImGui::Text( "queued %u low / %u full, loaded %llu low / %llu full (avg %.2f ms), evicted %llu",
+                st.QueuedLow, st.QueuedFull, st.LoadedLowTotal, st.LoadedFullTotal, st.AvgFullLoadMs, st.EvictedTotal );
+            ImGui::Unindent();
+        }
         ImGui::Checkbox( "Vertex pulling (world mesh)", &settings.VertexPulling );
         ImGui::SetItemTooltip( "D3D12/Vulkan: read the world mesh vertices in the vertex shader instead of through the\n"
             "input assembler, in every pass that draws it. Temporary A/B toggle; live, applies next frame." );

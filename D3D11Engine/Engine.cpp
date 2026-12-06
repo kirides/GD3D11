@@ -16,6 +16,7 @@
 #include "D3D7/MyDirect3DVertexBuffer7.h"
 
 #include <algorithm>
+#include "TextureStreamer.h"
 
 //#define TESTING
 
@@ -231,6 +232,7 @@ namespace Engine {
         }
         if ( WorkerThreadPool ) WorkerThreadPool->clearAndFlush();
         if ( RenderingThreadPool ) RenderingThreadPool->clearAndFlush();
+        TextureStreamer::Shutdown();
 
         // The ImGui DX12/Vulkan backends destroy their pipelines immediately; the last frame may still use them.
         if ( GraphicsEngine ) GraphicsEngine->WaitForGpuIdle();

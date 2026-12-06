@@ -9,6 +9,7 @@
 #include "../ThreadPool.h"
 #include "../UIRenderer2D.h"
 #include "../SkyWeather.h"
+#include "../AdditionalTextures.h"
 
 #include <unordered_set>
 
@@ -293,6 +294,61 @@ static bool LoadResource(
     return true;
 }
 
+namespace AdditionalTextures {
+    Context CaptureContext() {
+        Context ctx;
+        ctx.GameName = Engine::GAPI->GetGameName();
+        ctx.AllowNormalmaps = Engine::GAPI->GetRendererState().RendererSettings.AllowNormalmaps;
+        ctx.ModernBackend = Engine::IsModernBackend();
+        return ctx;
+    }
+
+    Set Resolve( const std::string& textureName, const Context& ctx ) {
+        Set set;
+        if ( textureName.empty() || !ctx.AllowNormalmaps ) return set;
+
+        const std::string normalPath = ResolveResourcePath( textureName, "_NORMAL.DDS", ctx.GameName );
+
+        // The modern backends prefer a full PBR set and fall back through the partial variants; D3D11 only knows
+        // the legacy specular map. First hit wins.
+        static constexpr std::pair<const char*, EAdditionalMaterial> modernVariants[] = {
+            { "_ORM.DDS",   EAdditionalMaterial::ORM },
+            { "_OR.DDS",    EAdditionalMaterial::AoRoughness },
+            { "_ROUGH.DDS", EAdditionalMaterial::Roughness },
+        };
+        static constexpr std::pair<const char*, EAdditionalMaterial> d3d11Variants[] = {
+            { "_FX.DDS",    EAdditionalMaterial::Specular },
+        };
+        using VariantSpan = std::span<const std::pair<const char*, EAdditionalMaterial>>;
+        const VariantSpan variants = ctx.ModernBackend ? VariantSpan{ modernVariants } : VariantSpan{ d3d11Variants };
+
+        std::string materialPath;
+        for ( const auto& [suffix, type] : variants ) {
+            materialPath = ResolveResourcePath( textureName, suffix, ctx.GameName );
+            if ( !materialPath.empty() ) {
+                set.FxSuffix = suffix;
+                set.FxMaterial = type;
+                break;
+            }
+        }
+
+        // Height maps are only sampled by the modern backends' tessellation.
+        const std::string heightPath = ctx.ModernBackend ? ResolveResourcePath( textureName, "_HEIGHT.DDS", ctx.GameName ) : std::string{};
+
+        set.Normal = normalPath.empty() ? nullptr : AcquireAdditionalTexture( normalPath );
+        set.Fx = materialPath.empty() ? nullptr : AcquireAdditionalTexture( materialPath );
+        set.Height = heightPath.empty() ? nullptr : AcquireAdditionalTexture( heightPath );
+        return set;
+    }
+
+    GfxTexture* Load( const std::shared_ptr<SharedAdditionalTexture>& entry, const std::string& debugName, std::vector<uint8_t>& storage ) {
+        return entry ? entry->EnsureLoaded( debugName, storage ) : nullptr;
+    }
+
+    bool IsResolved( const std::shared_ptr<SharedAdditionalTexture>& entry ) { return IsAdditionalTextureResolved( entry ); }
+    GfxTexture* Peek( const std::shared_ptr<SharedAdditionalTexture>& entry ) { return PeekAdditionalTexture( entry ); }
+}
+
 void MyDirectDrawSurface7::ReleaseAllEngineTextures() {
     std::scoped_lock lock( s_LiveSurfacesMutex );
     for ( MyDirectDrawSurface7* surface : s_LiveSurfaces ) {
@@ -379,56 +435,19 @@ void MyDirectDrawSurface7::LoadAdditionalResources( zCTexture* ownedTexture ) {
     }
 
     // --- Probe on the game thread ---
-    // Only existence checks happen here. The overwhelmingly common case for vanilla content is that
-    // nothing exists, and that case still costs exactly what it did before: a couple of VDFS index
-    // lookups and no job at all.
-    const std::string& gameName = Engine::GAPI->GetGameName();
-
-    const std::string normalPath = ResolveResourcePath( TextureName, "_NORMAL.DDS", gameName );
-
-    std::string materialPath;
-    const char* materialSuffix = "";
-    EAdditionalMaterial materialType = EAdditionalMaterial::None;
-    {
-        // D3D12 prefers a full PBR set and falls back through the partial variants; D3D11 only knows
-        // the legacy specular map. First hit wins, exactly as the synchronous version did.
-        const std::pair<const char*, EAdditionalMaterial> d3d12Variants[] = {
-            { "_ORM.DDS",   EAdditionalMaterial::ORM },
-            { "_OR.DDS",    EAdditionalMaterial::AoRoughness },
-            { "_ROUGH.DDS", EAdditionalMaterial::Roughness },
-        };
-        const std::pair<const char*, EAdditionalMaterial> d3d11Variants[] = {
-            { "_FX.DDS",    EAdditionalMaterial::Specular },
-        };
-        const bool isD3D12 = Engine::IsModernBackend();
-        using VariantSpan = std::span<const std::pair<const char*, EAdditionalMaterial>>;
-        const VariantSpan variants = isD3D12 ? VariantSpan{ d3d12Variants } : VariantSpan{ d3d11Variants };
-
-        for ( const auto& [suffix, type] : variants ) {
-            materialPath = ResolveResourcePath( TextureName, suffix, gameName );
-            if ( !materialPath.empty() ) {
-                materialSuffix = suffix;
-                materialType = type;
-                break;
-            }
-        }
-    }
-
-    // Height maps are only sampled by the modern backends' tessellation.
-    const std::string heightPath = Engine::IsModernBackend() ? ResolveResourcePath( TextureName, "_HEIGHT.DDS", gameName ) : std::string{};
-
-    if ( normalPath.empty() && materialPath.empty() && heightPath.empty() ) {
+    // Existence checks only; the common vanilla case (nothing exists) costs a few VDFS index lookups and no job.
+    AdditionalTextures::Set maps = AdditionalTextures::Resolve( TextureName, AdditionalTextures::CaptureContext() );
+    if ( maps.Empty() ) {
         return; // No replacements for this texture — nothing to hand off.
     }
+    const char* materialSuffix = maps.FxSuffix;
+    const EAdditionalMaterial materialType = static_cast<EAdditionalMaterial>( maps.FxMaterial );
 
-    // --- Claim the shared cache entries ---
-    // Refcounting happens here, on the calling thread, so the entries can't be destroyed underneath a
-    // worker that is still decoding into them. Whether they are already loaded decides if a job is
-    // needed at all.
-    NormalmapRef = normalPath.empty() ? nullptr : AcquireAdditionalTexture( normalPath );
-    FxMapRef = materialPath.empty() ? nullptr : AcquireAdditionalTexture( materialPath );
-    HeightmapRef = heightPath.empty() ? nullptr : AcquireAdditionalTexture( heightPath );
-    HeightmapFileExists.store( !heightPath.empty(), std::memory_order_release );
+    // Refcounts are taken on this thread, so the entries can't be destroyed underneath a worker still decoding.
+    NormalmapRef = std::move( maps.Normal );
+    FxMapRef = std::move( maps.Fx );
+    HeightmapRef = std::move( maps.Height );
+    HeightmapFileExists.store( HeightmapRef != nullptr, std::memory_order_release );
 
     // Another surface already loaded these files (or this texture was cached back in while another
     // surface still held them). Publish straight away — no file IO, no upload, no job.

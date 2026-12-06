@@ -896,13 +896,8 @@ void D3D12GraphicsEngine::PrepareRainShadowmap() {
             uint32_t diffuseIdx = m_BlackTexture->GetSrvSlot();
             zCTexture* tex = meshKey.Material->GetAniTexture();
             if ( tex ) {
-                if ( tex->GetCacheState() == zRES_CACHED_IN ) {
-                    if ( MyDirectDrawSurface7* s = tex->GetSurface() ) {
-                        if ( GfxTexture* gfx = s->GetEngineTexture() ) {
-                            D3D12Texture* d = D3D12Texture::From( gfx );
-                            if ( d->HasSRV() ) diffuseIdx = d->GetSrvSlot();
-                        }
-                    }
+                if ( ResidentTexture r; ResolveResidentTexture( tex, false, r ) ) {
+                    if ( D3D12Texture* d = D3D12Texture::From( r.Diffuse ); d->HasSRV() ) diffuseIdx = d->GetSrvSlot();
                 }
             }
 

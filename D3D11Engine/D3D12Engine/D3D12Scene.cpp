@@ -1,5 +1,6 @@
 // D3D12GraphicsEngine — scene renderer: world/vob/skeletal/water/particles/decals/ghost/veg/sky/shadows/lightcull.
 #include "../pch.h"
+#include "../TextureStreamer.h"
 #include "D3D12GraphicsEngine.h"
 #include "UploadPeaks.h"
 #include "D3D12LineRenderer.h"
@@ -540,15 +541,11 @@ void D3D12GraphicsEngine::DrawVobSingle( VobInfo* vob, zCCamera& camera ) {
 
     for ( auto const& [material, meshes] : vob->VisualInfo->Meshes ) {
         zCTexture* texture = material ? material->GetAniTexture() : nullptr;
-        if ( !texture || texture->CacheIn( 0.6f ) != zRES_CACHED_IN ) continue;
+        ResidentTexture resident;
+        if ( !ResolveResidentTexture( texture, true, resident ) ) continue;
 
         D3D12_GPU_DESCRIPTOR_HANDLE srv = whiteSrv;
-        if ( MyDirectDrawSurface7* surface = texture->GetSurface() ) {
-            if ( GfxTexture* gfx = surface->GetEngineTexture() ) {
-                D3D12Texture* d12 = D3D12Texture::From( gfx );
-                if ( d12->HasSRV() ) srv = d12->GetSrvGpuHandle();
-            }
-        }
+        if ( D3D12Texture* d12 = D3D12Texture::From( resident.Diffuse ); d12->HasSRV() ) srv = d12->GetSrvGpuHandle();
         m_CmdList->SetGraphicsRootDescriptorTable( 2, srv );   // t0 diffuse
         SetPreviewTexAni( material );
 
@@ -634,15 +631,11 @@ void D3D12GraphicsEngine::DrawVobSingle( SkeletalVobInfo* vob, zCCamera& camera 
     const D3D12_GPU_DESCRIPTOR_HANDLE fallbackSrv = GetSrvGpuHandle( m_BlackTexture->GetSrvSlot() );
     auto bindDiffuse = [&]( zCMaterial* material, UINT rootParam ) -> bool {
         zCTexture* texture = material ? material->GetAniTexture() : nullptr;
-        if ( !texture || texture->CacheIn( 0.6f ) != zRES_CACHED_IN ) return false;
+        ResidentTexture resident;
+        if ( !ResolveResidentTexture( texture, true, resident ) ) return false;
 
         D3D12_GPU_DESCRIPTOR_HANDLE srv = fallbackSrv;
-        if ( MyDirectDrawSurface7* surface = texture->GetSurface() ) {
-            if ( GfxTexture* gfx = surface->GetEngineTexture() ) {
-                D3D12Texture* d12 = D3D12Texture::From( gfx );
-                if ( d12->HasSRV() ) srv = d12->GetSrvGpuHandle();
-            }
-        }
+        if ( D3D12Texture* d12 = D3D12Texture::From( resident.Diffuse ); d12->HasSRV() ) srv = d12->GetSrvGpuHandle();
         m_CmdList->SetGraphicsRootDescriptorTable( rootParam, srv );
         SetPreviewTexAni( material );
         return true;
@@ -958,13 +951,8 @@ UINT D3D12GraphicsEngine::ResolveShadowDiffuseSlot( zCTexture* tex ) const {
 	// caster must not pull textures in — returning the SRV heap index the bindless b6 MaterialCB wants. Used by
 	// every shadow-recorded skeletal mesh and node attachment; a pool thread can read the result safely because
 	// the resolve itself always happens on the main thread in PrepareFrameSkeletals.
-	if ( tex && tex->GetCacheState() == zRES_CACHED_IN ) {
-		if ( MyDirectDrawSurface7* surface = tex->GetSurface() ) {
-			if ( GfxTexture* gfx = surface->GetEngineTexture() ) {
-				D3D12Texture* d12 = D3D12Texture::From( gfx );
-				if ( d12->HasSRV() ) return d12->GetSrvSlot();
-			}
-		}
+	if ( ResidentTexture resident; ResolveResidentTexture( tex, false, resident ) ) {
+		if ( D3D12Texture* d12 = D3D12Texture::From( resident.Diffuse ); d12->HasSRV() ) return d12->GetSrvSlot();
 	}
 	return m_BlackTexture->GetSrvSlot();
 }
@@ -974,15 +962,30 @@ UINT D3D12GraphicsEngine::ResolveDiffuseSlotCacheIn( zCTexture* tex ) {
 	// The main-view variant: caches the texture in (the shadow paths deliberately don't) and returns its SRV
 	// heap slot, falling back to the 1x1 black texture — the same fallback the old per-material descriptor-table
 	// binds used, so an uncached material still draws exactly as before.
-	if ( tex && tex->CacheIn( 0.6f ) == zRES_CACHED_IN ) {
-		if ( MyDirectDrawSurface7* surface = tex->GetSurface() ) {
-			if ( GfxTexture* gfx = surface->GetEngineTexture() ) {
-				D3D12Texture* d12 = D3D12Texture::From( gfx );
-				if ( d12->HasSRV() ) return d12->GetSrvSlot();
-			}
-		}
+	if ( ResidentTexture resident; ResolveResidentTexture( tex, true, resident ) ) {
+		if ( D3D12Texture* d12 = D3D12Texture::From( resident.Diffuse ); d12->HasSRV() ) return d12->GetSrvSlot();
 	}
 	return m_BlackTexture->GetSrvSlot();
+}
+
+
+bool D3D12GraphicsEngine::ResolveResidentTexture( zCTexture* tex, bool request, ResidentTexture& out ) {
+	out = {};
+	if ( !tex ) return false;
+	TextureStreamer::Resident streamed;
+	const TextureStreamer::Result result = request ? TextureStreamer::Request( tex, streamed ) : TextureStreamer::Peek( tex, streamed );
+	if ( result != TextureStreamer::Result::NotStreamed ) {
+		if ( result != TextureStreamer::Result::Ready ) return false;
+		out = { streamed.Diffuse, streamed.Normal, streamed.Fx, streamed.Height, streamed.FxMaterial };
+		return true;
+	}
+
+	const bool cached = request ? tex->CacheIn( 0.6f ) == zRES_CACHED_IN : tex->GetCacheState() == zRES_CACHED_IN;
+	MyDirectDrawSurface7* surface = cached ? tex->GetSurface() : nullptr;
+	if ( !surface || !surface->GetEngineTexture() ) return false;
+	out = { surface->GetEngineTexture(), surface->GetNormalmap(), surface->GetFxMap(), surface->GetHeightmap(),
+		static_cast<int>( surface->GetAvailableMaterials() ) };
+	return true;
 }
 
 
@@ -1310,12 +1313,12 @@ void D3D12GraphicsEngine::UpdateMaterialMaps() {
 		for ( size_t u = 0; u < m_WorldTessUniqueTex.size(); u++ ) {
 			zCTexture* tex = m_WorldTessUniqueTex[u]->GetAniTexture();
 			// A cached-out texture's surface pointer dangles (don't force a cache-in either): it has no height slot then
-			MyDirectDrawSurface7* surface = tex && tex->GetCacheState() == zRES_CACHED_IN ? tex->GetSurface() : nullptr;
-			GfxTexture* diffuse = surface ? surface->GetEngineTexture() : nullptr;
-			D3D12Texture* d3d12Diffuse = diffuse ? D3D12Texture::From( diffuse ) : nullptr;
+			ResidentTexture maps;
+			ResolveResidentTexture( tex, false, maps );
+			D3D12Texture* d3d12Diffuse = maps.Diffuse ? D3D12Texture::From( maps.Diffuse ) : nullptr;
 			const bool resident = d3d12Diffuse && d3d12Diffuse->HasSRV();
 			uint32_t height = kMaterialMapsNone;
-			if ( GfxTexture* h = resident ? surface->GetHeightmap() : nullptr ) {
+			if ( GfxTexture* h = resident ? maps.Height : nullptr ) {
 				D3D12Texture* d3d12Height = D3D12Texture::From( h );
 				if ( d3d12Height->HasSRV() ) height = d3d12Height->GetSrvSlot();
 			}
@@ -2479,14 +2482,9 @@ void D3D12GraphicsEngine::DrawGhostRun( std::span<const TransparentItem> items )
 
 						for ( auto const& [attMat, attMeshes] : mvi->Meshes ) {
 							D3D12_GPU_DESCRIPTOR_HANDLE srv = whiteSrv;
-							zCTexture* attTex = attMat ? attMat->GetAniTexture() : nullptr;
-							if ( attTex && attTex->CacheIn( 0.6f ) == zRES_CACHED_IN ) {
-								if ( MyDirectDrawSurface7* surface = attTex->GetSurface() ) {
-									if ( GfxTexture* gfx = surface->GetEngineTexture() ) {
-										D3D12Texture* d12 = D3D12Texture::From( gfx );
-										if ( d12->HasSRV() ) srv = d12->GetSrvGpuHandle();
-									}
-								}
+							ResidentTexture resident;
+							if ( ResolveResidentTexture( attMat ? attMat->GetAniTexture() : nullptr, true, resident ) ) {
+								if ( D3D12Texture* d12 = D3D12Texture::From( resident.Diffuse ); d12->HasSRV() ) srv = d12->GetSrvGpuHandle();
 							}
 							m_CmdList->SetGraphicsRootDescriptorTable( 3, srv );
 							SetPreviewTexAni( attMat );
@@ -2522,15 +2520,9 @@ void D3D12GraphicsEngine::DrawGhostRun( std::span<const TransparentItem> items )
 		for ( auto const& materialMesh : visual->Meshes ) {
 			D3D12_GPU_DESCRIPTOR_HANDLE srv = whiteSrv;
 			if ( materialMesh.first ) {
-				if ( zCTexture* aniTex = materialMesh.first->GetAniTexture() ) {
-					if ( aniTex->CacheIn( 0.6f ) == zRES_CACHED_IN ) {
-						if ( MyDirectDrawSurface7* surface = aniTex->GetSurface() ) {
-							if ( GfxTexture* gfx = surface->GetEngineTexture() ) {
-								D3D12Texture* d12 = D3D12Texture::From( gfx );
-								if ( d12->HasSRV() ) srv = d12->GetSrvGpuHandle();
-							}
-						}
-					}
+				ResidentTexture resident;
+				if ( ResolveResidentTexture( materialMesh.first->GetAniTexture(), true, resident ) ) {
+					if ( D3D12Texture* d12 = D3D12Texture::From( resident.Diffuse ); d12->HasSRV() ) srv = d12->GetSrvGpuHandle();
 				}
 			}
 			m_CmdList->SetGraphicsRootDescriptorTable( 3, srv );
@@ -2789,13 +2781,8 @@ void D3D12GraphicsEngine::DrawVegetation() {
 
 		D3D12_GPU_DESCRIPTOR_HANDLE groundSrv = whiteSrv;
 		if ( zCTexture* groundTex = box->GetMeshTexture() ) {
-			if ( groundTex->CacheIn( 0.6f ) == zRES_CACHED_IN ) {
-				if ( MyDirectDrawSurface7* surface = groundTex->GetSurface() ) {
-					if ( GfxTexture* gfx = surface->GetEngineTexture() ) {
-						D3D12Texture* d12 = D3D12Texture::From( gfx );
-						if ( d12 && d12->HasSRV() ) groundSrv = d12->GetSrvGpuHandle(); 
-					}
-				}
+			if ( ResidentTexture resident; ResolveResidentTexture( groundTex, true, resident ) ) {
+				if ( D3D12Texture* d12 = D3D12Texture::From( resident.Diffuse ); d12 && d12->HasSRV() ) groundSrv = d12->GetSrvGpuHandle();
 			} else {
 				continue;   // ground texture not cached in yet — matches D3D11's RenderVegetation early-out
 			}
@@ -3660,19 +3647,12 @@ D3D12GraphicsEngine::VobMaterial D3D12GraphicsEngine::ResolveVobMaterial( const 
     bool cacheIn, bool resolveMaps ) const {
     VobMaterial m{ m_BlackTexture->GetSrvSlot(), 0xFFFFFFFFu, DefaultOrmSlotFor( key.Info ), true, false, false };
     zCTexture* tex = key.Material->GetAniTexture();
-    // cacheIn=false: a pure GetCacheState read, safe on a worker thread (CacheIn mutates Gothic's resource manager).
-    const bool cached = tex && ( cacheIn ? ( tex->CacheIn( 0.6f ) == zRES_CACHED_IN )
-                                         : ( tex->GetCacheState() == zRES_CACHED_IN ) );
-    if ( cached ) {
-        if ( MyDirectDrawSurface7* s = tex->GetSurface() ) {
-            if ( GfxTexture* gfx = s->GetEngineTexture() ) {
-                D3D12Texture* d = D3D12Texture::From( gfx );
-                if ( d->HasSRV() ) m.Diffuse = d->GetSrvSlot();
-            }
-            if ( resolveMaps ) {
-                if ( GfxTexture* n = s->GetNormalmap() ) { D3D12Texture* d = D3D12Texture::From( n ); if ( d->HasSRV() ) m.Normal = d->GetSrvSlot(); }
-                if ( GfxTexture* o = s->GetFxMap() )     { D3D12Texture* d = D3D12Texture::From( o ); if ( d->HasSRV() ) m.Orm = EncodeOrmSlot( d->GetSrvSlot(), s->GetAvailableMaterials() ); }
-            }
+    // cacheIn=false: a pure read, safe on a worker thread (CacheIn mutates Gothic's resource manager).
+    if ( ResidentTexture r; ResolveResidentTexture( tex, cacheIn, r ) ) {
+        if ( D3D12Texture* d = D3D12Texture::From( r.Diffuse ); d->HasSRV() ) m.Diffuse = d->GetSrvSlot();
+        if ( resolveMaps ) {
+            if ( r.Normal ) { D3D12Texture* d = D3D12Texture::From( r.Normal ); if ( d->HasSRV() ) m.Normal = d->GetSrvSlot(); }
+            if ( r.Fx )     { D3D12Texture* d = D3D12Texture::From( r.Fx ); if ( d->HasSRV() ) m.Orm = EncodeOrmSlot( d->GetSrvSlot(), static_cast<EAdditionalMaterial>( r.FxMaterial ) ); }
         }
     }
     // Resident means an SRV to sample, not just "cached in": the black fallback is no texture at all.
@@ -3741,19 +3721,15 @@ D3D12GraphicsEngine::WorldMaterial D3D12GraphicsEngine::ResolveWorldMaterial(con
     WorldMaterial m{ 0xFFFFFFFFu, DefaultOrmSlotFor( key.Info ), m_BlackTexture->GetSrvSlot(),
         key.Info ? key.Info->buffer.NormalmapStrength : 1.0f, false, true };
     zCTexture* tex = key.Material->GetAniTexture();
-    // CacheIn also loads the normal/ORM side textures; cacheIn=false only reads the state.
-    const bool cached = tex && ( cacheIn ? ( tex->CacheIn( 0.6f ) == zRES_CACHED_IN )
-                                         : ( tex->GetCacheState() == zRES_CACHED_IN ) );
+    // Requesting also loads the normal/ORM side textures; cacheIn=false only reads the state.
     const GothicRendererSettings& rs = Engine::GAPI->GetRendererState().RendererSettings;
     const bool pom = rs.HeightMapPom && rs.HeightMapShading;
     bool heightPom = false;
-    if ( cached ) {
-        if ( MyDirectDrawSurface7* s = tex->GetSurface() ) {
-            heightPom = pom && s->GetHeightmap() != nullptr;
-            if ( GfxTexture* gfx = s->GetEngineTexture() ) { D3D12Texture* d = D3D12Texture::From( gfx ); if ( d->HasSRV() ) m.Diffuse = d->GetSrvSlot(); }
-            if ( GfxTexture* n = s->GetNormalmap() )    { D3D12Texture* d = D3D12Texture::From( n ); if ( d->HasSRV() ) m.Normal = d->GetSrvSlot(); }
-            if ( GfxTexture* o = s->GetFxMap() )           { D3D12Texture* d = D3D12Texture::From( o ); if ( d->HasSRV() ) m.Orm = EncodeOrmSlot( d->GetSrvSlot(), s->GetAvailableMaterials() ); }
-        }
+    if ( ResidentTexture r; ResolveResidentTexture( tex, cacheIn, r ) ) {
+        heightPom = pom && r.Height != nullptr;
+        { D3D12Texture* d = D3D12Texture::From( r.Diffuse ); if ( d->HasSRV() ) m.Diffuse = d->GetSrvSlot(); }
+        if ( r.Normal ) { D3D12Texture* d = D3D12Texture::From( r.Normal ); if ( d->HasSRV() ) m.Normal = d->GetSrvSlot(); }
+        if ( r.Fx )     { D3D12Texture* d = D3D12Texture::From( r.Fx ); if ( d->HasSRV() ) m.Orm = EncodeOrmSlot( d->GetSrvSlot(), static_cast<EAdditionalMaterial>( r.FxMaterial ) ); }
     }
     // Resident means an SRV to sample, not just "cached in": the black fallback is no texture at all.
     m.TextureReady = !tex || m.Diffuse != m_BlackTexture->GetSrvSlot();

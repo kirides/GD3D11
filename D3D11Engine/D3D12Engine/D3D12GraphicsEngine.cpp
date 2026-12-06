@@ -38,6 +38,7 @@ using Microsoft::WRL::ComPtr;
 #include "D3D12GpuWorld.h"
 #include "D3D12HeapCheck.h"
 #include "D3D12GpuTimers.h"
+#include "../TextureStreamer.h"
 #include "../RHI/GpuDebug.h"
 #include "D3D12MeshArena.h"
 #include "D3D12RayTracing.h"
@@ -1234,9 +1235,9 @@ void D3D12GraphicsEngine::UploadMaterialFxTable() {
 	uint32_t count = 0;
 	const UINT envCube = m_ReflectionCubeSrvSlot != UINT_MAX ? m_ReflectionCubeSrvSlot : 0xFFFFFFFFu;
 	const bool changed = MaterialFx::FillTable( table, count, envCube, []( zCTexture* tex ) -> uint32_t {
-		if ( tex->CacheIn( 0.6f ) != zRES_CACHED_IN || !tex->GetSurface() ) return UINT32_MAX;
-		GfxTexture* gfx = tex->GetSurface()->GetEngineTexture();
-		D3D12Texture* d = gfx ? D3D12Texture::From( gfx ) : nullptr;
+		ResidentTexture r;
+		if ( !ResolveResidentTexture( tex, true, r ) ) return UINT32_MAX;
+		D3D12Texture* d = D3D12Texture::From( r.Diffuse );
 		return d && d->HasSRV() && d->GetSrvSlot() <= MaterialFx::kDiffuseSlotMask ? d->GetSrvSlot() : UINT32_MAX;
 		} );
 	// Unchanged entries skip the copy and its barriers; the GPU table still holds them.
@@ -2546,6 +2547,7 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     Engine::GAPI->EnterResourceCriticalSection();
     Engine::GAPI->SetFrameProcessedTexturesReady();
     Engine::GAPI->LeaveResourceCriticalSection();
+    TextureStreamer::OnBeginFrame();
 
     HRESULT hr = m_CmdAllocators[m_FrameIndex]->Reset();
     if ( FAILED( hr ) ) {

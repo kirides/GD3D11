@@ -1135,6 +1135,16 @@ private:
     UINT m_VobOpaqueDrawCount = 0;                    // alpha-test partition of the above — see m_WorldOpaqueDrawCount
 
 public:
+    // A texture's resident GPU maps: TextureStreamer's when it owns the texture, else ZENGIN's cached-in surface.
+    // request = Request/CacheIn (main thread only); false = a pure read, safe on pool threads.
+    struct ResidentTexture {
+        GfxTexture* Diffuse = nullptr;
+        GfxTexture* Normal = nullptr;
+        GfxTexture* Fx = nullptr;
+        GfxTexture* Height = nullptr;
+        int FxMaterial = 0;   // EAdditionalMaterial
+    };
+    static bool ResolveResidentTexture( zCTexture* tex, bool request, ResidentTexture& out );
     /** Last frame's VOB submission shape, for the ImGui stats panel. The VOB passes are the frame's
         dominant GPU cost and the three plausible causes - too many COMMANDS, too many INSTANCES, too many
         TRIANGLES - are indistinguishable from a Tracy GPU zone alone, so publish all three plus whether the

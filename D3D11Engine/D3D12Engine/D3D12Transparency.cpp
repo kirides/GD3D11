@@ -179,17 +179,16 @@ void D3D12GraphicsEngine::DrawWorldTransparencyRun( std::span<const TransparentI
         if ( !mat || !entry.Mesh || entry.Mesh->Indices.empty() ) continue;
 
         zCTexture* tex = mat->GetAniTexture();
-        if ( !tex || tex->CacheIn( 0.6f ) != zRES_CACHED_IN ) continue;   // "Draw what? black? :)"
+        ResidentTexture resident;
+        if ( !ResolveResidentTexture( tex, true, resident ) ) continue;   // "Draw what? black? :)"
 
         // Bindless diffuse (b6.MatDiffuseIndex). No usable texture -> skip rather than draw a black
         // slab over the scene; the other three material indices are unread by these pixel shaders.
         uint32_t mat6[4] = { 0xFFFFFFFFu, 0u, 0u, 0u };
         bool haveDiffuse = false;
-        if ( MyDirectDrawSurface7* s = tex->GetSurface() ) {
-            if ( GfxTexture* gfx = s->GetEngineTexture() ) {
-                D3D12Texture* d = D3D12Texture::From( gfx );
-                if ( d->HasSRV() ) { mat6[2] = PackMaterialFx( d->GetSrvSlot(), mat ); haveDiffuse = true; }
-            }
+        if ( D3D12Texture* d = D3D12Texture::From( resident.Diffuse ); d->HasSRV() ) {
+            mat6[2] = PackMaterialFx( d->GetSrvSlot(), mat );
+            haveDiffuse = true;
         }
         if ( !haveDiffuse ) continue;
 

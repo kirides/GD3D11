@@ -1056,13 +1056,8 @@ if ( !m_E->m_FrameOpen || !m_Map || !m_CasterWorldPSO || !m_DsvHeap || !m_E->m_P
 				// Resolve the bindless diffuse index for PSShadowClip's alpha cutout.
 				zCTexture* tex = meshKey.Material->GetAniTexture();
 				uint32_t diffuseIdx = m_E->m_BlackTexture->GetSrvSlot();
-				if ( tex && tex->GetCacheState() == zRES_CACHED_IN ) {
-					if ( MyDirectDrawSurface7* s = tex->GetSurface() ) {
-						if ( GfxTexture* gfx = s->GetEngineTexture() ) {
-							D3D12Texture* d = D3D12Texture::From( gfx );
-							if ( d->HasSRV() ) diffuseIdx = d->GetSrvSlot();
-						}
-					}
+				if ( D3D12GraphicsEngine::ResidentTexture r; D3D12GraphicsEngine::ResolveResidentTexture( tex, false, r ) ) {
+					if ( D3D12Texture* d = D3D12Texture::From( r.Diffuse ); d->HasSRV() ) diffuseIdx = d->GetSrvSlot();
 				}
 
 				// Waving casters also stay out of the merged opaque run: their VS reads the material

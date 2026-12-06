@@ -1,0 +1,441 @@
+#include "pch.h"
+#include "TextureStreamer.h"
+#include "ZTexFile.h"
+#include "AdditionalTextures.h"
+#include "Engine.h"
+#include "GothicAPI.h"
+#include "BaseGraphicsEngine.h"
+#include "GfxTexture.h"
+#include "zCTexture.h"
+#include "zFILE_VDFS.h"
+
+#include <shared_mutex>
+#include <deque>
+#include <thread>
+#include <condition_variable>
+
+namespace TextureStreamer {
+namespace {
+    constexpr uint32_t kLowMaxDim = 64;            // the always-resident small mips
+    constexpr uint32_t kKeepFrames = 120;          // a full chain used this recently is never evicted
+    constexpr uint32_t kGraveyardFrames = 4;       // frames a replaced texture outlives readers on pool threads
+    constexpr size_t kScratchRetainBytes = 24ull * 1024 * 1024;
+    constexpr char kCompiledDir[] = R"(\_WORK\DATA\TEXTURES\_COMPILED\)";
+
+    enum class State : uint8_t { New, Unsupported, Known };
+    enum class JobKind : uint8_t { Low, Full };
+
+    struct Entry {
+        std::string Name;
+
+        // Main thread only.
+        std::unique_ptr<GfxTexture> Low;
+        std::unique_ptr<GfxTexture> Full;
+        AdditionalTextures::Set Maps;
+        uint32_t LastUsedFrame = 0;
+        uint64_t FullBytes = 0;
+        bool LowQueued = false;
+        bool FullQueued = false;
+        bool HasAlpha = false;
+
+        // Published for Peek on any thread.
+        std::atomic<State> St{ State::New };
+        std::atomic<GfxTexture*> PubDiffuse{ nullptr };
+        std::atomic<GfxTexture*> PubNormal{ nullptr };
+        std::atomic<GfxTexture*> PubFx{ nullptr };
+        std::atomic<GfxTexture*> PubHeight{ nullptr };
+        std::atomic<int> PubFxMaterial{ 0 };
+        std::atomic<bool> PubFull{ false };
+
+        void Publish() {
+            PubNormal.store( Full ? AdditionalTextures::Peek( Maps.Normal ) : nullptr, std::memory_order_release );
+            PubFxMaterial.store( Maps.FxMaterial, std::memory_order_release );
+            PubFx.store( Full ? AdditionalTextures::Peek( Maps.Fx ) : nullptr, std::memory_order_release );
+            PubHeight.store( Full ? AdditionalTextures::Peek( Maps.Height ) : nullptr, std::memory_order_release );
+            PubFull.store( Full != nullptr, std::memory_order_release );
+            PubDiffuse.store( Full ? Full.get() : Low.get(), std::memory_order_release );
+        }
+    };
+    using EntryPtr = std::shared_ptr<Entry>;
+
+    struct Job {
+        EntryPtr E;
+        uint32_t Generation;
+        JobKind Kind;
+        uint32_t MaxDim;
+        AdditionalTextures::Context MapCtx;   // Full only
+    };
+
+    struct JobResult {
+        EntryPtr E;
+        uint32_t Generation;
+        JobKind Queued;               // the queue it came from
+        JobKind Kind = Queued;        // what it loaded: a small texture's low job loads it in full
+        bool Unsupported = false;
+        bool HasAlpha = false;
+        std::unique_ptr<GfxTexture> Texture;  // null on failure
+        AdditionalTextures::Set Maps;
+        uint64_t Bytes = 0;
+        double Ms = 0.0;
+    };
+
+    struct NameHash {
+        using is_transparent = void;
+        size_t operator()( std::string_view s ) const { return std::hash<std::string_view>{}( s ); }
+    };
+
+    // Map: written by the main thread only, under the unique lock; Peek reads under the shared lock.
+    std::shared_mutex s_MapMutex;
+    std::unordered_map<std::string, EntryPtr, NameHash, std::equal_to<>> s_Entries;
+
+    std::mutex s_QueueMutex;
+    std::condition_variable s_QueueCv;
+    std::deque<Job> s_LowQueue;     // drained before s_FullQueue
+    std::deque<Job> s_FullQueue;
+    bool s_Stop = false;
+    std::vector<std::thread> s_Workers;
+
+    std::mutex s_DoneMutex;
+    std::vector<JobResult> s_Done;
+
+    struct Grave {
+        uint32_t Frame;
+        std::unique_ptr<GfxTexture> Texture;
+        AdditionalTextures::Set Maps;
+    };
+    std::vector<Grave> s_Graveyard;   // main thread only
+
+    std::atomic<uint32_t> s_Generation{ 1 };
+    uint32_t s_Frame = 1;
+    uint64_t s_FullBytes = 0;
+    bool s_ShutDown = false;
+
+    std::atomic<uint64_t> s_LoadedLow{ 0 }, s_LoadedFull{ 0 }, s_Evicted{ 0 };
+    std::atomic<uint64_t> s_FullLoadMicros{ 0 };
+
+    const GothicRendererSettings& Settings() { return Engine::GAPI->GetRendererState().RendererSettings; }
+
+    /** Reads `bytes` more bytes into `buf`; false on a short read. */
+    bool ReadInto( zFILE_VDFS* file, std::vector<uint8_t>& buf, size_t bytes ) {
+        buf.resize( bytes );
+        return bytes == 0 || file->Read( buf.data(), static_cast<long>( bytes ) ) == static_cast<long>( bytes );
+    }
+
+    void TrimScratch( std::vector<uint8_t>& v ) {
+        if ( v.capacity() > kScratchRetainBytes ) std::vector<uint8_t>().swap( v );
+    }
+
+    void RunJob( Job& job, JobResult& r ) {
+        ZoneScopedN( "TextureStreamer Job" );
+        thread_local std::vector<uint8_t> t_Pixels;
+        thread_local std::vector<uint8_t> t_Chain;
+
+        const auto start = std::chrono::steady_clock::now();
+        const std::string path = std::string( kCompiledDir ) + job.E->Name + "-C.TEX";
+
+        zFILE_VDFS::Ptr file = zFILE_VDFS::Create( path );
+        if ( !file || !file->Exists() || file->Open( false ) != zERROR_NONE ) {
+            r.Unsupported = true;   // no compiled file (TGA-only mod texture): ZENGIN converts it
+            return;
+        }
+
+        ZTex::Header h{};
+        ZTex::Layout layout{};
+        const long fileSize = file->Size();
+        if ( file->Read( &h, sizeof( h ) ) != sizeof( h ) || !ZTex::IsValid( h ) || !ZTex::Describe( h.Format, layout )
+            || static_cast<size_t>( fileSize ) != sizeof( h ) + ZTex::SrcTailBytes( h, layout, 0 ) ) {
+            file->Close();
+            r.Unsupported = true;
+            return;
+        }
+        r.HasAlpha = layout.HasAlpha;
+
+        // Small textures have no separate low copy: the low job loads them in full.
+        const uint32_t lowFirst = ZTex::FirstMipFitting( h, kLowMaxDim );
+        const bool full = job.Kind == JobKind::Full || lowFirst == 0;
+        r.Kind = full ? JobKind::Full : JobKind::Low;
+        const uint32_t first = full ? ZTex::FirstMipFitting( h, job.MaxDim ) : lowFirst;
+
+        // The mips are stored smallest first, so the chain we want is a prefix of the pixel data.
+        const bool ok = ReadInto( file.get(), t_Pixels, ZTex::SrcTailBytes( h, layout, first ) );
+        file->Close();
+        if ( !ok ) {
+            Logging::Wrn( "TextureStreamer: short read in {}", path );
+            return;
+        }
+
+        t_Chain.resize( ZTex::GpuChainBytes( h, layout, first ) );
+        ZTex::BuildChain( h, layout, first, t_Pixels.data(), t_Chain.data() );
+
+        std::unique_ptr<GfxTexture> tex;
+        Engine::GraphicsEngine->CreateTexture( tex );
+        const INT2 size( static_cast<int>( ZTex::MipDim( h.Width, first ) ), static_cast<int>( ZTex::MipDim( h.Height, first ) ) );
+        if ( tex && tex->Init( size, static_cast<GfxTexture::ETextureFormat>( layout.Gpu ), h.MipCount - first, t_Chain.data(), job.E->Name ) == XR_SUCCESS ) {
+            r.Texture = std::move( tex );
+            r.Bytes = t_Chain.size();
+        } else {
+            Logging::Wrn( "TextureStreamer: upload failed for {} ({}x{}, format {})", job.E->Name, size.x, size.y, h.Format );
+        }
+        TrimScratch( t_Pixels );
+        TrimScratch( t_Chain );
+
+        if ( full && r.Texture ) {
+            r.Maps = AdditionalTextures::Resolve( job.E->Name, job.MapCtx );
+            AdditionalTextures::Load( r.Maps.Normal, job.E->Name + "_NORMAL.DDS", t_Pixels );
+            AdditionalTextures::Load( r.Maps.Fx, job.E->Name + r.Maps.FxSuffix, t_Pixels );
+            AdditionalTextures::Load( r.Maps.Height, job.E->Name + "_HEIGHT.DDS", t_Pixels );
+            TrimScratch( t_Pixels );
+        }
+
+        r.Ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - start ).count();
+    }
+
+    void WorkerMain( int index ) {
+        SetThreadDescription( GetCurrentThread(), ( L"GD3D11-TexStream" + std::to_wstring( index ) ).c_str() );
+        for ( ;; ) {
+            Job job;
+            {
+                std::unique_lock lock( s_QueueMutex );
+                s_QueueCv.wait( lock, [] { return s_Stop || !s_LowQueue.empty() || !s_FullQueue.empty(); } );
+                if ( s_Stop ) return;
+                std::deque<Job>& q = !s_LowQueue.empty() ? s_LowQueue : s_FullQueue;
+                job = std::move( q.front() );
+                q.pop_front();
+            }
+            if ( job.Generation != s_Generation.load( std::memory_order_acquire ) ) continue;   // flushed meanwhile
+
+            JobResult r{ job.E, job.Generation, job.Kind };
+            RunJob( job, r );
+            std::scoped_lock lock( s_DoneMutex );
+            s_Done.push_back( std::move( r ) );
+        }
+    }
+
+    void EnsureWorkers() {
+        if ( !s_Workers.empty() ) return;
+        const int n = std::clamp( Settings().TextureStreamingThreads, 1, 8 );
+        s_Stop = false;
+        for ( int i = 0; i < n; ++i ) s_Workers.emplace_back( WorkerMain, i );
+        Logging::Inf( "TextureStreamer: started {} worker threads", n );
+    }
+
+    void Enqueue( const EntryPtr& e, JobKind kind ) {
+        EnsureWorkers();
+        Job job{ e, s_Generation.load(), kind, static_cast<uint32_t>( std::max( 32, Settings().textureMaxSize ) ) };
+        if ( kind == JobKind::Full ) job.MapCtx = AdditionalTextures::CaptureContext();
+        {
+            std::scoped_lock lock( s_QueueMutex );
+            ( kind == JobKind::Low ? s_LowQueue : s_FullQueue ).push_back( std::move( job ) );
+        }
+        s_QueueCv.notify_one();
+    }
+
+    void Bury( std::unique_ptr<GfxTexture> tex, AdditionalTextures::Set maps = {} ) {
+        if ( tex || !maps.Empty() ) s_Graveyard.push_back( { s_Frame, std::move( tex ), std::move( maps ) } );
+    }
+
+    /** Key for a zCTexture, or empty if ZENGIN must keep loading it (procedural, tiled, unnamed). */
+    std::string_view KeyOf( zCTexture* tex ) {
+        if ( !tex ) return {};
+        const unsigned char flags = *reinterpret_cast<unsigned char*>( reinterpret_cast<char*>( tex ) + GothicMemoryLocations::zCTexture::Offset_Flags );
+        if ( flags & 0x0C ) return {};   // changingRealtime | isTextureTile
+        const std::string_view name = tex->GetNameView();
+        // LoadResourceData only loads names with a 3-letter extension.
+        if ( name.size() < 5 || name[name.size() - 4] != '.' ) return {};
+        std::string_view key = name.substr( 0, name.size() - 4 );
+        if ( const size_t slash = key.find_last_of( "\\/" ); slash != std::string_view::npos ) key.remove_prefix( slash + 1 );
+        return key;
+    }
+
+    Result Fill( const Entry& e, Resident& out ) {
+        if ( e.St.load( std::memory_order_acquire ) == State::Unsupported ) return Result::NotStreamed;
+        out.Diffuse = e.PubDiffuse.load( std::memory_order_acquire );
+        if ( !out.Diffuse ) return Result::Pending;
+        out.Normal = e.PubNormal.load( std::memory_order_acquire );
+        out.FxMaterial = e.PubFxMaterial.load( std::memory_order_acquire );
+        out.Fx = e.PubFx.load( std::memory_order_acquire );
+        out.Height = e.PubHeight.load( std::memory_order_acquire );
+        out.FullRes = e.PubFull.load( std::memory_order_acquire );
+        return Result::Ready;
+    }
+
+    void Evict( Entry& e ) {
+        s_FullBytes -= e.FullBytes;
+        e.FullBytes = 0;
+        std::unique_ptr<GfxTexture> full = std::move( e.Full );
+        AdditionalTextures::Set maps = std::move( e.Maps );
+        e.Maps = {};
+        e.Publish();   // readers switch to the low copy before the full one is buried
+        Bury( std::move( full ), std::move( maps ) );
+        s_Evicted.fetch_add( 1, std::memory_order_relaxed );
+    }
+}
+
+bool IsActive() {
+    return !s_ShutDown && Engine::GAPI && Engine::IsModernBackend() && Settings().TextureStreaming;
+}
+
+Result Request( zCTexture* tex, Resident& out ) {
+    if ( !IsActive() ) return Result::NotStreamed;
+    if ( GetCurrentThreadId() != Engine::GAPI->GetMainThreadID() ) return Peek( tex, out );   // the map has one writer
+    const std::string_view key = KeyOf( tex );
+    if ( key.empty() ) return Result::NotStreamed;
+
+    EntryPtr e;
+    if ( auto it = s_Entries.find( key ); it != s_Entries.end() ) {   // main thread is the only writer: no lock to read
+        e = it->second;
+    } else {
+        e = std::make_shared<Entry>();
+        e->Name = std::string( key );
+        {
+            std::unique_lock lock( s_MapMutex );
+            s_Entries.emplace( e->Name, e );
+        }
+        e->LowQueued = true;
+        Enqueue( e, JobKind::Low );
+    }
+    e->LastUsedFrame = s_Frame;
+
+    const State st = e->St.load( std::memory_order_relaxed );
+    if ( st == State::Unsupported ) return Result::NotStreamed;
+    if ( st == State::Known ) {
+        // ZENGIN sets hasAlpha in CacheInNamed, which never runs for a streamed texture. A cached-out texture is not
+        // in ZENGIN's hands, so the main thread can write the bit.
+        if ( e->HasAlpha && !tex->HasAlphaChannel() && tex->GetCacheState() == zRES_CACHED_OUT ) {
+            *reinterpret_cast<unsigned char*>( reinterpret_cast<char*>( tex ) + GothicMemoryLocations::zCTexture::Offset_Flags )
+                |= GothicMemoryLocations::zCTexture::Mask_FlagHasAlpha;
+        }
+        if ( !e->Full && !e->FullQueued && !e->LowQueued ) {
+            e->FullQueued = true;
+            Enqueue( e, JobKind::Full );
+        }
+    }
+    return Fill( *e, out );
+}
+
+Result Peek( zCTexture* tex, Resident& out ) {
+    if ( !IsActive() ) return Result::NotStreamed;
+    const std::string_view key = KeyOf( tex );
+    if ( key.empty() ) return Result::NotStreamed;
+    std::shared_lock lock( s_MapMutex );
+    auto it = s_Entries.find( key );
+    return it == s_Entries.end() ? Result::Pending : Fill( *it->second, out );
+}
+
+void OnBeginFrame() {
+    if ( s_ShutDown ) return;
+    ZoneScopedN( "TextureStreamer::OnBeginFrame" );
+    ++s_Frame;
+
+    std::erase_if( s_Graveyard, []( const Grave& g ) { return s_Frame - g.Frame > kGraveyardFrames; } );
+
+    std::vector<JobResult> done;
+    {
+        std::scoped_lock lock( s_DoneMutex );
+        done.swap( s_Done );
+    }
+    const uint32_t gen = s_Generation.load();
+    for ( JobResult& r : done ) {
+        if ( r.Generation != gen ) continue;   // flushed: the texture dies here, nothing references it
+        Entry& e = *r.E;
+        ( r.Queued == JobKind::Low ? e.LowQueued : e.FullQueued ) = false;
+
+        // A failed first load hands the texture back to ZENGIN; a failed full load is retried by Request.
+        if ( r.Unsupported || ( !r.Texture && e.St.load( std::memory_order_relaxed ) == State::New ) ) {
+            e.St.store( State::Unsupported, std::memory_order_release );
+            continue;
+        }
+        if ( !r.Texture ) continue;
+        e.HasAlpha = r.HasAlpha;
+        if ( r.Kind == JobKind::Low ) {
+            Bury( std::move( e.Low ) );
+            e.Low = std::move( r.Texture );
+            s_LoadedLow.fetch_add( 1, std::memory_order_relaxed );
+        } else {
+            if ( e.Full ) Evict( e );
+            e.Full = std::move( r.Texture );
+            e.Maps = std::move( r.Maps );
+            e.FullBytes = r.Bytes;
+            s_FullBytes += r.Bytes;
+            s_LoadedFull.fetch_add( 1, std::memory_order_relaxed );
+            s_FullLoadMicros.fetch_add( static_cast<uint64_t>( r.Ms * 1000.0 ), std::memory_order_relaxed );
+        }
+        e.Publish();
+        e.St.store( State::Known, std::memory_order_release );
+    }
+
+    // Over budget: drop the least recently used full chains; their small mips stay.
+    const uint64_t budget = static_cast<uint64_t>( std::max( 64, Settings().TextureStreamingBudgetMB ) ) * 1024 * 1024;
+    if ( s_FullBytes > budget ) {
+        std::vector<Entry*> candidates;
+        for ( auto& [name, e] : s_Entries ) {
+            if ( e->Full && e->Low && s_Frame - e->LastUsedFrame > kKeepFrames ) candidates.push_back( e.get() );
+        }
+        std::sort( candidates.begin(), candidates.end(), []( const Entry* a, const Entry* b ) { return a->LastUsedFrame < b->LastUsedFrame; } );
+        for ( Entry* e : candidates ) {
+            if ( s_FullBytes <= budget ) break;
+            Evict( *e );
+        }
+    }
+}
+
+void Flush() {
+    s_Generation.fetch_add( 1 );
+    {
+        std::scoped_lock lock( s_QueueMutex );
+        s_LowQueue.clear();
+        s_FullQueue.clear();
+    }
+    std::unordered_map<std::string, EntryPtr, NameHash, std::equal_to<>> old;
+    {
+        std::unique_lock lock( s_MapMutex );
+        old.swap( s_Entries );
+    }
+    for ( auto& [name, e] : old ) {
+        e->PubDiffuse.store( nullptr, std::memory_order_release );
+        Bury( std::move( e->Low ) );
+        Bury( std::move( e->Full ), std::move( e->Maps ) );
+    }
+    s_FullBytes = 0;
+    if ( !old.empty() ) Logging::Inf( "TextureStreamer: flushed {} textures", old.size() );
+}
+
+void Shutdown() {
+    {
+        std::scoped_lock lock( s_QueueMutex );
+        s_Stop = true;
+        s_LowQueue.clear();
+        s_FullQueue.clear();
+    }
+    s_QueueCv.notify_all();
+    for ( std::thread& t : s_Workers ) t.join();
+    s_Workers.clear();
+    Flush();
+    {
+        std::scoped_lock lock( s_DoneMutex );
+        s_Done.clear();
+    }
+    s_Graveyard.clear();
+    s_ShutDown = true;
+}
+
+Stats GetStats() {
+    Stats s;
+    s.Entries = static_cast<uint32_t>( s_Entries.size() );
+    for ( auto& [name, e] : s_Entries ) {
+        if ( e->Full ) ++s.FullResident;
+        if ( e->St.load( std::memory_order_relaxed ) == State::Unsupported ) ++s.Unsupported;
+    }
+    {
+        std::scoped_lock lock( s_QueueMutex );
+        s.QueuedLow = static_cast<uint32_t>( s_LowQueue.size() );
+        s.QueuedFull = static_cast<uint32_t>( s_FullQueue.size() );
+    }
+    s.FullBytes = s_FullBytes;
+    s.LoadedLowTotal = s_LoadedLow.load();
+    s.LoadedFullTotal = s_LoadedFull.load();
+    s.EvictedTotal = s_Evicted.load();
+    s.AvgFullLoadMs = s.LoadedFullTotal ? s_FullLoadMicros.load() / 1000.0 / static_cast<double>( s.LoadedFullTotal ) : 0.0;
+    return s;
+}
+}

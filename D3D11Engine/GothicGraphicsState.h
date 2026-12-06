@@ -952,6 +952,9 @@ struct GothicRendererSettings {
         GpuWorldConeCulling = true;
         ShadowTriangleCulling = false;
         UseGpuUploadRings = false;
+        TextureStreaming = false;
+        TextureStreamingThreads = 3;
+        TextureStreamingBudgetMB = 1536;
         UseGpuUploadConstants = false;
         UseGpuUploadVertices = false;
         UseGpuUploadDrawArgs = false;
@@ -1334,6 +1337,10 @@ struct GothicRendererSettings {
     // D3D12/Vulkan: the light, skeletal and VOB/shadow instance rings live in CPU-writable VRAM (GPU_UPLOAD /
     // ReBAR) instead of system memory. Read when the rings are created, so it takes effect after a restart.
     bool UseGpuUploadRings;
+    /** D3D12/Vulkan: load world/vob/skeletal textures ourselves on worker threads (TextureStreamer). */
+    bool TextureStreaming;
+    int TextureStreamingThreads;
+    int TextureStreamingBudgetMB;
     // Same switch for the other per-frame ring classes (see GpuRing in D3D12GraphicsEngine.h): root constant
     // buffers, the UI/FX/line vertex streams, and the ExecuteIndirect argument rings (D3D12 only). Read at startup.
     bool UseGpuUploadConstants;
