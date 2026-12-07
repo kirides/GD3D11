@@ -934,7 +934,12 @@ private:
         D3D12_DRAW_INDEXED_ARGUMENTS Draw;          // IndexCountPerInstance, InstanceCount, Start*, BaseVertex, StartInstance
     };
     static constexpr UINT kMaxWorldDrawCommands = 16384;
+    static constexpr UINT64 kWorldDrawArgsOffset = offsetof( WorldDrawCommand, Draw );
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_WorldIndirectCmdSig;   // b6(4 consts)@param10 + DrawIndexed
+    // DrawIndexed only, over the same WorldDrawCommand stream (args offset by kWorldDrawArgsOffset): for runs that bind
+    // no pixel shader, whose b6 constants are dead. Root-constant writes per command cost a lot more than a plain
+    // multi-draw on D3D12 (the far CSM cascade drew 2x slower than on Vulkan). Null when creation failed.
+    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_WorldDepthOnlyCmdSig;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_WorldDrawArgs[kBackBufferMax]; // persistently-mapped UPLOAD ring
     uint8_t* m_WorldDrawArgsPtr[kBackBufferMax] = {};
     D3D12_GPU_VIRTUAL_ADDRESS m_WorldDrawArgsGpu[kBackBufferMax] = {};

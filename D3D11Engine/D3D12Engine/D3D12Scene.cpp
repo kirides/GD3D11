@@ -3547,6 +3547,17 @@ bool D3D12GraphicsEngine::CreateWorldIndirectSignature() {
         Logging::Wrn( "D3D12: failed to create the world indirect command signature." );
         return false;
     }
+    // Draw-only twin for the no-pixel-shader runs (see m_WorldDepthOnlyCmdSig). Non-fatal.
+    D3D12_INDIRECT_ARGUMENT_DESC drawOnly = {};
+    drawOnly.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+    D3D12_COMMAND_SIGNATURE_DESC depthDesc = {};
+    depthDesc.ByteStride = sizeof( WorldDrawCommand );
+    depthDesc.NumArgumentDescs = 1;
+    depthDesc.pArgumentDescs = &drawOnly;
+    if ( FAILED( m_Rhi->CreateCommandSignature( &depthDesc, nullptr, m_WorldDepthOnlyCmdSig.ReleaseAndGetAddressOf() ) ) ) {
+        Logging::Wrn( "D3D12: failed to create the draw-only world command signature; depth-only world runs keep the material one." );
+        m_WorldDepthOnlyCmdSig.Reset();
+    }
     return true;
 }
 

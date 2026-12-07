@@ -964,7 +964,8 @@ void D3D12GraphicsEngine::RecordRainShadowmap( D3D12CmdList& cmdList ) {
 
         if ( gpuWorld ) {
             cmdList->SetPipelineState( noAlphaPso );
-            m_GpuWorld->Draw( cmdList, D3D12GpuWorld::kViewRain, false );
+            if ( noAlphaPso != clipPso ) m_GpuWorld->DrawDepthOnly( cmdList, D3D12GpuWorld::kViewRain );
+            else m_GpuWorld->Draw( cmdList, D3D12GpuWorld::kViewRain, false );
             cmdList->SetPipelineState( clipPso );
             m_GpuWorld->Draw( cmdList, D3D12GpuWorld::kViewRain, true );
         }

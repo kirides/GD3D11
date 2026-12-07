@@ -1589,7 +1589,8 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 		cmdList->IASetIndexBuffer( &ibv );
 
 		if ( gpuWorld ) {
-			m_E->m_GpuWorld->Draw( cmdList, c + 1, false );
+			if ( splitAlpha ) m_E->m_GpuWorld->DrawDepthOnly( cmdList, c + 1 );
+			else m_E->m_GpuWorld->Draw( cmdList, c + 1, false );
 			if ( splitAlpha ) cmdList->SetPipelineState( GetWorldCasterPSO() );
 			m_E->m_GpuWorld->Draw( cmdList, c + 1, true );
 		} else if ( !splitAlpha ) {
@@ -1598,15 +1599,15 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 		} else {
 			// Prefer the coalesced mirror of the opaque prefix (see m_WorldDepthMergedFirst): identical index
 			// coverage in far fewer commands, and this run binds no pixel shader, so the per-material b6
-			// constants it drops are dead.
+			// constants it drops are dead - so it also skips writing them where the draw-only signature exists.
+			Rhi::CommandSignature* depthSig = m_E->m_WorldDepthOnlyCmdSig ? m_E->m_WorldDepthOnlyCmdSig.Get() : m_E->m_WorldIndirectCmdSig.Get();
+			const UINT64 drawOffset = m_E->m_WorldDepthOnlyCmdSig ? D3D12GraphicsEngine::kWorldDrawArgsOffset : 0ull;
 			if ( m_WorldDepthMergedCount[c] > 0 ) {
-				cmdList->ExecuteIndirect( m_E->m_WorldIndirectCmdSig.Get(), m_WorldDepthMergedCount[c],
-					m_WorldDrawArgs[c][frame].Get(),
-					static_cast<UINT64>( m_WorldDepthMergedFirst[c] ) * sizeof( D3D12GraphicsEngine::WorldDrawCommand ),
+				cmdList->ExecuteIndirect( depthSig, m_WorldDepthMergedCount[c], m_WorldDrawArgs[c][frame].Get(),
+					static_cast<UINT64>( m_WorldDepthMergedFirst[c] ) * sizeof( D3D12GraphicsEngine::WorldDrawCommand ) + drawOffset,
 					nullptr, 0 );
 			} else if ( m_WorldOpaqueDrawCount[c] > 0 ) {
-				cmdList->ExecuteIndirect( m_E->m_WorldIndirectCmdSig.Get(), m_WorldOpaqueDrawCount[c],
-					m_WorldDrawArgs[c][frame].Get(), 0, nullptr, 0 );
+				cmdList->ExecuteIndirect( depthSig, m_WorldOpaqueDrawCount[c], m_WorldDrawArgs[c][frame].Get(), drawOffset, nullptr, 0 );
 			}
 			if ( m_WorldDrawCount[c] > m_WorldOpaqueDrawCount[c] ) {
 				cmdList->SetPipelineState( GetWorldCasterPSO() );

@@ -70,6 +70,8 @@ public:
     bool Cull( Rhi::CmdList& cmd, const View* views, UINT first, UINT count );
     /** A view's opaque or alpha-tested list, GPU-counted; the world VB/IB and root state must be bound. Any thread. */
     void Draw( Rhi::CmdList& cmd, UINT view, bool alphaTested ) const;
+    /** The opaque list without its b6 material constants, for PSOs with no pixel shader (falls back to Draw). */
+    void DrawDepthOnly( Rhi::CmdList& cmd, UINT view ) const;
     /** A point view's cube commands through `sig` (D3D12PointShadows' caster signature). Any thread. */
     void DrawCube( Rhi::CmdList& cmd, UINT view, bool alphaTested, Rhi::CommandSignature* sig ) const;
     bool Drawable( UINT view ) const { return m_ArgsDrawable[view]; }
