@@ -716,6 +716,7 @@ void D3D12GpuWorld::Draw( Rhi::CmdList& cmd, UINT view, bool alphaTested ) const
 void D3D12GpuWorld::DrawDepthOnly( Rhi::CmdList& cmd, UINT view ) const {
     static_assert( D3D12GraphicsEngine::kWorldDrawArgsOffset + sizeof( D3D12_DRAW_INDEXED_ARGUMENTS ) <= kCommandStride );
     if ( !m_E.m_WorldDepthOnlyCmdSig ) { Draw( cmd, view, false ); return; }
+    D3D12GraphicsEngine::BindNeutralWorldMaterial( cmd );
     cmd.ExecuteIndirect( m_E.m_WorldDepthOnlyCmdSig.Get(), m_Capacity, m_Args[view].Get(), D3D12GraphicsEngine::kWorldDrawArgsOffset,
         m_ArgCount[view].Get(), 0u );
 }

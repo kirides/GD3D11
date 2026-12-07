@@ -936,6 +936,13 @@ private:
     };
     static constexpr UINT kMaxWorldDrawCommands = 16384;
     static constexpr UINT64 kWorldDrawArgsOffset = offsetof( WorldDrawCommand, Draw );
+    /** Before a draw-only run: b6 (World root parameter 10) set to a material without MaterialFx, because the VS
+        still reads MatDiffuseIndex for its wave offset and would otherwise use whatever material the last
+        command left there (waving materials always take the per-material run, see BuildWorldMaterial). */
+    static void BindNeutralWorldMaterial( Rhi::CmdList& cmd ) {
+        static const UINT32 kNeutral[5] = { 0xFFFFFFFFu, 0u, 0u, 0u, 0u };   // no normal map, fx slot 0, draw key 0
+        cmd.SetGraphicsRoot32BitConstants( 10, 5, kNeutral, 0 );
+    }
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_WorldIndirectCmdSig;   // b6(4 consts)@param10 + DrawIndexed
     // DrawIndexed only, over the same WorldDrawCommand stream (args offset by kWorldDrawArgsOffset): for runs that bind
     // no pixel shader, whose b6 constants are dead. Root-constant writes per command cost a lot more than a plain
