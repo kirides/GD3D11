@@ -2598,7 +2598,7 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     if ( m_MipFeedback ) m_MipFeedback->BeginFrame( m_CmdList, m_FrameIndex, TextureStreamer::IsActive() );
     if ( m_GpuTimers ) {
         m_GpuTimers->BeginFrame( m_FrameIndex );
-        m_GpuFrameZone = m_GpuTimers->Begin( m_CmdList, "frame" );
+        m_GpuFrameZone = m_GpuTimers->BeginRoot( m_CmdList, "frame" );
     }
 
     m_CmdList->TransitionBarrier( m_BackBuffers[m_BackBufferIndex].Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET );
@@ -3052,7 +3052,7 @@ XRESULT D3D12GraphicsEngine::Present() {
         FlushTextureUploads();
     }
     if ( m_GpuTimers ) {
-        m_GpuTimers->End( m_CmdList, m_GpuFrameZone );
+        m_GpuTimers->EndRoot( m_CmdList, m_GpuFrameZone );
         m_GpuTimers->Resolve( m_CmdList );
     }
 

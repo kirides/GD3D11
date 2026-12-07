@@ -10,10 +10,14 @@
 namespace Rhi { class CmdList; }
 
 /** -GPUTIMERS (D3D12 and Vulkan): timestamp pairs around named passes on the direct queue. Each frame slot's results are
-    read when the slot comes round again; averages are logged every few seconds together with Note() counters. */
+    read when the slot comes round again; averages are logged every few seconds together with Note() counters.
+
+    Two kinds of zone: the hand-placed ones (Begin/End, D3D12GpuTimerScope), logged on the one-line "GPU timers" summary
+    as before, and every DX_ZONE / render-graph pass (BeginMarker/EndMarker through DXMarker), which together with the
+    hand-placed ones are logged as a tree ("GPU zones") nested by the recording thread's open scopes. */
 class D3D12GpuTimers {
 public:
-    static constexpr UINT kMaxZones = 48;
+    static constexpr UINT kMaxZones = 512;
 
     bool Init( Rhi::Device* device, UINT frameSlots, bool vulkan = false );
     ~D3D12GpuTimers();
@@ -24,16 +28,28 @@ public:
     /** `name` must be a string literal; returns a zone id for End, or UINT_MAX when out of zones. Any thread. */
     UINT Begin( Rhi::CmdList& cmd, const char* name );
     void End( Rhi::CmdList& cmd, UINT zone );
-    /** Before the frame's last Close. */
+    /** A zone outside the nesting (the whole frame, which opens and closes on different call paths). */
+    UINT BeginRoot( Rhi::CmdList& cmd, const char* name );
+    void EndRoot( Rhi::CmdList& cmd, UINT zone );
+    /** DX_ZONE / render-graph scopes; `name` must outlive the process (literals). */
+    UINT BeginMarker( Rhi::CommandList* cmd, const char* name );
+    void EndMarker( Rhi::CommandList* cmd, UINT zone );
+    /** Before the frame's last Close. Zones opened after it wait for the next frame. */
     void Resolve( Rhi::CmdList& cmd );
     /** A per-frame counter, averaged and logged with the timers. */
     void Note( const char* name, double value );
 
 private:
-    struct Zone { const char* Name; UINT Query; };
+    struct Zone { const char* Name; UINT Query; UINT Path; bool Summary; };
     struct Sum { const char* Name; double Total; uint32_t Count; };
+    /** One node of the zone tree: a name under a parent node. */
+    struct Path { std::string Name; UINT Parent; double Total; uint32_t Count; };
     void Add( std::vector<Sum>& sums, const char* name, double value );
+    UINT BeginZone( Rhi::CommandList* cmd, const char* name, bool summary, bool nest );
+    void EndZone( Rhi::CommandList* cmd, UINT zone, bool nest );
+    UINT PathOf( UINT parent, const char* name );   // under m_Mutex
     void MaybeLog();
+    void LogTree( double frames );
 
     Microsoft::WRL::ComPtr<ID3D12QueryHeap> m_Heap;
     uint64_t m_VkPool = 0;            // Vulkan: VkQueryPool, read and reset from the host
@@ -44,12 +60,17 @@ private:
     double m_TicksPerMs = 0.0;
     UINT m_FrameSlots = 0;
     UINT m_Frame = 0;
+    bool m_Resolved = false;          // this frame's queries are already copied out
     std::vector<std::vector<Zone>> m_Zones;   // per frame slot, recorded this or last time round
     std::vector<Sum> m_Times, m_Counters;
+    std::vector<Path> m_Paths;        // index 0 = the root
     uint32_t m_Frames = 0;
     uint64_t m_LastLog = 0;
     std::mutex m_Mutex;   // Begin from the shadow recording jobs
 };
+
+/** The live timers when -GPUTIMERS is on (DXMarker reads it); null otherwise. */
+inline D3D12GpuTimers* g_ActiveGpuTimers = nullptr;
 
 /** Scoped zone; a no-op when the timers are off. */
 class D3D12GpuTimerScope {

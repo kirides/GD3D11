@@ -14,6 +14,7 @@
 #include <wrl/client.h>
 #include "D3D12TracyDebug.h"
 #include "../RHI/Rhi.h"
+#include "D3D12GpuTimers.h"
 #include "../widenarrow.h"
 #include "../ConstantBufferStructs.h"   // VobInstanceInfo — held by value in FrameAttachDraw
 #include "../Shaders/D3D12/include/GPULightShared.h"   // GPULight — one definition, shared with HLSL
@@ -370,9 +371,12 @@ struct DXMarker {
         c( text ? commandList : nullptr )
     {
         if ( c ) c->BeginEvent( text, static_cast<UINT>( len ), narrow );
+        // -GPUTIMERS: every named scope is also a timestamp zone (narrow names are literals).
+        if ( c && narrow && g_ActiveGpuTimers ) zone = g_ActiveGpuTimers->BeginMarker( c, narrow );
     }
 
     ~DXMarker() {
+        if ( zone != UINT_MAX && g_ActiveGpuTimers ) g_ActiveGpuTimers->EndMarker( c, zone );
         if ( c ) c->EndEvent();
     }
 
@@ -381,6 +385,7 @@ struct DXMarker {
 
 private:
     Rhi::CommandList* c;
+    UINT zone = UINT_MAX;
 };
 
 #define DX_ZONE(cmdList, nameStr) DXMarker marker_local_evt_##__LINE__ = DXMarker::Create(cmdList, L##nameStr, nameStr)

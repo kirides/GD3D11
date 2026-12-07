@@ -840,4 +840,6 @@ namespace VulkanRhi {
     inline ResourceImpl* ToImpl( Rhi::Resource* r ) { return static_cast<ResourceImpl*>( r ); }
     /** The recorded (closed) command buffer of a list, for submission. */
     VkCommandBuffer CommandBufferOf( Rhi::CommandList* list );
+    /** A graphics-queue list (not a copy-queue one). */
+    bool IsDirectList( Rhi::CommandList* list );
 }

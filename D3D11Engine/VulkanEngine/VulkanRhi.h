@@ -33,6 +33,8 @@ namespace VulkanRhi {
     void DestroyTimestampPool( Rhi::Device* device, uint64_t pool );
     /** A timestamp after all prior work of the list (bottom of pipe); legal inside a rendering scope. */
     void WriteTimestamp( Rhi::CommandList* list, uint64_t pool, uint32_t query );
+    /** A graphics-queue list; timestamps go only on those. */
+    bool IsDirectList( Rhi::CommandList* list );
     /** Reads `count` timestamps whose submits retired (0 where not available) and resets them for the next write. */
     void ReadTimestamps( Rhi::Device* device, uint64_t pool, uint32_t first, uint32_t count, uint64_t* out );
     /** Queue lock for code that submits on its own (imgui_impl_vulkan's texture uploads). */

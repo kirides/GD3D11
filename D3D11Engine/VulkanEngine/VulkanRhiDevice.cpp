@@ -2018,7 +2018,7 @@ namespace VulkanRhi {
 
     void WriteTimestamp( Rhi::CommandList* list, uint64_t pool, uint32_t query ) {
         VkCommandBuffer cmd = CommandBufferOf( list );
-        if ( !cmd || !pool ) return;
+        if ( !cmd || !pool || !IsDirectList( list ) ) return;   // the pool is the graphics queue's
         vkCmdWriteTimestamp2( cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, PoolOf( pool ), query );
     }
 

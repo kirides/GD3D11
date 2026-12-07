@@ -6,6 +6,10 @@
 #include "../RHI/RhiCmdList.h"
 #include "../Logger.h"
 
+#include <algorithm>
+#include <array>
+#include <format>
+
 using Microsoft::WRL::ComPtr;
 
 namespace {
@@ -13,6 +17,7 @@ namespace {
 }
 
 D3D12GpuTimers::~D3D12GpuTimers() {
+    if ( g_ActiveGpuTimers == this ) g_ActiveGpuTimers = nullptr;
     if ( m_VkPool ) VulkanRhi::DestroyTimestampPool( m_Device, m_VkPool );
 }
 
@@ -25,7 +30,9 @@ bool D3D12GpuTimers::Init( Rhi::Device* device, UINT frameSlots, bool vulkan ) {
         m_FrameSlots = frameSlots;
         m_Zones.assign( frameSlots, {} );
         m_VkTimes.resize( 2 * kMaxZones );
+        m_Paths.assign( 1, Path{ "", 0u, 0.0, 0u } );
         m_LastLog = GetTickCount64();
+        g_ActiveGpuTimers = this;
         Logging::Inf( "Vulkan: GPU timers on ({} zones per frame).", kMaxZones );
         return true;
     }
@@ -56,7 +63,9 @@ bool D3D12GpuTimers::Init( Rhi::Device* device, UINT frameSlots, bool vulkan ) {
     }
     m_ReadbackPtr = static_cast<const uint64_t*>( mapped );
     m_Zones.assign( frameSlots, {} );
+    m_Paths.assign( 1, Path{ "", 0u, 0.0, 0u } );
     m_LastLog = GetTickCount64();
+    g_ActiveGpuTimers = this;
     Logging::Inf( "D3D12: GPU timers on ({} zones per frame).", kMaxZones );
     return true;
 }
@@ -70,9 +79,21 @@ void D3D12GpuTimers::Add( std::vector<Sum>& sums, const char* name, double value
 }
 
 
+UINT D3D12GpuTimers::PathOf( UINT parent, const char* name ) {
+    for ( UINT i = 1; i < m_Paths.size(); ++i ) {
+        const Path& p = m_Paths[i];
+        if ( p.Parent == parent && p.Name == name ) return i;
+    }
+    m_Paths.push_back( { name, parent, 0.0, 0 } );
+    return static_cast<UINT>( m_Paths.size() - 1 );
+}
+
+
 void D3D12GpuTimers::BeginFrame( UINT frameIndex ) {
     if ( !IsActive() ) return;
+    std::lock_guard<std::mutex> lock( m_Mutex );
     m_Frame = frameIndex % m_FrameSlots;
+    m_Resolved = false;
     std::vector<Zone>& zones = m_Zones[m_Frame];
     if ( !zones.empty() ) {
         if ( m_VkPool ) {
@@ -81,8 +102,15 @@ void D3D12GpuTimers::BeginFrame( UINT frameIndex ) {
         }
         const uint64_t* t = m_VkPool ? m_VkTimes.data() : m_ReadbackPtr + 2 * kMaxZones * m_Frame;
         for ( const Zone& z : zones ) {
-            const uint64_t a = t[z.Query * 2], b = t[z.Query * 2 + 1];
-            if ( b > a ) Add( m_Times, z.Name, static_cast<double>( b - a ) / m_TicksPerMs );
+            const UINT local = z.Query % kMaxZones;
+            const uint64_t a = t[local * 2], b = t[local * 2 + 1];
+            if ( b <= a ) continue;
+            const double ms = static_cast<double>( b - a ) / m_TicksPerMs;
+            if ( z.Summary ) Add( m_Times, z.Name, ms );
+            if ( z.Path < m_Paths.size() ) {
+                m_Paths[z.Path].Total += ms;
+                ++m_Paths[z.Path].Count;
+            }
         }
         ++m_Frames;
     }
@@ -91,35 +119,64 @@ void D3D12GpuTimers::BeginFrame( UINT frameIndex ) {
 }
 
 
-UINT D3D12GpuTimers::Begin( Rhi::CmdList& cmd, const char* name ) {
-    UINT q;
+namespace {
+    // The open zones of this thread's recording, innermost last; scopes always begin and end on one thread.
+    constexpr UINT kMaxNesting = 64;
+    thread_local std::array<UINT, kMaxNesting> t_PathStack;
+    thread_local UINT t_PathDepth = 0;
+}
+
+
+UINT D3D12GpuTimers::BeginZone( Rhi::CommandList* cmd, const char* name, bool summary, bool nest ) {
+    if ( !cmd || !name || !IsActive() ) return UINT_MAX;
+    // Timestamps belong to the direct queue; copy-queue lists are not timed.
+    if ( m_VkPool ? !VulkanRhi::IsDirectList( cmd ) : D3D12Rhi::Native( cmd )->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT )
+        return UINT_MAX;
+    UINT q, path;
     {
         std::lock_guard<std::mutex> lock( m_Mutex );
         std::vector<Zone>& zones = m_Zones[m_Frame];
-        if ( zones.size() >= kMaxZones ) return UINT_MAX;
-        q = static_cast<UINT>( zones.size() );
-        zones.push_back( { name, q } );
+        if ( m_Resolved || zones.size() >= kMaxZones ) return UINT_MAX;
+        const UINT parent = nest && t_PathDepth > 0 ? t_PathStack[std::min( t_PathDepth, kMaxNesting ) - 1] : 0u;
+        path = PathOf( parent, name );
+        q = m_Frame * kMaxZones + static_cast<UINT>( zones.size() );
+        zones.push_back( { name, q, path, summary } );
     }
-    if ( m_VkPool ) VulkanRhi::WriteTimestamp( cmd.Get(), m_VkPool, ( m_Frame * kMaxZones + q ) * 2 );
-    else D3D12Rhi::Native( cmd.Get() )->EndQuery( m_Heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ( m_Frame * kMaxZones + q ) * 2 );
+    if ( m_VkPool ) VulkanRhi::WriteTimestamp( cmd, m_VkPool, q * 2 );
+    else D3D12Rhi::Native( cmd )->EndQuery( m_Heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q * 2 );
+    if ( nest ) {
+        if ( t_PathDepth < kMaxNesting ) t_PathStack[t_PathDepth] = path;
+        ++t_PathDepth;
+    }
     return q;
 }
 
 
-void D3D12GpuTimers::End( Rhi::CmdList& cmd, UINT zone ) {
-    if ( zone == UINT_MAX ) return;
-    if ( m_VkPool ) {
-        VulkanRhi::WriteTimestamp( cmd.Get(), m_VkPool, ( m_Frame * kMaxZones + zone ) * 2 + 1 );
-        return;
-    }
-    D3D12Rhi::Native( cmd.Get() )->EndQuery( m_Heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, ( m_Frame * kMaxZones + zone ) * 2 + 1 );
+void D3D12GpuTimers::EndZone( Rhi::CommandList* cmd, UINT zone, bool nest ) {
+    if ( zone == UINT_MAX || !cmd ) return;
+    if ( nest && t_PathDepth > 0 ) --t_PathDepth;
+    if ( m_VkPool ) VulkanRhi::WriteTimestamp( cmd, m_VkPool, zone * 2 + 1 );
+    else D3D12Rhi::Native( cmd )->EndQuery( m_Heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, zone * 2 + 1 );
 }
 
 
+UINT D3D12GpuTimers::Begin( Rhi::CmdList& cmd, const char* name ) { return BeginZone( cmd.Get(), name, true, true ); }
+void D3D12GpuTimers::End( Rhi::CmdList& cmd, UINT zone ) { EndZone( cmd.Get(), zone, true ); }
+UINT D3D12GpuTimers::BeginRoot( Rhi::CmdList& cmd, const char* name ) { return BeginZone( cmd.Get(), name, true, false ); }
+void D3D12GpuTimers::EndRoot( Rhi::CmdList& cmd, UINT zone ) { EndZone( cmd.Get(), zone, false ); }
+UINT D3D12GpuTimers::BeginMarker( Rhi::CommandList* cmd, const char* name ) { return BeginZone( cmd, name, false, true ); }
+void D3D12GpuTimers::EndMarker( Rhi::CommandList* cmd, UINT zone ) { EndZone( cmd, zone, true ); }
+
+
 void D3D12GpuTimers::Resolve( Rhi::CmdList& cmd ) {
-    if ( !IsActive() || m_VkPool ) return;   // Vulkan reads the pool from the host
-    const UINT n = static_cast<UINT>( m_Zones[m_Frame].size() );
-    if ( n == 0 ) return;
+    if ( !IsActive() ) return;
+    UINT n;
+    {
+        std::lock_guard<std::mutex> lock( m_Mutex );
+        m_Resolved = true;
+        n = static_cast<UINT>( m_Zones[m_Frame].size() );
+    }
+    if ( m_VkPool || n == 0 ) return;   // Vulkan reads the pool from the host
     const UINT first = m_Frame * kMaxZones * 2;
     D3D12Rhi::Native( cmd.Get() )->ResolveQueryData( m_Heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first, n * 2,
         D3D12Rhi::Native( m_Readback.Get() ), static_cast<UINT64>( first ) * sizeof( uint64_t ) );
@@ -127,18 +184,48 @@ void D3D12GpuTimers::Resolve( Rhi::CmdList& cmd ) {
 
 
 void D3D12GpuTimers::Note( const char* name, double value ) {
-    if ( IsActive() ) Add( m_Counters, name, value );
+    if ( !IsActive() ) return;
+    std::lock_guard<std::mutex> lock( m_Mutex );
+    Add( m_Counters, name, value );
+}
+
+
+void D3D12GpuTimers::LogTree( double frames ) {
+    // Children in first-seen order, which follows the recording order of the frame.
+    std::vector<std::vector<UINT>> children( m_Paths.size() );
+    for ( UINT i = 1; i < m_Paths.size(); ++i ) children[m_Paths[i].Parent].push_back( i );
+    std::vector<std::pair<UINT, UINT>> stack;   // node, depth
+    for ( auto it = children[0].rbegin(); it != children[0].rend(); ++it ) stack.push_back( { *it, 0u } );
+    while ( !stack.empty() ) {
+        const auto [node, depth] = stack.back();
+        stack.pop_back();
+        const Path& p = m_Paths[node];
+        if ( p.Count > 0 ) {
+            const double ms = p.Total / frames;
+            const double calls = p.Count / frames;
+            if ( calls > 1.05 || calls < 0.95 )
+                Logging::Inf( "GPU zones: {:>8.3f} ms {}{} (x{:.1f})", ms, std::string( depth * 2, ' ' ), p.Name, calls );
+            else
+                Logging::Inf( "GPU zones: {:>8.3f} ms {}{}", ms, std::string( depth * 2, ' ' ), p.Name );
+        }
+        for ( auto it = children[node].rbegin(); it != children[node].rend(); ++it ) stack.push_back( { *it, depth + 1 } );
+    }
+    for ( Path& p : m_Paths ) { p.Total = 0.0; p.Count = 0; }
 }
 
 
 void D3D12GpuTimers::MaybeLog() {
     const uint64_t now = GetTickCount64();
     if ( now - m_LastLog < kLogIntervalMs || m_Frames == 0 ) return;
+    const double seconds = ( now - m_LastLog ) / 1000.0;
     std::string line = std::format( "GPU timers ({} frames, ms):", m_Frames );
     for ( const Sum& s : m_Times ) line += std::format( " {}={:.3f}", s.Name, s.Total / m_Frames );
     if ( !m_Counters.empty() ) line += " |";
     for ( const Sum& s : m_Counters ) line += std::format( " {}={:.0f}", s.Name, s.Total / std::max<uint32_t>( 1u, s.Count ) );
     Logging::Inf( "{}", line );
+    Logging::Inf( "GPU zones: {} frames, {:.1f} fps, CPU {:.2f} ms/frame (GPU ms per frame, nested by scope):", m_Frames,
+        m_Frames / seconds, seconds * 1000.0 / m_Frames );
+    LogTree( static_cast<double>( m_Frames ) );
     m_Times.clear();
     m_Counters.clear();
     m_Frames = 0;

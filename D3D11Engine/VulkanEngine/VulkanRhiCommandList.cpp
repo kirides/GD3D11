@@ -132,6 +132,7 @@ namespace VulkanRhi {
         void SetLayout( ResourceImpl* r, VkImageLayout layout );
 
         VkCommandBuffer m_Cmd = VK_NULL_HANDLE;
+        D3D12_COMMAND_LIST_TYPE Type() const { return m_Type; }
 
     private:
         struct BindState {
@@ -280,6 +281,10 @@ namespace VulkanRhi {
 
     VkCommandBuffer CommandBufferOf( Rhi::CommandList* list ) {
         return list ? static_cast<CommandListImpl*>( list )->m_Cmd : VK_NULL_HANDLE;
+    }
+
+    bool IsDirectList( Rhi::CommandList* list ) {
+        return list && static_cast<CommandListImpl*>( list )->Type() == D3D12_COMMAND_LIST_TYPE_DIRECT;
     }
 
     VkCommandBuffer_T* BeginNativeRendering( Rhi::CommandList* list ) {
