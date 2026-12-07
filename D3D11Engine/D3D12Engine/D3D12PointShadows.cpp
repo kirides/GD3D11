@@ -12,6 +12,7 @@
 #include "../zCMaterial.h"
 #include "../MaterialFx.h"
 #include "../zCTexture.h"
+#include "../TextureHeaders.h"
 #include "../zCVob.h"
 #include "../zCVobLight.h"
 #include "../zCModel.h"
@@ -593,17 +594,14 @@ namespace {
 	UINT ResolveDiffuseCacheIn( zCTexture* tex ) {
 		if ( !tex ) return g_In.blackSlot;
 		const auto [it, inserted] = s_diffuseSlots.try_emplace( tex, g_In.blackSlot );
-		if ( inserted && tex->CacheIn( 0.6f ) == zRES_CACHED_IN )
-			if ( MyDirectDrawSurface7* surface = tex->GetSurface() )
-				if ( GfxTexture* gfx = surface->GetEngineTexture() ) {
-					D3D12Texture* d12 = D3D12Texture::From( gfx );
-					if ( d12->HasSRV() ) it->second = d12->GetSrvSlot();
-				}
+		if ( D3D12GraphicsEngine::ResidentTexture r; inserted && D3D12GraphicsEngine::ResolveResidentTexture( tex, true, r ) ) {
+			if ( D3D12Texture* d12 = D3D12Texture::From( r.Diffuse ); d12->HasSRV() ) it->second = d12->GetSrvSlot();
+		}
 		return it->second;
 	}
 
 	// A caster material's cutout slot, whether it cuts out at all, and the texture it still waits for (null once
-	// resident). The slot is resolved first: HasAlphaChannel reads a flag that CacheIn fills in.
+	// resident). Alpha comes from TextureHeaders::HasAlpha, so it is right before the texture is resident.
 	struct CasterMaterial { UINT diffuseSlot; bool alphaTested; zCTexture* missing; };
 	gtl::flat_hash_map<zCMaterial*, CasterMaterial> s_casterMaterials;
 	CasterMaterial ResolveCasterMaterial( zCMaterial* material ) {
@@ -613,7 +611,7 @@ namespace {
 			const UINT slot = ResolveDiffuseCacheIn( tex );
 			const bool resident = !tex || slot != g_In.blackSlot;
 			const UINT packed = slot != g_In.blackSlot ? MaterialFx::PackDiffuseIndex( slot, material ) : slot;
-			it->second = { packed, ( tex && tex->HasAlphaChannel() ) || material->HasAlphaTest(), resident ? nullptr : tex };
+			it->second = { packed, ( tex && TextureHeaders::HasAlpha( tex ) ) || material->HasAlphaTest(), resident ? nullptr : tex };
 		}
 		return it->second;
 	}
@@ -1357,7 +1355,8 @@ bool D3D12PointShadows::RequestResident( const PendingBake& pending ) {
 	bool resident = true;
 	for ( zCTexture* tex : pending.textures ) {
 		if ( m_E->ResolveShadowDiffuseSlot( tex ) != m_E->m_BlackTexture->GetSrvSlot() ) continue;
-		tex->CacheIn( 0.6f );
+		D3D12GraphicsEngine::ResidentTexture ignored;
+		D3D12GraphicsEngine::ResolveResidentTexture( tex, true, ignored );
 		resident = false;
 	}
 	for ( const uint32_t material : pending.worldMaterials )

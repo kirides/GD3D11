@@ -328,6 +328,7 @@ namespace {
         uint32_t GraphicsFamily = UINT32_MAX;
         uint32_t TransferFamily = UINT32_MAX;
         bool     TimestampQueries = false;
+        bool     GraphicsSparse = false;   // the graphics family takes vkQueueBindSparse
         uint64_t DeviceLocalBytes = 0;
         std::vector<std::string> Missing;
 
@@ -438,6 +439,7 @@ namespace {
                 && vkGetPhysicalDeviceWin32PresentationSupportKHR( device, i ) ) {
                 info.GraphicsFamily = i;
                 info.TimestampQueries = families[i].timestampValidBits > 0;
+                info.GraphicsSparse = ( flags & VK_QUEUE_SPARSE_BINDING_BIT ) != 0;
             }
             if ( info.TransferFamily == UINT32_MAX && ( flags & VK_QUEUE_TRANSFER_BIT )
                 && !( flags & ( VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT ) ) ) {
@@ -932,6 +934,13 @@ bool VulkanDevice::Init() {
         m_Caps.DepthBiasClamp = sup.depthBiasClamp;
         m_Caps.FillModeNonSolid = sup.fillModeNonSolid;
         m_Caps.TessellationShader = sup.tessellationShader;
+        m_Caps.SparseResidency = !safe && info->GraphicsSparse && sup.sparseBinding && sup.sparseResidencyImage2D;
+        m_Caps.SparseNonResidentStrict = info->Props.properties.sparseProperties.residencyNonResidentStrict == VK_TRUE;
+        f.sparseBinding = m_Caps.SparseResidency ? VK_TRUE : VK_FALSE;
+        f.sparseResidencyImage2D = m_Caps.SparseResidency ? VK_TRUE : VK_FALSE;
+        Logging::Inf( "Vulkan: sparse residency {} (standard 2D block shape {}, non-resident strict {}).",
+            m_Caps.SparseResidency ? "on" : "off", info->Props.properties.sparseProperties.residencyStandard2DBlockShape ? "yes" : "no",
+            m_Caps.SparseNonResidentStrict ? "yes" : "no" );
 
         VkPhysicalDeviceVulkan11Features f11 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
         f11.shaderDrawParameters = VK_TRUE;

@@ -392,6 +392,7 @@ namespace VulkanRhi {
         if ( m_TimePool ) vkDestroyQueryPool( m_Device->Vk(), m_TimePool, nullptr );
         if ( m_BoundaryPool ) vkDestroyCommandPool( m_Device->Vk(), m_BoundaryPool, nullptr );
         if ( m_SerialTimeline ) vkDestroySemaphore( m_Device->Vk(), m_SerialTimeline, nullptr );
+        if ( m_BindTimeline ) vkDestroySemaphore( m_Device->Vk(), m_BindTimeline, nullptr );
     }
 
     void QueueImpl::SetName( LPCWSTR ) {}
@@ -402,6 +403,9 @@ namespace VulkanRhi {
         VkSemaphoreCreateInfo ci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
         ci.pNext = &type;
         if ( m_Device->CheckResult( vkCreateSemaphore( m_Device->Vk(), &ci, nullptr, &m_SerialTimeline ), "vkCreateSemaphore (queue)" ) )
+            return false;
+        if ( m_Device->VkCaps().SparseResidency
+            && m_Device->CheckResult( vkCreateSemaphore( m_Device->Vk(), &ci, nullptr, &m_BindTimeline ), "vkCreateSemaphore (sparse)" ) )
             return false;
 
         VkCommandPoolCreateInfo pci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
@@ -553,6 +557,101 @@ namespace VulkanRhi {
         }
         m_Device->AddWait( DeviceImpl::Wait::Submit, QpcNow() - start );
         return r;
+    }
+
+    void QueueImpl::UpdateTileMappings( Rhi::Resource* resource, UINT numRegions, const D3D12_TILED_RESOURCE_COORDINATE* coords,
+        const D3D12_TILE_REGION_SIZE* sizes, Rhi::Heap* heap, UINT numRanges, const D3D12_TILE_RANGE_FLAGS* rangeFlags,
+        const UINT* heapStartOffsets, const UINT* rangeTileCounts ) {
+        ResourceImpl* r = static_cast<ResourceImpl*>( resource );
+        if ( !r || !r->m_Sparse || !m_BindTimeline || !numRegions ) return;
+        constexpr VkDeviceSize kTile = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkDeviceSize memoryBase = 0;
+        if ( heap ) {
+            VmaAllocationInfo info = {};
+            vmaGetAllocationInfo( m_Device->Allocator(), static_cast<HeapImpl*>( heap )->m_Allocation, &info );
+            memory = info.deviceMemory;
+            memoryBase = info.offset;
+        }
+
+        // The heap tile of the n-th region tile, walking the ranges in order like D3D12 does.
+        UINT range = 0, inRange = 0;
+        auto nextTile = [&]( VkDeviceMemory& mem, VkDeviceSize& offset ) {
+            while ( range < numRanges && rangeTileCounts[range] == inRange ) { ++range; inRange = 0; }
+            const D3D12_TILE_RANGE_FLAGS flag = rangeFlags && range < numRanges ? rangeFlags[range] : D3D12_TILE_RANGE_FLAG_NONE;
+            const UINT start = heapStartOffsets && range < numRanges ? heapStartOffsets[range] : 0;
+            mem = ( flag & D3D12_TILE_RANGE_FLAG_NULL ) || !memory ? VK_NULL_HANDLE : memory;
+            offset = mem ? memoryBase + kTile * ( start + ( ( flag & D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE ) ? 0 : inRange ) ) : 0;
+            if ( range < numRanges ) ++inRange;
+        };
+
+        std::vector<VkSparseImageMemoryBind> imageBinds;
+        std::vector<VkSparseMemoryBind> tailBinds;
+        const VkExtent3D g = r->m_SparseGranularity;
+        for ( UINT i = 0; i < numRegions; ++i ) {
+            const D3D12_TILED_RESOURCE_COORDINATE c = coords[i];
+            const UINT n = sizes ? ( sizes[i].UseBox ? sizes[i].Width * sizes[i].Height * sizes[i].Depth : sizes[i].NumTiles ) : 1;
+            const uint32_t mip = c.Subresource % r->m_Mips;
+            if ( mip >= r->m_MipTailFirstLod ) {   // the mip tail: tile X of its opaque range
+                for ( UINT t = 0; t < n; ++t ) {
+                    VkSparseMemoryBind b = {};
+                    b.resourceOffset = r->m_MipTailOffset + kTile * ( c.X + t );
+                    if ( b.resourceOffset >= r->m_MipTailOffset + r->m_MipTailSize ) { VkDeviceMemory m; VkDeviceSize o; nextTile( m, o ); continue; }
+                    b.size = std::min<VkDeviceSize>( kTile, r->m_MipTailOffset + r->m_MipTailSize - b.resourceOffset );
+                    nextTile( b.memory, b.memoryOffset );
+                    tailBinds.push_back( b );
+                }
+                continue;
+            }
+            const uint32_t w = std::max( 1u, r->m_Extent.width >> mip ), h = std::max( 1u, r->m_Extent.height >> mip );
+            const uint32_t tilesX = ( w + g.width - 1 ) / g.width, tilesY = ( h + g.height - 1 ) / g.height;
+            for ( UINT t = 0; t < n; ++t ) {
+                uint32_t x, y;
+                if ( sizes && sizes[i].UseBox ) {
+                    x = c.X + t % sizes[i].Width;
+                    y = c.Y + ( t / sizes[i].Width ) % sizes[i].Height;
+                } else {   // linear through the mip's tiles, row by row
+                    const uint32_t linear = c.Y * tilesX + c.X + t;
+                    x = linear % tilesX;
+                    y = linear / tilesX;
+                }
+                VkSparseImageMemoryBind b = {};
+                b.subresource = { VK_IMAGE_ASPECT_COLOR_BIT, mip, 0 };
+                b.offset = { static_cast<int32_t>( x * g.width ), static_cast<int32_t>( y * g.height ), 0 };
+                b.extent = { std::min( g.width, w - x * g.width ), std::min( g.height, h - y * g.height ), 1 };
+                nextTile( b.memory, b.memoryOffset );
+                if ( y < tilesY ) imageBinds.push_back( b );
+            }
+        }
+
+        VkSparseImageMemoryBindInfo imageInfo = { r->m_Image, static_cast<uint32_t>( imageBinds.size() ), imageBinds.data() };
+        VkSparseImageOpaqueMemoryBindInfo tailInfo = { r->m_Image, static_cast<uint32_t>( tailBinds.size() ), tailBinds.data() };
+        std::lock_guard<std::mutex> lock( m_Mutex );
+        const uint64_t value = ++m_BindValue;
+        VkTimelineSemaphoreSubmitInfo timeline = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
+        timeline.signalSemaphoreValueCount = 1;
+        timeline.pSignalSemaphoreValues = &value;
+        VkBindSparseInfo bind = { VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, &timeline };
+        bind.imageBindCount = imageBinds.empty() ? 0u : 1u;
+        bind.pImageBinds = &imageInfo;
+        bind.imageOpaqueBindCount = tailBinds.empty() ? 0u : 1u;
+        bind.pImageOpaqueBinds = &tailInfo;
+        bind.signalSemaphoreCount = 1;
+        bind.pSignalSemaphores = &m_BindTimeline;
+        if ( m_Device->CheckResult( vkQueueBindSparse( m_Queue, 1, &bind, VK_NULL_HANDLE ), "vkQueueBindSparse" ) ) return;
+        // One pending wait on the bind timeline covers every bind so far.
+        for ( uint32_t i = 0; i < m_PendingWaitCount; ++i ) {
+            if ( m_PendingWaits[i].semaphore == m_BindTimeline ) {
+                m_PendingWaits[i].value = value;
+                return;
+            }
+        }
+        VkSemaphoreSubmitInfo wait = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+        wait.semaphore = m_BindTimeline;
+        wait.value = value;
+        wait.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        if ( m_PendingWaitCount < kMaxPendingWaits ) m_PendingWaits[m_PendingWaitCount++] = wait;
+        else Logging::Wrn( "Vulkan: more than {} queued waits; dropping the sparse-bind wait.", kMaxPendingWaits );
     }
 
     void QueueImpl::AddPendingWait( const VkSemaphoreSubmitInfo& wait ) {

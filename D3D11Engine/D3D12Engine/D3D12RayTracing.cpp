@@ -15,6 +15,7 @@
 #include "../WorldMeshSection.h"
 #include "../zCMaterial.h"
 #include "../zCTexture.h"
+#include "../TextureHeaders.h"
 #include "../ConstantBufferStructs.h"
 #include "../D3D7/MyDirectDrawSurface7.h"
 #include "../oCGame.h"
@@ -170,24 +171,28 @@ namespace {
         return g;
     }
 
-    /** Diffuse slot + flags for one material, without pulling a texture in. */
+    /** Diffuse slot + flags for one material, without pulling a texture in (streamed or cached in by ZENGIN). */
     uint32_t ResolveMaterial( zCMaterial* mat ) {
         zCTexture* tex = mat ? mat->GetAniTexture() : nullptr;
-        if ( !tex || tex->GetCacheState() != zRES_CACHED_IN ) return kMatNoTexture;
-        MyDirectDrawSurface7* surface = tex->GetSurface();
-        GfxTexture* gfx = surface ? surface->GetEngineTexture() : nullptr;
-        if ( !gfx ) return kMatNoTexture;
-        D3D12Texture* d = D3D12Texture::From( gfx );
+        D3D12GraphicsEngine::ResidentTexture r;
+        if ( !tex || !D3D12GraphicsEngine::ResolveResidentTexture( tex, false, r ) ) return kMatNoTexture;
+        D3D12Texture* d = D3D12Texture::From( r.Diffuse );
         if ( !d->HasSRV() ) return kMatNoTexture;
-        const bool alpha = tex->HasAlphaChannel() || mat->HasAlphaTest();
+        const bool alpha = TextureHeaders::HasAlpha( tex ) || mat->HasAlphaTest();
         return ( d->GetSrvSlot() & kMatSlotMask ) | ( alpha ? kMatAlphaTest : 0u );
     }
 
     /** Known non-alpha at build time; anything unknown stays a candidate and is resolved per frame. */
     bool IsKnownOpaque( zCMaterial* mat ) {
         zCTexture* tex = mat ? mat->GetAniTexture() : nullptr;
-        if ( !tex || tex->GetCacheState() != zRES_CACHED_IN ) return false;
-        return !tex->HasAlphaChannel() && !mat->HasAlphaTest();
+        if ( !tex || mat->HasAlphaTest() ) return false;
+        if ( tex->GetCacheState() == zRES_CACHED_IN ) return !tex->HasAlphaChannel();
+        // Not loaded yet: the compiled file's header already says. Animated textures stay candidates, their
+        // frames need not agree on alpha.
+        const unsigned char flags = *reinterpret_cast<unsigned char*>( reinterpret_cast<char*>( tex ) + GothicMemoryLocations::zCTexture::Offset_Flags );
+        if ( flags & GothicMemoryLocations::zCTexture::Mask_FlagIsAnimated ) return false;
+        bool alpha;
+        return TextureHeaders::KnownAlpha( tex, alpha ) && !alpha;
     }
 
     bool IsBlended( zCMaterial* mat ) {

@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "WorldConverter.h"
+#include "TextureHeaders.h"
 #include "Engine.h"
 #include "BaseGraphicsEngine.h"
 #include "D3D11VertexBuffer.h"
@@ -2075,7 +2076,7 @@ namespace {
             key.Info = Engine::GAPI->GetMaterialInfoFrom( mat );
 
             meshInfo->MeshesByTexture[key].emplace_back( mi );
-            if (key.Texture && key.Texture->HasAlphaChannel()) {
+            if ( key.Texture && ( Engine::IsModernBackend() ? TextureHeaders::HasAlpha( key.Texture ) : key.Texture->HasAlphaChannel() ) ) {
                 meshInfo->NeedsAlphaTesting = true;
             }
 
@@ -2899,7 +2900,7 @@ void WorldConverter::Extract3DSMeshFromVisual2( zCProgMeshProto* visual, MeshVis
         key.Info = Engine::GAPI->GetMaterialInfoFrom( mat );
 
         meshInfo->MeshesByTexture[key].emplace_back( mi );
-        if (key.Texture && key.Texture->HasAlphaChannel()) {
+        if ( key.Texture && ( Engine::IsModernBackend() ? TextureHeaders::HasAlpha( key.Texture ) : key.Texture->HasAlphaChannel() ) ) {
             meshInfo->NeedsAlphaTesting = true;
         }
 

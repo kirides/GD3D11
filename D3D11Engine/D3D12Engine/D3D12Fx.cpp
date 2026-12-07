@@ -61,12 +61,9 @@ namespace {
     // CacheIn -> GetSurface -> GetEngineTexture -> D3D12Texture::From chain every other D3D12 pass uses).
     // Returns UINT_MAX when there is nothing to draw with — the caller skips rather than drawing black.
     UINT ResolveDiffuseSlot( zCTexture* tex ) {
-        if ( !tex || tex->CacheIn( 0.6f ) != zRES_CACHED_IN ) return UINT_MAX;
-        MyDirectDrawSurface7* surface = tex->GetSurface();
-        if ( !surface ) return UINT_MAX;
-        GfxTexture* gfx = surface->GetEngineTexture();
-        if ( !gfx ) return UINT_MAX;
-        D3D12Texture* d = D3D12Texture::From( gfx );
+        D3D12GraphicsEngine::ResidentTexture r;
+        if ( !D3D12GraphicsEngine::ResolveResidentTexture( tex, true, r ) ) return UINT_MAX;
+        D3D12Texture* d = D3D12Texture::From( r.Diffuse );
         return d->HasSRV() ? d->GetSrvSlot() : UINT_MAX;
     }
 

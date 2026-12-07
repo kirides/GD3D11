@@ -66,4 +66,22 @@ public:
     virtual uint16_t GetID() = 0;
 
     virtual void SetDebugName( const char* name ) {}
+
+    // --- Tiled textures: every mip addressable, only some backed by memory. Backends without tiles return false. ---
+
+    /** Loader thread: creates a texture with `mipCount` mips of `size` and no pixels yet. Returns the first mip of the
+        packed tail (the mips that are always resident), or -1 if the backend can't tile. The first StreamInMips must
+        start at or before that mip. */
+    virtual int CreateTiled( INT2 /*size*/, ETextureFormat /*format*/, unsigned int /*mipCount*/, const std::string& /*name*/ ) { return -1; }
+    /** Loader thread: backs mips first..GetResidentMip()-1 with memory and uploads them from `chain` (largest first;
+        only those mips are read). The first call uploads the packed tail too and makes the texture sampleable from
+        `first`; after that shaders see new mips only after SetResidentMip(first). */
+    virtual bool StreamInMips( unsigned int /*first*/, const void* /*chain*/ ) { return false; }
+    /** Main thread: shaders sample from mip `first` down. Raising it releases the mips above once frames in flight
+        are done with them; lowering it takes effect once the mips' uploads have reached the GPU. */
+    virtual void SetResidentMip( unsigned int /*first*/ ) {}
+    virtual unsigned int GetResidentMip() const { return 0; }
+    virtual bool IsTiled() const { return false; }
+    /** Memory backing the texture now (tiles for a tiled texture). */
+    virtual uint64_t GetResidentBytes() const { return 0; }
 };

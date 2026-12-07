@@ -240,7 +240,7 @@ VS_OUT_QUADMARK VSQuadMark( VS_IN_QUADMARK i )
 // Lit color in .rgb, the diffuse texture's alpha in .a. i.uv comes in before the material scroll; g holds the screen
 // gradients of the scrolled uv and of i.wpos (the scroll is a constant offset, so the uv gradients are the same).
 // No implicit derivatives in here: the visibility-buffer resolve calls it with analytic gradients.
-float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest )
+float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest, bool feedback = true )
 {
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     const uint heightSlot = MaterialHeightSlot( MatDiffuseIndex );
@@ -250,6 +250,7 @@ float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest )
     Texture2D difTex = GD_HEAP_MAT( DiffuseSlot( MatDiffuseIndex ) );   // bindless diffuse (ExecuteIndirect, P2.11)
     // Every fetch uses the gradients of the original uv: POM shifts it per pixel.
     float4 t = difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy );
+    if ( feedback ) MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );
     if ( alphaTest ) clip( t.a - 0.5 );       // fixed alpha-test cutout (opaque textures have a==1 -> kept)
     const HeightCtx hc = HeightBegin( heightSlot, i.uv, g, geomN, i.wtan, i.pom.x, i.fogDist );
     if ( MatNormalIndex != 0xffffffff )       // bindless normal map (BC5/BC1, Z reconstructed) if this material has one
@@ -310,6 +311,10 @@ SurfGrad WorldQuadGrad( VS_OUT i )
     return SurfGradFromQuad( TexAniUv( i.uv, MatDiffuseIndex ), i.wpos );
 }
 
+// Mip feedback writes a UAV, which would otherwise move the depth test after the shader. The color PSOs that use
+// this run after the depth prepass with depth write OFF, so testing early changes nothing but the cost; clip()
+// still drops the color.
+[earlydepthstencil]
 float4 PSMain( VS_OUT i ) : SV_TARGET
 {
     return float4( ShadeWorld( i, WorldQuadGrad( i ), true ).rgb, 1.0 );
@@ -325,7 +330,7 @@ float4 PSMainOpaque( VS_OUT i ) : SV_TARGET
 // Lit quad marks: the texture's alpha drives the blend, faded by the mark's vertex alpha like D3D11
 float4 PSQuadMark( VS_OUT_QUADMARK i ) : SV_TARGET
 {
-    const float4 c = ShadeWorld( i.v, WorldQuadGrad( i.v ), true );
+    const float4 c = ShadeWorld( i.v, WorldQuadGrad( i.v ), true, false );   // blended: no feedback, no early depth
     return float4( c.rgb, c.a * i.fade );
 }
 

@@ -1188,6 +1188,8 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="RHI\ShaderNames.h" />
     <ClInclude Include="RHI\GpuDebug.h" />
     <ClInclude Include="D3D12Engine\D3D12HeapCheck.h" />
+    <ClInclude Include="D3D12Engine\D3D12MipFeedback.h" />
+    <ClInclude Include="D3D12Engine\D3D12TilePool.h" />
     <ClInclude Include="OceanSpectrum.h" />
     <ClInclude Include="D3D12Engine\D3D12Ocean.h" />
     <ClInclude Include="D3D11Ocean.h" />
@@ -1204,6 +1206,10 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="D3D12Engine\D3D12VisOutline.h" />
     <ClInclude Include="D3D12Engine\D3D12VisGBuffer.h" />
     <ClInclude Include="D3D12Engine\D3D12VisResolve.h" />
+    <ClInclude Include="TextureStreamer.h" />
+    <ClInclude Include="TextureHeaders.h" />
+    <ClInclude Include="ZTexFile.h" />
+    <ClInclude Include="AdditionalTextures.h" />
     <ClInclude Include="D3D12Engine\D3D12Device.h" />
     <ClInclude Include="D3D12Engine\D3D12GraphicsEngine.h" />
     <ClInclude Include="D3D12Engine\D3D12EngineCommon.h" />
@@ -1454,6 +1460,8 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D12Engine\D3D12VisOutline.cpp" />
     <ClCompile Include="D3D12Engine\D3D12VisGBuffer.cpp" />
     <ClCompile Include="D3D12Engine\D3D12VisResolve.cpp" />
+    <ClCompile Include="TextureStreamer.cpp" />
+    <ClCompile Include="TextureHeaders.cpp" />
     <ClCompile Include="D3D12Engine\D3D12Device.cpp" />
     <ClCompile Include="HookedFunctions.cpp" />
     <ClCompile Include="include\meshoptimizer\src\indexgenerator.cpp">
@@ -1551,6 +1559,8 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="WorldObjects.cpp" />
     <ClCompile Include="Widget_TransRot.cpp" />
     <ClCompile Include="D3D12Engine\D3D12HeapCheck.cpp" />
+    <ClCompile Include="D3D12Engine\D3D12MipFeedback.cpp" />
+    <ClCompile Include="D3D12Engine\D3D12TilePool.cpp" />
     <ClCompile Include="AsyncVisualExtractor.cpp" />
     <ClCompile Include="LifetimeDebug.cpp" />
     <ClCompile Include="EngineLifetime.cpp" />

@@ -38,6 +38,8 @@
 #include <dinput.h>
 #include "ImGuiShim.h"
 #include "zCInput.h"
+#include "TextureStreamer.h"
+#include "TextureHeaders.h"
 #include "zCBspTree.h"
 #include "BaseLineRenderer.h"
 #include "D3D11PShader.h"
@@ -996,6 +998,7 @@ void GothicAPI::UpdateTextureMaxSize() {
         }
         rsm->PurgeCaches( GothicMemoryLocations::zCClassDef::zCTexture );
     }
+    TextureStreamer::Flush();
 }
 
 /** Called to update the world, before rendering */
@@ -1618,6 +1621,24 @@ void GothicAPI::OnWorldLoaded() {
     }
 
     LoadedWorldInfo->BspTree = oCGame::GetGame()->_zCSession_world->GetBspTree();
+
+    // Know which world textures have alpha before any of them is loaded (see TextureHeaders.h). Vob textures are
+    // read on demand as their visuals are converted.
+    if ( Engine::IsModernBackend() ) {
+        std::vector<std::string> keys;
+        // Base textures only: animation frames are read on demand.
+        std::unordered_set<zCTexture*> seen;
+        for ( auto& [x, row] : State->WorldSections ) {
+            for ( auto& [y, section] : row ) {
+                for ( auto& [key, mesh] : section.WorldMeshes ) {
+                    // World mesh keys only fill in Material; their Texture field is not set.
+                    zCTexture* tex = key.Material ? key.Material->GetTextureSingle() : nullptr;
+                    if ( tex && seen.insert( tex ).second ) keys.emplace_back( TextureHeaders::KeyOf( tex ) );
+                }
+            }
+        }
+        TextureHeaders::Prefetch( std::move( keys ) );
+    }
 
     // Get all VOBs
     zCTree<zCVob>* vobTree = oCGame::GetGame()->_zCSession_world->GetGlobalVobTree();
@@ -6002,6 +6023,10 @@ void GothicAPI::BuildBspVobMapCacheHelper( zCBspBase* base ) {
 
         for ( int i = 0; i < leaf->LightVobList.NumInArray; i++ ) {
             zCVobLight* vob = leaf->LightVobList.Array[i];
+            if ( vob->IsRangeTooLarge() ) {   // ignored; the slot stays so the mirror keeps LightVobList's indices
+                bvi.Lights.push_back( nullptr );
+                continue;
+            }
 
             // Add the light to the map if not already done (an entry left by a dead light at this address
             // is dropped first, see DropStaleLightInfo)
@@ -6959,6 +6984,10 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     // morph vertex buffers get created), so the only way to turn it off is for the NEXT run.
     WritePrivateProfileStringA( "Debug", "GpuMorphFold", to_string_locale_independent( s.UseGpuMorphFold ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "GpuUploadRings", to_string_locale_independent( s.UseGpuUploadRings ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Debug", "TextureStreaming", to_string_locale_independent( s.TextureStreaming ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Debug", "TextureStreamingThreads", to_string_locale_independent( s.TextureStreamingThreads ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Debug", "TextureStreamingBudgetMB", to_string_locale_independent( s.TextureStreamingBudgetMB ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Debug", "TextureStreamingTiles", std::to_string( s.TextureStreamingTiles ? 1 : 0 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "GpuUploadConstants", to_string_locale_independent( s.UseGpuUploadConstants ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "GpuUploadVertices", to_string_locale_independent( s.UseGpuUploadVertices ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "GpuUploadDrawArgs", to_string_locale_independent( s.UseGpuUploadDrawArgs ? TRUE : FALSE ).c_str(), ini.c_str() );
@@ -7330,6 +7359,10 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.ShadowTriangleCulling = GetPrivateProfileBoolA( "Debug", "ShadowTriangleCulling", ds.ShadowTriangleCulling, ini );
         s.UseGpuMorphFold = GetPrivateProfileBoolA( "Debug", "GpuMorphFold", ds.UseGpuMorphFold, ini );
         s.UseGpuUploadRings = GetPrivateProfileBoolA( "Debug", "GpuUploadRings", ds.UseGpuUploadRings, ini );
+        s.TextureStreaming = GetPrivateProfileBoolA( "Debug", "TextureStreaming", ds.TextureStreaming, ini );
+        s.TextureStreamingThreads = std::clamp( static_cast<int>( GetPrivateProfileIntA( "Debug", "TextureStreamingThreads", ds.TextureStreamingThreads, ini.c_str() ) ), 1, 8 );
+        s.TextureStreamingBudgetMB = std::max( 64, static_cast<int>( GetPrivateProfileIntA( "Debug", "TextureStreamingBudgetMB", ds.TextureStreamingBudgetMB, ini.c_str() ) ) );
+        s.TextureStreamingTiles = GetPrivateProfileIntA( "Debug", "TextureStreamingTiles", ds.TextureStreamingTiles ? 1 : 0, ini.c_str() ) != 0;
         s.UseGpuUploadConstants = GetPrivateProfileBoolA( "Debug", "GpuUploadConstants", ds.UseGpuUploadConstants, ini );
         s.UseGpuUploadVertices = GetPrivateProfileBoolA( "Debug", "GpuUploadVertices", ds.UseGpuUploadVertices, ini );
         s.UseGpuUploadDrawArgs = GetPrivateProfileBoolA( "Debug", "GpuUploadDrawArgs", ds.UseGpuUploadDrawArgs, ini );
@@ -8132,6 +8165,7 @@ static void CollectLeafVobs(
             // VobLightInfo (and possibly a shadow cube) to be allocated.
             // "distance + range < radius", squared to avoid a sqrt.
             const float lightRange = vob->GetLightRange();
+            if ( lightRange > zCVobLight::kMaxSupportedRange ) continue;
             const float maxDist = visualFXDrawRadius - lightRange;
             if ( maxDist <= 0.0f )
                 continue;

@@ -141,6 +141,7 @@ namespace {
 
     // GD_SHADER_ID -> "File.hlsl:Entry", for the heap-check reports.
     bool g_HeapCheck = false;
+    bool g_MipFeedback = false;
     bool g_Native16Bit = true;   // DXIL only; false on Polaris-class GPUs
     bool g_PushLayouts = true;   // SPIR-V only: Rhi::Caps::PushLayouts
     std::mutex g_ShaderIdMutex;
@@ -850,6 +851,7 @@ bool D3D12ShaderBackend::CompileImpl( const std::string& fileName, const char* e
         macros.push_back( { "GD_HEAP_CHECK", "1" } );
         macros.push_back( { "GD_SHADER_ID", shaderId } );
     }
+    if ( g_MipFeedback ) macros.push_back( { "GD_MIP_FEEDBACK", "1" } );
     const bool dumpSpirv = il == ShaderIL::SPIRV && GpuDebug::VkAftermath();
     if ( dumpSpirv ) macros.push_back( { "GD_SHADER_DEBUG_INFO", "1" } );   // separate cache entries
     macros.push_back( { nullptr, nullptr } );
@@ -904,6 +906,10 @@ void D3D12ShaderBackend::SetNativeDescriptorHeap( uint32_t stride ) {
 
 void D3D12ShaderBackend::SetHeapCheck( bool enabled ) {
     g_HeapCheck = enabled;
+}
+
+void D3D12ShaderBackend::SetMipFeedback( bool enabled ) {
+    g_MipFeedback = enabled;
 }
 
 bool D3D12ShaderBackend::IsHeapCheckEnabled() {

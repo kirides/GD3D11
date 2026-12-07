@@ -11,6 +11,7 @@
 #include "zCMaterial.h"
 #include "zCTexture.h"
 #include <mutex>
+#include <condition_variable>
 #include <array>
 
 namespace {
@@ -137,25 +138,45 @@ namespace {
 
     struct Tri { XMFLOAT3 V0, E1, E2; uint32_t Owner; };
 
+    /** Bytes the bake jobs may hold at once for their per-light triangles, BVHs and sample lists. The process is
+        32-bit and the bake runs during the world load, next to everything else loading: with a big modded world,
+        a few wide-range lights baked side by side took the address space past 4 GB. A light larger than this
+        runs alone. */
+    class BakeMemoryBudget {
+    public:
+        explicit BakeMemoryBudget( uint64_t cap ) : m_Cap( cap ) {}
+        void Acquire( uint64_t bytes ) {
+            std::unique_lock lock( m_Mutex );
+            m_Cv.wait( lock, [&] { return m_Used == 0 || m_Used + bytes <= m_Cap; } );
+            m_Used += bytes;
+        }
+        void Release( uint64_t bytes ) {
+            {
+                std::scoped_lock lock( m_Mutex );
+                m_Used -= bytes;
+            }
+            m_Cv.notify_all();
+        }
+    private:
+        std::mutex m_Mutex;
+        std::condition_variable m_Cv;
+        uint64_t m_Used = 0;
+        const uint64_t m_Cap;
+    };
+    constexpr uint64_t kBakeMemoryBudget = 160ull << 20;
+
     /** Shadow-ray BVH over one light's occluders; built per light and thrown away. */
     class TriBvh {
     public:
+        /** Reorders the triangles in place (no index or centroid arrays: a wide-range light in a large world
+            has millions of occluders, and the bake runs in a 32-bit process). */
         void Build( std::vector<Tri>&& tris ) {
             m_Tris = std::move( tris );
             m_Nodes.clear();
-            m_Order.resize( m_Tris.size() );
-            m_Centroid.resize( m_Tris.size() );
-            for ( uint32_t i = 0; i < m_Tris.size(); ++i ) {
-                m_Order[i] = i;
-                const Tri& t = m_Tris[i];
-                m_Centroid[i] = XMFLOAT3( t.V0.x + ( t.E1.x + t.E2.x ) / 3.0f, t.V0.y + ( t.E1.y + t.E2.y ) / 3.0f,
-                    t.V0.z + ( t.E1.z + t.E2.z ) / 3.0f );
-            }
             if ( m_Tris.empty() ) return;
             m_Nodes.reserve( m_Tris.size() / 2 + 1 );
             m_Nodes.emplace_back();
             Subdivide( 0, 0, static_cast<uint32_t>( m_Tris.size() ) );
-            m_Centroid.clear(); m_Centroid.shrink_to_fit();
         }
 
         /** Any hit along origin + dir * t, t in (0, tMax), ignoring the triangles of `skipOwner`. */
@@ -171,7 +192,7 @@ namespace {
                 if ( !RayBox( n, o, inv, tMax ) ) continue;
                 if ( n.Count ) {
                     for ( uint32_t i = 0; i < n.Count; ++i ) {
-                        const Tri& t = m_Tris[m_Order[n.First + i]];
+                        const Tri& t = m_Tris[n.First + i];
                         if ( t.Owner != skipOwner && RayTri( t, o, d, tMax ) ) return true;
                     }
                 } else if ( sp + 2 <= 64 ) {
@@ -185,14 +206,19 @@ namespace {
     private:
         struct Node { XMFLOAT3 Min; uint32_t First; XMFLOAT3 Max; uint32_t Count; };
 
+        static XMFLOAT3 Centroid( const Tri& t ) {
+            return XMFLOAT3( t.V0.x + ( t.E1.x + t.E2.x ) / 3.0f, t.V0.y + ( t.E1.y + t.E2.y ) / 3.0f,
+                t.V0.z + ( t.E1.z + t.E2.z ) / 3.0f );
+        }
+
         void Subdivide( uint32_t nodeIndex, uint32_t first, uint32_t count ) {
             Aabb box, cbox;
             for ( uint32_t i = first; i < first + count; ++i ) {
-                const Tri& t = m_Tris[m_Order[i]];
+                const Tri& t = m_Tris[i];
                 box.Add( t.V0 );
                 box.Add( XMFLOAT3( t.V0.x + t.E1.x, t.V0.y + t.E1.y, t.V0.z + t.E1.z ) );
                 box.Add( XMFLOAT3( t.V0.x + t.E2.x, t.V0.y + t.E2.y, t.V0.z + t.E2.z ) );
-                cbox.Add( m_Centroid[m_Order[i]] );
+                cbox.Add( Centroid( t ) );
             }
             m_Nodes[nodeIndex].Min = box.Min;
             m_Nodes[nodeIndex].Max = box.Max;
@@ -203,13 +229,13 @@ namespace {
             }
             const XMFLOAT3 ext( cbox.Max.x - cbox.Min.x, cbox.Max.y - cbox.Min.y, cbox.Max.z - cbox.Min.z );
             const int axis = ext.x > ext.y && ext.x > ext.z ? 0 : ( ext.y > ext.z ? 1 : 2 );
-            auto key = [this, axis]( uint32_t i ) {
-                const XMFLOAT3& c = m_Centroid[i];
+            auto key = [axis]( const Tri& t ) {
+                const XMFLOAT3 c = Centroid( t );
                 return axis == 0 ? c.x : ( axis == 1 ? c.y : c.z );
             };
             const uint32_t mid = first + count / 2;
-            std::nth_element( m_Order.begin() + first, m_Order.begin() + mid, m_Order.begin() + first + count,
-                [&]( uint32_t a, uint32_t b ) { return key( a ) < key( b ); } );
+            std::nth_element( m_Tris.begin() + first, m_Tris.begin() + mid, m_Tris.begin() + first + count,
+                [&]( const Tri& a, const Tri& b ) { return key( a ) < key( b ); } );
             const uint32_t left = static_cast<uint32_t>( m_Nodes.size() );
             m_Nodes.emplace_back();
             m_Nodes.emplace_back();
@@ -247,8 +273,6 @@ namespace {
         }
 
         std::vector<Tri> m_Tris;
-        std::vector<uint32_t> m_Order;
-        std::vector<XMFLOAT3> m_Centroid;
         std::vector<Node> m_Nodes;
     };
 
@@ -403,7 +427,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
     for ( auto& [vob, info] : Engine::GAPI->GetVobLightMap() ) {
         if ( !info || !vob || !info->InWorld || info->IsPFXVobLight || !vob->IsStatic() || !vob->IsEnabled() || vob->GetVobParent() ) continue;
         const float range = vob->GetLightRange();
-        if ( range <= 1.0f ) continue;
+        if ( range <= 1.0f || vob->IsRangeTooLarge() ) continue;
         const DWORD c = vob->GetLightColor();
         LightSnap s;
         s.Vob = vob;
@@ -554,6 +578,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
         std::vector<XMFLOAT3> vertexAccum( vertexCount, XMFLOAT3( 0, 0, 0 ) );
         std::vector<XMFLOAT3> vobAccum( vobCount, XMFLOAT3( 0, 0, 0 ) );
         std::mutex accumMutex;
+        BakeMemoryBudget memoryBudget( kBakeMemoryBudget );
         const std::vector<uint32_t>& normals = m->Normals;
 
         auto bakeLight = [&]( const LightSnap& L, std::vector<uint32_t>& scratch ) {
@@ -571,55 +596,86 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
             // (or sits beside) surfaces on both sides, and must only be lit if every one of them sees the light
             struct VertTarget { uint32_t Id; XMFLOAT3 Pos; XMFLOAT3 Inward; };
             std::vector<VertTarget> targets;
-            clusterGrid.Query( sphereBox, scratch );
-            for ( uint32_t ci : scratch ) {
-                const ClusterRef& c = clusters[ci];
-                if ( !c.Bounds.Overlaps( sphereBox ) ) continue;
-                const auto& verts = c.Mesh->CpuVertices;
-                const auto& idx = c.Mesh->Indices;
-                for ( uint32_t i = c.IndexOffset; i + 2 < c.IndexOffset + c.IndexCount && i + 2 < idx.size(); i += 3 ) {
-                    if ( idx[i] >= verts.size() || idx[i + 1] >= verts.size() || idx[i + 2] >= verts.size() ) continue;
-                    const XMFLOAT3& p0 = verts[idx[i]].Position;
-                    const XMFLOAT3& p1 = verts[idx[i + 1]].Position;
-                    const XMFLOAT3& p2 = verts[idx[i + 2]].Position;
-                    Aabb tb; tb.Add( p0 ); tb.Add( p1 ); tb.Add( p2 );
-                    if ( !tb.Overlaps( sphereBox ) ) continue;
-                    if ( c.Occluder )
-                        tris.push_back( { p0, XMFLOAT3( p1.x - p0.x, p1.y - p0.y, p1.z - p0.z ),
-                            XMFLOAT3( p2.x - p0.x, p2.y - p0.y, p2.z - p0.z ), kWorldOwner } );
-                    const XMFLOAT3 centroid( ( p0.x + p1.x + p2.x ) / 3.0f, ( p0.y + p1.y + p2.y ) / 3.0f, ( p0.z + p1.z + p2.z ) / 3.0f );
-                    for ( int k = 0; k < 3; ++k ) {
-                        const XMFLOAT3& p = verts[idx[i + k]].Position;
-                        if ( !inRange( p ) ) continue;
-                        XMFLOAT3 in( centroid.x - p.x, centroid.y - p.y, centroid.z - p.z );
-                        const float len = std::sqrt( in.x * in.x + in.y * in.y + in.z * in.z );
-                        const float pull = len > 1e-3f ? std::min( kCornerPull, len * 0.5f ) / len : 0.0f;
-                        targets.push_back( { c.Mesh->BaseVertexLocation + idx[i + k], p, XMFLOAT3( in.x * pull, in.y * pull, in.z * pull ) } );
-                    }
-                }
-            }
             std::vector<uint32_t> vobTargets;
-            vobGrid.Query( sphereBox, scratch );
-            for ( uint32_t vi : scratch ) {
-                const VobRef& r = vobRefs[vi];
-                if ( !r.Bounds.Overlaps( sphereBox ) ) continue;
-                if ( r.Diagonal > kLargeVobSize || inRange( r.Center ) ) vobTargets.push_back( vi );
-                if ( !r.Occluder || ( r.Diagonal <= kMaxLampVobSize && r.Bounds.Contains( L.Pos ) ) ) continue;   // its lamp, not its house
-                for ( const MeshInfo* mi : r.Meshes ) {
-                    const size_t vertexCount = mi->Vertices.size();
-                    for ( size_t i = 0; i + 2 < mi->Indices.size(); i += 3 ) {
-                        if ( mi->Indices[i] >= vertexCount || mi->Indices[i + 1] >= vertexCount || mi->Indices[i + 2] >= vertexCount ) continue;
-                        const XMFLOAT3 p0 = Xform( r.World, mi->Vertices[mi->Indices[i]].Position );
-                        const XMFLOAT3 p1 = Xform( r.World, mi->Vertices[mi->Indices[i + 1]].Position );
-                        const XMFLOAT3 p2 = Xform( r.World, mi->Vertices[mi->Indices[i + 2]].Position );
+
+            // Twice over the same geometry: first only counting, so the memory is reserved (and waited for, see
+            // BakeMemoryBudget) before anything is allocated, then collecting into vectors of the exact size.
+            size_t triCount = 0, targetCount = 0, vobTargetCount = 0;
+            auto gather = [&]( bool emit ) {
+                clusterGrid.Query( sphereBox, scratch );
+                for ( uint32_t ci : scratch ) {
+                    const ClusterRef& c = clusters[ci];
+                    if ( !c.Bounds.Overlaps( sphereBox ) ) continue;
+                    const auto& verts = c.Mesh->CpuVertices;
+                    const auto& idx = c.Mesh->Indices;
+                    for ( uint32_t i = c.IndexOffset; i + 2 < c.IndexOffset + c.IndexCount && i + 2 < idx.size(); i += 3 ) {
+                        if ( idx[i] >= verts.size() || idx[i + 1] >= verts.size() || idx[i + 2] >= verts.size() ) continue;
+                        const XMFLOAT3& p0 = verts[idx[i]].Position;
+                        const XMFLOAT3& p1 = verts[idx[i + 1]].Position;
+                        const XMFLOAT3& p2 = verts[idx[i + 2]].Position;
                         Aabb tb; tb.Add( p0 ); tb.Add( p1 ); tb.Add( p2 );
                         if ( !tb.Overlaps( sphereBox ) ) continue;
-                        tris.push_back( { p0, XMFLOAT3( p1.x - p0.x, p1.y - p0.y, p1.z - p0.z ),
-                            XMFLOAT3( p2.x - p0.x, p2.y - p0.y, p2.z - p0.z ), vi } );
+                        if ( c.Occluder ) {
+                            if ( emit ) tris.push_back( { p0, XMFLOAT3( p1.x - p0.x, p1.y - p0.y, p1.z - p0.z ),
+                                XMFLOAT3( p2.x - p0.x, p2.y - p0.y, p2.z - p0.z ), kWorldOwner } );
+                            else ++triCount;
+                        }
+                        const XMFLOAT3 centroid( ( p0.x + p1.x + p2.x ) / 3.0f, ( p0.y + p1.y + p2.y ) / 3.0f, ( p0.z + p1.z + p2.z ) / 3.0f );
+                        for ( int k = 0; k < 3; ++k ) {
+                            const XMFLOAT3& p = verts[idx[i + k]].Position;
+                            if ( !inRange( p ) ) continue;
+                            if ( !emit ) { ++targetCount; continue; }
+                            XMFLOAT3 in( centroid.x - p.x, centroid.y - p.y, centroid.z - p.z );
+                            const float len = std::sqrt( in.x * in.x + in.y * in.y + in.z * in.z );
+                            const float pull = len > 1e-3f ? std::min( kCornerPull, len * 0.5f ) / len : 0.0f;
+                            targets.push_back( { c.Mesh->BaseVertexLocation + idx[i + k], p, XMFLOAT3( in.x * pull, in.y * pull, in.z * pull ) } );
+                        }
                     }
                 }
-            }
-            if ( targets.empty() && vobTargets.empty() ) return;
+                vobGrid.Query( sphereBox, scratch );
+                for ( uint32_t vi : scratch ) {
+                    const VobRef& r = vobRefs[vi];
+                    if ( !r.Bounds.Overlaps( sphereBox ) ) continue;
+                    if ( r.Diagonal > kLargeVobSize || inRange( r.Center ) ) {
+                        if ( emit ) vobTargets.push_back( vi );
+                        else ++vobTargetCount;
+                    }
+                    if ( !r.Occluder || ( r.Diagonal <= kMaxLampVobSize && r.Bounds.Contains( L.Pos ) ) ) continue;   // its lamp, not its house
+                    for ( const MeshInfo* mi : r.Meshes ) {
+                        const size_t vertexCount = mi->Vertices.size();
+                        for ( size_t i = 0; i + 2 < mi->Indices.size(); i += 3 ) {
+                            if ( mi->Indices[i] >= vertexCount || mi->Indices[i + 1] >= vertexCount || mi->Indices[i + 2] >= vertexCount ) continue;
+                            const XMFLOAT3 p0 = Xform( r.World, mi->Vertices[mi->Indices[i]].Position );
+                            const XMFLOAT3 p1 = Xform( r.World, mi->Vertices[mi->Indices[i + 1]].Position );
+                            const XMFLOAT3 p2 = Xform( r.World, mi->Vertices[mi->Indices[i + 2]].Position );
+                            Aabb tb; tb.Add( p0 ); tb.Add( p1 ); tb.Add( p2 );
+                            if ( !tb.Overlaps( sphereBox ) ) continue;
+                            if ( emit ) tris.push_back( { p0, XMFLOAT3( p1.x - p0.x, p1.y - p0.y, p1.z - p0.z ),
+                                XMFLOAT3( p2.x - p0.x, p2.y - p0.y, p2.z - p0.z ), vi } );
+                            else ++triCount;
+                        }
+                    }
+                }
+            };
+            gather( false );
+            if ( targetCount == 0 && vobTargetCount == 0 ) return;
+            if ( triCount > 1000000 )
+                Logging::Inf( "StaticLightFarField: light at ({:.0f}, {:.0f}, {:.0f}) range {:.0f} covers {} triangles, {} vertex and {} VOB samples",
+                    L.Pos.x, L.Pos.y, L.Pos.z, L.Range, triCount, targetCount, vobTargetCount );
+
+            // Triangles + BVH nodes, the corner samples and their results, the VOB samples
+            const uint64_t bytes = triCount * ( sizeof( Tri ) + 16 )
+                + targetCount * ( sizeof( VertTarget ) + sizeof( std::pair<uint32_t, XMFLOAT3> ) )
+                + vobTargetCount * ( sizeof( uint32_t ) + sizeof( std::pair<uint32_t, XMFLOAT3> ) );
+            memoryBudget.Acquire( bytes );
+            struct Release {
+                BakeMemoryBudget& B; uint64_t N;
+                ~Release() { B.Release( N ); }
+            } release{ memoryBudget, bytes };
+            tris.reserve( triCount );
+            targets.reserve( targetCount );
+            vobTargets.reserve( vobTargetCount );
+            gather( true );
 
             std::sort( targets.begin(), targets.end(), []( const VertTarget& a, const VertTarget& b ) { return a.Id < b.Id; } );
 

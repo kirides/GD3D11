@@ -46,6 +46,9 @@ struct VulkanDeviceCaps {
     /** VK_EXT_descriptor_heap (+ shader untyped pointers, buffer device address): the D3D12 shader-visible heap is a
         Vulkan resource heap, root signatures become descriptor mappings and push data (-VKNODESCHEAP turns it off). */
     bool DescriptorHeap = false;
+    /** sparseBinding + sparseResidencyImage2D on the graphics queue: reserved (tiled) textures. */
+    bool SparseResidency = false;
+    bool SparseNonResidentStrict = false;   // reads of unbound regions return zero
     uint32_t HeapSlotStride = 0;                // bytes per D3D12 heap slot; the -fvk-resource-heap-stride shaders get
     VkDeviceSize HeapImageDescriptorSize = 0;
     VkDeviceSize HeapBufferDescriptorSize = 0;

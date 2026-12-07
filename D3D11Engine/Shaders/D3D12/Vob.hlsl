@@ -293,6 +293,7 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     i.uv += fx.Scroll;
     Texture2D difTex = GD_HEAP_MAT( DiffuseSlot( MatDiffuseIndex ) );
     float4 t = difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy );
+    MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );
 #ifndef SHADE_VOB_NO_CLIP
     clip( t.a - 0.5 );
 #endif
@@ -341,6 +342,10 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     return float4( lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f ), 1.0 );
 }
 
+// Mip feedback writes a UAV, which would otherwise move the depth test after the shader. The color PSOs that use
+// this run after the depth prepass with depth write OFF, so testing early changes nothing but the cost; clip()
+// still drops the color.
+[earlydepthstencil]
 float4 PSMainBindless( VS_OUT i ) : SV_TARGET
 {
     return ShadeVob( i, VobQuadGrad( i ) );

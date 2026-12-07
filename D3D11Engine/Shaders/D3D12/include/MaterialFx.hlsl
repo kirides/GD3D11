@@ -104,4 +104,45 @@ float3 ApplyEnvMap( float3 rgb, float3 N, float3 V, float3 rDx, float3 rDy, Mate
     return rgb;
 }
 
+// Mip feedback (D3D12MipFeedback.h): the texture size, as log2 + 1, at which one texel would cover one pixel, maxed per
+// diffuse heap slot into the buffer behind kMipFeedbackSlot. The texture streamer reads it back to decide how many mips
+// each texture needs. Independent of what is resident: it depends on the uv gradients only. One atomic per distinct
+// slot per wave (the visibility-buffer resolves mix materials in one wave).
+static const uint kMipFeedbackSlot = 65530;
+void MipFeedback( uint packedDiffuse, float2 uvDx, float2 uvDy )
+{
+#ifdef GD_MIP_FEEDBACK
+    const uint slot = DiffuseSlot( packedDiffuse );
+    // The finer axis decides, as anisotropic filtering does.
+    const float m = max( min( dot( uvDx, uvDx ), dot( uvDy, uvDy ) ), 1e-12 );
+    const uint need = (uint)clamp( ceil( -0.5 * log2( m ) ), 0.0, 14.0 ) + 1u;
+    // Helper lanes take no part in wave ops: left in the loop below they would never find their slot first.
+    if ( IsHelperLane() ) return;
+    [branch] if ( WaveActiveAllEqual( slot ) )   // forward passes: one material per draw
+    {
+        const uint mx = WaveActiveMax( need );
+        if ( WaveIsFirstLane() )
+        {
+            RWByteAddressBuffer fb = ResourceDescriptorHeap[kMipFeedbackSlot];
+            fb.InterlockedMax( slot * 4u, mx );
+        }
+        return;
+    }
+    [loop] for ( ;; )
+    {
+        const uint first = WaveReadLaneFirst( slot );
+        [branch] if ( slot == first )
+        {
+            const uint mx = WaveActiveMax( need );
+            if ( WaveIsFirstLane() )
+            {
+                RWByteAddressBuffer fb = ResourceDescriptorHeap[kMipFeedbackSlot];
+                fb.InterlockedMax( slot * 4u, mx );
+            }
+            break;
+        }
+    }
+#endif
+}
+
 #endif // D3D12_MATERIALFX_HLSL

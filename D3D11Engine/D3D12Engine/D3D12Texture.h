@@ -62,7 +62,15 @@ public:
 
     void SetDebugName( const char* debugName ) override;
 
+    int CreateTiled( INT2 size, ETextureFormat format, unsigned int mipCount, const std::string& name ) override;
+    bool StreamInMips( unsigned int first, const void* chain ) override;
+    void SetResidentMip( unsigned int first ) override;
+    unsigned int GetResidentMip() const override;
+    bool IsTiled() const override { return m_Tiled != nullptr; }
+    uint64_t GetResidentBytes() const override;
+
 private:
+    struct TiledState;   // shared with deferred jobs, so it can outlive the texture by a frame
     XRESULT InitFromDDS( const uint8_t* bytes, size_t size, const std::string& name );
     bool CreateAndUpload( const void* data );   // committed resource (+ synchronous upload when data != null)
     void CreateSRV();                     // (re)creates the shader-visible SRV for the current resource
@@ -78,4 +86,7 @@ private:
     unsigned int m_SrvSlot = 0xFFFFFFFFu;                 // persistent slot in the engine's SRV heap (UINT_MAX = none)
     D3D12_GPU_DESCRIPTOR_HANDLE m_SrvGpu = {};            // cached GPU handle for that slot
     bool m_HasSrv = false;
+
+    std::shared_ptr<TiledState> m_Tiled;   // reserved resource: which mips have tiles
+    unsigned int m_MinLod = 0;             // SRV ResourceMinLODClamp (main thread once sampleable)
 };

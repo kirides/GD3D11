@@ -220,6 +220,12 @@ namespace VulkanRhi {
         uint32_t m_Layers = 1;
         /** Layout per subresource (mip + layer * mips) as of the last recorded barrier. */
         std::vector<VkImageLayout> m_Layouts;
+        /** Reserved (sparse residency) image: memory comes from QueueImpl::UpdateTileMappings, in 64 KB blocks. */
+        bool m_Sparse = false;
+        VkExtent3D m_SparseGranularity = {};   // texels per block
+        uint32_t m_MipTailFirstLod = 0;        // first mip of the mip tail (bound as opaque memory)
+        VkDeviceSize m_MipTailOffset = 0;
+        VkDeviceSize m_MipTailSize = 0;
 
     private:
         std::mutex m_ViewMutex;
@@ -506,6 +512,10 @@ namespace VulkanRhi {
         HRESULT Signal( Rhi::Fence* fence, UINT64 value ) override;
         HRESULT Wait( Rhi::Fence* fence, UINT64 value ) override;
         void SetName( LPCWSTR name ) override;
+        /** vkQueueBindSparse; the next submit waits for it (sparse binds have no implicit order with submits). */
+        void UpdateTileMappings( Rhi::Resource* resource, UINT numRegions, const D3D12_TILED_RESOURCE_COORDINATE* coords,
+            const D3D12_TILE_REGION_SIZE* sizes, Rhi::Heap* heap, UINT numRanges, const D3D12_TILE_RANGE_FLAGS* rangeFlags,
+            const UINT* heapStartOffsets, const UINT* rangeTileCounts ) override;
 
         /** Submits `cmds` plus the queued waits and init barriers, then signals `signals` (and `fence` = `fenceValue`). */
         VkResult Submit( const VkCommandBuffer* cmds, uint32_t cmdCount, const VkSemaphoreSubmitInfo* waits, uint32_t waitCount,
@@ -522,6 +532,8 @@ namespace VulkanRhi {
         VkQueue m_Queue;
         std::mutex& m_Mutex;
         VkSemaphore m_SerialTimeline = VK_NULL_HANDLE;
+        VkSemaphore m_BindTimeline = VK_NULL_HANDLE;   // signalled by each sparse bind; guarded by m_Mutex with the value
+        uint64_t m_BindValue = 0;
         /** Global barrier at the head of every submit: D3D12 flushes between ExecuteCommandLists, Vulkan doesn't. */
         VkCommandPool m_BoundaryPool = VK_NULL_HANDLE;
         VkCommandBuffer m_Boundary = VK_NULL_HANDLE;
@@ -587,6 +599,10 @@ namespace VulkanRhi {
         HRESULT CreateResource( D3D12_HEAP_TYPE heapType, const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES initialState,
             const D3D12_CLEAR_VALUE* clearValue, Rhi::Resource** outResource, uint32_t flags ) override;
         HRESULT CreateHeap( const D3D12_HEAP_DESC* desc, Rhi::Heap** outHeap ) override;
+        HRESULT CreateReservedResource( const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES initialState,
+            Rhi::Resource** outResource ) override;
+        void GetResourceTiling( Rhi::Resource* resource, UINT* numTiles, D3D12_PACKED_MIP_INFO* packed, D3D12_TILE_SHAPE* shape,
+            UINT* numSubresourceTilings, D3D12_SUBRESOURCE_TILING* tilings ) const override;
         HRESULT CreatePlacedRenderTarget( Rhi::Heap* heap, UINT64 offset, const D3D12_RESOURCE_DESC* desc,
             const D3D12_CLEAR_VALUE* clearValue, Rhi::Resource** outResource ) override;
         D3D12_RESOURCE_ALLOCATION_INFO GetResourceAllocationInfo( const D3D12_RESOURCE_DESC& desc ) const override;
