@@ -5004,6 +5004,19 @@ void D3D12GraphicsEngine::DrawDepthPrepass( bool lateWorld ) {
     if ( m_GpuWorldActive ) {
         const UINT worldView = lateWorld ? D3D12GpuWorld::kViewMainLate : D3D12GpuWorld::kViewMain;
         if ( !m_GpuWorld->Drawable( worldView ) ) return;
+        // WORLD_CMD_STREAM twins of the two PSOs picked above: same split, no per-draw constants.
+        Rhi::PipelineState* const streamClip = gbuf ? wp.DepthPrepassGBufPSOStream.Get() : wp.DepthPrepassPSOStream.Get();
+        Rhi::PipelineState* const streamOpaque = !splitPso ? streamClip
+            : gbuf ? wp.DepthPrepassGBufOpaquePSOStream.Get() : wp.DepthPrepassNoAlphaPSOStream.Get();
+        if ( streamClip && streamOpaque && WorldCmdStreamAllowed( m_WorldTessActive ) && !GpuDebug::ExpWorldPrepassNoConstants() ) {
+            m_CmdList->SetPipelineState( streamOpaque );
+            m_GpuWorld->BindCommandStream( m_CmdList, worldView );
+            m_GpuWorld->DrawStream( m_CmdList, worldView, false );
+            if ( streamOpaque != streamClip ) m_CmdList->SetPipelineState( streamClip );
+            m_GpuWorld->DrawStream( m_CmdList, worldView, true );
+            m_WorldPrepassDrawn = true;
+            return;
+        }
         if ( GpuDebug::ExpWorldPrepassNoConstants() ) m_GpuWorld->DrawDepthOnly( m_CmdList, worldView );
         else m_GpuWorld->Draw( m_CmdList, worldView, false );
         if ( splitPso ) m_CmdList->SetPipelineState( clipPso );

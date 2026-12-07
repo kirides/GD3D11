@@ -321,6 +321,16 @@ bool D3D12ShadowMap::CreateCasterPipelines() {
 			Logging::Wrn( "D3D12: vertex-pulling PSO unavailable (shadow world casters); the world mesh stays on the input assembler." );
 			m_E->m_Pipelines.VertexPullFailed = true;
 		}
+		// ...and their WORLD_CMD_STREAM twins (optional).
+		const D3D12PipelineState::WorldPipeline& wp = m_E->m_Pipelines.World;
+		ID3DBlob* streamVs = wp.StreamCasterVsBlob ? wp.StreamCasterVsBlob.Get() : wp.StreamVsBlob.Get();
+		m_CasterWorldPSOStream.Reset();
+		m_CasterWorldNoAlphaPSOStream.Reset();
+		m_E->m_Pipelines.CreateWorldStreamTwin( pso, streamVs, wp.StreamShadowClipPsBlob.Get(), m_CasterWorldPSOStream.ReleaseAndGetAddressOf(), "shadow world caster" );
+		Rhi::GraphicsPipelineStateDesc noAlpha = pso;
+		noAlpha.PS = {};
+		m_E->m_Pipelines.CreateWorldStreamTwin( noAlpha, streamVs, nullptr, m_CasterWorldNoAlphaPSOStream.ReleaseAndGetAddressOf(), "shadow world caster no-alpha" );
+		if ( !m_CasterWorldPSOStream || !m_CasterWorldNoAlphaPSOStream ) { m_CasterWorldPSOStream.Reset(); m_CasterWorldNoAlphaPSOStream.Reset(); }
 	}
 
 	// [Debug] VertexPulling A/B twins of the arena VOB casters: `desc` with the pulled VS and no input layout, plus its no-PS twin.
@@ -1594,7 +1604,14 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 		cmdList->IASetVertexBuffers( 0, 1, &vbv );
 		cmdList->IASetIndexBuffer( &ibv );
 
-		if ( gpuWorld ) {
+		if ( gpuWorld && m_CasterWorldPSOStream && m_E->WorldCmdStreamAllowed( false ) ) {
+			// WORLD_CMD_STREAM: the material comes from the command stream, no per-draw constants (see m_CasterWorldPSOStream).
+			cmdList->SetPipelineState( splitAlpha ? m_CasterWorldNoAlphaPSOStream.Get() : m_CasterWorldPSOStream.Get() );
+			m_E->m_GpuWorld->BindCommandStream( cmdList, c + 1 );
+			m_E->m_GpuWorld->DrawStream( cmdList, c + 1, false );
+			if ( splitAlpha ) cmdList->SetPipelineState( m_CasterWorldPSOStream.Get() );
+			m_E->m_GpuWorld->DrawStream( cmdList, c + 1, true );
+		} else if ( gpuWorld ) {
 			if ( splitAlpha ) m_E->m_GpuWorld->DrawDepthOnly( cmdList, c + 1 );
 			else m_E->m_GpuWorld->Draw( cmdList, c + 1, false );
 			if ( splitAlpha ) cmdList->SetPipelineState( GetWorldCasterPSO() );

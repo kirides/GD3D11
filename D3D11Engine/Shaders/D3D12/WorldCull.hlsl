@@ -188,7 +188,9 @@ void EmitCommand( WorldMaterial mat, uint startIndex, uint indexCount )
     const uint visKind = ( ViewFlags & VIEW_LATE ) ? 8u : 2u;   // kVisKindWorldGpuLate / kVisKindWorldGpu
     Args.Store( at + 16,  ( ViewFlags & VIEW_MAIN ) ? ( ( visKind << 28 ) | index ) : 0u );
     Args.Store4( at + 20, uint4( indexCount, 1u, startIndex, 0u ) );
-    Args.Store( at + 36, 0u );
+    // StartInstanceLocation = the command's own index: the WORLD_CMD_STREAM pipelines fetch this command as their
+    // per-instance stream (include/WorldCmdStream.hlsl). The constant-driven pipelines read no instance data.
+    Args.Store( at + 36, index );
 }
 
 void ReportMissing( uint materialIndex )

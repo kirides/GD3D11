@@ -543,7 +543,7 @@ bool D3D12GpuWorld::Cull( Rhi::CmdList& cmd, const View* views, UINT first, UINT
         for ( UINT i = 0; i < count; ++i ) {
             const UINT v = first + i;
             if ( !views[i].Active || !m_ArgsDrawable[v] ) continue;
-            pre[n++] = { m_Args[v].Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+            pre[n++] = { m_Args[v].Get(), kArgsRestState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
             pre[n++] = { m_ArgCount[v].Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
             m_ArgsDrawable[v] = false;
         }
@@ -651,7 +651,7 @@ bool D3D12GpuWorld::Cull( Rhi::CmdList& cmd, const View* views, UINT first, UINT
                 post[n++] = { m_Compact[v].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDEX_BUFFER };
                 m_CompactReadable[v] = m_Compacted[v] = true;
             }
-            post[n++] = { m_Args[v].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT };
+            post[n++] = { m_Args[v].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kArgsRestState };
             post[n++] = { m_ArgCount[v].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT };
             m_ArgsDrawable[v] = true;
         }
@@ -719,6 +719,20 @@ void D3D12GpuWorld::DrawDepthOnly( Rhi::CmdList& cmd, UINT view ) const {
     D3D12GraphicsEngine::BindNeutralWorldMaterial( cmd );
     cmd.ExecuteIndirect( m_E.m_WorldDepthOnlyCmdSig.Get(), m_Capacity, m_Args[view].Get(), D3D12GraphicsEngine::kWorldDrawArgsOffset,
         m_ArgCount[view].Get(), 0u );
+}
+
+
+void D3D12GpuWorld::BindCommandStream( Rhi::CmdList& cmd, UINT view ) const {
+    const D3D12_VERTEX_BUFFER_VIEW vbv = { m_Args[view]->GetGPUVirtualAddress(),
+        static_cast<UINT>( static_cast<UINT64>( CommandCapacity( view ) ) * 2u * CommandStride( view ) ), CommandStride( view ) };
+    cmd.IASetVertexBuffers( 1, 1, &vbv );
+}
+
+
+void D3D12GpuWorld::DrawStream( Rhi::CmdList& cmd, UINT view, bool alphaTested ) const {
+    cmd.ExecuteIndirect( m_E.m_WorldDepthOnlyCmdSig.Get(), m_Capacity, m_Args[view].Get(),
+        D3D12GraphicsEngine::kWorldDrawArgsOffset + ( alphaTested ? static_cast<UINT64>( m_Capacity ) * kCommandStride : 0ull ),
+        m_ArgCount[view].Get(), alphaTested ? sizeof( uint32_t ) : 0u );
 }
 
 

@@ -1114,6 +1114,11 @@ private:
     bool m_WorldTessActive = false;
     Rhi::PipelineState* WorldTessPick( Rhi::PipelineState* flat, Rhi::PipelineState* tess ) const { return m_WorldTessActive && tess ? tess : flat; }
     Rhi::PipelineState* PullPick( Rhi::PipelineState* ia, Rhi::PipelineState* pulled ) const { return m_VertexPullWorld && pulled ? pulled : ia; }
+    /** Whether the GPU world's flat pulled draws may take the WORLD_CMD_STREAM pipelines (include/WorldCmdStream.hlsl)
+        this frame, given they exist: no per-draw constants, the command buffer as instance stream 1. */
+    bool WorldCmdStreamAllowed( bool tessellated ) const {
+        return m_GpuWorldActive && m_VertexPullWorld && !tessellated && m_WorldDepthOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
+    }
     /** The opaque twin of a G-buffer prepass PSO, picked IA / pulled / tessellated exactly like PullPick + WorldTessPick
         pick the clipping one (`clip*`); the clipping PSO itself when that twin is missing or -GPUCLIPOPAQUEGBUF is set. */
     Rhi::PipelineState* OpaqueGBufPick( Rhi::PipelineState* clipIa, Rhi::PipelineState* clipPull, Rhi::PipelineState* clipTess,

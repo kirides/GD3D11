@@ -123,5 +123,8 @@ namespace GpuDebug {
         Shows whether D3D12's cost follows the number of constant arguments or any constant at all. */
     inline bool ExpVobPrepassB10Only() { static const bool s = CommandLineHas( "-GPUEXPVOBB10" ); return s; }
     inline bool ExpVobPrepassNoConstants() { static const bool s = CommandLineHas( "-GPUEXPVOBNOCONST" ); return s; }
+    /** A/B switch: the GPU world's prepass and cascade draws keep their per-draw b6 root constants instead of the
+        WORLD_CMD_STREAM pipelines (material from the command buffer as an instance stream, draw-only signature). */
+    inline bool NoWorldCmdStream() { static const bool s = CommandLineHas( "-GPUNOWORLDSTREAM" ); return s; }
     inline bool ClipOpaqueGBuf() { static const bool s = CommandLineHas( "-GPUCLIPOPAQUEGBUF" ); return s; }
 }

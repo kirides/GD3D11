@@ -181,6 +181,9 @@ private:
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterWorldTwoSidedPSO;
     // [Debug] VertexPulling A/B twins of the two world casters (World.DepthPrepassVsBlobPull, no input layout).
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterWorldPSOPull, m_CasterWorldNoAlphaPSOPull;
+    // WORLD_CMD_STREAM twins of the pulled world casters (World.DepthPrepassPSOStream); the GPU world's cascades
+    // draw through them with the draw-only signature. Null keeps the b6 root constants.
+    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterWorldPSOStream, m_CasterWorldNoAlphaPSOStream;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobIndirectNoAlphaPSO;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobAttachNoAlphaPSO;
     // ...and of the VOB / attachment casters (World.DepthPrepassVob[Attach]VsBlobPull, no input layout).
