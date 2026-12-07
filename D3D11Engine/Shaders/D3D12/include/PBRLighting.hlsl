@@ -84,6 +84,9 @@ float3 DelightDiffuse( float3 linearAlbedo )
 //
 // The static tier is half the overlay's resolution per axis, so its bias and PCF disk are scaled to match or
 // it acnes on the flat walls it exists to occlude.
+#ifndef POINT_SHADOW_LITE
+#define POINT_SHADOW_LITE IGPU_TUNING   // 2 cube taps per tier instead of 4 (see SamplePointShadow)
+#endif
 float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPos, float range )
 {
     int staticSlot = ( encodedIndex & kShadowSlotMask ) - 1;
@@ -113,14 +116,18 @@ float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPo
 
     const bool hasDyn = dynSlot >= 0;
     float sh = 0.0;
+    // POINT_SHADOW_LITE (iGPU): the two opposite disk taps only. Each comparison tap already filters 2x2 texels,
+    // so the penumbra stays soft; point-shadow lookups are the largest share of the lit resolves indoors.
+    const int kTaps = POINT_SHADOW_LITE ? 2 : 4;
     [loop]
-    for ( int s = 0; s < 4; ++s )
+    for ( int k = 0; k < kTaps; ++k )
     {
+        const int s = POINT_SHADOW_LITE ? k * 3 : k;   // lite: kDisk[0] and kDisk[3]
         float3 off = kDisk[s].x * t + kDisk[s].y * bt;
         float3 o = normalize( L + off * r );
         float v = PointShadowCubes.SampleCmpLevelZero( shadowCmp, float4( o, (float)staticSlot ), compareDepth );
         [branch]
-        if ( hasDyn )
+        if ( hasDyn && v > 0.0 )   // min() with an occluded static tap stays 0
         {
             // The overlay's texels are finer, so it takes the un-scaled bias and a proportionally tighter disk.
             TextureCubeArray dynCubes = GD_HEAP( PointShadowDynIndex );
@@ -129,7 +136,7 @@ float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPo
         }
         sh += v;
     }
-    return sh * 0.25;
+    return sh / (float)kTaps;
 }
 
 // PCF footprint, expressed as a WORLD radius rather than a texel count. The kernel used to step
