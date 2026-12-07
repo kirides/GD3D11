@@ -38,6 +38,8 @@ public:
     void Resolve( Rhi::CmdList& cmd );
     /** A per-frame counter, averaged and logged with the timers. */
     void Note( const char* name, double value );
+    /** A CPU time in ms, summed over the frame and logged per frame (main-thread waits and phases). Any thread. */
+    void NoteCpu( const char* name, double ms );
 
 private:
     struct Zone { const char* Name; UINT Query; UINT Path; bool Summary; };
@@ -62,7 +64,7 @@ private:
     UINT m_Frame = 0;
     bool m_Resolved = false;          // this frame's queries are already copied out
     std::vector<std::vector<Zone>> m_Zones;   // per frame slot, recorded this or last time round
-    std::vector<Sum> m_Times, m_Counters;
+    std::vector<Sum> m_Times, m_Counters, m_CpuTimes;
     std::vector<Path> m_Paths;        // index 0 = the root
     uint32_t m_Frames = 0;
     uint64_t m_LastLog = 0;
@@ -71,6 +73,26 @@ private:
 
 /** The live timers when -GPUTIMERS is on (DXMarker reads it); null otherwise. */
 inline D3D12GpuTimers* g_ActiveGpuTimers = nullptr;
+
+/** -GPUTIMERS: wall time of a CPU scope, logged per frame as "cpu <name>". A no-op when the timers are off. */
+class D3D12CpuTimerScope {
+public:
+    explicit D3D12CpuTimerScope( const char* name ) : m_Name( g_ActiveGpuTimers ? name : nullptr ) {
+        if ( m_Name ) QueryPerformanceCounter( &m_Start );
+    }
+    ~D3D12CpuTimerScope() {
+        if ( !m_Name || !g_ActiveGpuTimers ) return;
+        LARGE_INTEGER end, freq;
+        QueryPerformanceCounter( &end );
+        QueryPerformanceFrequency( &freq );
+        g_ActiveGpuTimers->NoteCpu( m_Name, static_cast<double>( end.QuadPart - m_Start.QuadPart ) * 1000.0 / freq.QuadPart );
+    }
+    D3D12CpuTimerScope( const D3D12CpuTimerScope& ) = delete;
+    D3D12CpuTimerScope& operator=( const D3D12CpuTimerScope& ) = delete;
+private:
+    const char* m_Name;
+    LARGE_INTEGER m_Start = {};
+};
 
 /** Scoped zone; a no-op when the timers are off. */
 class D3D12GpuTimerScope {

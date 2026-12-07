@@ -866,7 +866,10 @@ void D3D12GraphicsEngine::FinishShadowPasses() {
 	// --- 1. join the per-cascade cull -> build -> record chains ---
 	// Launched in D3D12ShadowMap::Prepare, so they should already be finished. This cannot move any later
 	// regardless: the lit geometry pass below samples the cascade array.
-	m_ShadowMap.WaitCascadeJobs();
+	{
+		const D3D12CpuTimerScope wait( "wait cascade jobs" );
+		m_ShadowMap.WaitCascadeJobs();
+	}
 
 	// --- 2a. cascades that could NOT record inside their job (threading off, sun down, or the per-slot command
 	// lists don't exist) still need their draws — and, when the sun is down, their clear — emitted somewhere.
@@ -890,6 +893,7 @@ void D3D12GraphicsEngine::FinishShadowPasses() {
 	if ( m_ShadowRecordingPending ) {
 		{
 			ZoneScopedN( "Join shadow recording" );
+			const D3D12CpuTimerScope wait( "wait shadow recording" );
 			for ( auto& j : g_ShadowRecordJobs ) if ( j.valid() ) j.get();
 		}
 		g_ShadowRecordJobs.clear();
@@ -2826,6 +2830,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// the first OnStartWorldRendering after a Present() will be the correct one to draw the world.
 	if ( m_PresentPending ) return XR_SUCCESS;
 	if ( !m_SceneEnabled ) return XR_SUCCESS;   // Vulkan whose scene failed to initialize: menus and UI only
+	const D3D12CpuTimerScope cpuWorld( "world render" );
 
     TracyD3D12ZoneCGX(m_CmdList.Get(), "OnStartWorldRendering");
     

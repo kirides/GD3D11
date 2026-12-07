@@ -190,6 +190,13 @@ void D3D12GpuTimers::Note( const char* name, double value ) {
 }
 
 
+void D3D12GpuTimers::NoteCpu( const char* name, double ms ) {
+    if ( !IsActive() ) return;
+    std::lock_guard<std::mutex> lock( m_Mutex );
+    Add( m_CpuTimes, name, ms );
+}
+
+
 void D3D12GpuTimers::LogTree( double frames ) {
     // Children in first-seen order, which follows the recording order of the frame.
     std::vector<std::vector<UINT>> children( m_Paths.size() );
@@ -223,11 +230,17 @@ void D3D12GpuTimers::MaybeLog() {
     if ( !m_Counters.empty() ) line += " |";
     for ( const Sum& s : m_Counters ) line += std::format( " {}={:.0f}", s.Name, s.Total / std::max<uint32_t>( 1u, s.Count ) );
     Logging::Inf( "{}", line );
+    if ( !m_CpuTimes.empty() ) {
+        std::string cpu = "CPU timers (ms per frame):";
+        for ( const Sum& s : m_CpuTimes ) cpu += std::format( " {}={:.3f}", s.Name, s.Total / m_Frames );
+        Logging::Inf( "{}", cpu );
+    }
     Logging::Inf( "GPU zones: {} frames, {:.1f} fps, CPU {:.2f} ms/frame (GPU ms per frame, nested by scope):", m_Frames,
         m_Frames / seconds, seconds * 1000.0 / m_Frames );
     LogTree( static_cast<double>( m_Frames ) );
     m_Times.clear();
     m_Counters.clear();
+    m_CpuTimes.clear();
     m_Frames = 0;
     m_LastLog = now;
 }
