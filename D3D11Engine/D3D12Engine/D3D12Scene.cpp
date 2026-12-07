@@ -66,6 +66,7 @@ using Microsoft::WRL::ComPtr;
 #include "D3D12GpuScene.h"
 #include "D3D12GpuWorld.h"
 #include "D3D12GpuTimers.h"
+#include "../RHI/GpuDebug.h"
 #include "D3D12MeshArena.h"
 #include "../TransparencyQueue.h"
 #include "../StaticLightFarField.h"
@@ -4979,7 +4980,8 @@ void D3D12GraphicsEngine::DrawDepthPrepass( bool lateWorld ) {
     if ( m_GpuWorldActive ) {
         const UINT worldView = lateWorld ? D3D12GpuWorld::kViewMainLate : D3D12GpuWorld::kViewMain;
         if ( !m_GpuWorld->Drawable( worldView ) ) return;
-        m_GpuWorld->Draw( m_CmdList, worldView, false );
+        if ( GpuDebug::ExpWorldPrepassNoConstants() ) m_GpuWorld->DrawDepthOnly( m_CmdList, worldView );
+        else m_GpuWorld->Draw( m_CmdList, worldView, false );
         if ( splitAlpha ) m_CmdList->SetPipelineState( clipPso );
         m_GpuWorld->Draw( m_CmdList, worldView, true );
         m_WorldPrepassDrawn = true;

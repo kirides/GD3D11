@@ -109,4 +109,7 @@ namespace GpuDebug {
     }
     /** D3D12: timestamp queries around the main passes, averages logged every few seconds (D3D12GpuTimers). */
     inline bool GpuTimers() { static const bool s = CommandLineHas( "-GPUTIMERS" ); return s; }
+    /** Timing experiment only, renders WRONG: the main-view opaque world prepass drops its per-draw b6 constants
+        (draw-only signature), so the visibility buffer holds stale draw keys. Measures what the constants cost. */
+    inline bool ExpWorldPrepassNoConstants() { static const bool s = CommandLineHas( "-GPUEXPNOCONST" ); return s; }
 }
