@@ -983,8 +983,11 @@ if ( !m_E->m_FrameOpen || !m_Map || !m_CasterWorldPSO || !m_DsvHeap || !m_E->m_P
 	// Fully enclosed view (portal culling): sun is up, but nothing it lights is on screen. Clear each slice
 	// to SHADOWED instead of far and cull/build/draw no casters. Safe to read here - CollectVisibleVobs (and
 	// BspPortalCuller::Solve) ran before Prepare().
-	const bool sunFullyOccluded = mainLightUp && Engine::GAPI->AreSunShadowsFullyOccluded();
-	const bool castersNeeded = mainLightUp && !sunFullyOccluded;
+	// [Shadows] EnableShadows (the settings "Shadows" checkbox) switches the sun shadows off like D3D11 does: every
+	// cascade clears to unshadowed and no caster is culled, built or drawn. Point-light shadows keep their own switch.
+	const bool sunShadows = Engine::GAPI->GetRendererState().RendererSettings.EnableShadows;
+	const bool sunFullyOccluded = sunShadows && mainLightUp && Engine::GAPI->AreSunShadowsFullyOccluded();
+	const bool castersNeeded = sunShadows && mainLightUp && !sunFullyOccluded;
 
 	m_SunUp = castersNeeded;            // RecordCascade runs on a pool thread; it can re-read neither
 	m_SunOccluded = sunFullyOccluded;   // the sky nor the portal culler

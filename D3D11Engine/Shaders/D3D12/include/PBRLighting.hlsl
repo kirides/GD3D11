@@ -119,6 +119,7 @@ float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPo
         float3 off = kDisk[s].x * t + kDisk[s].y * bt;
         float3 o = normalize( L + off * r );
         float v = PointShadowCubes.SampleCmpLevelZero( shadowCmp, float4( o, (float)staticSlot ), compareDepth );
+        [branch]
         if ( hasDyn )
         {
             // The overlay's texels are finer, so it takes the un-scaled bias and a proportionally tighter disk.
@@ -827,6 +828,10 @@ void ApplyTiledLight( uint lightIndex, float3 wpos, float3 N, float3 V, float3 a
     if ( wet.wetness > 0.0 && WetLightReflections > 0.0 && L.WetCoatScale > 0.0 )
         lit += L.Color.rgb * WetCoatRolloff( WetCoatSpecular( wet.coatN, V, dir, dist, wet.roughness )
             * falloff * wet.wetness * L.WetCoatScale * WetLightReflections );
+    // Back-facing or out of the lobe: nothing to shadow, so skip the visibility (up to 8 cube taps) altogether.
+    // Exact - the shadow only scales `lit`, and an all-zero `lit` adds nothing to `total` or `maxLit`.
+    [branch]
+    if ( !any( lit > 0.0 ) ) return;
     [branch]
     if ( rtVisibility >= 0.0 )
     {
@@ -839,10 +844,15 @@ void ApplyTiledLight( uint lightIndex, float3 wpos, float3 N, float3 V, float3 a
     {
         // ShadowOrigin/ShadowRange, not PositionWorld/Range: a clustered static light samples a cube
         // centred on its cluster, while its own position/range still drive the shading above.
-        float sh = SamplePointShadow( L.ShadowCubeIndex, wpos, N, L.ShadowOrigin, L.ShadowRange );
         float camDist = length( L.PositionView );
         float fade    = saturate( ( camDist - L.Range * 6.0 ) / ( L.Range * 3.0 ) );
-        lit *= lerp( sh, 1.0, fade );
+        // Faded out entirely with camera distance: the lookup would be multiplied away.
+        [branch]
+        if ( fade < 1.0 )
+        {
+            float sh = SamplePointShadow( L.ShadowCubeIndex, wpos, N, L.ShadowOrigin, L.ShadowRange );
+            lit *= lerp( sh, 1.0, fade );
+        }
     }
     lit *= realShare;
     total += lit;
