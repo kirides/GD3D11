@@ -1625,7 +1625,7 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 			// constants it drops are dead - so it also skips writing them where the draw-only signature exists.
 			Rhi::CommandSignature* depthSig = m_E->m_WorldDepthOnlyCmdSig ? m_E->m_WorldDepthOnlyCmdSig.Get() : m_E->m_WorldIndirectCmdSig.Get();
 			const UINT64 drawOffset = m_E->m_WorldDepthOnlyCmdSig ? D3D12GraphicsEngine::kWorldDrawArgsOffset : 0ull;
-			if ( m_E->m_WorldDepthOnlyCmdSig ) D3D12GraphicsEngine::BindNeutralWorldMaterial( *cmdList );
+			if ( m_E->m_WorldDepthOnlyCmdSig ) D3D12GraphicsEngine::BindNeutralWorldMaterial( cmdList );
 			if ( m_WorldDepthMergedCount[c] > 0 ) {
 				cmdList->ExecuteIndirect( depthSig, m_WorldDepthMergedCount[c], m_WorldDrawArgs[c][frame].Get(),
 					static_cast<UINT64>( m_WorldDepthMergedFirst[c] ) * sizeof( D3D12GraphicsEngine::WorldDrawCommand ) + drawOffset,
