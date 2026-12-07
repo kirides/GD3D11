@@ -421,7 +421,7 @@ cbuffer VobPatchCB : register( b0 )
     uint PatchVisualIdxOffset;    // byte offset of VobDrawCommand::VisualIndex
     uint PatchStartInstOffset;    // byte offset of Draw.StartInstanceLocation
     uint PatchLodBucketOffset;    // byte offset of VobDrawCommand::LodBucket
-    uint _patchPad0;
+    uint PatchKeepStart;          // 1: leave StartInstanceLocation (the command's index, VOB_CMD_STREAM) alone
 };
 
 StructuredBuffer<uint>          PatchCounts  : register( t0 );
@@ -456,7 +456,7 @@ void CSPatchArgs( uint3 DTid : SV_DispatchThreadID )
     // Only the draw arguments: the command's InstanceBase root constant is CPU-written (a far run names its block end with
     // the far bit and the pulled VS walks it backward), so the Vulkan CPU replay never needs a GPU-patched root argument.
     PatchArgs.Store( base + PatchInstCountOffset, count );
-    PatchArgs.Store( base + PatchStartInstOffset, start );
+    if ( PatchKeepStart == 0u ) PatchArgs.Store( base + PatchStartInstOffset, start );
 }
 
 //--------------------------------------------------------------------------------------
@@ -494,6 +494,8 @@ RWByteAddressBuffer             SceneArgCount : register( u1 );   // [0] opaque,
 RWByteAddressBuffer             BakeReport    : register( u2 );
 
 #define VOB_DRAW_COMMAND_STRIDE 64u   // D3D12GraphicsEngine::VobDrawCommand
+#define SCENE_ARGS_USE_LOD 1u               // UseLodIndices bit 0: casters draw the LOD range
+#define SCENE_ARGS_START_IS_COMMAND 2u      // bit 1: StartInstanceLocation = the command's index (vertex pulling, include/VobCmdStream.hlsl)
 
 [numthreads(1, 1, 1)]
 void CSClearCounts()
@@ -515,7 +517,8 @@ void AppendSceneCommand( SceneTemplate t, uint indexCount, uint startIndex, uint
     SceneArgs.Store4( at,      uint4( t.MatNormalIndex, t.MatOrmIndex, t.MatDiffuseIndex, asuint( 1.0 ) ) );
     SceneArgs.Store4( at + 16, uint4( ( 4u << 28 ) | index, asuint( t.WindMinHeight ), asuint( t.WindMaxHeight ), asuint( t.BaseVertex ) ) );
     SceneArgs.Store4( at + 32, uint4( start, indexCount, count, startIndex ) );
-    SceneArgs.Store4( at + 48, uint4( asuint( t.BaseVertex ), start, t.VisualIndex, lodBucket ) );
+    const uint startInstance = ( UseLodIndices & SCENE_ARGS_START_IS_COMMAND ) ? index : start;   // the pulled VS walks InstanceBase
+    SceneArgs.Store4( at + 48, uint4( asuint( t.BaseVertex ), startInstance, t.VisualIndex, lodBucket ) );
 }
 
 [numthreads(64, 1, 1)]
@@ -544,8 +547,8 @@ void CSBuildCasterArgs( uint3 DTid : SV_DispatchThreadID )
     if ( count == 0u ) return;
 
     const uint start = SceneOutputOffset + SceneVisuals[t.VisualIndex].InstanceBase;
-    AppendSceneCommand( t, UseLodIndices ? t.LodBucket : t.IndexCount,
-        UseLodIndices ? t.CasterLodStart : t.StartIndex, count, start, 0u );
+    const bool lod = ( UseLodIndices & SCENE_ARGS_USE_LOD ) != 0u;
+    AppendSceneCommand( t, lod ? t.LodBucket : t.IndexCount, lod ? t.CasterLodStart : t.StartIndex, count, start, 0u );
 }
 
 // A point light's cube commands over CSCullSphere's { count, first } pairs, in D3D12PointShadows'

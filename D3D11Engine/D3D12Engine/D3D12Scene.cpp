@@ -3026,6 +3026,12 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	if ( Engine::GAPI->GetRendererState().RendererSettings.DrawVOBs && m_VobDrawArgsPtr[m_FrameIndex] ) {
 		m_VobDrawCount = BuildVobDrawCommands( g_FrameVobUploads, m_VobDrawArgsPtr[m_FrameIndex], true,
 			kMaxVobDrawCommands, m_GpuVobCullActive, true, kVobIndicesMainView, &m_VobOpaqueDrawCount );
+		// Vertex pulling: the pulled VS walks InstanceBase, so StartInstanceLocation names the command itself for the
+		// VOB_CMD_STREAM pipelines (include/VobCmdStream.hlsl). CSPatchArgs leaves it alone then (KeepStart).
+		if ( m_VertexPullWorld ) {
+			VobDrawCommand* cmds = reinterpret_cast<VobDrawCommand*>( m_VobDrawArgsPtr[m_FrameIndex] );
+			for ( UINT i = 0; i < m_VobDrawCount; ++i ) cmds[i].Draw.StartInstanceLocation = i;
+		}
 	} else {
 		m_VobDrawCount = 0;
 		m_VobOpaqueDrawCount = 0;
@@ -3535,6 +3541,8 @@ XRESULT D3D12GraphicsEngine::DrawSky() {
 
 
 /** Built on m_Pipelines.World.RootSig, so rebuilt with it (RebuildRootSignatureDependents). */
+// Per-draw data: prefer the draw-only signature + command stream over constant arguments (the DECIDED note in
+// Shaders/D3D12/include/WorldCmdStream.hlsl); the constant-argument signature is the fallback path.
 bool D3D12GraphicsEngine::CreateWorldIndirectSignature() {
     D3D12_INDIRECT_ARGUMENT_DESC args[2] = {};
     args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
@@ -3995,6 +4003,8 @@ void D3D12GraphicsEngine::BuildWorldDrawCommands() {
 
 
 /** Built on m_Pipelines.World.RootSig, so rebuilt with it (RebuildRootSignatureDependents). */
+// Per-draw data: prefer the draw-only signature + command stream over constant arguments (the DECIDED note in
+// Shaders/D3D12/include/WorldCmdStream.hlsl); the constant-argument signature is the fallback path.
 bool D3D12GraphicsEngine::CreateVobIndirectSignature() {
     D3D12_INDIRECT_ARGUMENT_DESC args[4] = {};
     args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
@@ -4020,6 +4030,17 @@ bool D3D12GraphicsEngine::CreateVobIndirectSignature() {
         m_VobIndirectCmdSig.ReleaseAndGetAddressOf() ) ) ) {
         Logging::Wrn( "D3D12: failed to create the VOB indirect command signature." );
         return false;
+    }
+
+    // VOB_CMD_STREAM: the draw arguments alone (from offsetof( VobDrawCommand, Draw )); the stream carries the rest.
+    {
+        D3D12_COMMAND_SIGNATURE_DESC drawOnly = sigDesc;
+        drawOnly.pArgumentDescs = &args[3];
+        drawOnly.NumArgumentDescs = 1;
+        if ( FAILED( m_Rhi->CreateCommandSignature( &drawOnly, nullptr, m_VobDrawOnlyCmdSig.ReleaseAndGetAddressOf() ) ) ) {
+            Logging::Wrn( "D3D12: VOB draw-only command signature failed; VOBs keep their per-draw constants." );
+            m_VobDrawOnlyCmdSig.Reset();
+        }
     }
 
     // Timing experiments (GpuDebug): the same command stream read from a later argument on.
@@ -5547,13 +5568,25 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
     // See DrawDepthPrepass: opaque prefix with no pixel shader (G-buffer: the clip-free twin), alpha-tested suffix
     // with the clipping one.
     const D3D12PipelineState::WorldPipeline& wp = m_Pipelines.World;
-    Rhi::PipelineState* const clipPso = gbuf ? PullPick( wp.DepthPrepassVobGBufPSO.Get(), wp.DepthPrepassVobGBufPSOPull.Get() )
-                                             : PullPick( wp.DepthPrepassVobIndirectPSO.Get(), wp.DepthPrepassVobIndirectPSOPull.Get() );
-    Rhi::PipelineState* const opaquePso = gbuf
+    Rhi::PipelineState* clipPso = gbuf ? PullPick( wp.DepthPrepassVobGBufPSO.Get(), wp.DepthPrepassVobGBufPSOPull.Get() )
+                                       : PullPick( wp.DepthPrepassVobIndirectPSO.Get(), wp.DepthPrepassVobIndirectPSOPull.Get() );
+    Rhi::PipelineState* opaquePso = gbuf
         ? OpaqueGBufPick( wp.DepthPrepassVobGBufPSO.Get(), wp.DepthPrepassVobGBufPSOPull.Get(), nullptr,
                           wp.DepthPrepassVobGBufOpaquePSO.Get(), wp.DepthPrepassVobGBufOpaquePSOPull.Get(), nullptr )
         : ( wp.DepthPrepassVobNoAlphaPSO ? PullPick( wp.DepthPrepassVobNoAlphaPSO.Get(), wp.DepthPrepassVobNoAlphaPSOPull.Get() ) : clipPso );
     const bool splitAlpha = opaquePso != clipPso;
+
+    // VOB_CMD_STREAM (vertex pulling): the same split through the stream twins, no per-draw constants; the command
+    // list is vertex slot 2 and StartInstanceLocation names each command (include/VobCmdStream.hlsl).
+    Rhi::PipelineState* const streamClip = gbuf ? wp.DepthPrepassVobGBufPSOStream.Get() : wp.DepthPrepassVobIndirectPSOStream.Get();
+    Rhi::PipelineState* const streamOpaque = !splitAlpha ? streamClip
+        : gbuf ? wp.DepthPrepassVobGBufOpaquePSOStream.Get() : wp.DepthPrepassVobNoAlphaPSOStream.Get();
+    const bool stream = m_VertexPullWorld && streamClip && streamOpaque && m_VobDrawOnlyCmdSig && !m_VobExpCmdSig
+        && !GpuDebug::NoWorldCmdStream();
+    if ( stream ) {
+        clipPso = streamClip;
+        opaquePso = streamOpaque;
+    }
 
     m_CmdList->SetPipelineState( opaquePso );
     m_CmdList->SetGraphicsRootSignature( m_Pipelines.World.RootSig.Get() );
@@ -5576,12 +5609,17 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
     // wind, then DrawIndexedInstanced — replacing the per-mesh IASetVertexBuffers/table/draw the CPU path issued.
     // drawArgs (GetVobDrawArgsBuffer): the GPU-culled DEFAULT copy (instance counts patched by CullVobsGPU) when
     // culling is active, else the CPU-written UPLOAD ring.
-    Rhi::CommandSignature* const sig = m_VobExpCmdSig ? m_VobExpCmdSig.Get() : m_VobIndirectCmdSig.Get();   // GpuDebug experiments
-    const UINT64 off = m_VobExpCmdSig ? m_VobExpArgOffset : 0ull;
+    Rhi::CommandSignature* const sig = stream ? m_VobDrawOnlyCmdSig.Get()
+                                     : m_VobExpCmdSig ? m_VobExpCmdSig.Get() : m_VobIndirectCmdSig.Get();   // GpuDebug experiments
+    const UINT64 off = stream ? offsetof( VobDrawCommand, Draw ) : m_VobExpCmdSig ? m_VobExpArgOffset : 0ull;
+    // The stream reads the list being drawn: the CPU ring (or its culled copy), then the GPU scene's.
+    auto bindCpu = [&] { if ( stream ) BindVobCmdStream( drawArgs ); };
+    auto bindScene = [&] { if ( stream && sceneDraws ) BindVobCmdStream( m_GpuScene->Args() ); };
     if ( !splitAlpha ) {
         // Motion-G-buffer prepass: everything draws, including the far alpha-tested run — omitting it leaves
         // distant cutout pixels with no motion vector and no normal (TAA ghosting, wrong XeGTAO normals).
-        if ( cpuDraws ) m_CmdList->ExecuteIndirect( sig, m_VobDrawCount, drawArgs, off, nullptr, 0 );
+        if ( cpuDraws ) { bindCpu(); m_CmdList->ExecuteIndirect( sig, m_VobDrawCount, drawArgs, off, nullptr, 0 ); }
+        bindScene();
         DrawGpuSceneVobs( false, sig, off );
         DrawGpuSceneVobs( true, sig, off );
         return;
@@ -5589,17 +5627,21 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
     // drawArgs may be the GPU-culled DEFAULT copy, but CSPatchArgs only rewrites InstanceCount in place, so
     // the opaque/alpha-tested partition the CPU build laid out survives the cull. See D3D12Cull.cpp.
     if ( cpuDraws && m_VobOpaqueDrawCount > 0 ) {
+        bindCpu();
         m_CmdList->ExecuteIndirect( sig, m_VobOpaqueDrawCount, drawArgs, off, nullptr, 0 );
     }
+    bindScene();
     DrawGpuSceneVobs( false, sig, off );
     // The alpha-tested run, whole — no distance trim. Leaving alpha-tested surfaces out of the prepass lets
     // grass and other later geometry draw on top of them.
     const UINT alphaCount = cpuDraws ? m_VobDrawCount - m_VobOpaqueDrawCount : 0u;
     m_CmdList->SetPipelineState( clipPso );
     if ( alphaCount > 0 ) {
+        bindCpu();
         m_CmdList->ExecuteIndirect( sig, alphaCount, drawArgs,
             off + static_cast<UINT64>( m_VobOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );
     }
+    bindScene();
     DrawGpuSceneVobs( true, sig, off );
 }
 

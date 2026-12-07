@@ -64,7 +64,7 @@ bool D3D12VisSources::Gather( D3D12GraphicsEngine& E, D3D12_RESOURCE_STATES read
         Flags |= kVobs;
     }
     if ( E.m_GpuSceneActive && E.m_GpuScene && E.m_GpuScene->ArgsDrawable && E.m_GpuScene->Args() && vobInstances ) {
-        readAlso( E.m_GpuScene->Args(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT );
+        readAlso( E.m_GpuScene->Args(), D3D12GraphicsEngine::kVobArgsRestState );
         Srv[4] = E.m_GpuScene->Args()->GetGPUVirtualAddress();
         Flags |= kScene;
     }

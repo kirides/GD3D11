@@ -1,11 +1,17 @@
 // Root constants: include/RootLayout_World.hlsli declares them for the World root signature from these lists (and its
 // shared ones). VisResolveVob.hlsl includes this file with GD_PUSH_LAYOUT_OFF (its own root signature).
-#define WORLD_FIELDS_WIND( F, S ) F( S, float3, WindDir ) F( S, float, WindGlobalTime ) \
-    F( S, float, WindMinHeight ) F( S, float, WindMaxHeight ) F( S, float, WindPrevGlobalTime ) F( S, float, _windPad0 ) \
-    F( S, float3, WindPlayerPos ) F( S, float, _windPad1 )
+#ifdef VOB_CMD_STREAM   // min/max height and the material come from the command stream (include/VobCmdStream.hlsl)
+#define VOB_WIND_MINMAX_FIELDS( F, S ) F( S, float, _windCbMinHeight ) F( S, float, _windCbMaxHeight )
+#else
+#define VOB_WIND_MINMAX_FIELDS( F, S ) F( S, float, WindMinHeight ) F( S, float, WindMaxHeight )
 #define WORLD_FIELDS_MATERIAL( F, S ) F( S, uint, MatNormalIndex ) F( S, uint, MatOrmIndex ) F( S, uint, MatDiffuseIndex ) F( S, float, MatAlpha ) F( S, uint, MatDrawKey )
+#endif
+#define WORLD_FIELDS_WIND( F, S ) F( S, float3, WindDir ) F( S, float, WindGlobalTime ) \
+    VOB_WIND_MINMAX_FIELDS( F, S ) F( S, float, WindPrevGlobalTime ) F( S, float, _windPad0 ) \
+    F( S, float3, WindPlayerPos ) F( S, float, _windPad1 )
 #define WORLD_FIELDS_SCENEADD( F, S ) F( S, uint, TransparencyFrameAdd )
 #include "include/RootLayout_World.hlsli"
+#include "include/VobCmdStream.hlsl"
 WORLD_CBUFFER( VIEWPROJ, WorldCB )   // default column-major packing (see world shader)
 WORLD_CBUFFER( FOG, FogCB )
 // Wind sway for instanced VOBs (flags/foliage). Mirrors D3D11's WindParams cbuffer (VS_ExInstancedObj.hlsl);
@@ -40,7 +46,7 @@ SamplerComparisonState  shadowCmp : register(s2);
 #define MATERIALCB_EXTRA_FIELDS float MatAlpha; static uint MatDrawKey;   // both static (MaterialCB.hlsl)
 #include "include/MaterialCB.hlsl"
 #undef MATERIALCB_EXTRA_FIELDS
-#else
+#elif !defined( VOB_CMD_STREAM )
 WORLD_CBUFFER( MATERIAL, MaterialCB )
 #endif
 #include "include/MaterialFx.hlsl"
@@ -112,9 +118,10 @@ struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : T
 // (include/VobVertexPull.hlsl); the body below each entry is shared with the input-assembler variant.
 #ifdef VERTEX_PULL
 #include "include/VobVertexPull.hlsl"
-struct VS_ENTRY_IN { uint vid : SV_VertexID; uint iid : SV_InstanceID; };
+struct VS_ENTRY_IN { uint vid : SV_VertexID; uint iid : SV_InstanceID; VOB_CMD_IN };
 VS_IN FetchVobVertex( VS_ENTRY_IN e )
 {
+    VOB_CMD_VS_LOAD( e );
     const FetchedVertex v = LoadFull( VobVb(), VF_EX60, VobVertexIndex( e.vid ) );
     const VobInstance inst = LoadPulledVobInstance( e.iid );
     VS_IN i;
@@ -193,11 +200,12 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
 struct VS_DEPTH_IN  { float3 pos : POSITION; float2 uv : TEXCOORD0;
     row_major float3x4 iworld : INSTANCE_WORLD_MATRIX;
     float2 iwind : INSTANCE_WINDFLUENCE; };
-struct VS_DEPTH_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; };
+struct VS_DEPTH_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; VOB_CMD_VARYING };
 #ifdef VERTEX_PULL
 typedef VS_ENTRY_IN VS_DEPTH_ENTRY_IN;
 VS_DEPTH_IN FetchVobDepthVertex( VS_DEPTH_ENTRY_IN e )
 {
+    VOB_CMD_VS_LOAD( e );
     float3 pos; float2 uv;
     LoadPosUv( VobVb(), VF_EX60, VobVertexIndex( e.vid ), pos, uv );
     const VobInstance inst = LoadPulledVobInstance( e.iid );
@@ -213,6 +221,7 @@ VS_DEPTH_OUT VSDepth( VS_DEPTH_ENTRY_IN e )
 {
     const VS_DEPTH_IN i = FetchVobDepthVertex( e );
     VS_DEPTH_OUT o;
+    VOB_CMD_VS_STORE( o );
     float3 localPos = ApplyVobWind( i.pos, i.iwind, i.iworld, WindGlobalTime );
     float3 worldPos = mul( i.iworld, float4( localPos, 1.0 ) );
     worldPos += MaterialWaveOffset( worldPos, MatDiffuseIndex, false );
@@ -401,6 +410,7 @@ float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
 
 float4 PSDepthClipBindless( VS_DEPTH_OUT i ) : SV_TARGET
 {
+    VOB_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
     clip( difTex.Sample( smp, i.uv ).a - 0.5 );
@@ -441,12 +451,14 @@ struct VS_GBUF_OUT
     float4 currClip : TEXCOORD2;
     float4 prevClip : TEXCOORD3;
     nointerpolation uint inst : TEXCOORD4;   // instance within the draw, for the visibility buffer
+    VOB_CMD_VARYING
 };
 
 #ifdef VERTEX_PULL
 typedef VS_ENTRY_IN VS_GBUF_ENTRY_IN;
 VS_GBUF_IN FetchVobGBufVertex( VS_GBUF_ENTRY_IN e )
 {
+    VOB_CMD_VS_LOAD( e );
     const FetchedVertex v = LoadFull( VobVb(), VF_EX60, VobVertexIndex( e.vid ) );
     const VobInstance inst = LoadPulledVobInstance( e.iid );
     VS_GBUF_IN i;
@@ -464,6 +476,7 @@ VS_GBUF_OUT VSDepthGBuf( VS_GBUF_ENTRY_IN e )
 {
     const VS_GBUF_IN i = FetchVobGBufVertex( e );
     VS_GBUF_OUT o;
+    VOB_CMD_VS_STORE( o );
     float3 localPos = ApplyVobWind( i.pos, i.iwind, i.iworld, WindGlobalTime );
     float3 worldPos = mul( i.iworld, float4( localPos, 1.0 ) );
     worldPos += MaterialWaveOffset( worldPos, MatDiffuseIndex, false );
@@ -512,6 +525,7 @@ VS_GBUF_OUT VSDepthAttachGBuf( VS_GBUF_ENTRY_IN e )
 
 GBUF_OUT PSDepthClipBindlessGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
 {
+    VOB_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
     clip( difTex.Sample( smp, i.uv ).a - 0.5 );
@@ -522,5 +536,6 @@ GBUF_OUT PSDepthClipBindlessGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
 [earlydepthstencil]
 GBUF_OUT PSDepthOpaqueBindlessGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
 {
+    VOB_CMD_PS_LOAD( i );
     return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPackInstanced( MatDrawKey, prim, i.inst ) );
 }

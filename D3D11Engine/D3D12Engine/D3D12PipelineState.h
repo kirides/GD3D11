@@ -151,6 +151,9 @@ public:
         Microsoft::WRL::ComPtr<ID3DBlob>            StreamVsBlob, StreamCasterVsBlob, StreamGBufVsBlob;   // VSWorld, VSWorldCaster, VSWorldGBuf
         Microsoft::WRL::ComPtr<ID3DBlob>            StreamClipPsBlob, StreamShadowClipPsBlob, StreamClipGBufPsBlob, StreamOpaqueGBufPsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassPSOStream, DepthPrepassNoAlphaPSOStream, DepthPrepassGBufPSOStream, DepthPrepassGBufOpaquePSOStream;
+        // VOB_CMD_STREAM twins of the pulled VOB prepass PSOs (include/VobCmdStream.hlsl): the VobDrawCommand is vertex slot 2.
+        Microsoft::WRL::ComPtr<ID3DBlob>            VobStreamDepthVsBlob, VobStreamClipPsBlob, VobStreamGBufVsBlob, VobStreamClipGBufPsBlob, VobStreamOpaqueGBufPsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassVobIndirectPSOStream, DepthPrepassVobNoAlphaPSOStream, DepthPrepassVobGBufPSOStream, DepthPrepassVobGBufOpaquePSOStream;
         // Unlit BLENDED instanced VOBs (cobwebs, hanging cloth) — port of D3D11's DrawFrameAlphaMeshes. Same
         // VSMain + input layout as VobIndirectPSO, but PSAlphaBlendBindless (no alpha clip, real alpha out) and
         // blended without depth-write. Two PSOs for the two blend alpha funcs D3D11 peels VOB materials out for
@@ -917,7 +920,8 @@ public:
     /** The WORLD_CMD_STREAM twin of a pulled world PSO `desc`: instance-stream input layout, `vs`, and `ps` in place of
         desc's pixel shader when it has one. Optional: a failure leaves `out` null. */
     // Public: D3D12ShadowMap builds its world caster twins with it.
-    void CreateWorldStreamTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* vs, ID3DBlob* ps, Rhi::PipelineState** out, const char* what );
+    void CreateWorldStreamTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* vs, ID3DBlob* ps, Rhi::PipelineState** out, const char* what,
+                                bool vob = false );   // vob: VOB_CMD_STREAM's layout (VobDrawCommand, slot 2, one element per draw)
 private:
     // Returns the retained root layout registered under `name`, cleared and ready to declare into.
     // Keyed by name (rather than appended) so re-running a Create*() — a shader hot-reload, say —
@@ -933,7 +937,8 @@ private:
     /** Optional opaque twin of a G-buffer prepass PSO: `desc` with pixel shader `ps`, plus its pulled twin when
         `pulledVs` is set. A failure only leaves the twins null (the clipping PSO then draws the opaque prefix). */
     /** Compiles a DepthPrepass.hlsl entry with WORLD_CMD_STREAM (+ VISBUFFER when `vis`); false (blob reset) on failure. */
-    bool CompileWorldStream( const char* entry, const char* model, bool vis, Microsoft::WRL::ComPtr<ID3DBlob>& out, D3D12_SHADER_VISIBILITY visibility );
+    bool CompileWorldStream( const char* entry, const char* model, bool vis, Microsoft::WRL::ComPtr<ID3DBlob>& out, D3D12_SHADER_VISIBILITY visibility,
+                             bool vob = false );   // vob: a Vob.hlsl entry with VOB_CMD_STREAM
     void CreateOpaqueGBufTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* ps, ID3DBlob* pulledVs,
                                Rhi::PipelineState** ia, Rhi::PipelineState** pulled, const char* what );
     /** Records a pulled Vob.hlsl VS compile (a failure sets VertexPullFailed) and validates the blob against the World root signature. */

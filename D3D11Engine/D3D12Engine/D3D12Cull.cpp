@@ -57,6 +57,7 @@ namespace {
         uint32_t InstanceCapacity;   // cube commands only: the view's instance region
     };
     constexpr UINT kSceneArgsConstants = sizeof( SceneArgsCB ) / sizeof( uint32_t );   // CreateCull's CullSceneArgs
+    constexpr uint32_t kSceneStartIsCommand = 2u;   // SceneArgsCB.UseLodIndices bit 1, VobCull.hlsl SCENE_ARGS_START_IS_COMMAND
 }
 
 bool D3D12GraphicsEngine::CreateHiZResources( INT2 size ) {
@@ -366,7 +367,7 @@ void D3D12GraphicsEngine::CullVobsGPU() {
         D3D12ResourceTransition pre[3] = {};
         UINT n = 0;
         if ( m_VobDrawArgsGpuInIndirectState ) {
-            pre[n++] = { m_VobDrawArgsGpu.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COPY_DEST };
+            pre[n++] = { m_VobDrawArgsGpu.Get(), kVobArgsRestState, D3D12_RESOURCE_STATE_COPY_DEST };
             m_VobDrawArgsGpuInIndirectState = false;
         }
         // Cull-record overflow safety net: a visual that didn't fit kMaxCullVisuals keeps VisualIndex
@@ -471,7 +472,7 @@ void D3D12GraphicsEngine::CullVobsGPU() {
 
     struct VobPatchCB {
         uint32_t CmdCount, CmdStride, InstCountOffset, VisualIdxOffset;
-        uint32_t StartInstOffset, LodBucketOffset, Pad0;
+        uint32_t StartInstOffset, LodBucketOffset, KeepStart;
     } patch{};
     static_assert( sizeof( VobPatchCB ) == 7 * sizeof( uint32_t ), "VobPatchCB must match the 7 root constants in CreateCull()" );
     patch.CmdCount = m_VobDrawCount;
@@ -480,6 +481,8 @@ void D3D12GraphicsEngine::CullVobsGPU() {
     patch.VisualIdxOffset = static_cast<uint32_t>( offsetof( VobDrawCommand, VisualIndex ) );
     patch.StartInstOffset = static_cast<uint32_t>( offsetof( VobDrawCommand, Draw ) + offsetof( D3D12_DRAW_INDEXED_ARGUMENTS, StartInstanceLocation ) );
     patch.LodBucketOffset = static_cast<uint32_t>( offsetof( VobDrawCommand, LodBucket ) );
+    // Vertex pulling: StartInstanceLocation is the command's own index (VOB_CMD_STREAM); the pulled VS walks InstanceBase.
+    patch.KeepStart = m_VertexPullWorld ? 1u : 0u;
 
     m_CmdList->SetPipelineState( m_Pipelines.Cull.PatchPSO.Get() );
     m_CmdList->SetComputeRootSignature( m_Pipelines.Cull.PatchRootSig.Get() );
@@ -491,7 +494,7 @@ void D3D12GraphicsEngine::CullVobsGPU() {
 
     // --- Hand both buffers to the two VOB passes ---
     m_CmdList->TransitionBarriers( {
-    	{ m_VobDrawArgsGpu.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT },
+    	{ m_VobDrawArgsGpu.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kVobArgsRestState },
     	{ m_VobCulledInstances.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kVobInstanceRead },
     } );
     m_VobDrawArgsGpuInIndirectState = true;
@@ -514,7 +517,7 @@ void D3D12GraphicsEngine::CullGpuScene( const void* cullCb ) {
             scene.CountsReadable = false;
         }
         if ( scene.ArgsDrawable ) {
-            pre[n++] = { scene.Args(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+            pre[n++] = { scene.Args(), kVobArgsRestState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
             pre[n++] = { scene.ArgCount(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
             scene.ArgsDrawable = false;
         }
@@ -539,7 +542,9 @@ void D3D12GraphicsEngine::CullGpuScene( const void* cullCb ) {
     scene.CountsReadable = true;
 
     // --- Generate the opaque and alpha-tested command lists, with their counts ---
-    const SceneArgsCB acb = { scene.TemplateCount(), scene.CommandCapacity(), scene.CommandCapacity(), cb.OutputOffset, 0u, 0u, 0u };
+    // UseLodIndices bit 1: StartInstanceLocation = the command's index (vertex pulling, VOB_CMD_STREAM; VobCull.hlsl).
+    const SceneArgsCB acb = { scene.TemplateCount(), scene.CommandCapacity(), scene.CommandCapacity(), cb.OutputOffset,
+        m_VertexPullWorld ? kSceneStartIsCommand : 0u, 0u, 0u };
     m_CmdList->SetComputeRootSignature( m_Pipelines.Cull.SceneArgsRootSig.Get() );
     m_CmdList->SetPipelineState( m_Pipelines.Cull.SceneClearPSO.Get() );
     m_CmdList->SetComputeRoot32BitConstants( 0, kSceneArgsConstants, &acb, 0 );
@@ -555,7 +560,7 @@ void D3D12GraphicsEngine::CullGpuScene( const void* cullCb ) {
         m_CmdList->Dispatch( ( scene.TemplateCount() + 63 ) / 64, 1, 1 );
     }
     m_CmdList->TransitionBarriers( {
-        { scene.Args(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT },
+        { scene.Args(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kVobArgsRestState },
         { scene.ArgCount(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT },
     } );
     scene.ArgsDrawable = true;

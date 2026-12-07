@@ -53,7 +53,11 @@ GD_PUSH_LAYOUT( WorldTransparency, WTRANSP_SLOTS )
 #define WORLD_FIELDS_FOG( F, S ) F( S, float3, FogColor ) F( S, float, FogNear ) F( S, float3, CamPosWS ) F( S, float, FogFar )   // = include/FogCB.hlsl
 #define WORLD_FIELDS_AO( F, S ) F( S, uint, AoMaskIndex )   // = include/AOCB.hlsl
 #define WORLD_FIELDS_WORLDPULL( F, S ) F( S, uint, WorldVbIndex ) F( S, uint, PackedVobInfo )
+#ifdef VOB_CMD_STREAM   // the command stream carries them (include/VobCmdStream.hlsl); the push block stays, unread
+#define WORLD_FIELDS_VOBDRAW( F, S ) F( S, uint, _vobDrawCbVertexBase ) F( S, uint, _vobDrawCbInstanceBase )
+#else
 #define WORLD_FIELDS_VOBDRAW( F, S ) F( S, uint, VobVertexBase ) F( S, uint, VobInstanceBase )
+#endif
 
 // WORLD_CBUFFER( slot, name ) goes where the cbuffer was: the cbuffer, or nothing for a pushed block.
 #define WORLD_CBUFFER( slot, name ) GD_SLOT_CBUFFER( WORLD, slot, name )

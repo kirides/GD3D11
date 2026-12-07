@@ -1078,8 +1078,18 @@ private:
     static constexpr UINT kMaxVobDrawCommands       = 16384;  // main view: visuals x materials x sub-meshes
     static constexpr UINT kMaxShadowVobDrawCommands = 8192;   // per shadow cascade; overflow logs + drops
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_VobIndirectCmdSig;        // b6(5) + b4[4..5](2) + b10(2) + DrawIndexed
+    // Where the GPU-written VOB command lists (m_VobDrawArgsGpu, the GPU scene's main list) rest: drawn indirectly and,
+    // for the VOB_CMD_STREAM pipelines, read as vertex slot 2 (include/VobCmdStream.hlsl).
+    static constexpr D3D12_RESOURCE_STATES kVobArgsRestState = static_cast<D3D12_RESOURCE_STATES>(
+        D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER );
     // -GPUEXPVOBB10 / -GPUEXPVOBNOCONST timing experiments: a tail of the VobDrawCommand (from m_VobExpArgOffset).
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_VobExpCmdSig;
+    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_VobDrawOnlyCmdSig;   // DrawIndexed only, stride 64 (VOB_CMD_STREAM)
+    /** Binds a VobDrawCommand list as vertex slot 2 for the VOB_CMD_STREAM pipelines (include/VobCmdStream.hlsl). */
+    void BindVobCmdStream( Rhi::Resource* args ) {
+        const D3D12_VERTEX_BUFFER_VIEW vbv = { args->GetGPUVirtualAddress(), static_cast<UINT>( args->GetDesc().Width ), sizeof( VobDrawCommand ) };
+        m_CmdList->IASetVertexBuffers( 2, 1, &vbv );
+    }
     UINT64 m_VobExpArgOffset = 0;
     // Every static VOB sub-mesh in one DEFAULT-heap VB/IB pair — see D3D12VobArena.h. Filled from OnAddVob
     // (which fires per vob during world load, so the world is resident before the first frame) and flushed
