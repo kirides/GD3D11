@@ -260,6 +260,9 @@ private:
     // Every pixel this cascade would shade takes the ray-traced sun alone: it is not rendered, and the lit passes
     // get a matrix that never selects it. Implies !m_ShouldUpdateCascade.
     bool m_CascadeSkipped[kShadowCascades] = {};
+    // [Shadows] EnableShadows is off: no cascade is drawn and the lit passes get matrices that never select one, so
+    // they fall back to the baked vertex light (D3D11's SHD_ENABLE=0).
+    bool m_SunShadowsOff = false;
     // The GPU scene culled its static casters into this frame's cascades (Prepare), so the cascade jobs skip the
     // leaves' static lists and draw the scene's lists instead. Resolved before the jobs launch.
     bool m_SceneCasters = false;

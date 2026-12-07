@@ -860,7 +860,7 @@ void D3D12ShadowMap::UploadSamplingConstants( bool sunUp ) {
 	XMFLOAT4X4 neverSelected = {};
 	neverSelected._34 = -1.0f;
 	neverSelected._44 = 1.0f;
-	for ( UINT c = 0; c < kShadowCascades; ++c ) cb.CascadeViewProj[c] = m_CascadeSkipped[c] ? neverSelected : m_CascadeViewProj[c];
+	for ( UINT c = 0; c < kShadowCascades; ++c ) cb.CascadeViewProj[c] = ( m_CascadeSkipped[c] || m_SunShadowsOff ) ? neverSelected : m_CascadeViewProj[c];
 	cb.SunDirWS = m_SunDirWS;
 	cb.ShadowMapSize = static_cast<float>( m_MapSize );
 	cb.CascadeTexelWorld = XMFLOAT3( m_CascadeTexelWorld[0], m_CascadeTexelWorld[1], m_CascadeTexelWorld[2] );
@@ -986,6 +986,9 @@ if ( !m_E->m_FrameOpen || !m_Map || !m_CasterWorldPSO || !m_DsvHeap || !m_E->m_P
 	// [Shadows] EnableShadows (the settings "Shadows" checkbox) switches the sun shadows off like D3D11 does: every
 	// cascade clears to unshadowed and no caster is culled, built or drawn. Point-light shadows keep their own switch.
 	const bool sunShadows = Engine::GAPI->GetRendererState().RendererSettings.EnableShadows;
+	// ...and the sampling falls back to Gothic's baked vertex light as D3D11's SHD_ENABLE=0 does, rather than
+	// reading unshadowed cascades (which would hand full sun to every interior).
+	m_SunShadowsOff = !sunShadows;
 	const bool sunFullyOccluded = sunShadows && mainLightUp && Engine::GAPI->AreSunShadowsFullyOccluded();
 	const bool castersNeeded = sunShadows && mainLightUp && !sunFullyOccluded;
 
