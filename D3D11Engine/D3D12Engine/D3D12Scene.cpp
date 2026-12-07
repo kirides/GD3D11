@@ -4950,10 +4950,16 @@ void D3D12GraphicsEngine::DrawDepthPrepass( bool lateWorld ) {
 
     const D3D12PipelineState::WorldPipeline& wp = m_Pipelines.World;
     // Tessellated (patch) twins while m_WorldTessActive; the clipping PSO is also the alpha-suffix PSO below.
-    Rhi::PipelineState* clipPso = WorldTessPick( PullPick( wp.DepthPrepassPSO.Get(), wp.DepthPrepassPSOPull.Get() ), wp.TessDepthPrepassPSO.Get() );
-    m_CmdList->SetPipelineState( gbuf ? WorldTessPick( PullPick( wp.DepthPrepassGBufPSO.Get(), wp.DepthPrepassGBufPSOPull.Get() ), wp.TessDepthPrepassGBufPSO.Get() )
-                                      : ( splitAlpha ? WorldTessPick( PullPick( wp.DepthPrepassNoAlphaPSO.Get(), wp.DepthPrepassNoAlphaPSOPull.Get() ), wp.TessDepthPrepassNoAlphaPSO.Get() )
-                                                     : clipPso ) );
+    // With the G-buffer on, the opaque prefix gets the clip-free twin (no diffuse fetch, early depth) when it exists.
+    Rhi::PipelineState* clipPso = gbuf ? WorldTessPick( PullPick( wp.DepthPrepassGBufPSO.Get(), wp.DepthPrepassGBufPSOPull.Get() ), wp.TessDepthPrepassGBufPSO.Get() )
+                                       : WorldTessPick( PullPick( wp.DepthPrepassPSO.Get(), wp.DepthPrepassPSOPull.Get() ), wp.TessDepthPrepassPSO.Get() );
+    Rhi::PipelineState* opaquePso = gbuf
+        ? OpaqueGBufPick( wp.DepthPrepassGBufPSO.Get(), wp.DepthPrepassGBufPSOPull.Get(), wp.TessDepthPrepassGBufPSO.Get(),
+                          wp.DepthPrepassGBufOpaquePSO.Get(), wp.DepthPrepassGBufOpaquePSOPull.Get(), wp.TessDepthPrepassGBufOpaquePSO.Get() )
+        : ( splitAlpha ? WorldTessPick( PullPick( wp.DepthPrepassNoAlphaPSO.Get(), wp.DepthPrepassNoAlphaPSOPull.Get() ), wp.TessDepthPrepassNoAlphaPSO.Get() )
+                       : clipPso );
+    const bool splitPso = opaquePso != clipPso;
+    m_CmdList->SetPipelineState( opaquePso );
     m_CmdList->SetGraphicsRootSignature( m_Pipelines.World.RootSig.Get() );
     BindWorldPull( m_CmdList, m_Pipelines.World.PullRootParam );
     const WorldTessScope tessScope( m_CmdList, m_WorldTessActive );
@@ -4982,13 +4988,23 @@ void D3D12GraphicsEngine::DrawDepthPrepass( bool lateWorld ) {
         if ( !m_GpuWorld->Drawable( worldView ) ) return;
         if ( GpuDebug::ExpWorldPrepassNoConstants() ) m_GpuWorld->DrawDepthOnly( m_CmdList, worldView );
         else m_GpuWorld->Draw( m_CmdList, worldView, false );
-        if ( splitAlpha ) m_CmdList->SetPipelineState( clipPso );
+        if ( splitPso ) m_CmdList->SetPipelineState( clipPso );
         m_GpuWorld->Draw( m_CmdList, worldView, true );
         m_WorldPrepassDrawn = true;
         return;
     }
     if ( m_WorldDrawCount == 0 ) return;
     m_WorldPrepassDrawn = true;
+    if ( gbuf && splitPso ) {   // G-buffer: opaque prefix clip-free (keeps b6: the draw key), alpha-tested suffix clipping
+        if ( m_WorldOpaqueDrawCount > 0 )
+            m_CmdList->ExecuteIndirect( m_WorldIndirectCmdSig.Get(), m_WorldOpaqueDrawCount, m_WorldDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
+        if ( m_WorldDrawCount > m_WorldOpaqueDrawCount ) {
+            m_CmdList->SetPipelineState( clipPso );
+            m_CmdList->ExecuteIndirect( m_WorldIndirectCmdSig.Get(), m_WorldDrawCount - m_WorldOpaqueDrawCount,
+                m_WorldDrawArgs[m_FrameIndex].Get(), static_cast<UINT64>( m_WorldOpaqueDrawCount ) * sizeof( WorldDrawCommand ), nullptr, 0 );
+        }
+        return;
+    }
     if ( !splitAlpha ) {
         m_CmdList->ExecuteIndirect( m_WorldIndirectCmdSig.Get(), m_WorldDrawCount,
             m_WorldDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
@@ -5497,12 +5513,18 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
     const bool gbuf = motionCb && MotionGBufferActive();
     m_VobPrepassVis = gbuf && VisBufferActive();
 
-    // See DrawDepthPrepass: opaque prefix with no pixel shader, alpha-tested suffix with the clipping one.
-    const bool splitAlpha = !gbuf && m_Pipelines.World.DepthPrepassVobNoAlphaPSO != nullptr;
+    // See DrawDepthPrepass: opaque prefix with no pixel shader (G-buffer: the clip-free twin), alpha-tested suffix
+    // with the clipping one.
+    const D3D12PipelineState::WorldPipeline& wp = m_Pipelines.World;
+    Rhi::PipelineState* const clipPso = gbuf ? PullPick( wp.DepthPrepassVobGBufPSO.Get(), wp.DepthPrepassVobGBufPSOPull.Get() )
+                                             : PullPick( wp.DepthPrepassVobIndirectPSO.Get(), wp.DepthPrepassVobIndirectPSOPull.Get() );
+    Rhi::PipelineState* const opaquePso = gbuf
+        ? OpaqueGBufPick( wp.DepthPrepassVobGBufPSO.Get(), wp.DepthPrepassVobGBufPSOPull.Get(), nullptr,
+                          wp.DepthPrepassVobGBufOpaquePSO.Get(), wp.DepthPrepassVobGBufOpaquePSOPull.Get(), nullptr )
+        : ( wp.DepthPrepassVobNoAlphaPSO ? PullPick( wp.DepthPrepassVobNoAlphaPSO.Get(), wp.DepthPrepassVobNoAlphaPSOPull.Get() ) : clipPso );
+    const bool splitAlpha = opaquePso != clipPso;
 
-    m_CmdList->SetPipelineState( gbuf ? PullPick( m_Pipelines.World.DepthPrepassVobGBufPSO.Get(), m_Pipelines.World.DepthPrepassVobGBufPSOPull.Get() )
-                                      : ( splitAlpha ? PullPick( m_Pipelines.World.DepthPrepassVobNoAlphaPSO.Get(), m_Pipelines.World.DepthPrepassVobNoAlphaPSOPull.Get() )
-                                                     : PullPick( m_Pipelines.World.DepthPrepassVobIndirectPSO.Get(), m_Pipelines.World.DepthPrepassVobIndirectPSOPull.Get() ) ) );
+    m_CmdList->SetPipelineState( opaquePso );
     m_CmdList->SetGraphicsRootSignature( m_Pipelines.World.RootSig.Get() );
     m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );   // b0 ViewProj (fog/lights not referenced)
     if ( gbuf ) m_CmdList->SetGraphicsRootConstantBufferView( 13, motionCb );   // b5 MotionCB (VSDepthGBuf)
@@ -5540,7 +5562,7 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
     // The alpha-tested run, whole — no distance trim. Leaving alpha-tested surfaces out of the prepass lets
     // grass and other later geometry draw on top of them.
     const UINT alphaCount = cpuDraws ? m_VobDrawCount - m_VobOpaqueDrawCount : 0u;
-    m_CmdList->SetPipelineState( PullPick( m_Pipelines.World.DepthPrepassVobIndirectPSO.Get(), m_Pipelines.World.DepthPrepassVobIndirectPSOPull.Get() ) );
+    m_CmdList->SetPipelineState( clipPso );
     if ( alphaCount > 0 ) {
         m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), alphaCount, drawArgs,
             static_cast<UINT64>( m_VobOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );
@@ -6090,11 +6112,17 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         // gives NPCs true per-vertex velocity on limbs.
         const bool skelGbuf = motionCb && MotionGBufferActive();
         m_SkelPrepassVis = skelGbuf && VisBufferActive();
-        // See DrawDepthPrepass: opaque prefix with no pixel shader, alpha-tested suffix with the clipping one.
-        const bool splitAlpha = !skelGbuf && m_Pipelines.Skeletal.DepthPrepassNoAlphaPSO != nullptr;
-        m_CmdList->SetPipelineState( skelGbuf ? PullPick( m_Pipelines.Skeletal.DepthPrepassGBufPSO.Get(), m_Pipelines.Skeletal.DepthPrepassGBufPSOPull.Get() )
-                                              : ( splitAlpha ? PullPick( m_Pipelines.Skeletal.DepthPrepassNoAlphaPSO.Get(), m_Pipelines.Skeletal.DepthPrepassNoAlphaPSOPull.Get() )
-                                                             : PullPick( m_Pipelines.Skeletal.DepthPrepassPSO.Get(), m_Pipelines.Skeletal.DepthPrepassPSOPull.Get() ) ) );
+        // See DrawDepthPrepass: opaque prefix with no pixel shader (G-buffer: the clip-free twin), alpha-tested
+        // suffix with the clipping one.
+        const D3D12PipelineState::SkeletalPipeline& sp = m_Pipelines.Skeletal;
+        Rhi::PipelineState* const clipPso = skelGbuf ? PullPick( sp.DepthPrepassGBufPSO.Get(), sp.DepthPrepassGBufPSOPull.Get() )
+                                                     : PullPick( sp.DepthPrepassPSO.Get(), sp.DepthPrepassPSOPull.Get() );
+        Rhi::PipelineState* const opaquePso = skelGbuf
+            ? OpaqueGBufPick( sp.DepthPrepassGBufPSO.Get(), sp.DepthPrepassGBufPSOPull.Get(), nullptr,
+                              sp.DepthPrepassGBufOpaquePSO.Get(), sp.DepthPrepassGBufOpaquePSOPull.Get(), nullptr )
+            : ( sp.DepthPrepassNoAlphaPSO ? PullPick( sp.DepthPrepassNoAlphaPSO.Get(), sp.DepthPrepassNoAlphaPSOPull.Get() ) : clipPso );
+        const bool splitAlpha = opaquePso != clipPso;
+        m_CmdList->SetPipelineState( opaquePso );
         m_CmdList->SetGraphicsRootSignature( m_Pipelines.Skeletal.RootSig.Get() );
         m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
         if ( skelGbuf ) m_CmdList->SetGraphicsRootConstantBufferView( 7, motionCb );   // b9 MotionCB
@@ -6112,7 +6140,7 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
                     m_SkeletalDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
             }
             if ( m_SkeletalDrawCount > m_SkeletalOpaqueDrawCount ) {
-                m_CmdList->SetPipelineState( PullPick( m_Pipelines.Skeletal.DepthPrepassPSO.Get(), m_Pipelines.Skeletal.DepthPrepassPSOPull.Get() ) );
+                m_CmdList->SetPipelineState( clipPso );
                 m_CmdList->ExecuteIndirect( m_SkeletalIndirectCmdSig.Get(),
                     m_SkeletalDrawCount - m_SkeletalOpaqueDrawCount, m_SkeletalDrawArgs[m_FrameIndex].Get(),
                     static_cast<UINT64>( m_SkeletalOpaqueDrawCount ) * sizeof( SkeletalDrawCommand ), nullptr, 0 );
@@ -6129,11 +6157,17 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         TracyD3D12ZoneCGX( m_CmdList.Get(), "Depth Prepass (attachments)" );
         const bool attachGbuf = motionCb && MotionGBufferActive();
         m_AttachPrepassVis = attachGbuf && VisBufferActive();
-        // See DrawDepthPrepass: opaque prefix with no pixel shader, alpha-tested suffix with the clipping one.
-        const bool attachSplit = !attachGbuf && m_Pipelines.World.DepthPrepassVobAttachNoAlphaPSO != nullptr;
-        m_CmdList->SetPipelineState( attachGbuf ? PullPick( m_Pipelines.World.DepthPrepassVobAttachGBufPSO.Get(), m_Pipelines.World.DepthPrepassVobAttachGBufPSOPull.Get() )
-                                                : ( attachSplit ? PullPick( m_Pipelines.World.DepthPrepassVobAttachNoAlphaPSO.Get(), m_Pipelines.World.DepthPrepassVobAttachNoAlphaPSOPull.Get() )
-                                                                : PullPick( m_Pipelines.World.DepthPrepassVobAttachPSO.Get(), m_Pipelines.World.DepthPrepassVobAttachPSOPull.Get() ) ) );
+        // See DrawDepthPrepass: opaque prefix with no pixel shader (G-buffer: the clip-free twin), alpha-tested
+        // suffix with the clipping one.
+        const D3D12PipelineState::WorldPipeline& wp = m_Pipelines.World;
+        Rhi::PipelineState* const clipPso = attachGbuf ? PullPick( wp.DepthPrepassVobAttachGBufPSO.Get(), wp.DepthPrepassVobAttachGBufPSOPull.Get() )
+                                                       : PullPick( wp.DepthPrepassVobAttachPSO.Get(), wp.DepthPrepassVobAttachPSOPull.Get() );
+        Rhi::PipelineState* const opaquePso = attachGbuf
+            ? OpaqueGBufPick( wp.DepthPrepassVobAttachGBufPSO.Get(), wp.DepthPrepassVobAttachGBufPSOPull.Get(), nullptr,
+                              wp.DepthPrepassVobAttachGBufOpaquePSO.Get(), wp.DepthPrepassVobAttachGBufOpaquePSOPull.Get(), nullptr )
+            : ( wp.DepthPrepassVobAttachNoAlphaPSO ? PullPick( wp.DepthPrepassVobAttachNoAlphaPSO.Get(), wp.DepthPrepassVobAttachNoAlphaPSOPull.Get() ) : clipPso );
+        const bool attachSplit = opaquePso != clipPso;
+        m_CmdList->SetPipelineState( opaquePso );
         m_CmdList->SetGraphicsRootSignature( m_Pipelines.World.RootSig.Get() );
         m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
         if ( attachGbuf ) m_CmdList->SetGraphicsRootConstantBufferView( 13, motionCb );   // b5 MotionCB
@@ -6153,7 +6187,7 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
                     m_AttachDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
             }
             if ( m_AttachDrawCount > m_AttachOpaqueDrawCount ) {
-                m_CmdList->SetPipelineState( PullPick( m_Pipelines.World.DepthPrepassVobAttachPSO.Get(), m_Pipelines.World.DepthPrepassVobAttachPSOPull.Get() ) );
+                m_CmdList->SetPipelineState( clipPso );
                 m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(),
                     m_AttachDrawCount - m_AttachOpaqueDrawCount, m_AttachDrawArgs[m_FrameIndex].Get(),
                     static_cast<UINT64>( m_AttachOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );

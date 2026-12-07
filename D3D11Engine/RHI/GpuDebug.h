@@ -115,4 +115,7 @@ namespace GpuDebug {
     /** Timing experiment, may drop draws: the GPU world's material ExecuteIndirects use max count 1024 instead of
         the cluster count. Shows whether their cost follows the max count rather than the commands drawn. */
     inline bool ExpWorldMaxCount() { static const bool s = CommandLineHas( "-GPUEXPMAXCOUNT" ); return s; }
+    /** A/B switch: the G-buffer / visibility-buffer prepasses draw their opaque prefix through the alpha-clipping
+        pixel shaders again (as before the opaque twins), instead of the clip-free early-depth ones. */
+    inline bool ClipOpaqueGBuf() { static const bool s = CommandLineHas( "-GPUCLIPOPAQUEGBUF" ); return s; }
 }

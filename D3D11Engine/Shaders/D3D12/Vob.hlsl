@@ -517,3 +517,10 @@ GBUF_OUT PSDepthClipBindlessGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
     clip( difTex.Sample( smp, i.uv ).a - 0.5 );
     return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPackInstanced( MatDrawKey, prim, i.inst ) );
 }
+
+// Opaque-prefix twin of PSDepthClipBindlessGBuf: no diffuse fetch or clip, so depth stays early (see DepthPrepass.hlsl PSOpaqueGBuf).
+[earlydepthstencil]
+GBUF_OUT PSDepthOpaqueBindlessGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
+{
+    return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPackInstanced( MatDrawKey, prim, i.inst ) );
+}

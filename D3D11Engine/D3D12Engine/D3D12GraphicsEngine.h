@@ -12,6 +12,7 @@
 #include <span>
 #include <dxgi1_6.h>
 #include "D3D12Rhi.h"
+#include "../RHI/GpuDebug.h"
 #include <memory>
 #include <functional>
 #include <unordered_map>
@@ -1103,6 +1104,14 @@ private:
     bool m_WorldTessActive = false;
     Rhi::PipelineState* WorldTessPick( Rhi::PipelineState* flat, Rhi::PipelineState* tess ) const { return m_WorldTessActive && tess ? tess : flat; }
     Rhi::PipelineState* PullPick( Rhi::PipelineState* ia, Rhi::PipelineState* pulled ) const { return m_VertexPullWorld && pulled ? pulled : ia; }
+    /** The opaque twin of a G-buffer prepass PSO, picked IA / pulled / tessellated exactly like PullPick + WorldTessPick
+        pick the clipping one (`clip*`); the clipping PSO itself when that twin is missing or -GPUCLIPOPAQUEGBUF is set. */
+    Rhi::PipelineState* OpaqueGBufPick( Rhi::PipelineState* clipIa, Rhi::PipelineState* clipPull, Rhi::PipelineState* clipTess,
+                                        Rhi::PipelineState* opIa, Rhi::PipelineState* opPull, Rhi::PipelineState* opTess ) const {
+        Rhi::PipelineState* clip = WorldTessPick( PullPick( clipIa, clipPull ), clipTess );
+        Rhi::PipelineState* op = ( clip && clip == clipTess ) ? opTess : ( clip && clip == clipPull ) ? opPull : opIa;
+        return op && !GpuDebug::ClipOpaqueGBuf() ? op : clip;
+    }
     /** Sets b9 { world VB heap index, no VOB info } of the root signature's `rootParam`; no-op while the frame is on the IA path. */
     void BindWorldPull( D3D12CmdList& cmdList, UINT rootParam ) const;
     /** Sets the stream-table base (b11 of the Skeletal/GhostSkeletal root signatures) at `rootParam`; no-op while the frame is on the IA path. */

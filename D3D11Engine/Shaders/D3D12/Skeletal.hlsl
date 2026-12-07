@@ -314,3 +314,10 @@ GBUF_OUT PSDepthClipGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
     clip( SampleSkelDiffuse( i.uv ).a - 0.5 );   // identical cutout to PSDepthClip
     return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPack( i.drawKey, prim ) );
 }
+
+// Opaque-prefix twin of PSDepthClipGBuf: no diffuse fetch or clip, so depth stays early (see DepthPrepass.hlsl PSOpaqueGBuf).
+[earlydepthstencil]
+GBUF_OUT PSDepthOpaqueGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
+{
+    return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPack( i.drawKey, prim ) );
+}

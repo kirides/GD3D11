@@ -203,3 +203,12 @@ GBUF_OUT PSClipGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
     clip( difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy ).a - 0.5 );   // identical cutout to PSClip — same depth, same coverage
     return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPack( MatDrawKey, prim ) );
 }
+
+// Opaque materials (the command list's opaque prefix): no cutout, so no diffuse fetch, no POM march and no clip.
+// Without a discard the depth test and write stay early, which PSClipGBuf's clip() takes away from every
+// world pixel. Same interpolants as PSClipGBuf so both pair with VSWorldGBuf / DSWorldGBuf.
+[earlydepthstencil]
+GBUF_OUT PSOpaqueGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
+{
+    return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPack( MatDrawKey, prim ) );
+}

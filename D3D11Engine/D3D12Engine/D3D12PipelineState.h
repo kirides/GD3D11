@@ -139,6 +139,12 @@ public:
         Microsoft::WRL::ComPtr<ID3DBlob>            DepthPrepassVobGBufPsBlob;   // PSDepthClipBindlessGBuf
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassVobAttachGBufPSO; // node attachments
         Microsoft::WRL::ComPtr<ID3DBlob>            DepthPrepassVobAttachGBufVsBlob; // VSDepthAttachGBuf
+        // Opaque-prefix twins of the three above (PSOpaqueGBuf / PSDepthOpaqueBindlessGBuf: no diffuse fetch, no clip,
+        // so depth stays early). Optional: the engine draws the opaque prefix through the clipping PSO when null.
+        Microsoft::WRL::ComPtr<ID3DBlob>            DepthPrepassGBufOpaquePsBlob, DepthPrepassVobGBufOpaquePsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassGBufOpaquePSO, DepthPrepassGBufOpaquePSOPull, TessDepthPrepassGBufOpaquePSO;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassVobGBufOpaquePSO, DepthPrepassVobGBufOpaquePSOPull;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassVobAttachGBufOpaquePSO, DepthPrepassVobAttachGBufOpaquePSOPull;
         // Unlit BLENDED instanced VOBs (cobwebs, hanging cloth) — port of D3D11's DrawFrameAlphaMeshes. Same
         // VSMain + input layout as VobIndirectPSO, but PSAlphaBlendBindless (no alpha clip, real alpha out) and
         // blended without depth-write. Two PSOs for the two blend alpha funcs D3D11 peels VOB materials out for
@@ -277,6 +283,9 @@ public:
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassGBufPSO;
         Microsoft::WRL::ComPtr<ID3DBlob>            DepthPrepassGBufVsBlob;  // VSDepthGBuf
         Microsoft::WRL::ComPtr<ID3DBlob>            DepthPrepassGBufPsBlob;  // PSDepthClipGBuf
+        // Opaque-prefix twin (PSDepthOpaqueGBuf, no clip; see World.DepthPrepassGBufOpaquePSO). Optional.
+        Microsoft::WRL::ComPtr<ID3DBlob>            DepthPrepassGBufOpaquePsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassGBufOpaquePSO, DepthPrepassGBufOpaquePSOPull;
         // [Debug] VertexPulling A/B twins (Skeletal.hlsl VERTEX_PULL=1, no input layout); PullRootParam = the b11 stream-base constant (appended last).
         UINT PullRootParam = UINT_MAX;
         Microsoft::WRL::ComPtr<ID3DBlob>            VsBlobPull, DepthPrepassVsBlobPull, DepthPrepassGBufVsBlobPull;   // the CSM casters reuse DepthPrepassVsBlobPull
@@ -911,6 +920,10 @@ private:
     D3D12RootLayout* GetLayout( const char* name );
     // [Debug] VertexPulling A/B: builds the pulled twin of `desc` (VS swapped, no input layout); a failure sets VertexPullFailed.
     void CreatePullTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* pulledVs, Rhi::PipelineState** out, const char* what );
+    /** Optional opaque twin of a G-buffer prepass PSO: `desc` with pixel shader `ps`, plus its pulled twin when
+        `pulledVs` is set. A failure only leaves the twins null (the clipping PSO then draws the opaque prefix). */
+    void CreateOpaqueGBufTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* ps, ID3DBlob* pulledVs,
+                               Rhi::PipelineState** ia, Rhi::PipelineState** pulled, const char* what );
     /** Records a pulled Vob.hlsl VS compile (a failure sets VertexPullFailed) and validates the blob against the World root signature. */
     bool VobPullCompiled( bool compiled, const Microsoft::WRL::ComPtr<ID3DBlob>& blob, const char* name );
     /** World tessellation twin of `desc`: VS/HS/DS swapped in, PATCH topology, no input layout. Returns false on failure. */
