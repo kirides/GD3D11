@@ -427,7 +427,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
     for ( auto& [vob, info] : Engine::GAPI->GetVobLightMap() ) {
         if ( !info || !vob || !info->InWorld || info->IsPFXVobLight || !vob->IsStatic() || !vob->IsEnabled() || vob->GetVobParent() ) continue;
         const float range = vob->GetLightRange();
-        if ( range <= 1.0f ) continue;
+        if ( range <= 1.0f || vob->IsRangeTooLarge() ) continue;
         const DWORD c = vob->GetLightColor();
         LightSnap s;
         s.Vob = vob;

@@ -27,6 +27,12 @@ public:
         return *reinterpret_cast<float*>(THISPTR_OFFSET( GothicMemoryLocations::zCVobLight::Offset_Range ));
     }
 
+    /** Ranges above this are ignored by every renderer (never registered, never drawn, never baked). Vanilla
+        Gothic 2 tops out at 3000 (99.9% of static lights stay at or below 2500); a mod light of range 25000 lit and
+        shadowed half the world, and its far-field bake alone needed ~700 MB of a 32-bit address space. */
+    static constexpr float kMaxSupportedRange = 4000.0f;
+    bool IsRangeTooLarge() const { return GetLightRange() > kMaxSupportedRange; }
+
     LightInfoFlags& GetLightInfoFlags() const {
         LightInfoFlags& flags = *reinterpret_cast<LightInfoFlags*>(THISPTR_OFFSET( GothicMemoryLocations::zCVobLight::Offset_LightInfo ));
         return flags;

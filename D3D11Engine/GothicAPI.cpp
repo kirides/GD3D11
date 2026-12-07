@@ -6023,6 +6023,10 @@ void GothicAPI::BuildBspVobMapCacheHelper( zCBspBase* base ) {
 
         for ( int i = 0; i < leaf->LightVobList.NumInArray; i++ ) {
             zCVobLight* vob = leaf->LightVobList.Array[i];
+            if ( vob->IsRangeTooLarge() ) {   // ignored; the slot stays so the mirror keeps LightVobList's indices
+                bvi.Lights.push_back( nullptr );
+                continue;
+            }
 
             // Add the light to the map if not already done (an entry left by a dead light at this address
             // is dropped first, see DropStaleLightInfo)
@@ -8161,6 +8165,7 @@ static void CollectLeafVobs(
             // VobLightInfo (and possibly a shadow cube) to be allocated.
             // "distance + range < radius", squared to avoid a sqrt.
             const float lightRange = vob->GetLightRange();
+            if ( lightRange > zCVobLight::kMaxSupportedRange ) continue;
             const float maxDist = visualFXDrawRadius - lightRange;
             if ( maxDist <= 0.0f )
                 continue;
