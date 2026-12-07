@@ -419,6 +419,7 @@ float4 PSDepthClipBindless( VS_DEPTH_OUT i ) : SV_TARGET
 
 void PSShadowClipBindless( VS_DEPTH_OUT i )
 {
+    VOB_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
     clip( difTex.Sample( smp, i.uv ).a - 0.5 );

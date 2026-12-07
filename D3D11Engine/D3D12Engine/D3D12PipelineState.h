@@ -152,7 +152,7 @@ public:
         Microsoft::WRL::ComPtr<ID3DBlob>            StreamClipPsBlob, StreamShadowClipPsBlob, StreamClipGBufPsBlob, StreamOpaqueGBufPsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassPSOStream, DepthPrepassNoAlphaPSOStream, DepthPrepassGBufPSOStream, DepthPrepassGBufOpaquePSOStream;
         // VOB_CMD_STREAM twins of the pulled VOB prepass PSOs (include/VobCmdStream.hlsl): the VobDrawCommand is vertex slot 2.
-        Microsoft::WRL::ComPtr<ID3DBlob>            VobStreamDepthVsBlob, VobStreamClipPsBlob, VobStreamGBufVsBlob, VobStreamClipGBufPsBlob, VobStreamOpaqueGBufPsBlob;
+        Microsoft::WRL::ComPtr<ID3DBlob>            VobStreamDepthVsBlob, VobStreamClipPsBlob, VobStreamShadowClipPsBlob, VobStreamGBufVsBlob, VobStreamClipGBufPsBlob, VobStreamOpaqueGBufPsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassVobIndirectPSOStream, DepthPrepassVobNoAlphaPSOStream, DepthPrepassVobGBufPSOStream, DepthPrepassVobGBufOpaquePSOStream;
         // Unlit BLENDED instanced VOBs (cobwebs, hanging cloth) — port of D3D11's DrawFrameAlphaMeshes. Same
         // VSMain + input layout as VobIndirectPSO, but PSAlphaBlendBindless (no alpha clip, real alpha out) and

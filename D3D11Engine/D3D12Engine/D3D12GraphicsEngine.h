@@ -1086,9 +1086,12 @@ private:
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_VobExpCmdSig;
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_VobDrawOnlyCmdSig;   // DrawIndexed only, stride 64 (VOB_CMD_STREAM)
     /** Binds a VobDrawCommand list as vertex slot 2 for the VOB_CMD_STREAM pipelines (include/VobCmdStream.hlsl). */
-    void BindVobCmdStream( Rhi::Resource* args ) {
-        const D3D12_VERTEX_BUFFER_VIEW vbv = { args->GetGPUVirtualAddress(), static_cast<UINT>( args->GetDesc().Width ), sizeof( VobDrawCommand ) };
-        m_CmdList->IASetVertexBuffers( 2, 1, &vbv );
+    void BindVobCmdStream( Rhi::Resource* args ) { BindVobCmdStream( m_CmdList, args, 0 ); }
+    /** ...on any command list, from byte `offset` (a per-view region whose command indices count from there). */
+    static void BindVobCmdStream( D3D12CmdList& cmdList, Rhi::Resource* args, UINT64 offset ) {
+        const D3D12_VERTEX_BUFFER_VIEW vbv = { args->GetGPUVirtualAddress() + offset,
+            static_cast<UINT>( args->GetDesc().Width - offset ), sizeof( VobDrawCommand ) };
+        cmdList->IASetVertexBuffers( 2, 1, &vbv );
     }
     UINT64 m_VobExpArgOffset = 0;
     // Every static VOB sub-mesh in one DEFAULT-heap VB/IB pair — see D3D12VobArena.h. Filled from OnAddVob
@@ -1412,7 +1415,7 @@ private:
     // builds their lists on m_CmdList. False = nothing recorded; the cascades then walk the leaves themselves.
     bool CullGpuSceneCasters( const GpuSceneCasterView* views, UINT first, UINT count );
     // A cascade's scene casters (its opaque or alpha-tested list); any thread, into that cascade's list.
-    void DrawGpuSceneCasters( D3D12CmdList& cmdList, UINT view, bool alphaTested ) const;
+    void DrawGpuSceneCasters( D3D12CmdList& cmdList, UINT view, bool alphaTested, bool stream = false ) const;
     // Main thread, in the point-shadow prepare: culls the scene's static casters into each baking light's sphere
     // and builds their cube commands on m_CmdList. False = nothing recorded; those bakes gather on the CPU.
     // View c reports what it left out at reportBase + c * reportStride (D3D12PointShadows' bake report).

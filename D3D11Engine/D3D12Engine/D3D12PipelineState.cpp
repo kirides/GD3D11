@@ -1471,6 +1471,9 @@ bool D3D12PipelineState::CreateDepthPrepass() {
     if ( pullVobDepth && CompileWorldStream( "VSDepth", Shadermodel_VS, false, World.VobStreamDepthVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) ) {
         if ( CompileWorldStream( "PSDepthClipBindless", Shadermodel_PS, false, World.VobStreamClipPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true ) )
             CreateWorldStreamTwin( pso, World.VobStreamDepthVsBlob.Get(), World.VobStreamClipPsBlob.Get(), World.DepthPrepassVobIndirectPSOStream.ReleaseAndGetAddressOf(), "VOB depth prepass", true );
+        // The shadow casters' clip PS (D3D12ShadowMap builds their PSOs over VobStreamDepthVsBlob).
+        if ( !CompileWorldStream( "PSShadowClipBindless", Shadermodel_PS, false, World.VobStreamShadowClipPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true ) )
+            World.VobStreamShadowClipPsBlob.Reset();
         if ( World.DepthPrepassVobNoAlphaPSO ) {
             Rhi::GraphicsPipelineStateDesc noAlpha = pso;
             noAlpha.PS = {};

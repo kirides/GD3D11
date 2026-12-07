@@ -239,6 +239,10 @@ Rhi::PipelineState* D3D12ShadowMap::GetVobIndirectCasterNoAlphaPSO() const {
 	return m_E->PullPick( m_CasterVobIndirectNoAlphaPSO.Get(), m_CasterVobIndirectNoAlphaPSOPull.Get() );
 }
 
+bool D3D12ShadowMap::VobStreamCasters() const {
+	return m_E->m_VertexPullWorld && m_CasterVobPSOStream && m_E->m_VobDrawOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
+}
+
 Rhi::PipelineState* D3D12ShadowMap::GetVobAttachCasterPSO() const {
 	return m_E->PullPick( m_CasterVobAttachPSO.Get(), m_CasterVobAttachPSOPull.Get() );
 }
@@ -399,6 +403,17 @@ bool D3D12ShadowMap::CreateCasterPipelines() {
 			}
 		}
 		pullCaster( pso, m_E->m_Pipelines.World.DepthPrepassVobVsBlobPull.Get(), m_CasterVobIndirectPSOPull, m_CasterVobIndirectNoAlphaPSOPull, "VOB" );
+		// ...and their VOB_CMD_STREAM twins (optional; both or neither).
+		const D3D12PipelineState::WorldPipeline& wp = m_E->m_Pipelines.World;
+		m_CasterVobPSOStream.Reset();
+		m_CasterVobNoAlphaPSOStream.Reset();
+		m_E->m_Pipelines.CreateWorldStreamTwin( pso, wp.VobStreamDepthVsBlob.Get(), wp.VobStreamShadowClipPsBlob.Get(),
+			m_CasterVobPSOStream.ReleaseAndGetAddressOf(), "shadow VOB caster", true );
+		Rhi::GraphicsPipelineStateDesc noAlpha = pso;
+		noAlpha.PS = {};
+		m_E->m_Pipelines.CreateWorldStreamTwin( noAlpha, wp.VobStreamDepthVsBlob.Get(), nullptr,
+			m_CasterVobNoAlphaPSOStream.ReleaseAndGetAddressOf(), "shadow VOB caster no-alpha", true );
+		if ( !m_CasterVobPSOStream || !m_CasterVobNoAlphaPSOStream ) { m_CasterVobPSOStream.Reset(); m_CasterVobNoAlphaPSOStream.Reset(); }
 	}
 
 	// Node-attachment CSM caster variant (VSDepthAttach: Fatness/Scaling inflate-along-normal instead of wind —
@@ -1283,6 +1298,12 @@ void D3D12ShadowMap::BuildCascade( UINT cascade ) {
 	m_VobDrawCount[c] = m_E->BuildVobDrawCommands( cascadeUploads, m_VobDrawArgsPtr[c][frame], false,
 		D3D12GraphicsEngine::kMaxShadowVobDrawCommands, false, false, static_cast<int>( c ),
 		&m_VobOpaqueDrawCount[c] );
+	// Vertex pulling: StartInstanceLocation names the command for the VOB_CMD_STREAM casters (the pulled VS walks
+	// InstanceBase), as for the main view's list (D3D12Scene.cpp).
+	if ( m_E->m_VertexPullWorld ) {
+		auto* cmds = reinterpret_cast<D3D12GraphicsEngine::VobDrawCommand*>( m_VobDrawArgsPtr[c][frame] );
+		for ( UINT i = 0; i < m_VobDrawCount[c]; ++i ) cmds[i].Draw.StartInstanceLocation = i;
+	}
 }
 
 
@@ -1668,29 +1689,33 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 		TracyD3D12ZoneCGX( cmdList.Get(), "Vobs" );
 		// Same alpha-test split as the world casters above — BuildVobDrawCommands partitioned this cascade's
 		// command set (its outOpaqueCount landed in m_VobOpaqueDrawCount[c]).
-		const bool splitAlpha = m_CasterVobIndirectNoAlphaPSO != nullptr;
-		cmdList->SetPipelineState( splitAlpha ? GetVobIndirectCasterNoAlphaPSO() : GetVobIndirectCasterPSO() );
+		// VOB_CMD_STREAM: per-draw data from the command list itself (vertex slot 2), draw-only signature.
+		const bool stream = VobStreamCasters();
+		const bool splitAlpha = stream || m_CasterVobIndirectNoAlphaPSO != nullptr;
+		Rhi::PipelineState* const clipPso = stream ? m_CasterVobPSOStream.Get() : GetVobIndirectCasterPSO();
+		Rhi::PipelineState* const opaquePso = stream ? m_CasterVobNoAlphaPSOStream.Get() : GetVobIndirectCasterNoAlphaPSO();
+		Rhi::CommandSignature* const sig = stream ? m_E->m_VobDrawOnlyCmdSig.Get() : m_E->m_VobIndirectCmdSig.Get();
+		const UINT64 off = stream ? offsetof( D3D12GraphicsEngine::VobDrawCommand, Draw ) : 0ull;
+		cmdList->SetPipelineState( splitAlpha ? opaquePso : clipPso );
 		cmdList->SetGraphicsRootSignature( m_E->m_Pipelines.World.RootSig.Get() );
 		cmdList->SetGraphicsRoot32BitConstants( 0, 16, &m_CascadeViewProj[c], 0 );
 		cmdList->SetGraphicsRoot32BitConstants( 11, 12, &m_E->m_WindBuffer, 0 );   // b4 frame-global wind baseline
 		// One IA bind for the cascade: the VOB mega-buffers plus the SHADOW instance ring (cascades are
 		// CPU-culled and never GPU-compacted, so this is the raw upload ring, and each command's
-		// StartInstanceLocation is the absolute element index UploadVobs handed it).
+		// StartInstanceLocation is the absolute element index UploadVobs handed it, or with the stream its own index).
 		m_E->BindVobArenaIA( cmdList, m_E->m_ShadowVobInstanceBuffer[frame].Get(),
 			m_E->m_ShadowInstanceSliceCapacity * D3D12GraphicsEngine::kShadowInstanceRingSlots, 0, &m_E->m_Pipelines.World.VobPull );
+		if ( stream ) D3D12GraphicsEngine::BindVobCmdStream( cmdList, m_VobDrawArgs[c][frame].Get(), 0 );
 		if ( !splitAlpha ) {
-			cmdList->ExecuteIndirect( m_E->m_VobIndirectCmdSig.Get(), m_VobDrawCount[c],
-				m_VobDrawArgs[c][frame].Get(), 0, nullptr, 0 );
+			cmdList->ExecuteIndirect( sig, m_VobDrawCount[c], m_VobDrawArgs[c][frame].Get(), off, nullptr, 0 );
 		} else {
 			if ( m_VobOpaqueDrawCount[c] > 0 ) {
-				cmdList->ExecuteIndirect( m_E->m_VobIndirectCmdSig.Get(), m_VobOpaqueDrawCount[c],
-					m_VobDrawArgs[c][frame].Get(), 0, nullptr, 0 );
+				cmdList->ExecuteIndirect( sig, m_VobOpaqueDrawCount[c], m_VobDrawArgs[c][frame].Get(), off, nullptr, 0 );
 			}
 			if ( m_VobDrawCount[c] > m_VobOpaqueDrawCount[c] ) {
-				cmdList->SetPipelineState( GetVobIndirectCasterPSO() );
-				cmdList->ExecuteIndirect( m_E->m_VobIndirectCmdSig.Get(),
-					m_VobDrawCount[c] - m_VobOpaqueDrawCount[c], m_VobDrawArgs[c][frame].Get(),
-					static_cast<UINT64>( m_VobOpaqueDrawCount[c] ) * sizeof( D3D12GraphicsEngine::VobDrawCommand ),
+				cmdList->SetPipelineState( clipPso );
+				cmdList->ExecuteIndirect( sig, m_VobDrawCount[c] - m_VobOpaqueDrawCount[c], m_VobDrawArgs[c][frame].Get(),
+					off + static_cast<UINT64>( m_VobOpaqueDrawCount[c] ) * sizeof( D3D12GraphicsEngine::VobDrawCommand ),
 					nullptr, 0 );
 			}
 		}
@@ -1701,16 +1726,20 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 		DX_ZONE( cmdList.Get(), "Scene Vobs" );
 		TracyD3D12ZoneCGX( cmdList.Get(), "Scene Vobs" );
 		const D3D12GpuScene& scene = *m_E->m_GpuScene;
-		const bool splitAlpha = m_CasterVobIndirectNoAlphaPSO != nullptr;
-		cmdList->SetPipelineState( splitAlpha ? GetVobIndirectCasterNoAlphaPSO() : GetVobIndirectCasterPSO() );
+		// VOB_CMD_STREAM as above; CSBuildCasterArgs wrote each command's index within the cascade's region.
+		const bool stream = VobStreamCasters();
+		const bool splitAlpha = stream || m_CasterVobIndirectNoAlphaPSO != nullptr;
+		Rhi::PipelineState* const clipPso = stream ? m_CasterVobPSOStream.Get() : GetVobIndirectCasterPSO();
+		Rhi::PipelineState* const opaquePso = stream ? m_CasterVobNoAlphaPSOStream.Get() : GetVobIndirectCasterNoAlphaPSO();
+		cmdList->SetPipelineState( splitAlpha ? opaquePso : clipPso );
 		cmdList->SetGraphicsRootSignature( m_E->m_Pipelines.World.RootSig.Get() );
 		cmdList->SetGraphicsRoot32BitConstants( 0, 16, &m_CascadeViewProj[c], 0 );
 		cmdList->SetGraphicsRoot32BitConstants( 11, 12, &m_E->m_WindBuffer, 0 );
 		if ( m_E->BindVobArenaIA( cmdList, scene.CasterInstances(), scene.CasterInstanceBytes(),
 			D3D12GpuScene::kCasterInstanceStride, &m_E->m_Pipelines.World.VobPull ) ) {
-			m_E->DrawGpuSceneCasters( cmdList, c, false );
-			if ( splitAlpha ) cmdList->SetPipelineState( GetVobIndirectCasterPSO() );
-			m_E->DrawGpuSceneCasters( cmdList, c, true );
+			m_E->DrawGpuSceneCasters( cmdList, c, false, stream );
+			if ( splitAlpha ) cmdList->SetPipelineState( clipPso );
+			m_E->DrawGpuSceneCasters( cmdList, c, true, stream );
 		}
 	}
 

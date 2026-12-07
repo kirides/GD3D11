@@ -596,7 +596,7 @@ bool D3D12GraphicsEngine::CullGpuSceneCasters( const GpuSceneCasterView* views, 
             scene.CasterCountsReadable = false;
         }
         if ( scene.CasterArgsDrawable ) {
-            pre[n++] = { scene.CasterArgs(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+            pre[n++] = { scene.CasterArgs(), kVobArgsRestState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
             pre[n++] = { scene.CasterArgCount(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
             scene.CasterArgsDrawable = false;
         }
@@ -649,8 +649,9 @@ bool D3D12GraphicsEngine::CullGpuSceneCasters( const GpuSceneCasterView* views, 
         for ( UINT c = 0; c < count; ++c ) {
             if ( !views[c].Active ) continue;
             const UINT r = first + c;
+            // UseLodIndices bit 1 as for the main list: StartInstanceLocation = the command's index within this view's region.
             const SceneArgsCB acb = { scene.TemplateCount(), scene.CommandCapacity(), scene.CommandCapacity(), r * slots,
-                views[c].UseLod ? 1u : 0u, 0u, 0u };
+                ( views[c].UseLod ? 1u : 0u ) | ( m_VertexPullWorld ? kSceneStartIsCommand : 0u ), 0u, 0u };
             m_CmdList->SetComputeRoot32BitConstants( 0, kSceneArgsConstants, &acb, 0 );
             m_CmdList->SetComputeRootShaderResourceView( 3, scene.CasterCounts()->GetGPUVirtualAddress() + r * scene.CasterCountsStride() );
             m_CmdList->SetComputeRootUnorderedAccessView( 4, scene.CasterArgs()->GetGPUVirtualAddress() + r * scene.CasterArgsStride() );
@@ -659,7 +660,7 @@ bool D3D12GraphicsEngine::CullGpuSceneCasters( const GpuSceneCasterView* views, 
         }
     }
     m_CmdList->TransitionBarriers( {
-        { scene.CasterArgs(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT },
+        { scene.CasterArgs(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kVobArgsRestState },
         { scene.CasterArgCount(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT },
         { scene.CasterInstances(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kVobInstanceRead },
     } );
@@ -779,10 +780,14 @@ void D3D12GraphicsEngine::DrawGpuScenePoints( D3D12CmdList& cmdList, UINT view, 
 }
 
 
-void D3D12GraphicsEngine::DrawGpuSceneCasters( D3D12CmdList& cmdList, UINT view, bool alphaTested ) const {
+void D3D12GraphicsEngine::DrawGpuSceneCasters( D3D12CmdList& cmdList, UINT view, bool alphaTested, bool stream ) const {
     const D3D12GpuScene& scene = *m_GpuScene;
     const UINT capacity = scene.CommandCapacity();
-    cmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), capacity, scene.CasterArgs(),
-        view * scene.CasterArgsStride() + ( alphaTested ? static_cast<UINT64>( capacity ) * sizeof( VobDrawCommand ) : 0ull ),
+    // VOB_CMD_STREAM: the view's region is vertex slot 2 (its command indices count from the region's start) and the
+    // draw-only signature reads just the draw.
+    if ( stream ) BindVobCmdStream( cmdList, scene.CasterArgs(), view * scene.CasterArgsStride() );
+    cmdList->ExecuteIndirect( stream ? m_VobDrawOnlyCmdSig.Get() : m_VobIndirectCmdSig.Get(), capacity, scene.CasterArgs(),
+        ( stream ? offsetof( VobDrawCommand, Draw ) : 0ull )
+        + view * scene.CasterArgsStride() + ( alphaTested ? static_cast<UINT64>( capacity ) * sizeof( VobDrawCommand ) : 0ull ),
         scene.CasterArgCount(), view * D3D12GpuScene::kCasterArgCountStride + ( alphaTested ? sizeof( uint32_t ) : 0u ) );
 }
