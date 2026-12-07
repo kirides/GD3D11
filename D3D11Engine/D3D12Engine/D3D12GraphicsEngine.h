@@ -1071,6 +1071,9 @@ private:
     static constexpr UINT kMaxVobDrawCommands       = 16384;  // main view: visuals x materials x sub-meshes
     static constexpr UINT kMaxShadowVobDrawCommands = 8192;   // per shadow cascade; overflow logs + drops
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_VobIndirectCmdSig;        // b6(5) + b4[4..5](2) + b10(2) + DrawIndexed
+    // -GPUEXPVOBB10 / -GPUEXPVOBNOCONST timing experiments: a tail of the VobDrawCommand (from m_VobExpArgOffset).
+    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_VobExpCmdSig;
+    UINT64 m_VobExpArgOffset = 0;
     // Every static VOB sub-mesh in one DEFAULT-heap VB/IB pair — see D3D12VobArena.h. Filled from OnAddVob
     // (which fires per vob during world load, so the world is resident before the first frame) and flushed
     // once per frame at the top of UploadFrameVobInstances.
@@ -1382,7 +1385,7 @@ private:
     // The scene's first instance in the compacted buffer, in elements at the current instance stride.
     UINT GpuSceneOutputOffset() const;
     // Both VOB passes: the scene's opaque or alpha-tested list, with its GPU-written count.
-    void DrawGpuSceneVobs( bool alphaTested );
+    void DrawGpuSceneVobs( bool alphaTested, Rhi::CommandSignature* sig = nullptr, UINT64 argOffset = 0 );
     // Main thread, before the cascade jobs record: culls the scene's static casters into every active view and
     // builds their lists on m_CmdList. False = nothing recorded; the cascades then walk the leaves themselves.
     bool CullGpuSceneCasters( const GpuSceneCasterView* views, UINT first, UINT count );

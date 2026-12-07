@@ -4021,6 +4021,24 @@ bool D3D12GraphicsEngine::CreateVobIndirectSignature() {
         Logging::Wrn( "D3D12: failed to create the VOB indirect command signature." );
         return false;
     }
+
+    // Timing experiments (GpuDebug): the same command stream read from a later argument on.
+    m_VobExpCmdSig.Reset();
+    m_VobExpArgOffset = 0;
+    if ( GpuDebug::ExpVobPrepassB10Only() || GpuDebug::ExpVobPrepassNoConstants() ) {
+        const bool b10 = !GpuDebug::ExpVobPrepassNoConstants();
+        D3D12_COMMAND_SIGNATURE_DESC exp = sigDesc;
+        exp.pArgumentDescs = b10 ? &args[2] : &args[3];
+        exp.NumArgumentDescs = b10 ? 2u : 1u;
+        m_VobExpArgOffset = b10 ? offsetof( VobDrawCommand, VertexBase ) : offsetof( VobDrawCommand, Draw );
+        if ( FAILED( m_Rhi->CreateCommandSignature( &exp, b10 ? m_Pipelines.World.RootSig.Get() : nullptr,
+            m_VobExpCmdSig.ReleaseAndGetAddressOf() ) ) ) {
+            Logging::Wrn( "D3D12: VOB experiment command signature failed; the experiment is off." );
+            m_VobExpCmdSig.Reset();
+        } else {
+            Logging::Inf( "D3D12: VOB depth prepass timing experiment on ({}): materials render wrong.", b10 ? "b10 only" : "draw only" );
+        }
+    }
     return true;
 }
 
@@ -5545,29 +5563,31 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
     // wind, then DrawIndexedInstanced — replacing the per-mesh IASetVertexBuffers/table/draw the CPU path issued.
     // drawArgs (GetVobDrawArgsBuffer): the GPU-culled DEFAULT copy (instance counts patched by CullVobsGPU) when
     // culling is active, else the CPU-written UPLOAD ring.
+    Rhi::CommandSignature* const sig = m_VobExpCmdSig ? m_VobExpCmdSig.Get() : m_VobIndirectCmdSig.Get();   // GpuDebug experiments
+    const UINT64 off = m_VobExpCmdSig ? m_VobExpArgOffset : 0ull;
     if ( !splitAlpha ) {
         // Motion-G-buffer prepass: everything draws, including the far alpha-tested run — omitting it leaves
         // distant cutout pixels with no motion vector and no normal (TAA ghosting, wrong XeGTAO normals).
-        if ( cpuDraws ) m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), m_VobDrawCount, drawArgs, 0, nullptr, 0 );
-        DrawGpuSceneVobs( false );
-        DrawGpuSceneVobs( true );
+        if ( cpuDraws ) m_CmdList->ExecuteIndirect( sig, m_VobDrawCount, drawArgs, off, nullptr, 0 );
+        DrawGpuSceneVobs( false, sig, off );
+        DrawGpuSceneVobs( true, sig, off );
         return;
     }
     // drawArgs may be the GPU-culled DEFAULT copy, but CSPatchArgs only rewrites InstanceCount in place, so
     // the opaque/alpha-tested partition the CPU build laid out survives the cull. See D3D12Cull.cpp.
     if ( cpuDraws && m_VobOpaqueDrawCount > 0 ) {
-        m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), m_VobOpaqueDrawCount, drawArgs, 0, nullptr, 0 );
+        m_CmdList->ExecuteIndirect( sig, m_VobOpaqueDrawCount, drawArgs, off, nullptr, 0 );
     }
-    DrawGpuSceneVobs( false );
+    DrawGpuSceneVobs( false, sig, off );
     // The alpha-tested run, whole — no distance trim. Leaving alpha-tested surfaces out of the prepass lets
     // grass and other later geometry draw on top of them.
     const UINT alphaCount = cpuDraws ? m_VobDrawCount - m_VobOpaqueDrawCount : 0u;
     m_CmdList->SetPipelineState( clipPso );
     if ( alphaCount > 0 ) {
-        m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), alphaCount, drawArgs,
-            static_cast<UINT64>( m_VobOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );
+        m_CmdList->ExecuteIndirect( sig, alphaCount, drawArgs,
+            off + static_cast<UINT64>( m_VobOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );
     }
-    DrawGpuSceneVobs( true );
+    DrawGpuSceneVobs( true, sig, off );
 }
 
 

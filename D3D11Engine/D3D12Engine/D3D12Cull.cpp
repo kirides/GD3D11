@@ -282,11 +282,11 @@ UINT D3D12GraphicsEngine::GpuSceneOutputOffset() const {
 }
 
 
-void D3D12GraphicsEngine::DrawGpuSceneVobs( bool alphaTested ) {
+void D3D12GraphicsEngine::DrawGpuSceneVobs( bool alphaTested, Rhi::CommandSignature* sig, UINT64 argOffset ) {
     if ( !m_GpuSceneActive || !m_GpuScene->ArgsDrawable ) return;
     const UINT capacity = m_GpuScene->CommandCapacity();
-    m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), capacity, m_GpuScene->Args(),
-        alphaTested ? static_cast<UINT64>( capacity ) * sizeof( VobDrawCommand ) : 0ull,
+    m_CmdList->ExecuteIndirect( sig ? sig : m_VobIndirectCmdSig.Get(), capacity, m_GpuScene->Args(),
+        argOffset + ( alphaTested ? static_cast<UINT64>( capacity ) * sizeof( VobDrawCommand ) : 0ull ),
         m_GpuScene->ArgCount(), alphaTested ? sizeof( uint32_t ) : 0u );
 }
 

@@ -117,5 +117,11 @@ namespace GpuDebug {
     inline bool ExpWorldMaxCount() { static const bool s = CommandLineHas( "-GPUEXPMAXCOUNT" ); return s; }
     /** A/B switch: the G-buffer / visibility-buffer prepasses draw their opaque prefix through the alpha-clipping
         pixel shaders again (as before the opaque twins), instead of the clip-free early-depth ones. */
+    /** Timing experiments only, render WRONG materials: the main-view VOB depth prepass drops per-draw constants.
+        -GPUEXPVOBB10 keeps only b10 { VertexBase, InstanceBase } (geometry stays right with vertex pulling);
+        -GPUEXPVOBNOCONST drops all three (draw-only; geometry is right only with [Debug] VertexPulling=0).
+        Shows whether D3D12's cost follows the number of constant arguments or any constant at all. */
+    inline bool ExpVobPrepassB10Only() { static const bool s = CommandLineHas( "-GPUEXPVOBB10" ); return s; }
+    inline bool ExpVobPrepassNoConstants() { static const bool s = CommandLineHas( "-GPUEXPVOBNOCONST" ); return s; }
     inline bool ClipOpaqueGBuf() { static const bool s = CommandLineHas( "-GPUCLIPOPAQUEGBUF" ); return s; }
 }
