@@ -112,4 +112,7 @@ namespace GpuDebug {
     /** Timing experiment only, renders WRONG: the main-view opaque world prepass drops its per-draw b6 constants
         (draw-only signature), so the visibility buffer holds stale draw keys. Measures what the constants cost. */
     inline bool ExpWorldPrepassNoConstants() { static const bool s = CommandLineHas( "-GPUEXPNOCONST" ); return s; }
+    /** Timing experiment, may drop draws: the GPU world's material ExecuteIndirects use max count 1024 instead of
+        the cluster count. Shows whether their cost follows the max count rather than the commands drawn. */
+    inline bool ExpWorldMaxCount() { static const bool s = CommandLineHas( "-GPUEXPMAXCOUNT" ); return s; }
 }

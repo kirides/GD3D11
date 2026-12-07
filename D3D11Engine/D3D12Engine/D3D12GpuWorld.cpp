@@ -4,6 +4,7 @@
 #include "D3D12GraphicsEngine.h"
 #include "D3D12GpuScene.h"
 #include "D3D12GpuTimers.h"
+#include "../RHI/GpuDebug.h"
 #include "D3D12VertexBuffer.h"
 #include "../Engine.h"
 #include "../GothicAPI.h"
@@ -478,6 +479,11 @@ bool D3D12GpuWorld::BeginFrame( Rhi::CmdList& cmd ) {
     if ( m_StatsPending[f] && m_StatsPtr[f] && m_E.m_GpuTimers ) {
         static constexpr const char* kNames[kStatViews] = { "tris early", "tris late", "tris csm0", "tris csm1", "tris csm2" };
         for ( UINT s = 0; s < kStatViews; ++s ) m_E.m_GpuTimers->Note( kNames[s], m_StatsPtr[f][s * 4 + 2] / 3.0 );
+        // Commands the GPU emitted per view (opaque + alpha), against the ExecuteIndirect max count m_Capacity.
+        static constexpr const char* kCmdNames[kStatViews] = { "cmds early", "cmds late", "cmds csm0", "cmds csm1", "cmds csm2" };
+        for ( UINT s = 0; s < kStatViews; ++s )
+            m_E.m_GpuTimers->Note( kCmdNames[s], static_cast<double>( m_StatsPtr[f][s * 4] ) + m_StatsPtr[f][s * 4 + 1] );
+        m_E.m_GpuTimers->Note( "cmd capacity", m_Capacity );
     }
     m_StatsPending[f] = false;
     ProcessFeedback();
@@ -699,7 +705,9 @@ void D3D12GpuWorld::RecordStats( Rhi::CmdList& cmd ) {
 
 
 void D3D12GpuWorld::Draw( Rhi::CmdList& cmd, UINT view, bool alphaTested ) const {
-    cmd.ExecuteIndirect( m_E.m_WorldIndirectCmdSig.Get(), m_Capacity, m_Args[view].Get(),
+    // -GPUEXPMAXCOUNT (timing experiment, may drop draws): a small max count, to see whether the cost follows it.
+    const UINT maxCount = GpuDebug::ExpWorldMaxCount() ? std::min( m_Capacity, 1024u ) : m_Capacity;
+    cmd.ExecuteIndirect( m_E.m_WorldIndirectCmdSig.Get(), maxCount, m_Args[view].Get(),
         alphaTested ? static_cast<UINT64>( m_Capacity ) * kCommandStride : 0ull,
         m_ArgCount[view].Get(), alphaTested ? sizeof( uint32_t ) : 0u );
 }
