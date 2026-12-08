@@ -4943,6 +4943,10 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
             count += static_cast<UINT>( alphaAttachCmds.size() );
         }
         m_AttachDrawCount = count;
+        // Vertex pulling: StartInstanceLocation names the command for the VOB_CMD_STREAM attachment PSOs (the pulled
+        // VS walks InstanceBase, which the vis-buffer resolve and pick read too).
+        if ( m_VertexPullWorld )
+            for ( UINT i = 0; i < count; ++i ) cmds[i].Draw.StartInstanceLocation = i;
     }
 }
 
@@ -6279,7 +6283,16 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
                               wp.DepthPrepassVobAttachGBufOpaquePSO.Get(), wp.DepthPrepassVobAttachGBufOpaquePSOPull.Get(), nullptr )
             : ( wp.DepthPrepassVobAttachNoAlphaPSO ? PullPick( wp.DepthPrepassVobAttachNoAlphaPSO.Get(), wp.DepthPrepassVobAttachNoAlphaPSOPull.Get() ) : clipPso );
         const bool attachSplit = opaquePso != clipPso;
-        m_CmdList->SetPipelineState( opaquePso );
+        // VOB_CMD_STREAM: per-draw data from the attachment list itself (vertex slot 2), draw-only signature.
+        Rhi::PipelineState* const streamClip = attachGbuf ? wp.DepthPrepassVobAttachGBufPSOStream.Get() : wp.DepthPrepassVobAttachPSOStream.Get();
+        Rhi::PipelineState* const streamOpaque = !attachSplit ? streamClip
+            : attachGbuf ? wp.DepthPrepassVobAttachGBufOpaquePSOStream.Get() : wp.DepthPrepassVobAttachNoAlphaPSOStream.Get();
+        const bool stream = m_VertexPullWorld && streamClip && streamOpaque && m_VobDrawOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
+        Rhi::PipelineState* const attachClip = stream ? streamClip : clipPso;
+        Rhi::PipelineState* const attachOpaque = stream ? streamOpaque : opaquePso;
+        Rhi::CommandSignature* const sig = stream ? m_VobDrawOnlyCmdSig.Get() : m_VobIndirectCmdSig.Get();
+        const UINT64 off = stream ? offsetof( VobDrawCommand, Draw ) : 0ull;
+        m_CmdList->SetPipelineState( attachOpaque );
         m_CmdList->SetGraphicsRootSignature( m_Pipelines.World.RootSig.Get() );
         m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
         if ( attachGbuf ) m_CmdList->SetGraphicsRootConstantBufferView( 13, motionCb );   // b5 MotionCB
@@ -6290,19 +6303,17 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         m_CmdList->RSSetScissorRects( 1, &sc );
         m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
         BindAttachArenaIA( m_CmdList, &m_Pipelines.World.VobPull );
+        if ( stream ) BindVobCmdStream( m_AttachDrawArgs[m_FrameIndex].Get() );
         if ( !attachSplit ) {
-            m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), m_AttachDrawCount,
-                m_AttachDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
+            m_CmdList->ExecuteIndirect( sig, m_AttachDrawCount, m_AttachDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
         } else {
             if ( m_AttachOpaqueDrawCount > 0 ) {
-                m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), m_AttachOpaqueDrawCount,
-                    m_AttachDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
+                m_CmdList->ExecuteIndirect( sig, m_AttachOpaqueDrawCount, m_AttachDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
             }
             if ( m_AttachDrawCount > m_AttachOpaqueDrawCount ) {
-                m_CmdList->SetPipelineState( clipPso );
-                m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(),
-                    m_AttachDrawCount - m_AttachOpaqueDrawCount, m_AttachDrawArgs[m_FrameIndex].Get(),
-                    static_cast<UINT64>( m_AttachOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );
+                m_CmdList->SetPipelineState( attachClip );
+                m_CmdList->ExecuteIndirect( sig, m_AttachDrawCount - m_AttachOpaqueDrawCount, m_AttachDrawArgs[m_FrameIndex].Get(),
+                    off + static_cast<UINT64>( m_AttachOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );
             }
         }
     }

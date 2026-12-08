@@ -1480,6 +1480,19 @@ bool D3D12PipelineState::CreateDepthPrepass() {
             CreateWorldStreamTwin( noAlpha, World.VobStreamDepthVsBlob.Get(), nullptr, World.DepthPrepassVobNoAlphaPSOStream.ReleaseAndGetAddressOf(), "VOB depth prepass no-alpha", true );
         }
     }
+    // Node attachments: the same twins over VSDepthAttach (Fatness/Scaling), for the prepass and the cascades.
+    World.DepthPrepassVobAttachPSOStream.Reset();
+    World.DepthPrepassVobAttachNoAlphaPSOStream.Reset();
+    World.VobStreamAttachDepthVsBlob.Reset();
+    if ( World.DepthPrepassVobAttachPSOPull && World.VobStreamClipPsBlob
+        && CompileWorldStream( "VSDepthAttach", Shadermodel_VS, false, World.VobStreamAttachDepthVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) ) {
+        CreateWorldStreamTwin( pso, World.VobStreamAttachDepthVsBlob.Get(), World.VobStreamClipPsBlob.Get(), World.DepthPrepassVobAttachPSOStream.ReleaseAndGetAddressOf(), "VOB attachment depth prepass", true );
+        if ( World.DepthPrepassVobAttachNoAlphaPSO ) {
+            Rhi::GraphicsPipelineStateDesc noAlpha = pso;
+            noAlpha.PS = {};
+            CreateWorldStreamTwin( noAlpha, World.VobStreamAttachDepthVsBlob.Get(), nullptr, World.DepthPrepassVobAttachNoAlphaPSOStream.ReleaseAndGetAddressOf(), "VOB attachment depth prepass no-alpha", true );
+        }
+    }
 
     if ( !CreateDepthPrepassGBuf() ) {
         // Non-fatal by design: the plain depth-only PSOs above are untouched and still drive a correct frame.
@@ -1493,6 +1506,7 @@ bool D3D12PipelineState::CreateDepthPrepass() {
         World.DepthPrepassVobGBufPSOStream.Reset(); World.DepthPrepassVobGBufOpaquePSOStream.Reset();
         World.DepthPrepassVobGBufOpaquePSO.Reset(); World.DepthPrepassVobGBufOpaquePSOPull.Reset();
         World.DepthPrepassVobAttachGBufOpaquePSO.Reset(); World.DepthPrepassVobAttachGBufOpaquePSOPull.Reset();
+        World.DepthPrepassVobAttachGBufPSOStream.Reset(); World.DepthPrepassVobAttachGBufOpaquePSOStream.Reset();
     }
     return true;
 }
@@ -1638,6 +1652,14 @@ bool D3D12PipelineState::CreateDepthPrepassGBuf() {
         CreatePullTwin( pso, World.DepthPrepassVobAttachGBufVsBlobPull.Get(), World.DepthPrepassVobAttachGBufPSOPull.ReleaseAndGetAddressOf(), "VOB attachment G-buffer prepass" );
     CreateOpaqueGBufTwin( pso, World.DepthPrepassVobGBufOpaquePsBlob.Get(), World.DepthPrepassVobAttachGBufPSOPull ? World.DepthPrepassVobAttachGBufVsBlobPull.Get() : nullptr,
         World.DepthPrepassVobAttachGBufOpaquePSO.ReleaseAndGetAddressOf(), World.DepthPrepassVobAttachGBufOpaquePSOPull.ReleaseAndGetAddressOf(), "VOB attachment" );
+    World.DepthPrepassVobAttachGBufPSOStream.Reset();
+    World.DepthPrepassVobAttachGBufOpaquePSOStream.Reset();
+    if ( World.DepthPrepassVobAttachGBufPSOPull && World.VobStreamClipGBufPsBlob
+        && CompileWorldStream( "VSDepthAttachGBuf", Shadermodel_VS, VisBuffer, World.VobStreamAttachGBufVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) ) {
+        CreateWorldStreamTwin( pso, World.VobStreamAttachGBufVsBlob.Get(), World.VobStreamClipGBufPsBlob.Get(), World.DepthPrepassVobAttachGBufPSOStream.ReleaseAndGetAddressOf(), "VOB attachment G-buffer prepass", true );
+        if ( World.DepthPrepassVobAttachGBufPSOStream && World.VobStreamOpaqueGBufPsBlob )
+            CreateWorldStreamTwin( pso, World.VobStreamAttachGBufVsBlob.Get(), World.VobStreamOpaqueGBufPsBlob.Get(), World.DepthPrepassVobAttachGBufOpaquePSOStream.ReleaseAndGetAddressOf(), "VOB attachment opaque G-buffer prepass", true );
+    }
     return true;
 }
 

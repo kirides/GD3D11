@@ -279,6 +279,7 @@ VS_DEPTH_OUT VSDepthAttach( VS_ENTRY_IN e )
     float3 worldPos = mul( i.iworld, float4( localPos, 1.0 ) );
     o.clip = mul( float4( worldPos, 1.0 ), ViewProj );
     o.uv = i.uv;
+    VOB_CMD_VS_STORE( o );
     return o;
 }
 
@@ -521,6 +522,7 @@ VS_GBUF_OUT VSDepthAttachGBuf( VS_GBUF_ENTRY_IN e )
     o.prevClip = mul( float4( mul( i.iprev, float4( localPos, 1.0 ) ), 1.0 ), PrevViewProj );
 #endif
     o.inst = i.iid;
+    VOB_CMD_VS_STORE( o );
     return o;
 }
 

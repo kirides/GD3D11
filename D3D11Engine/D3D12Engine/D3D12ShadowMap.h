@@ -197,6 +197,7 @@ private:
     // VOB_CMD_STREAM twins of the pulled VOB casters (World.DepthPrepassVobIndirectPSOStream): the cascades' CPU and
     // GPU scene lists draw through them with the draw-only signature (VobStreamCasters). Null keeps the root constants.
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobPSOStream, m_CasterVobNoAlphaPSOStream;
+    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobAttachPSOStream, m_CasterVobAttachNoAlphaPSOStream;   // ...for node attachments
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobAttachPSOPull, m_CasterVobAttachNoAlphaPSOPull;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterSkeletalNoAlphaPSO;
     // [Debug] VertexPulling A/B twins of the two skeletal casters (Skeletal.DepthPrepassVsBlobPull).
