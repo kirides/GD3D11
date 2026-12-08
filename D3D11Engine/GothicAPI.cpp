@@ -2449,6 +2449,9 @@ void GothicAPI::GetVisibleDecalList( std::vector<zCVob*>& decals ) {
             DropDeadEffectRef( DecalVobs, decalIdx--, "DecalVobs" );
             continue;
         }
+        // Cheapest test first: hidden decals skip the distance and frustum tests.
+        if ( !it->GetVisual() || !it->GetShowVisual() )
+            continue;
         XMStoreFloat( &dist, XMVector3LengthSq( it->GetPositionWorldXM() - camPos ) );
         if ( dist > vVfxRangeSq )
             continue;
@@ -2457,9 +2460,7 @@ void GothicAPI::GetVisibleDecalList( std::vector<zCVob*>& decals ) {
             continue;
         }
 
-        if ( it->GetVisual() && it->GetShowVisual() ) {
-            decalDistances.emplace_back( it, dist);
-        }
+        decalDistances.emplace_back( it, dist );
     }
 
     // Sort back to front

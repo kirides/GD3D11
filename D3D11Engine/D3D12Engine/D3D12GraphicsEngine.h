@@ -998,6 +998,10 @@ private:
     void DrawTransparencyQueue();
     void DrawGhostRun( std::span<const TransparentItem> items );
     void DrawDecalRun( std::span<const TransparentItem> items );
+    // This frame's visible decals (GetVisibleDecalList), collected once by the opaque decal pass and reused by
+    // CollectTransparencyQueue; m_FrameDecalsReady drops at the end of that collection.
+    std::vector<zCVob*> m_FrameDecals;
+    bool m_FrameDecalsReady = false;
     void DrawQuadMarkRun( std::span<const TransparentItem> items );
     void DrawPolyStripRun( std::span<const TransparentItem> items );
     void DrawVobAlphaRun( std::span<const TransparentItem> items );

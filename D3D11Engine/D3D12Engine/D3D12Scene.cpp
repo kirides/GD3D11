@@ -3222,13 +3222,14 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 
 	// Opaque/alpha-test decals only; the blended ones are transparency-queue content.
 	{
-		static std::vector<zCVob*> decals;
-		decals.clear();
-		Engine::GAPI->GetVisibleDecalList( decals );
+		// Collected once per frame: CollectTransparencyQueue below takes the blended ones from the same list.
+		m_FrameDecals.clear();
+		Engine::GAPI->GetVisibleDecalList( m_FrameDecals );
+		m_FrameDecalsReady = true;
 
 		DX_ZONE( m_CmdList.Get(), "Draw decals (opaque)" );
 		TracyD3D12ZoneCGX( m_CmdList.Get(), "Draw decals (opaque)" );
-		DrawDecalList( decals, true );
+		DrawDecalList( m_FrameDecals, true );
 	}
 	// Only the opaque passes above shade the surface the shadow mask was traced for
 	m_RtShadowMaskSlot = UINT_MAX;
