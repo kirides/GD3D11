@@ -2182,6 +2182,34 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 
 	if ( gpu.empty() ) return;
 
+	// Resolve each decal's texture once per run of the same texture: not-yet-cached surfaces are SKIPPED, never
+	// drawn with a fallback (the 1x1 OPAQUE BLACK texture would rasterize as a solid black quad, since alpha 1
+	// passes both the lit pass's clip and the blend pass's alpha; D3D11's draw loop `continue`s likewise).
+	// Pulled (VERTEX_PULL): the texture's heap slot rides in the instance (Color.y, Decal.hlsl texSlot), so decals
+	// with different textures share a draw and only a PSO change splits it.
+	const bool pulled = m_VertexPullWorld && m_Pipelines.Decal.LitPSOPull;
+	static std::vector<UINT> texSlot;   // UINT_MAX: not drawable this frame
+	texSlot.assign( gpu.size(), UINT_MAX );
+	{
+		zCTexture* prev = nullptr;
+		UINT prevSlot = UINT_MAX;
+		for ( size_t i = 0; i < gpu.size(); ++i ) {
+			zCTexture* tex = meta[i].texture;
+			if ( tex != prev ) {
+				prev = tex;
+				prevSlot = UINT_MAX;
+				if ( tex->CacheIn( 0.6f ) == zRES_CACHED_IN ) {
+					MyDirectDrawSurface7* surface = tex->GetSurface();
+					GfxTexture* gfx = surface ? surface->GetEngineTexture() : nullptr;
+					D3D12Texture* d12 = gfx ? D3D12Texture::From( gfx ) : nullptr;
+					if ( d12 && d12->HasSRV() ) prevSlot = d12->GetSrvSlot();
+				}
+			}
+			texSlot[i] = prevSlot;
+			if ( pulled && prevSlot != UINT_MAX ) memcpy( &gpu[i].Color.y, &prevSlot, sizeof( UINT ) );
+		}
+	}
+
 	// Snapshot the instances into this frame's ring; bind as the slot-1 stream (StartInstanceLocation picks
 	// each decal, so we keep the exact submission order without splitting the memcpy).
 	const UINT frame = m_FrameIndex;
@@ -2227,7 +2255,6 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 	m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 
 	// Pulled: quad VB + the whole frame ring are the t6/t7 root SRVs; b8 carries this pass's first element, and each draw adds its own index.
-	const bool pulled = m_VertexPullWorld && m_Pipelines.Decal.LitPSOPull;
 	const UINT pullParam = m_Pipelines.Decal.PullRootParam;
 	const UINT firstInstance = instOffset / static_cast<UINT>( sizeof( DecalInstanceInfo ) );   // the ring advances in whole instances
 	if ( pulled ) {
@@ -2249,8 +2276,9 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 	zCTexture* lastTex = nullptr;
 	unsigned int drawnTris = 0;
 
-	// Consecutive decals with the same texture and blend PSO go out as ONE instanced draw: instances rasterize in
-	// order, so back-to-front blending is unchanged, and each draw costs real CPU time (about 3x on Vulkan, cpu1).
+	// Consecutive decals with the same blend PSO (and, on the input assembler, the same texture) go out as ONE
+	// instanced draw: instances rasterize in order, so back-to-front blending is unchanged, and each draw costs
+	// real CPU time (about 3x on Vulkan, cpu1).
 	UINT runFirst = 0, runCount = 0;
 	auto flushRun = [&]() {
 		if ( runCount == 0 ) return;
@@ -2266,6 +2294,7 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 	};
 
 	for ( size_t i = 0; i < gpu.size(); ++i ) {
+		if ( texSlot[i] == UINT_MAX ) continue;   // texture not resident yet (see above)
 		Rhi::PipelineState* pso = lastPso;
 		if ( !lighting ) {
 			GothicBlendStateInfo blend;
@@ -2283,28 +2312,17 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 			if ( !pso ) continue;
 		}
 
-		// Not-yet-cached surfaces are SKIPPED, never drawn with a fallback: the fallback is the 1x1 OPAQUE
-		// BLACK texture, so a decal whose texture is still streaming in used to rasterize as a solid black
-		// quad (alpha 1 passes both the lit pass's clip and the blend pass's alpha) instead of not being
-		// there yet. Same reason D3D11's draw loop `continue`s on a failed CacheIn.
 		zCTexture* tex = meta[i].texture;
-		const bool sameState = pso == lastPso && tex == lastTex;
+		const bool sameState = pso == lastPso && ( pulled || tex == lastTex );
 		if ( sameState && runCount > 0 && runFirst + runCount == i ) {
 			++runCount;   // extends the open run
 			continue;
 		}
 		flushRun();
-		if ( tex != lastTex ) {
-			if ( tex->CacheIn( 0.6f ) != zRES_CACHED_IN ) continue;
-			MyDirectDrawSurface7* surface = tex->GetSurface();
-			GfxTexture* gfx = surface ? surface->GetEngineTexture() : nullptr;
-			if ( !gfx ) continue;
-			D3D12Texture* d12 = D3D12Texture::From( gfx );
-			if ( !d12->HasSRV() ) continue;
-		}
 		if ( pso != lastPso ) { m_CmdList->SetPipelineState( pso ); lastPso = pso; }
-		if ( tex != lastTex ) {
-			m_CmdList->SetGraphicsRootDescriptorTable( 1, D3D12Texture::From( tex->GetSurface()->GetEngineTexture() )->GetSrvGpuHandle() );
+		// Pulled: the table is never sampled (the PS reads the heap slot), but stays bound to a valid texture once.
+		if ( tex != lastTex && ( !pulled || !lastTex ) ) {
+			m_CmdList->SetGraphicsRootDescriptorTable( 1, GetSrvGpuHandle( texSlot[i] ) );
 			lastTex = tex;
 		}
 		runFirst = static_cast<UINT>( i );

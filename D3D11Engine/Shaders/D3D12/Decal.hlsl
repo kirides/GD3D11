@@ -56,7 +56,7 @@ struct VS_IN
     // Per-instance model matrix (world*offset*scale), applied as mul(M, v). row_major so element k is row k in
     // both DXIL and SPIR-V: DXC's SPIR-V ignores column_major on stage inputs.
     row_major float4x4 iworld : INSTANCE_WORLD_MATRIX;
-    float4   icolor : INSTANCE_COLOR;          // .a = ghost alpha, .r = shade-lit flag, .gb unused
+    float4   icolor : INSTANCE_COLOR;          // .a = ghost alpha, .r = shade-lit flag, .g = VERTEX_PULL: asuint SRV heap slot of the texture, .b unused
 };
 // VERTEX_PULL: the shared 20 B quad ({pos, uv}, 6 verts) and the frame's 80 B DecalInstanceInfo ring ({row_major world, color}) are root
 // SRVs bound at offset 0; b8 = the draw's instance element (SV_InstanceID excludes StartInstanceLocation).
@@ -91,7 +91,16 @@ struct VS_OUT
     float3 wnrm    : TEXCOORD3;
     float  fogDist : TEXCOORD4;
     float  lit     : TEXCOORD5;
+#ifdef VERTEX_PULL
+    nointerpolation uint texSlot : TEXCOORD6;   // bindless: consecutive decals with different textures share one draw
+#endif
 };
+#ifdef VERTEX_PULL
+// Non-uniform: one draw now spans decals with different textures, and a wave can hold pixels of several.
+#define DECAL_TEXTURE_DECL( name, i ) Texture2D name = GD_HEAP_NONUNIFORM( i.texSlot )
+#else
+#define DECAL_TEXTURE_DECL( name, i ) Texture2D name = tx
+#endif
 
 VS_OUT VSMain( VS_ENTRY_IN e )
 {
@@ -102,6 +111,9 @@ VS_OUT VSMain( VS_ENTRY_IN e )
     o.uv    = i.uv;
     o.alpha = i.icolor.a;
     o.lit   = i.icolor.r;
+#ifdef VERTEX_PULL
+    o.texSlot = asuint( i.icolor.g );
+#endif
     o.wpos  = worldPos;
     // The quad lies in its local XY plane, so +Z is its face normal. The instance matrix's non-uniform XY
     // scale (DecalSize * 2, y negated) doesn't rotate that axis, so transforming it by the 3x3 is exact up to
@@ -134,7 +146,8 @@ float3 ShadeDecal( float3 albedo, float3 wpos, float3 nrm, float3 svpos, uint2 r
 
 float4 PSMainLit( VS_OUT i ) : SV_TARGET   // opaque / alpha-test cutout, fully opaque output
 {
-    float4 t = tx.Sample( smp, i.uv );
+    DECAL_TEXTURE_DECL( decalTex, i );
+    float4 t = decalTex.Sample( smp, i.uv );
     clip( t.a - 0.5 );
     // Opaque decals lie on the prepass surface, so its ray-traced mask applies
     float3 rgb = ShadeDecal( SrgbToLinear( t.rgb ), i.wpos, i.wnrm, i.clip.xyz, LoadRtShadowMask( i.clip.xy ) );
@@ -145,7 +158,8 @@ float4 PSMainLit( VS_OUT i ) : SV_TARGET   // opaque / alpha-test cutout, fully 
 
 float4 PSMainBlend( VS_OUT i ) : SV_TARGET // transparent — the PSO blend state picks add/alpha/modulate
 {
-    float4 t = tx.Sample( smp, i.uv );
+    DECAL_TEXTURE_DECL( decalTex, i );
+    float4 t = decalTex.Sample( smp, i.uv );
     float3 albedo = SrgbToLinear( t.rgb );
     // Only the true alpha-blend modes (BLEND / BLEND_TEST) are shaded. That is the case the "blazing white
     // cobweb" fix above was actually about; ADD and MUL/MUL2 must stay unlit, exactly like D3D11 draws all of
