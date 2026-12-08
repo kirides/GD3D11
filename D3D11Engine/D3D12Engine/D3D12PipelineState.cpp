@@ -109,6 +109,14 @@ static const D3D12_INPUT_ELEMENT_DESC kVobCmdStreamLayout[] = {
     { "VOBCMD", 1, DXGI_FORMAT_R32G32B32A32_UINT, 2, 16, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, UINT_MAX },   // draw key, wind min/max, VertexBase
     { "VOBCMD", 2, DXGI_FORMAT_R32_UINT,          2, 32, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, UINT_MAX },   // InstanceBase
 };
+static const D3D_SHADER_MACRO kSkelStreamDefines[] = { { "VERTEX_PULL", "1" }, { "SKEL_CMD_STREAM", "1" }, { nullptr, nullptr } };
+static const D3D_SHADER_MACRO kVisBufferSkelStreamDefines[] = { { "VISBUFFER", "1" }, { "VERTEX_PULL", "1" }, { "SKEL_CMD_STREAM", "1" }, { nullptr, nullptr } };
+// SKEL_CMD_STREAM: the SkeletalDrawCommand at StartInstanceLocation of vertex slot 2, one element per draw. Layout in
+// include/SkelCmdStream.hlsl. The pulled skeletal pipelines have no other vertex input.
+static const D3D12_INPUT_ELEMENT_DESC kSkelCmdStreamLayout[] = {
+    { "SKELCMD", 0, DXGI_FORMAT_R32G32B32_UINT, 2,  0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, UINT_MAX },   // instance row, VertexBase, draw key
+    { "SKELCMD", 1, DXGI_FORMAT_R32G32B32_UINT, 2, 12, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, UINT_MAX },   // normal, orm, diffuse
+};
 static const D3D_SHADER_MACRO kVisBufferVelocityDefines[] = { { "VISBUFFER", "1" }, { "VISBUFFER_VELOCITY", "1" }, { nullptr, nullptr } };
 
 // The prepass G-buffer targets: velocity, then the normals, or the visibility buffer when it is on (the normals
@@ -161,6 +169,31 @@ void D3D12PipelineState::CreateWorldStreamTwin( Rhi::GraphicsPipelineStateDesc d
     if ( desc.PS.pShaderBytecode ) desc.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
     if ( FAILED( m_Device->CreateGraphicsPipelineState( &desc, out ) ) ) {
         Logging::Wrn( "D3D12: world command-stream PSO unavailable ({}); it keeps its per-draw constants.", what );
+        *out = nullptr;
+    }
+}
+
+bool D3D12PipelineState::CompileSkelStream( const char* entry, const char* model, bool vis, Microsoft::WRL::ComPtr<ID3DBlob>& out,
+                                            D3D12_SHADER_VISIBILITY visibility ) {
+    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", entry, model, out.ReleaseAndGetAddressOf(), vis ? kVisBufferSkelStreamDefines : kSkelStreamDefines ) ) {
+        Logging::Wrn( "D3D12: Skeletal.hlsl {} (SKEL_CMD_STREAM) failed to compile; skeletals keep their per-draw constants.", entry );
+        out.Reset();
+        return false;
+    }
+    if ( D3D12RootLayout* layout = GetLayout( "Skeletal" ) ) {
+        const std::string name = std::string( "Skeletal.hlsl:" ) + entry + "[stream]";
+        layout->ValidateShaders( { { out.Get(), name.c_str(), visibility } } );
+    }
+    return true;
+}
+
+void D3D12PipelineState::CreateSkelStreamTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* vs, ID3DBlob* ps, Rhi::PipelineState** out, const char* what ) {
+    if ( !vs || ( desc.PS.pShaderBytecode && !ps ) ) return;
+    desc.InputLayout = { kSkelCmdStreamLayout, _countof( kSkelCmdStreamLayout ) };
+    desc.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
+    if ( desc.PS.pShaderBytecode ) desc.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+    if ( FAILED( m_Device->CreateGraphicsPipelineState( &desc, out ) ) ) {
+        Logging::Wrn( "D3D12: skeletal command-stream PSO unavailable ({}); it keeps its per-draw constants.", what );
         *out = nullptr;
     }
 }
@@ -2393,6 +2426,21 @@ bool D3D12PipelineState::CreateSkeletal() {
             CreatePullTwin( noAlpha, Skeletal.DepthPrepassVsBlobPull.Get(), Skeletal.DepthPrepassNoAlphaPSOPull.ReleaseAndGetAddressOf(), "skeletal depth prepass no-alpha" );
         }
     }
+    // SKEL_CMD_STREAM twins (see Skeletal.DepthPrepassPSOStream). Optional; only with the pulled PSOs.
+    Skeletal.DepthPrepassPSOStream.Reset();
+    Skeletal.DepthPrepassNoAlphaPSOStream.Reset();
+    Skeletal.StreamShadowClipPsBlob.Reset();
+    if ( Skeletal.DepthPrepassPSOPull && CompileSkelStream( "VSDepth", Shadermodel_VS, false, Skeletal.StreamDepthVsBlob, D3D12_SHADER_VISIBILITY_VERTEX ) ) {
+        if ( CompileSkelStream( "PSDepthClip", Shadermodel_PS, false, Skeletal.StreamDepthClipPsBlob, D3D12_SHADER_VISIBILITY_PIXEL ) )
+            CreateSkelStreamTwin( pso, Skeletal.StreamDepthVsBlob.Get(), Skeletal.StreamDepthClipPsBlob.Get(), Skeletal.DepthPrepassPSOStream.ReleaseAndGetAddressOf(), "skeletal depth prepass" );
+        // The shadow casters' clip PS (D3D12ShadowMap builds their PSOs over StreamDepthVsBlob).
+        CompileSkelStream( "PSShadowClip", Shadermodel_PS, false, Skeletal.StreamShadowClipPsBlob, D3D12_SHADER_VISIBILITY_PIXEL );
+        if ( Skeletal.DepthPrepassPSOStream && Skeletal.DepthPrepassNoAlphaPSO ) {
+            Rhi::GraphicsPipelineStateDesc noAlpha = pso;
+            noAlpha.PS = {};
+            CreateSkelStreamTwin( noAlpha, Skeletal.StreamDepthVsBlob.Get(), nullptr, Skeletal.DepthPrepassNoAlphaPSOStream.ReleaseAndGetAddressOf(), "skeletal depth prepass no-alpha" );
+        }
+    }
 
     // G-buffer prepass variant: motion vectors + normals for skinned meshes (the previous-frame position comes
     // posed from SkinVertices.hlsl, in the second stream). Optional —
@@ -2416,6 +2464,16 @@ bool D3D12PipelineState::CreateSkeletal() {
         } else {
             rs.ValidateShaders( { { Skeletal.DepthPrepassGBufVsBlobPull.Get(), "Skeletal.hlsl:VSDepthGBuf[pull]", D3D12_SHADER_VISIBILITY_VERTEX } } );
             CreatePullTwin( pso, Skeletal.DepthPrepassGBufVsBlobPull.Get(), Skeletal.DepthPrepassGBufPSOPull.ReleaseAndGetAddressOf(), "skeletal G-buffer prepass" );
+        }
+        // SKEL_CMD_STREAM twins of the pulled G-buffer prepass (clipping and opaque).
+        Skeletal.DepthPrepassGBufPSOStream.Reset();
+        Skeletal.DepthPrepassGBufOpaquePSOStream.Reset();
+        if ( Skeletal.DepthPrepassGBufPSOPull && CompileSkelStream( "VSDepthGBuf", Shadermodel_VS, VisBuffer, Skeletal.StreamGBufVsBlob, D3D12_SHADER_VISIBILITY_VERTEX ) ) {
+            if ( CompileSkelStream( "PSDepthClipGBuf", Shadermodel_PS, VisBuffer, Skeletal.StreamClipGBufPsBlob, D3D12_SHADER_VISIBILITY_PIXEL ) )
+                CreateSkelStreamTwin( pso, Skeletal.StreamGBufVsBlob.Get(), Skeletal.StreamClipGBufPsBlob.Get(), Skeletal.DepthPrepassGBufPSOStream.ReleaseAndGetAddressOf(), "skeletal G-buffer prepass" );
+            if ( Skeletal.DepthPrepassGBufPSOStream
+                && CompileSkelStream( "PSDepthOpaqueGBuf", Shadermodel_PS, VisBuffer, Skeletal.StreamOpaqueGBufPsBlob, D3D12_SHADER_VISIBILITY_PIXEL ) )
+                CreateSkelStreamTwin( pso, Skeletal.StreamGBufVsBlob.Get(), Skeletal.StreamOpaqueGBufPsBlob.Get(), Skeletal.DepthPrepassGBufOpaquePSOStream.ReleaseAndGetAddressOf(), "skeletal opaque G-buffer prepass" );
         }
         // Opaque-prefix twin (PSDepthOpaqueGBuf: no cutout, early depth). Optional.
         Skeletal.DepthPrepassGBufOpaquePSO.Reset();

@@ -1279,6 +1279,13 @@ private:
     static constexpr UINT kMaxSkeletalDrawCommands = 4096;   // base skinned meshes (visual x material x sub-mesh)
     static constexpr UINT kMaxAttachDrawCommands   = 4096;   // node attachments (weapons/heads/held items)
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_SkeletalIndirectCmdSig;  // b10(3) + b6(3) + DrawIndexed
+    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_SkeletalDrawOnlyCmdSig;  // DrawIndexed only, stride 44 (SKEL_CMD_STREAM)
+    /** Binds a SkeletalDrawCommand list as vertex slot 2 for the SKEL_CMD_STREAM pipelines (include/SkelCmdStream.hlsl). */
+    static void BindSkelCmdStream( D3D12CmdList& cmdList, Rhi::Resource* args ) {
+        const D3D12_VERTEX_BUFFER_VIEW vbv = { args->GetGPUVirtualAddress(), static_cast<UINT>( args->GetDesc().Width ),
+            sizeof( SkeletalDrawCommand ) };
+        cmdList->IASetVertexBuffers( 2, 1, &vbv );
+    }
     Microsoft::WRL::ComPtr<Rhi::Resource> m_SkeletalDrawArgs[kBackBufferMax];
     uint8_t* m_SkeletalDrawArgsPtr[kBackBufferMax] = {};
     UINT m_SkeletalDrawCount = 0;                    // commands built this frame (prepass + color share them)

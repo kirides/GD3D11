@@ -4649,6 +4649,14 @@ bool D3D12GraphicsEngine::CreateSkeletalIndirectSignature() {
         Logging::Wrn( "D3D12: failed to create the skeletal indirect command signature." );
         return false;
     }
+    // SKEL_CMD_STREAM: the draw arguments alone (from offsetof( SkeletalDrawCommand, Draw )); the stream carries the rest.
+    D3D12_COMMAND_SIGNATURE_DESC drawOnly = sigDesc;
+    drawOnly.pArgumentDescs = &args[2];
+    drawOnly.NumArgumentDescs = 1;
+    if ( FAILED( m_Rhi->CreateCommandSignature( &drawOnly, nullptr, m_SkeletalDrawOnlyCmdSig.ReleaseAndGetAddressOf() ) ) ) {
+        Logging::Wrn( "D3D12: skeletal draw-only command signature failed; skeletals keep their per-draw constants." );
+        m_SkeletalDrawOnlyCmdSig.Reset();
+    }
     return true;
 }
 
@@ -4795,6 +4803,10 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
             std::memcpy( cmds + count, alphaSkelCmds.data(), alphaSkelCmds.size() * sizeof( SkeletalDrawCommand ) );
             count += static_cast<UINT>( alphaSkelCmds.size() );
         }
+        // SKEL_CMD_STREAM reads the command at StartInstanceLocation (include/SkelCmdStream.hlsl); the pulled VS
+        // never reads the instance index otherwise.
+        if ( m_VertexPullWorld )
+            for ( UINT i = 0; i < count; ++i ) cmds[i].Draw.StartInstanceLocation = i;
         m_SkeletalDrawCount = count;
     }
 
@@ -6239,7 +6251,14 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
                               sp.DepthPrepassGBufOpaquePSO.Get(), sp.DepthPrepassGBufOpaquePSOPull.Get(), nullptr )
             : ( sp.DepthPrepassNoAlphaPSO ? PullPick( sp.DepthPrepassNoAlphaPSO.Get(), sp.DepthPrepassNoAlphaPSOPull.Get() ) : clipPso );
         const bool splitAlpha = opaquePso != clipPso;
-        m_CmdList->SetPipelineState( opaquePso );
+        // SKEL_CMD_STREAM twins: draw-only commands, the per-draw data from the command stream (slot 2).
+        Rhi::PipelineState* const streamClip = skelGbuf ? sp.DepthPrepassGBufPSOStream.Get() : sp.DepthPrepassPSOStream.Get();
+        Rhi::PipelineState* const streamOpaque = !splitAlpha ? streamClip
+            : ( skelGbuf ? sp.DepthPrepassGBufOpaquePSOStream.Get() : sp.DepthPrepassNoAlphaPSOStream.Get() );
+        const bool stream = m_VertexPullWorld && streamClip && streamOpaque && m_SkeletalDrawOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
+        Rhi::CommandSignature* const sig = stream ? m_SkeletalDrawOnlyCmdSig.Get() : m_SkeletalIndirectCmdSig.Get();
+        const UINT64 off = stream ? offsetof( SkeletalDrawCommand, Draw ) : 0;
+        m_CmdList->SetPipelineState( stream ? streamOpaque : opaquePso );
         m_CmdList->SetGraphicsRootSignature( m_Pipelines.Skeletal.RootSig.Get() );
         m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
         if ( skelGbuf ) m_CmdList->SetGraphicsRootConstantBufferView( 7, motionCb );   // b9 MotionCB
@@ -6247,20 +6266,20 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         m_CmdList->RSSetScissorRects( 1, &sc );
         m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
         BindSkinnedGeometry( m_CmdList, 1, m_Pipelines.Skeletal.PullRootParam );
-        // Each command sets only its b6 material consts + b10 { instance row, vertex base }, then DrawIndexed into the arena.
+        if ( stream ) BindSkelCmdStream( m_CmdList, m_SkeletalDrawArgs[m_FrameIndex].Get() );
+        // Each command sets only its b6 material consts + b10 { instance row, vertex base } (or, streamed, nothing),
+        // then DrawIndexed into the arena.
         if ( !splitAlpha ) {
-            m_CmdList->ExecuteIndirect( m_SkeletalIndirectCmdSig.Get(), m_SkeletalDrawCount,
-                m_SkeletalDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
+            m_CmdList->ExecuteIndirect( sig, m_SkeletalDrawCount, m_SkeletalDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
         } else {
             if ( m_SkeletalOpaqueDrawCount > 0 ) {
-                m_CmdList->ExecuteIndirect( m_SkeletalIndirectCmdSig.Get(), m_SkeletalOpaqueDrawCount,
-                    m_SkeletalDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
+                m_CmdList->ExecuteIndirect( sig, m_SkeletalOpaqueDrawCount, m_SkeletalDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
             }
             if ( m_SkeletalDrawCount > m_SkeletalOpaqueDrawCount ) {
-                m_CmdList->SetPipelineState( clipPso );
-                m_CmdList->ExecuteIndirect( m_SkeletalIndirectCmdSig.Get(),
+                m_CmdList->SetPipelineState( stream ? streamClip : clipPso );
+                m_CmdList->ExecuteIndirect( sig,
                     m_SkeletalDrawCount - m_SkeletalOpaqueDrawCount, m_SkeletalDrawArgs[m_FrameIndex].Get(),
-                    static_cast<UINT64>( m_SkeletalOpaqueDrawCount ) * sizeof( SkeletalDrawCommand ), nullptr, 0 );
+                    off + static_cast<UINT64>( m_SkeletalOpaqueDrawCount ) * sizeof( SkeletalDrawCommand ), nullptr, 0 );
             }
         }
     }

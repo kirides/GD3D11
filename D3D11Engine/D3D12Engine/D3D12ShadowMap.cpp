@@ -486,6 +486,18 @@ bool D3D12ShadowMap::CreateCasterPipelines() {
 			}
 		}
 		pullCaster( pso, m_E->m_Pipelines.Skeletal.DepthPrepassVsBlobPull.Get(), m_CasterSkeletalPSOPull, m_CasterSkeletalNoAlphaPSOPull, "skeletal" );
+		const D3D12PipelineState::SkeletalPipeline& sp = m_E->m_Pipelines.Skeletal;
+		m_CasterSkeletalPSOStream.Reset();
+		m_CasterSkeletalNoAlphaPSOStream.Reset();
+		if ( m_CasterSkeletalPSOPull ) {
+			m_E->m_Pipelines.CreateSkelStreamTwin( pso, sp.StreamDepthVsBlob.Get(), sp.StreamShadowClipPsBlob.Get(),
+				m_CasterSkeletalPSOStream.ReleaseAndGetAddressOf(), "shadow skeletal caster" );
+			Rhi::GraphicsPipelineStateDesc noAlpha = pso;
+			noAlpha.PS = {};
+			m_E->m_Pipelines.CreateSkelStreamTwin( noAlpha, sp.StreamDepthVsBlob.Get(), nullptr,
+				m_CasterSkeletalNoAlphaPSOStream.ReleaseAndGetAddressOf(), "shadow skeletal caster no-alpha" );
+			if ( !m_CasterSkeletalPSOStream || !m_CasterSkeletalNoAlphaPSOStream ) { m_CasterSkeletalPSOStream.Reset(); m_CasterSkeletalNoAlphaPSOStream.Reset(); }
+		}
 	}
 	return true;
 }
@@ -1372,6 +1384,9 @@ void D3D12ShadowMap::BuildCascadeSkeletals( UINT cascade ) {
 			std::memcpy( cmds + count, alphaSkel.data(), alphaSkel.size() * sizeof( SkelCmd ) );
 			count += static_cast<UINT>( alphaSkel.size() );
 		}
+		// SKEL_CMD_STREAM: StartInstanceLocation = the command's index (include/SkelCmdStream.hlsl).
+		if ( m_E->m_VertexPullWorld )
+			for ( UINT i = 0; i < count; ++i ) cmds[i].Draw.StartInstanceLocation = i;
 		m_SkelDrawCount[c] = count;
 	}
 
@@ -1764,10 +1779,19 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 		cmdList->SetGraphicsRootSignature( m_E->m_Pipelines.Skeletal.RootSig.Get() );
 		cmdList->SetGraphicsRoot32BitConstants( 0, 16, &m_CascadeViewProj[c], 0 );
 		if ( m_E->BindSkinnedGeometry( cmdList, 1, m_E->m_Pipelines.Skeletal.PullRootParam ) ) {
-			ExecuteIndirectAlphaSplit( cmdList, m_E->m_SkeletalIndirectCmdSig.Get(), m_SkelDrawArgs[c][frame].Get(), 0,
-				sizeof( D3D12GraphicsEngine::SkeletalDrawCommand ), m_SkelDrawCount[c], m_SkelOpaqueDrawCount[c],
-				m_E->PullPick( m_CasterSkeletalPSO.Get(), m_CasterSkeletalPSOPull.Get() ),
-				m_E->PullPick( m_CasterSkeletalNoAlphaPSO.Get(), m_CasterSkeletalNoAlphaPSOPull.Get() ) );
+			const bool stream = m_E->m_VertexPullWorld && m_CasterSkeletalPSOStream && m_CasterSkeletalNoAlphaPSOStream
+				&& m_E->m_SkeletalDrawOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
+			if ( stream ) {
+				D3D12GraphicsEngine::BindSkelCmdStream( cmdList, m_SkelDrawArgs[c][frame].Get() );
+				ExecuteIndirectAlphaSplit( cmdList, m_E->m_SkeletalDrawOnlyCmdSig.Get(), m_SkelDrawArgs[c][frame].Get(),
+					offsetof( D3D12GraphicsEngine::SkeletalDrawCommand, Draw ), sizeof( D3D12GraphicsEngine::SkeletalDrawCommand ),
+					m_SkelDrawCount[c], m_SkelOpaqueDrawCount[c], m_CasterSkeletalPSOStream.Get(), m_CasterSkeletalNoAlphaPSOStream.Get() );
+			} else {
+				ExecuteIndirectAlphaSplit( cmdList, m_E->m_SkeletalIndirectCmdSig.Get(), m_SkelDrawArgs[c][frame].Get(), 0,
+					sizeof( D3D12GraphicsEngine::SkeletalDrawCommand ), m_SkelDrawCount[c], m_SkelOpaqueDrawCount[c],
+					m_E->PullPick( m_CasterSkeletalPSO.Get(), m_CasterSkeletalPSOPull.Get() ),
+					m_E->PullPick( m_CasterSkeletalNoAlphaPSO.Get(), m_CasterSkeletalNoAlphaPSOPull.Get() ) );
+			}
 		}
 	}
 

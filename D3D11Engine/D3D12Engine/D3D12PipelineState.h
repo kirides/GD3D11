@@ -303,6 +303,12 @@ public:
         UINT PullRootParam = UINT_MAX;
         Microsoft::WRL::ComPtr<ID3DBlob>            VsBlobPull, DepthPrepassVsBlobPull, DepthPrepassGBufVsBlobPull;   // the CSM casters reuse DepthPrepassVsBlobPull
         Microsoft::WRL::ComPtr<Rhi::PipelineState> PSOPull, DepthPrepassPSOPull, DepthPrepassNoAlphaPSOPull, DepthPrepassGBufPSOPull;
+        // SKEL_CMD_STREAM twins of the pulled prepass PSOs (include/SkelCmdStream.hlsl): the SkeletalDrawCommand is vertex
+        // slot 2, so the skeletal ExecuteIndirects are draw-only. The CSM casters build theirs over StreamDepthVsBlob.
+        Microsoft::WRL::ComPtr<ID3DBlob>            StreamDepthVsBlob, StreamDepthClipPsBlob, StreamShadowClipPsBlob,
+                                                    StreamGBufVsBlob, StreamClipGBufPsBlob, StreamOpaqueGBufPsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassPSOStream, DepthPrepassNoAlphaPSOStream,
+                                                    DepthPrepassGBufPSOStream, DepthPrepassGBufOpaquePSOStream;
     };
     // Point-light shadow cubes: one root sig (6-face view-proj CBV at b0), three VS/PS blobs, and three single-pass
     // 6-face caster PSOs (world, VOB, and compute-skinned skeletals through the world VS). The cube
@@ -926,7 +932,12 @@ public:
     // Public: D3D12ShadowMap builds its world caster twins with it.
     void CreateWorldStreamTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* vs, ID3DBlob* ps, Rhi::PipelineState** out, const char* what,
                                 bool vob = false );   // vob: VOB_CMD_STREAM's layout (VobDrawCommand, slot 2, one element per draw)
+    /** The SKEL_CMD_STREAM twin of a pulled skeletal PSO `desc` (SkeletalDrawCommand as vertex slot 2, one element per
+        draw), with `vs`, and `ps` in place of desc's pixel shader when it has one. Optional: a failure leaves `out` null. */
+    void CreateSkelStreamTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* vs, ID3DBlob* ps, Rhi::PipelineState** out, const char* what );
 private:
+    /** Compiles a Skeletal.hlsl entry with VERTEX_PULL + SKEL_CMD_STREAM (+ VISBUFFER when `vis`); false (blob reset) on failure. */
+    bool CompileSkelStream( const char* entry, const char* model, bool vis, Microsoft::WRL::ComPtr<ID3DBlob>& out, D3D12_SHADER_VISIBILITY visibility );
     // Returns the retained root layout registered under `name`, cleared and ready to declare into.
     // Keyed by name (rather than appended) so re-running a Create*() — a shader hot-reload, say —
     // reuses its slot instead of accumulating layouts. std::map keeps references stable, which

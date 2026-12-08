@@ -202,6 +202,8 @@ private:
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterSkeletalNoAlphaPSO;
     // [Debug] VertexPulling A/B twins of the two skeletal casters (Skeletal.DepthPrepassVsBlobPull).
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterSkeletalPSOPull, m_CasterSkeletalNoAlphaPSOPull;
+    // SKEL_CMD_STREAM twins (draw-only commands, include/SkelCmdStream.hlsl).
+    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterSkeletalPSOStream, m_CasterSkeletalNoAlphaPSOStream;
     // CULL_NONE (not front-cull): grass cards are thin double-sided planes, matching Grass.PSO's own culling.
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterGrassPSO;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterGrassPSOPull;   // [Debug] VertexPulling A/B twin (Grass.DepthVsBlobPull)

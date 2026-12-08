@@ -1,5 +1,6 @@
 // Root constants: include/RootLayout_Skeletal.hlsli pushes the per-draw blocks (SkelDrawCB, MaterialCB, GhostCB).
 #include "include/RootLayout_Skeletal.hlsli"
+#include "include/SkelCmdStream.hlsl"   // SKEL_CMD_STREAM: b10/b6 come from the command stream
 cbuffer FrameCB    : register(b0) { float4x4 ViewProj; };
 // Instance record + bone palettes (t3) and the per-draw SkelInstanceRow (b10) — see include/SkeletalInstance.hlsl.
 #include "include/SkeletalInstance.hlsl"
@@ -92,10 +93,11 @@ struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : T
 #ifdef VERTEX_PULL
 #include "include/SkinnedVertexPull.hlsl"
 cbuffer SkelPullCB : register(b11) { uint SkelStreamBase; };
-struct VS_POSED_ENTRY_IN { uint vid : SV_VertexID; };
+struct VS_POSED_ENTRY_IN { uint vid : SV_VertexID; SKEL_CMD_IN };
 typedef VS_POSED_ENTRY_IN VS_POSED_DEPTH_ENTRY_IN;
 VS_POSED_IN FetchPosed( VS_POSED_ENTRY_IN e )
 {
+    SKEL_CMD_VS_LOAD( e );
     const uint v = e.vid + SkelVertexBase;
     VS_POSED_IN i;
     LoadPosUv( PosedPosUvVb( SkelStreamBase ), VF_POSED, v, i.pos, i.uv );
@@ -106,6 +108,7 @@ VS_POSED_IN FetchPosed( VS_POSED_ENTRY_IN e )
 }
 VS_POSED_DEPTH_IN FetchPosedDepth( VS_POSED_DEPTH_ENTRY_IN e )
 {
+    SKEL_CMD_VS_LOAD( e );
     VS_POSED_DEPTH_IN i;
     LoadPosUv( PosedPosUvVb( SkelStreamBase ), VF_POSED, e.vid + SkelVertexBase, i.pos, i.uv );
     return i;
@@ -193,17 +196,19 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
 // --- Depth-prepass variant (P2.9b-4b: adds skinned NPC/monster meshes to the Forward+ opaque depth prepass) ---
 // Also the CSM caster VS. Reads b0 (+ b6's diffuse index in the PS), NOT fog/light CBs — so it needs no
 // BindFrameLights (no light-loop hang).
-struct VS_DEPTH_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; };
+struct VS_DEPTH_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; SKEL_CMD_VARYING };
 VS_DEPTH_OUT VSDepth( VS_POSED_DEPTH_ENTRY_IN e )
 {
     const VS_POSED_DEPTH_IN i = FetchPosedDepth( e );
     VS_DEPTH_OUT o;
+    SKEL_CMD_VS_STORE( o );
     o.clip = mul( float4( i.pos, 1.0 ), ViewProj );
     o.uv = i.uv;
     return o;
 }
 float4 PSDepthClip( VS_DEPTH_OUT i ) : SV_TARGET
 {
+    SKEL_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     float4 t = SampleSkelDiffuse( i.uv );
     clip( t.a - 0.5 );          // same cutout as PSMain so alpha edges don't lay down depth
@@ -213,6 +218,7 @@ float4 PSDepthClip( VS_DEPTH_OUT i ) : SV_TARGET
 // warning; only alpha-clips the cutout so alpha edges don't cast solid shadows.
 void PSShadowClip( VS_DEPTH_OUT i )
 {
+    SKEL_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     clip( SampleSkelDiffuse( i.uv ).a - 0.5 );
 }
@@ -289,12 +295,14 @@ struct VS_GBUF_OUT
     float4 currClip : TEXCOORD2;
     float4 prevClip : TEXCOORD3;
     nointerpolation uint drawKey : TEXCOORD4;
+    SKEL_CMD_VARYING
 };
 
 VS_GBUF_OUT VSDepthGBuf( VS_POSED_ENTRY_IN e )
 {
     const VS_POSED_IN i = FetchPosed( e );
     VS_GBUF_OUT o;
+    SKEL_CMD_VS_STORE( o );
     o.clip     = mul( float4( i.pos, 1.0 ), ViewProj );
     o.uv       = i.uv;
     o.wnrm     = DecodeOctNormalMV( i.nrm );
@@ -310,6 +318,7 @@ VS_GBUF_OUT VSDepthGBuf( VS_POSED_ENTRY_IN e )
 
 GBUF_OUT PSDepthClipGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
 {
+    SKEL_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     clip( SampleSkelDiffuse( i.uv ).a - 0.5 );   // identical cutout to PSDepthClip
     return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPack( i.drawKey, prim ) );
