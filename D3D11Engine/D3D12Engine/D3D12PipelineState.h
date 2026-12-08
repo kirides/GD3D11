@@ -266,6 +266,7 @@ public:
         Microsoft::WRL::ComPtr<ID3DBlob>            VsBlob;
         Microsoft::WRL::ComPtr<ID3DBlob>            LitPsBlob;
         Microsoft::WRL::ComPtr<ID3DBlob>            BlendPsBlob;
+        Microsoft::WRL::ComPtr<ID3DBlob>            LitPsBlobPull, BlendPsBlobPull;   // DECAL_BINDLESS: texture slot from the pulled instance
         Microsoft::WRL::ComPtr<Rhi::PipelineState> LitPSO;   // opaque/alpha-test, depth-write on
         std::unordered_map<uint32_t, Microsoft::WRL::ComPtr<Rhi::PipelineState>> BlendPipelines; // key = BlendKey (| bit 31 = pulled twin)
         // [Debug] VertexPulling A/B: VERTEX_PULL=1 VS + LitPSOPull. PullRootParam = t6 quad VB root SRV, +1 = t7 instance ring, +2 = b8 { first instance }.

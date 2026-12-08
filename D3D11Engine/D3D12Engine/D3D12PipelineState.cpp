@@ -2105,14 +2105,23 @@ bool D3D12PipelineState::CreateDecal() {
         return false;
     }
 
-    if ( !m_Shaders->CompileFromFile( "Decal.hlsl", "VSMain", Shadermodel_VS, Decal.VsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
+    // The pulled PSOs' pixel shaders read each decal's texture slot from the instance (DECAL_BINDLESS).
+    const D3D_SHADER_MACRO bindlessDefines[] = { { "DECAL_BINDLESS", "1" }, { nullptr, nullptr } };
+    const D3D_SHADER_MACRO bindlessRtDefines[] = { { "DECAL_BINDLESS", "1" }, { "RT_SUN_INLINE", device->GetCaps().RayQuery ? "1" : "0" }, { nullptr, nullptr } };
+    if ( !m_Shaders->CompileFromFile( "Decal.hlsl", "VSMain", Shadermodel_VS, Decal.VsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines )
+        || !m_Shaders->CompileFromFile( "Decal.hlsl", "PSMainLit", Shadermodel_PS, Decal.LitPsBlobPull.ReleaseAndGetAddressOf(), bindlessDefines )
+        || !m_Shaders->CompileFromFile( "Decal.hlsl", "PSMainBlend", Shadermodel_PS, Decal.BlendPsBlobPull.ReleaseAndGetAddressOf(), bindlessRtDefines ) ) {
+        Decal.VsBlobPull.Reset();
         VertexPullFailed = true;
+    }
 
     rs.ValidateShaders( {
         { Decal.VsBlobPull.Get(),  "Decal.hlsl:VSMain[pull]", D3D12_SHADER_VISIBILITY_VERTEX },
         { Decal.VsBlob.Get(),      "Decal.hlsl:VSMain",      D3D12_SHADER_VISIBILITY_VERTEX },
         { Decal.LitPsBlob.Get(),   "Decal.hlsl:PSMainLit",   D3D12_SHADER_VISIBILITY_PIXEL  },
         { Decal.BlendPsBlob.Get(), "Decal.hlsl:PSMainBlend", D3D12_SHADER_VISIBILITY_PIXEL  },
+        { Decal.LitPsBlobPull.Get(),   "Decal.hlsl:PSMainLit[bindless]",   D3D12_SHADER_VISIBILITY_PIXEL },
+        { Decal.BlendPsBlobPull.Get(), "Decal.hlsl:PSMainBlend[bindless]", D3D12_SHADER_VISIBILITY_PIXEL },
     } );
 
     // Lit / opaque PSO: alpha-test cutout, depth test GREATER_EQUAL + WRITE (draws with the opaque scene).
@@ -2140,7 +2149,11 @@ bool D3D12PipelineState::CreateDecal() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (decal lit)." );
         return false;
     }
-    CreatePullTwin( pso, Decal.VsBlobPull.Get(), Decal.LitPSOPull.ReleaseAndGetAddressOf(), "decal lit" );
+    if ( Decal.LitPsBlobPull ) {
+        Rhi::GraphicsPipelineStateDesc pull = pso;
+        pull.PS = { Decal.LitPsBlobPull->GetBufferPointer(), Decal.LitPsBlobPull->GetBufferSize() };
+        CreatePullTwin( pull, Decal.VsBlobPull.Get(), Decal.LitPSOPull.ReleaseAndGetAddressOf(), "decal lit" );
+    }
 
     // Warm the common transparent (alpha) PSO so the first blended decal never stalls.
     GothicBlendStateInfo defaultBlend;
@@ -2164,7 +2177,9 @@ Rhi::PipelineState* D3D12PipelineState::GetOrCreateDecalBlendPipeline( const Got
     ID3DBlob* vs = pulled ? Decal.VsBlobPull.Get() : Decal.VsBlob.Get();
     if ( !vs ) return nullptr;
     pso.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
-    pso.PS = { Decal.BlendPsBlob->GetBufferPointer(), Decal.BlendPsBlob->GetBufferSize() };
+    ID3DBlob* ps = pulled ? Decal.BlendPsBlobPull.Get() : Decal.BlendPsBlob.Get();
+    if ( !ps ) return nullptr;
+    pso.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
     pso.InputLayout = pulled ? D3D12_INPUT_LAYOUT_DESC{ nullptr, 0 } : D3D12_INPUT_LAYOUT_DESC{ kDecalInputLayout, _countof( kDecalInputLayout ) };
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pso.NumRenderTargets = 1;

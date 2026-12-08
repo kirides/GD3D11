@@ -91,11 +91,13 @@ struct VS_OUT
     float3 wnrm    : TEXCOORD3;
     float  fogDist : TEXCOORD4;
     float  lit     : TEXCOORD5;
-#ifdef VERTEX_PULL
+#if defined( VERTEX_PULL ) || defined( DECAL_BINDLESS )
     nointerpolation uint texSlot : TEXCOORD6;   // bindless: consecutive decals with different textures share one draw
 #endif
 };
-#ifdef VERTEX_PULL
+// The pulled VS writes texSlot; DECAL_BINDLESS is the pixel-shader twin that reads it (the PS is compiled without
+// VERTEX_PULL, so the pulled PSOs take their own PS blobs, Decal.LitPsBlobPull / BlendPsBlobPull).
+#ifdef DECAL_BINDLESS
 // Non-uniform: one draw now spans decals with different textures, and a wave can hold pixels of several.
 #define DECAL_TEXTURE_DECL( name, i ) Texture2D name = GD_HEAP_NONUNIFORM( i.texSlot )
 #else
