@@ -54,7 +54,7 @@ private:
     void LogTree( double frames );
 
     Microsoft::WRL::ComPtr<ID3D12QueryHeap> m_Heap;
-    uint64_t m_VkPool = 0;            // Vulkan: VkQueryPool, read and reset from the host
+    uint64_t m_VkPool = 0;            // Vulkan: VkQueryPool, copied into m_Readback and reset on the GPU
     Rhi::Device* m_Device = nullptr;
     std::vector<uint64_t> m_VkTimes;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_Readback;

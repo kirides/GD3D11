@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <format>
+#include <cstring>
 
 using Microsoft::WRL::ComPtr;
 
@@ -28,6 +29,23 @@ bool D3D12GpuTimers::Init( Rhi::Device* device, UINT frameSlots, bool vulkan ) {
         if ( !m_VkPool ) return false;
         m_Device = device;
         m_FrameSlots = frameSlots;
+        // The GPU copies each frame's { value, availability } pairs here (VulkanRhi::CopyTimestamps), like D3D12's resolve.
+        D3D12_RESOURCE_DESC rd = {};
+        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        rd.Width = static_cast<UINT64>( 2 * kMaxZones * frameSlots ) * 2 * sizeof( uint64_t );
+        rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
+        rd.Format = DXGI_FORMAT_UNKNOWN; rd.SampleDesc.Count = 1;
+        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        void* vkMapped = nullptr;
+        if ( FAILED( device->CreateResource( D3D12_HEAP_TYPE_READBACK, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, m_Readback.ReleaseAndGetAddressOf() ) )
+            || FAILED( m_Readback->Map( 0, nullptr, &vkMapped ) ) ) {
+            VulkanRhi::DestroyTimestampPool( device, m_VkPool );
+            m_VkPool = 0;
+            m_Readback.Reset();
+            return false;
+        }
+        std::memset( vkMapped, 0, static_cast<size_t>( rd.Width ) );
+        m_ReadbackPtr = static_cast<const uint64_t*>( vkMapped );
         m_Zones.assign( frameSlots, {} );
         m_VkTimes.resize( 2 * kMaxZones );
         m_Paths.assign( 1, Path{ "", 0u, 0.0, 0u } );
@@ -97,8 +115,10 @@ void D3D12GpuTimers::BeginFrame( UINT frameIndex ) {
     std::vector<Zone>& zones = m_Zones[m_Frame];
     if ( !zones.empty() ) {
         if ( m_VkPool ) {
-            VulkanRhi::ReadTimestamps( m_Device, m_VkPool, m_Frame * kMaxZones * 2, static_cast<uint32_t>( zones.size() ) * 2,
-                m_VkTimes.data() );
+            // { value, availability } pairs the GPU copied at this slot's Resolve (its frame has retired by now).
+            const uint64_t* pairs = m_ReadbackPtr + 2 * ( 2 * kMaxZones * m_Frame );
+            const size_t n = zones.size() * 2;
+            for ( size_t i = 0; i < n; ++i ) m_VkTimes[i] = pairs[i * 2 + 1] ? pairs[i * 2] : 0;
         }
         const uint64_t* t = m_VkPool ? m_VkTimes.data() : m_ReadbackPtr + 2 * kMaxZones * m_Frame;
         for ( const Zone& z : zones ) {
@@ -176,8 +196,12 @@ void D3D12GpuTimers::Resolve( Rhi::CmdList& cmd ) {
         m_Resolved = true;
         n = static_cast<UINT>( m_Zones[m_Frame].size() );
     }
-    if ( m_VkPool || n == 0 ) return;   // Vulkan reads the pool from the host
+    if ( n == 0 ) return;
     const UINT first = m_Frame * kMaxZones * 2;
+    if ( m_VkPool ) {
+        VulkanRhi::CopyTimestamps( cmd.Get(), m_VkPool, first, n * 2, m_Readback.Get(), static_cast<uint64_t>( first ) * 2 * sizeof( uint64_t ) );
+        return;
+    }
     D3D12Rhi::Native( cmd.Get() )->ResolveQueryData( m_Heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first, n * 2,
         D3D12Rhi::Native( m_Readback.Get() ), static_cast<UINT64>( first ) * sizeof( uint64_t ) );
 }
