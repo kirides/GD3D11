@@ -76,11 +76,15 @@ float4 PSResolveVob( VS_RESOLVE_OUT input ) : SV_Target
     if ( !VisResolves( v, rp ) ) discard;
 
     const uint kind = VisKind( v ), index = VisDraw( v );
-    const bool attach = kind == kVisKindAttach;
+    // Attachments have their own pass (VIS_RS_ATTACH is never set together with VIS_RS_VOBS / VIS_RS_SCENE, and
+    // VisResolves let only that pass's kinds through), so `attach` and the arena slots below are uniform. Reading
+    // them per pixel made the vertex buffer a non-uniform descriptor, which on Vulkan cost a waterfall loop and
+    // register spills (RGA: 166 VGPRs + 144 B scratch against D3D12's 144).
+    const bool attach = ( Flags & VIS_RS_ATTACH ) != 0u;
     VobCommand c;
-    if ( kind == kVisKindVob ) c = LoadVobCommand( VisVobArgs, GD_HEAP_BAB( VobIbSlot ), index, v );
-    else if ( kind == kVisKindVobScene ) c = LoadVobCommand( VisSceneArgs, GD_HEAP_BAB( VobIbSlot ), index, v );
-    else c = LoadVobCommand( VisVobArgs, GD_HEAP_BAB( AttachIbSlot ), index, v );   // the attachment list, see above
+    if ( attach ) c = LoadVobCommand( VisVobArgs, GD_HEAP_BAB( AttachIbSlot ), index, v );   // the attachment list, see above
+    else if ( kind == kVisKindVob ) c = LoadVobCommand( VisVobArgs, GD_HEAP_BAB( VobIbSlot ), index, v );
+    else c = LoadVobCommand( VisSceneArgs, GD_HEAP_BAB( VobIbSlot ), index, v );
     MatNormalIndex = c.normal;
     MatOrmIndex = c.orm;
     MatDiffuseIndex = c.diffuse;
@@ -95,7 +99,7 @@ float4 PSResolveVob( VS_RESOLVE_OUT input ) : SV_Target
     w.MaxHeight = c.windHeights.y;
 
     // The three vertices, as VSMain or VSMainAttach output them.
-    const GD_HEAP_BAB_NONUNIFORM_T vb = GD_HEAP_BAB_NONUNIFORM( attach ? AttachVbSlot : VobVbSlot );
+    const GD_HEAP_BAB_T vb = GD_HEAP_BAB( attach ? AttachVbSlot : VobVbSlot );
     float3 wpos[3], wnrm[3];
     float2 uv[3];
     float3 hc[3];   // clip x, y, w
