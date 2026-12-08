@@ -86,7 +86,7 @@ float4 PSResolveWorld( VS_RESOLVE_OUT input ) : SV_Target
     [unroll] for ( uint k = 0; k < 3; ++k )
     {
         raw[k] = LoadWorldRaw( c.tri[k] );
-        wpos[k] = raw[k].pos + MaterialWaveOffset( raw[k].pos, MatDiffuseIndex, false );
+        wpos[k] = raw[k].pos + WorldWaveOffset( raw[k].pos, c.tri[k], MatDiffuseIndex, false );
         const float4 clip = mul( float4( wpos[k], 1.0 ), ViewProj );
         hc[k] = clip.xyw;
         clipZ[k] = clip.z;

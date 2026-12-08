@@ -285,7 +285,7 @@ void D3D12GraphicsEngine::DrawWorldTransparencyDepthOnly() {
             if ( !entry.Material || !entry.Mesh || entry.Mesh->Indices.empty() ) continue;
             if ( !entry.Material->GetAniTexture() ) continue;
             // A waving surface's VS needs its MaterialFx slot to lay the same depth its color pass drew
-            if ( MaterialFx::HasWaves( entry.Material ) ) {
+            if ( MaterialFx::HasVertexMotion( entry.Material ) ) {
                 const uint32_t waveMat6[4] = { 0xFFFFFFFFu, 0u, MaterialFx::PackDiffuseIndex( m_BlackTexture->GetSrvSlot(), entry.Material ), 0u };
                 m_CmdList->SetGraphicsRoot32BitConstants( 2, 4, waveMat6, 0 );
                 waveBound = true;

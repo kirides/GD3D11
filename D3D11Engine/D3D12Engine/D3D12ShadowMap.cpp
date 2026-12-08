@@ -1066,7 +1066,7 @@ if ( !m_E->m_FrameOpen || !m_Map || !m_CasterWorldPSO || !m_DsvHeap || !m_E->m_P
 
 				// Waving casters also stay out of the merged opaque run: their VS reads the material
 				const bool alphaTested = ( tex && tex->HasAlphaChannel() )
-					|| meshKey.Material->HasAlphaTest() || MaterialFx::HasWaves( meshKey.Material );
+					|| meshKey.Material->HasAlphaTest() || MaterialFx::HasVertexMotion( meshKey.Material );
 
 				g_WorldCasters.push_back( { mesh, m_E->PackMaterialFx( diffuseIdx, meshKey.Material ),
 					static_cast<UINT>( mesh->Indices.size() ), mesh->BaseIndexLocation, alphaTested } );

@@ -21,7 +21,7 @@ float4 DecodeTangent( float4 packed )
 
 // World mesh: single stream, packed 36-byte ExVertexStructGPU. Only Position (@0) + TexCoord0 (@20) are
 // fetched here; the normal/tangent/uv2/color fields are not needed for a depth+alpha-clip pass.
-struct VS_IN  { float3 pos : POSITION; float2 uv : TEXCOORD0; };
+struct VS_IN  { float3 pos : POSITION; float2 uv : TEXCOORD0; uint vid : SV_VertexID; };   // vid: the world mesh is drawn at base vertex 0
 // VERTEX_PULL: the VS entry points take only the vertex id and read the same fields from the world VB.
 #ifdef VERTEX_PULL
 #include "include/WorldVertexPull.hlsl"
@@ -31,7 +31,7 @@ VS_IN FetchWorldVertex( VS_ENTRY_IN e )
 {
     const WorldRawVertex v = LoadWorldRaw( e.vid );
     VS_IN i;
-    i.pos = v.pos; i.uv = v.uv;
+    i.pos = v.pos; i.uv = v.uv; i.vid = e.vid;
     return i;
 }
 #else
@@ -46,7 +46,7 @@ VS_OUT WorldDepthVS( VS_ENTRY_IN e, uniform bool pom )
     const VS_IN i = FetchWorldVertex( e );
     VS_OUT o;
     // World verts are already world-space (identity world); waves match World.hlsl's VSMain
-    const float3 wpos = i.pos + MaterialWaveOffset( i.pos, MatDiffuseIndex, false );
+    const float3 wpos = i.pos + WorldWaveOffset( i.pos, i.vid, MatDiffuseIndex, false );
     o.clip = mul( float4( wpos, 1.0 ), ViewProj );
     o.uv   = i.uv;
     o.wpos = wpos;
@@ -97,7 +97,7 @@ void PSShadowClip( VS_OUT i )
 // through raw): interpolating the raw encoded pair across a triangle is only valid when its vertices share
 // the same octahedron hemisphere, and a large flat wall's few huge triangles can straddle that fold,
 // producing solid-black garbage. Decoding to a real float3 and interpolating that avoids the discontinuity.
-struct VS_GBUF_IN  { float3 pos : POSITION; float2 nrm : NORMAL; float2 uv : TEXCOORD0; };
+struct VS_GBUF_IN  { float3 pos : POSITION; float2 nrm : NORMAL; float2 uv : TEXCOORD0; uint vid : SV_VertexID; };
 struct VS_GBUF_OUT
 {
     precise float4 clip : SV_POSITION;   // see World.hlsl VS_OUT
@@ -116,7 +116,7 @@ VS_GBUF_IN FetchWorldGBufVertex( VS_GBUF_ENTRY_IN e )
 {
     const WorldRawVertex v = LoadWorldRaw( e.vid );
     VS_GBUF_IN i;
-    i.pos = v.pos; i.nrm = v.nrm; i.uv = v.uv;
+    i.pos = v.pos; i.nrm = v.nrm; i.uv = v.uv; i.vid = e.vid;
     return i;
 }
 #else
@@ -128,14 +128,14 @@ VS_GBUF_OUT VSWorldGBuf( VS_GBUF_ENTRY_IN e )
 {
     const VS_GBUF_IN i = FetchWorldGBufVertex( e );
     VS_GBUF_OUT o;
-    const float3 wpos = i.pos + MaterialWaveOffset( i.pos, MatDiffuseIndex, false );
+    const float3 wpos = i.pos + WorldWaveOffset( i.pos, i.vid, MatDiffuseIndex, false );
     o.clip     = mul( float4( wpos, 1.0 ), ViewProj );
     o.uv       = i.uv;
     o.wnrm     = DecodeOctNormalMV( i.nrm );
 #ifdef GBUF_NO_VELOCITY
     o.currClip = 0.0; o.prevClip = 0.0;
 #else
-    const float3 prevPos = i.pos + MaterialWaveOffset( i.pos, MatDiffuseIndex, true );   // only waves move
+    const float3 prevPos = i.pos + WorldWaveOffset( i.pos, i.vid, MatDiffuseIndex, true );   // only waves move
     o.currClip = mul( float4( wpos, 1.0 ), UnjitteredViewProj );
     o.prevClip = mul( float4( prevPos, 1.0 ), PrevViewProj );
 #endif
@@ -157,7 +157,7 @@ VS_GBUF_OUT VSWorldGBuf( VS_GBUF_ENTRY_IN e )
 VS_OUT DSWorldDepth( WorldTessPatch t, float3 bary : SV_DomainLocation, const OutputPatch<WorldTessCP, 3> p )
 {
     const float3 rest = WorldTessPosition( p, t, bary );
-    const float3 wpos = rest + MaterialWaveOffset( rest, p[0].mat, false );
+    const float3 wpos = rest + WorldTessWaveOffset( rest, uint3( p[0].waveSrc, p[1].waveSrc, p[2].waveSrc ), bary, p[0].mat, false );
     VS_OUT o;
     o.clip = mul( float4( wpos, 1.0 ), ViewProj );
     o.uv = p[0].uv * bary.x + p[1].uv * bary.y + p[2].uv * bary.z;
@@ -172,7 +172,7 @@ VS_OUT DSWorldDepth( WorldTessPatch t, float3 bary : SV_DomainLocation, const Ou
 VS_GBUF_OUT DSWorldGBuf( WorldTessPatch t, float3 bary : SV_DomainLocation, const OutputPatch<WorldTessCP, 3> p )
 {
     const float3 rest = WorldTessPosition( p, t, bary );
-    const float3 wpos = rest + MaterialWaveOffset( rest, p[0].mat, false );
+    const float3 wpos = rest + WorldTessWaveOffset( rest, uint3( p[0].waveSrc, p[1].waveSrc, p[2].waveSrc ), bary, p[0].mat, false );
     VS_GBUF_OUT o;
     o.clip     = mul( float4( wpos, 1.0 ), ViewProj );
     o.uv       = p[0].uv * bary.x + p[1].uv * bary.y + p[2].uv * bary.z;
@@ -180,7 +180,7 @@ VS_GBUF_OUT DSWorldGBuf( WorldTessPatch t, float3 bary : SV_DomainLocation, cons
 #ifdef GBUF_NO_VELOCITY
     o.currClip = 0.0; o.prevClip = 0.0;
 #else
-    const float3 prevPos = rest + MaterialWaveOffset( rest, p[0].mat, true );
+    const float3 prevPos = rest + WorldTessWaveOffset( rest, uint3( p[0].waveSrc, p[1].waveSrc, p[2].waveSrc ), bary, p[0].mat, true );
     o.currClip = mul( float4( wpos, 1.0 ), UnjitteredViewProj );
     o.prevClip = mul( float4( prevPos, 1.0 ), PrevViewProj );
 #endif
