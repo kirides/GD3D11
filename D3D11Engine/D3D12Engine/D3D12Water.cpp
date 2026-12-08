@@ -425,7 +425,18 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
     UINT waterDepthSrvSlot = UINT_MAX;
     bool copiesReady = false;
     bool skyAverageReady = false;
-    if ( m_WaterCBMapped[m_FrameIndex] ) {
+    // The SSR history capture just before this copied the same opaque scene color and depth (nothing draws
+    // to the scene in between: low clouds march into their own layer). Reuse those copies: at high render
+    // scales each full-screen copy costs 0.2-0.4 ms once the target no longer fits the GPU's last-level cache.
+    // Both rest in PIXEL|NON_PIXEL_SHADER_RESOURCE, the same state the water PS and sky average expect.
+    if ( m_WaterCBMapped[m_FrameIndex] && m_OpaqueSceneCapturedThisFrame
+        && m_SsrPrevColorSrvSlot != UINT_MAX && m_SsrPrevDepthSrvSlot != UINT_MAX ) {
+        static_assert( kSsrPrevReadState == kWaterCopyReadState, "the water pass reads the SSR history in its resting state" );
+        waterSceneSrvSlot = m_SsrPrevColorSrvSlot;
+        waterDepthSrvSlot = m_SsrPrevDepthSrvSlot;
+        copiesReady = true;
+        skyAverageReady = UpdateWaterSkyAverage( waterSceneSrvSlot, waterDepthSrvSlot );
+    } else if ( m_WaterCBMapped[m_FrameIndex] ) {
         D3D12RenderGraph waterGraph( &m_AliasArena );
         RGResourceHandle sceneHandle = RG_INVALID_HANDLE;
         RGResourceHandle depthHandle = RG_INVALID_HANDLE;
