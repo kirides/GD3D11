@@ -570,7 +570,11 @@ namespace {
     bool IsLitShaderFile( const std::string& fileName ) {
         const size_t slash = fileName.find_last_of( "/\\" );
         const char* base = fileName.c_str() + ( slash == std::string::npos ? 0 : slash + 1 );
-        for ( const char* lit : { "World.hlsl", "Vob.hlsl", "Skeletal.hlsl", "Vegetation.hlsl", "Decal.hlsl" } )
+        // The visibility-buffer resolves shade through World/Vob/Skeletal.hlsl's lit code by #include, so they take
+        // the same permutation macros; matched by top-level file name, they were missing here and never got the
+        // integrated-GPU tuning (IGPU_TUNING / FEAT_*) with VisBufferResolve on.
+        for ( const char* lit : { "World.hlsl", "Vob.hlsl", "Skeletal.hlsl", "Vegetation.hlsl", "Decal.hlsl",
+                                  "VisResolve.hlsl", "VisResolveVob.hlsl", "VisResolveSkel.hlsl" } )
             if ( _stricmp( base, lit ) == 0 ) return true;
         return false;
     }
