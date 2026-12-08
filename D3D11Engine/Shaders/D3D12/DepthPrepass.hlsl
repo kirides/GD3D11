@@ -1,13 +1,18 @@
 // Root constants: include/RootLayout_World.hlsli declares them for the World root signature (lists below + shared ones).
+#ifndef WORLD_CMD_STREAM   // with it the material comes from the instance stream (include/WorldCmdStream.hlsl)
 #define WORLD_FIELDS_MATERIAL( F, S ) F( S, uint, _matN ) F( S, uint, _matO ) F( S, uint, MatDiffuseIndex ) F( S, float, _matStrength ) F( S, uint, MatDrawKey )
+#endif
 #include "include/RootLayout_World.hlsli"
+#include "include/WorldCmdStream.hlsl"
 WORLD_CBUFFER( VIEWPROJ, WorldCB )   // default column-major packing (see world shader)
 Texture2D    tx  : register(t0);                          // CSM shadow caster (PSShadowClip) still binds diffuse here
 SamplerState smp : register(s0);
 // b6 material indices (ExecuteIndirect, P2.11): the world depth prepass (PSClip) samples its diffuse bindless so
 // it can be driven by ExecuteIndirect like the color pass. Only MatDiffuseIndex (DWORD 2) is read here; the
 // normal/ORM slots share the layout with the world color shader's MaterialCB so ONE command signature drives both.
+#ifndef WORLD_CMD_STREAM
 WORLD_CBUFFER( MATERIAL, MaterialCB )   // { _matN, _matO, MatDiffuseIndex, _matStrength, MatDrawKey }
+#endif
 #include "include/MaterialFx.hlsl"
 #include "include/MotionVectors.hlsl"
 #include "include/WorldTessCB.hlsl"
@@ -29,7 +34,7 @@ struct VS_IN  { float3 pos : POSITION; float2 uv : TEXCOORD0; };
 #ifdef VERTEX_PULL
 #include "include/WorldVertexPull.hlsl"
 #include "include/WorldTessStream.hlsl"
-struct VS_ENTRY_IN { uint vid : SV_VertexID; };
+struct VS_ENTRY_IN { uint vid : SV_VertexID; WORLD_CMD_IN };
 VS_IN FetchWorldVertex( VS_ENTRY_IN e )
 {
     const WorldRawVertex v = LoadWorldRaw( e.vid );
@@ -42,12 +47,14 @@ typedef VS_IN VS_ENTRY_IN;
 VS_IN FetchWorldVertex( VS_ENTRY_IN e ) { return e; }
 #endif
 // precise: see World.hlsl VS_OUT. wpos/wnrm/wtan/pom feed PomResolve (PSClip) and match World.hlsl's VS_OUT; PSShadowClip ignores them.
-struct VS_OUT { precise float4 clip : SV_POSITION; precise float2 uv : TEXCOORD0; precise float3 wpos : TEXCOORD1; precise float3 wnrm : TEXCOORD2; precise float4 wtan : TEXCOORD3; precise float4 pom : TEXCOORD4; };
+struct VS_OUT { precise float4 clip : SV_POSITION; precise float2 uv : TEXCOORD0; precise float3 wpos : TEXCOORD1; precise float3 wnrm : TEXCOORD2; precise float4 wtan : TEXCOORD3; precise float4 pom : TEXCOORD4; WORLD_CMD_VARYING };
 
 VS_OUT WorldDepthVS( VS_ENTRY_IN e, bool pom )
 {
+    WORLD_CMD_VS_LOAD( e );
     const VS_IN i = FetchWorldVertex( e );
     VS_OUT o;
+    WORLD_CMD_VS_STORE( o );
     // World verts are already world-space (identity world); waves match World.hlsl's VSMain
     const float3 wpos = i.pos + MaterialWaveOffset( i.pos, MatDiffuseIndex, false );
     o.clip = mul( float4( wpos, 1.0 ), ViewProj );
@@ -71,6 +78,7 @@ VS_OUT VSWorldCaster( VS_ENTRY_IN e ) { return WorldDepthVS( e, false ); }
 
 float4 PSClip( VS_OUT i ) : SV_TARGET
 {
+    WORLD_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     const SurfGrad g = SurfGradFromQuad( i.uv, i.wpos );   // of the original uv: POM shifts it per pixel
     i.uv = PomResolve( MaterialHeightSlot( MatDiffuseIndex ), i.uv, g, i.wpos, i.wnrm, i.wtan, i.pom );   // same call as World.hlsl ShadeWorld
@@ -84,6 +92,7 @@ float4 PSClip( VS_OUT i ) : SV_TARGET
 // validation warning. Only alpha-clips foliage/fence cutouts so their gaps don't cast solid shadows.
 void PSShadowClip( VS_OUT i )
 {
+    WORLD_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
     clip( difTex.Sample( smp, i.uv ).a - 0.5 );}
@@ -111,6 +120,7 @@ struct VS_GBUF_OUT
     precise float3 wpos     : TEXCOORD4;   // POM inputs, see VS_OUT
     precise float4 wtan     : TEXCOORD5;
     precise float4 pom      : TEXCOORD6;
+    WORLD_CMD_VARYING
 };
 
 #ifdef VERTEX_PULL
@@ -129,8 +139,10 @@ VS_GBUF_IN FetchWorldGBufVertex( VS_GBUF_IN e ) { return e; }
 
 VS_GBUF_OUT VSWorldGBuf( VS_GBUF_ENTRY_IN e )
 {
+    WORLD_CMD_VS_LOAD( e );
     const VS_GBUF_IN i = FetchWorldGBufVertex( e );
     VS_GBUF_OUT o;
+    WORLD_CMD_VS_STORE( o );
     const float3 wpos = i.pos + MaterialWaveOffset( i.pos, MatDiffuseIndex, false );
     o.clip     = mul( float4( wpos, 1.0 ), ViewProj );
     o.uv       = i.uv;
@@ -196,10 +208,21 @@ VS_GBUF_OUT DSWorldGBuf( WorldTessPatch t, float3 bary : SV_DomainLocation, cons
 
 GBUF_OUT PSClipGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
 {
+    WORLD_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     const SurfGrad g = SurfGradFromQuad( i.uv, i.wpos );
     i.uv = PomResolve( MaterialHeightSlot( MatDiffuseIndex ), i.uv, g, i.wpos, i.wnrm, i.wtan, i.pom );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
     clip( difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy ).a - 0.5 );   // identical cutout to PSClip — same depth, same coverage
+    return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPack( MatDrawKey, prim ) );
+}
+
+// Opaque materials (the command list's opaque prefix): no cutout, so no diffuse fetch, no POM march and no clip.
+// Without a discard the depth test and write stay early, which PSClipGBuf's clip() takes away from every
+// world pixel. Same interpolants as PSClipGBuf so both pair with VSWorldGBuf / DSWorldGBuf.
+[earlydepthstencil]
+GBUF_OUT PSOpaqueGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
+{
+    WORLD_CMD_PS_LOAD( i );
     return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPack( MatDrawKey, prim ) );
 }

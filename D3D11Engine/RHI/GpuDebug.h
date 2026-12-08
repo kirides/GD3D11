@@ -109,4 +109,40 @@ namespace GpuDebug {
     }
     /** D3D12: timestamp queries around the main passes, averages logged every few seconds (D3D12GpuTimers). */
     inline bool GpuTimers() { static const bool s = CommandLineHas( "-GPUTIMERS" ); return s; }
+    /** Timing experiment only, renders WRONG: the main-view opaque world prepass drops its per-draw b6 constants
+        (draw-only signature), so the visibility buffer holds stale draw keys. Measures what the constants cost. */
+    inline bool ExpWorldPrepassNoConstants() { static const bool s = CommandLineHas( "-GPUEXPNOCONST" ); return s; }
+    /** Timing experiment, may drop draws: the GPU world's material ExecuteIndirects use max count 1024 instead of
+        the cluster count. Shows whether their cost follows the max count rather than the commands drawn. */
+    inline bool ExpWorldMaxCount() { static const bool s = CommandLineHas( "-GPUEXPMAXCOUNT" ); return s; }
+    /** A/B switch: the G-buffer / visibility-buffer prepasses draw their opaque prefix through the alpha-clipping
+        pixel shaders again (as before the opaque twins), instead of the clip-free early-depth ones. */
+    /** Timing experiments only, render WRONG materials: the main-view VOB depth prepass drops per-draw constants.
+        -GPUEXPVOBB10 keeps only b10 { VertexBase, InstanceBase } (geometry stays right with vertex pulling);
+        -GPUEXPVOBNOCONST drops all three (draw-only; geometry is right only with [Debug] VertexPulling=0).
+        Shows whether D3D12's cost follows the number of constant arguments or any constant at all. */
+    inline bool ExpVobPrepassB10Only() { static const bool s = CommandLineHas( "-GPUEXPVOBB10" ); return s; }
+    inline bool ExpVobPrepassNoConstants() { static const bool s = CommandLineHas( "-GPUEXPVOBNOCONST" ); return s; }
+    /** A/B switch: the GPU world's prepass and cascade draws keep their per-draw b6 root constants instead of the
+        WORLD_CMD_STREAM pipelines (material from the command buffer as an instance stream, draw-only signature). */
+    inline bool NoWorldCmdStream() { static const bool s = CommandLineHas( "-GPUNOWORLDSTREAM" ); return s; }
+    /** A/B switch: the opaque scene snapshot is copied every frame while opaque SSR is on, instead of only on frames
+        whose lit pixels want SSR (Shaders/D3D12/SsrGate.hlsl). */
+    inline bool NoSsrGate() { static const bool s = CommandLineHas( "-GPUNOSSRGATE" ); return s; }
+    inline bool ClipOpaqueGBuf() { static const bool s = CommandLineHas( "-GPUCLIPOPAQUEGBUF" ); return s; }
+    /** Timing experiment for the point-light shadow lookups in the lit shaders (PBRLighting.hlsl GPU_EXP_POINT_SHADOW):
+        -GPUEXPPOINTSHADOW:1 no cube lookups (lit), :2 static tier only (no dynamic overlay), :3 two taps per tier,
+        :4 one tap per tier. 0 (default) = normal. Changes the image; for A/B timing only. */
+    inline int ExpPointShadow() {
+        static const int s = [] {
+            const char* cmd = GetCommandLineA();
+            const char* at = cmd ? strstr( cmd, "-GPUEXPPOINTSHADOW:" ) : nullptr;
+            return at ? atoi( at + 19 ) : 0;
+        }();
+        return s;
+    }
+    /** Vulkan: time the RHI's recording calls (draws, dispatches, descriptor pushes, ExecuteIndirect) for the per-frame
+        "Vulkan recording" log line. Off by default: four QueryPerformanceCounter calls per draw cost 0.05-0.07 ms of
+        main-thread time per frame (run18 CPU profile). */
+    inline bool VkRecordTicks() { static const bool s = CommandLineHas( "-VKRECORDTICKS" ); return s; }
 }

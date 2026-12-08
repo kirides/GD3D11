@@ -70,6 +70,16 @@ public:
     bool Cull( Rhi::CmdList& cmd, const View* views, UINT first, UINT count );
     /** A view's opaque or alpha-tested list, GPU-counted; the world VB/IB and root state must be bound. Any thread. */
     void Draw( Rhi::CmdList& cmd, UINT view, bool alphaTested ) const;
+    /** The opaque list without its b6 material constants, for PSOs with no pixel shader (falls back to Draw). */
+    void DrawDepthOnly( Rhi::CmdList& cmd, UINT view ) const;
+    /** WORLD_CMD_STREAM pipelines: binds the view's command list as vertex slot 1 (each command's StartInstanceLocation
+        is its own index), so its material reaches the shaders without root constants. Then DrawStream per list. */
+    void BindCommandStream( Rhi::CmdList& cmd, UINT view ) const;
+    /** A list through the draw-only signature, for the WORLD_CMD_STREAM pipelines (BindCommandStream first). */
+    void DrawStream( Rhi::CmdList& cmd, UINT view, bool alphaTested ) const;
+    /** Where a view's command list rests between culls: drawn indirectly and read as a vertex stream. */
+    static constexpr D3D12_RESOURCE_STATES kArgsRestState = static_cast<D3D12_RESOURCE_STATES>(
+        D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER );
     /** A point view's cube commands through `sig` (D3D12PointShadows' caster signature). Any thread. */
     void DrawCube( Rhi::CmdList& cmd, UINT view, bool alphaTested, Rhi::CommandSignature* sig ) const;
     bool Drawable( UINT view ) const { return m_ArgsDrawable[view]; }

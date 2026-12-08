@@ -12,6 +12,7 @@
 #include <span>
 #include <dxgi1_6.h>
 #include "D3D12Rhi.h"
+#include "../RHI/GpuDebug.h"
 #include <memory>
 #include <functional>
 #include <unordered_map>
@@ -934,7 +935,19 @@ private:
         D3D12_DRAW_INDEXED_ARGUMENTS Draw;          // IndexCountPerInstance, InstanceCount, Start*, BaseVertex, StartInstance
     };
     static constexpr UINT kMaxWorldDrawCommands = 16384;
+    static constexpr UINT64 kWorldDrawArgsOffset = offsetof( WorldDrawCommand, Draw );
+    /** Before a draw-only run: b6 (World root parameter 10) set to a material without MaterialFx, because the VS
+        still reads MatDiffuseIndex for its wave offset and would otherwise use whatever material the last
+        command left there (waving materials always take the per-material run, see BuildWorldMaterial). */
+    static void BindNeutralWorldMaterial( Rhi::CmdList& cmd ) {
+        static const UINT32 kNeutral[5] = { 0xFFFFFFFFu, 0u, 0u, 0u, 0u };   // no normal map, fx slot 0, draw key 0
+        cmd.SetGraphicsRoot32BitConstants( 10, 5, kNeutral, 0 );
+    }
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_WorldIndirectCmdSig;   // b6(4 consts)@param10 + DrawIndexed
+    // DrawIndexed only, over the same WorldDrawCommand stream (args offset by kWorldDrawArgsOffset): for runs that bind
+    // no pixel shader, whose b6 constants are dead. Root-constant writes per command cost a lot more than a plain
+    // multi-draw on D3D12 (the far CSM cascade drew 2x slower than on Vulkan). Null when creation failed.
+    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_WorldDepthOnlyCmdSig;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_WorldDrawArgs[kBackBufferMax]; // persistently-mapped UPLOAD ring
     uint8_t* m_WorldDrawArgsPtr[kBackBufferMax] = {};
     D3D12_GPU_VIRTUAL_ADDRESS m_WorldDrawArgsGpu[kBackBufferMax] = {};
@@ -985,6 +998,10 @@ private:
     void DrawTransparencyQueue();
     void DrawGhostRun( std::span<const TransparentItem> items );
     void DrawDecalRun( std::span<const TransparentItem> items );
+    // This frame's visible decals (GetVisibleDecalList), collected once by the opaque decal pass and reused by
+    // CollectTransparencyQueue; m_FrameDecalsReady drops at the end of that collection.
+    std::vector<zCVob*> m_FrameDecals;
+    bool m_FrameDecalsReady = false;
     void DrawQuadMarkRun( std::span<const TransparentItem> items );
     void DrawPolyStripRun( std::span<const TransparentItem> items );
     void DrawVobAlphaRun( std::span<const TransparentItem> items );
@@ -1065,6 +1082,22 @@ private:
     static constexpr UINT kMaxVobDrawCommands       = 16384;  // main view: visuals x materials x sub-meshes
     static constexpr UINT kMaxShadowVobDrawCommands = 8192;   // per shadow cascade; overflow logs + drops
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_VobIndirectCmdSig;        // b6(5) + b4[4..5](2) + b10(2) + DrawIndexed
+    // Where the GPU-written VOB command lists (m_VobDrawArgsGpu, the GPU scene's main list) rest: drawn indirectly and,
+    // for the VOB_CMD_STREAM pipelines, read as vertex slot 2 (include/VobCmdStream.hlsl).
+    static constexpr D3D12_RESOURCE_STATES kVobArgsRestState = static_cast<D3D12_RESOURCE_STATES>(
+        D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER );
+    // -GPUEXPVOBB10 / -GPUEXPVOBNOCONST timing experiments: a tail of the VobDrawCommand (from m_VobExpArgOffset).
+    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_VobExpCmdSig;
+    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_VobDrawOnlyCmdSig;   // DrawIndexed only, stride 64 (VOB_CMD_STREAM)
+    /** Binds a VobDrawCommand list as vertex slot 2 for the VOB_CMD_STREAM pipelines (include/VobCmdStream.hlsl). */
+    void BindVobCmdStream( Rhi::Resource* args ) { BindVobCmdStream( m_CmdList, args, 0 ); }
+    /** ...on any command list, from byte `offset` (a per-view region whose command indices count from there). */
+    static void BindVobCmdStream( D3D12CmdList& cmdList, Rhi::Resource* args, UINT64 offset ) {
+        const D3D12_VERTEX_BUFFER_VIEW vbv = { args->GetGPUVirtualAddress() + offset,
+            static_cast<UINT>( args->GetDesc().Width - offset ), sizeof( VobDrawCommand ) };
+        cmdList->IASetVertexBuffers( 2, 1, &vbv );
+    }
+    UINT64 m_VobExpArgOffset = 0;
     // Every static VOB sub-mesh in one DEFAULT-heap VB/IB pair — see D3D12VobArena.h. Filled from OnAddVob
     // (which fires per vob during world load, so the world is resident before the first frame) and flushed
     // once per frame at the top of UploadFrameVobInstances.
@@ -1098,6 +1131,19 @@ private:
     bool m_WorldTessActive = false;
     Rhi::PipelineState* WorldTessPick( Rhi::PipelineState* flat, Rhi::PipelineState* tess ) const { return m_WorldTessActive && tess ? tess : flat; }
     Rhi::PipelineState* PullPick( Rhi::PipelineState* ia, Rhi::PipelineState* pulled ) const { return m_VertexPullWorld && pulled ? pulled : ia; }
+    /** Whether the GPU world's flat pulled draws may take the WORLD_CMD_STREAM pipelines (include/WorldCmdStream.hlsl)
+        this frame, given they exist: no per-draw constants, the command buffer as instance stream 1. */
+    bool WorldCmdStreamAllowed( bool tessellated ) const {
+        return m_GpuWorldActive && m_VertexPullWorld && !tessellated && m_WorldDepthOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
+    }
+    /** The opaque twin of a G-buffer prepass PSO, picked IA / pulled / tessellated exactly like PullPick + WorldTessPick
+        pick the clipping one (`clip*`); the clipping PSO itself when that twin is missing or -GPUCLIPOPAQUEGBUF is set. */
+    Rhi::PipelineState* OpaqueGBufPick( Rhi::PipelineState* clipIa, Rhi::PipelineState* clipPull, Rhi::PipelineState* clipTess,
+                                        Rhi::PipelineState* opIa, Rhi::PipelineState* opPull, Rhi::PipelineState* opTess ) const {
+        Rhi::PipelineState* clip = WorldTessPick( PullPick( clipIa, clipPull ), clipTess );
+        Rhi::PipelineState* op = ( clip && clip == clipTess ) ? opTess : ( clip && clip == clipPull ) ? opPull : opIa;
+        return op && !GpuDebug::ClipOpaqueGBuf() ? op : clip;
+    }
     /** Sets b9 { world VB heap index, no VOB info } of the root signature's `rootParam`; no-op while the frame is on the IA path. */
     void BindWorldPull( D3D12CmdList& cmdList, UINT rootParam ) const;
     /** Sets the stream-table base (b11 of the Skeletal/GhostSkeletal root signatures) at `rootParam`; no-op while the frame is on the IA path. */
@@ -1233,6 +1279,13 @@ private:
     static constexpr UINT kMaxSkeletalDrawCommands = 4096;   // base skinned meshes (visual x material x sub-mesh)
     static constexpr UINT kMaxAttachDrawCommands   = 4096;   // node attachments (weapons/heads/held items)
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_SkeletalIndirectCmdSig;  // b10(3) + b6(3) + DrawIndexed
+    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_SkeletalDrawOnlyCmdSig;  // DrawIndexed only, stride 44 (SKEL_CMD_STREAM)
+    /** Binds a SkeletalDrawCommand list as vertex slot 2 for the SKEL_CMD_STREAM pipelines (include/SkelCmdStream.hlsl). */
+    static void BindSkelCmdStream( D3D12CmdList& cmdList, Rhi::Resource* args ) {
+        const D3D12_VERTEX_BUFFER_VIEW vbv = { args->GetGPUVirtualAddress(), static_cast<UINT>( args->GetDesc().Width ),
+            sizeof( SkeletalDrawCommand ) };
+        cmdList->IASetVertexBuffers( 2, 1, &vbv );
+    }
     Microsoft::WRL::ComPtr<Rhi::Resource> m_SkeletalDrawArgs[kBackBufferMax];
     uint8_t* m_SkeletalDrawArgsPtr[kBackBufferMax] = {};
     UINT m_SkeletalDrawCount = 0;                    // commands built this frame (prepass + color share them)
@@ -1368,12 +1421,12 @@ private:
     // The scene's first instance in the compacted buffer, in elements at the current instance stride.
     UINT GpuSceneOutputOffset() const;
     // Both VOB passes: the scene's opaque or alpha-tested list, with its GPU-written count.
-    void DrawGpuSceneVobs( bool alphaTested );
+    void DrawGpuSceneVobs( bool alphaTested, Rhi::CommandSignature* sig = nullptr, UINT64 argOffset = 0 );
     // Main thread, before the cascade jobs record: culls the scene's static casters into every active view and
     // builds their lists on m_CmdList. False = nothing recorded; the cascades then walk the leaves themselves.
     bool CullGpuSceneCasters( const GpuSceneCasterView* views, UINT first, UINT count );
     // A cascade's scene casters (its opaque or alpha-tested list); any thread, into that cascade's list.
-    void DrawGpuSceneCasters( D3D12CmdList& cmdList, UINT view, bool alphaTested ) const;
+    void DrawGpuSceneCasters( D3D12CmdList& cmdList, UINT view, bool alphaTested, bool stream = false ) const;
     // Main thread, in the point-shadow prepare: culls the scene's static casters into each baking light's sphere
     // and builds their cube commands on m_CmdList. False = nothing recorded; those bakes gather on the CPU.
     // View c reports what it left out at reportBase + c * reportStride (D3D12PointShadows' bake report).
@@ -2173,6 +2226,26 @@ private:
     UINT m_SsrPrevColorSrvSlot = UINT_MAX;
     UINT m_SsrPrevDepthSrvSlot = UINT_MAX;
     bool m_SsrHistoryValid = false;   // false until the first CaptureSsrOpaqueHistory() has run this world/resize
+    // The GPU gate (Shaders/D3D12/SsrGate.hlsl): the snapshot is copied by a compute pass whose dispatch the lit
+    // shaders' "a pixel wants SSR" flag decides; the march checks on the GPU that last frame took one.
+    UINT m_SsrPrevColorUavSlot = UINT_MAX;
+    UINT m_SsrPrevDepthUavSlot = UINT_MAX;
+    Microsoft::WRL::ComPtr<Rhi::Resource>         m_SsrGate;        // 64 B raw buffer, see SsrGate.hlsl for the layout
+    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_SsrGateDispatchSig;
+    UINT m_SsrGateUavSlot = UINT_MAX;
+    bool m_SsrGateResetPending = true;   // the next CSBegin marks the history invalid (new textures, new buffer)
+    static constexpr UINT kSsrGateArgsOffset = 8;
+    static constexpr UINT kSsrGateSkyArgsOffset = 24;   // { taken, 1, 1 }: the water sky average over the snapshot
+    bool m_SsrGatedThisFrame = false;      // the snapshot went through the gate: the GPU decided whether it was taken
+    bool m_WaterVisibilityTested = false;  // DrawWaterVisibility ran: visible water sets the gate flag itself
+    // Water draw modes, resolved once per frame (the ocean simulation runs in ResolveWaterModes).
+    bool m_WaterModesReady = false, m_WaterOceanSimulated = false, m_WaterTessWaves = false;
+    void ResolveWaterModes();
+    void DrawWaterVisibility();   // before CaptureSsrOpaqueHistory; see Water.hlsl PSVisible
+    bool SsrGateReady() const;
+    void RunSsrGate( Rhi::PipelineState* pso, UINT mode );   // one CSBegin/CSArgs thread
+    void BeginSsrGateFrame();                                  // CSBegin, before the lit passes
+    void CopySsrHistoryGated();                                // CSCopy through the indirect dispatch CSArgs sized
     bool m_OpaqueSceneCapturedThisFrame = false;   // reset in OnBeginFrame; transparency reads the copy as THIS frame's
     bool CreateSsrHistoryResources( INT2 size );   // (re)builds the two persistent history textures + their SRVs
     // Copies the finished opaque scene color+depth; post-opaque/pre-water. Also the gamma-space-add reference
@@ -2404,7 +2477,7 @@ private:
         float Near;
         float InvFade;
         UINT  Enabled;
-        float _pad;
+        UINT  SsrGate;   // the SSR copy gate's UAV slot + 1, 0 = none (include/ShadowCB.hlsl SsrGateIndex)
     };
     // Screen-space GI block, written by UploadSsgiConstants; mirrors the SSGI fields of include/ShadowCB.hlsl
     static constexpr UINT kSsgiCbOffset = kFarFieldCbOffset + sizeof( FarFieldCBData );

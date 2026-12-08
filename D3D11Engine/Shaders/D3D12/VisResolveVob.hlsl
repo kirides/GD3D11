@@ -64,6 +64,34 @@ VobCommand LoadVobCommand( Buf1 args, Buf2 ib, uint index, uint2 v )
     return c;
 }
 
+struct ResolvedVobVertex
+{
+    float3 wpos, wnrm;
+    float2 uv;
+    float4 clip;
+};
+
+ResolvedVobVertex ResolveVobVertex( GD_HEAP_BAB_T vb, uint vertexIndex, bool attach, VobInstance inst, VobWindParams w )
+{
+    ResolvedVobVertex r;
+    const FetchedVertex f = LoadFull( vb, VF_EX60, vertexIndex );
+    if ( attach )
+    {
+        r.wpos = mul( inst.world, float4( ApplyAttachFatness( f.pos, f.nrm, inst.wind ), 1.0 ) );
+        r.wnrm = mul( (float3x3)inst.world, f.nrm );
+    }
+    else
+    {
+        const float3 local = VobWindDisplaceEx( f.pos, inst.wind, inst.world, WindGlobalTime, false, w );
+        r.wpos = mul( inst.world, float4( local, 1.0 ) );
+        r.wpos += MaterialWaveOffset( r.wpos, MatDiffuseIndex, false );
+        r.wnrm = mul( (float3x3)inst.world, VobWindNormal( f.pos, f.nrm, inst.wind, inst.world, WindGlobalTime, w ) );
+    }
+    r.uv = f.uv;
+    r.clip = mul( float4( r.wpos, 1.0 ), ViewProj );
+    return r;
+}
+
 float4 PSResolveVob( VS_RESOLVE_OUT input ) : SV_Target
 {
     const int2 px = int2( input.pos.xy );
@@ -76,11 +104,14 @@ float4 PSResolveVob( VS_RESOLVE_OUT input ) : SV_Target
     if ( !VisResolves( v, rp ) ) discard;
 
     const uint kind = VisKind( v ), index = VisDraw( v );
-    const bool attach = kind == kVisKindAttach;
+    // Attachments have their own pass (VIS_RS_ATTACH is never set together with VIS_RS_VOBS / VIS_RS_SCENE, and
+    // VisResolves let only that pass's kinds through), so `attach` and the arena slots below are uniform. Reading
+    // them per pixel made the vertex buffer a non-uniform descriptor (a waterfall loop around every fetch).
+    const bool attach = ( Flags & VIS_RS_ATTACH ) != 0u;
     VobCommand c;
-    if ( kind == kVisKindVob ) c = LoadVobCommand( VisVobArgs, GD_HEAP_BAB( VobIbSlot ), index, v );
-    else if ( kind == kVisKindVobScene ) c = LoadVobCommand( VisSceneArgs, GD_HEAP_BAB( VobIbSlot ), index, v );
-    else c = LoadVobCommand( VisVobArgs, GD_HEAP_BAB( AttachIbSlot ), index, v );   // the attachment list, see above
+    if ( attach ) c = LoadVobCommand( VisVobArgs, GD_HEAP_BAB( AttachIbSlot ), index, v );   // the attachment list, see above
+    else if ( kind == kVisKindVob ) c = LoadVobCommand( VisVobArgs, GD_HEAP_BAB( VobIbSlot ), index, v );
+    else c = LoadVobCommand( VisSceneArgs, GD_HEAP_BAB( VobIbSlot ), index, v );
     MatNormalIndex = c.normal;
     MatOrmIndex = c.orm;
     MatDiffuseIndex = c.diffuse;
@@ -94,32 +125,23 @@ float4 PSResolveVob( VS_RESOLVE_OUT input ) : SV_Target
     w.MinHeight = c.windHeights.x;
     w.MaxHeight = c.windHeights.y;
 
-    // The three vertices, as VSMain or VSMainAttach output them.
-    const GD_HEAP_BAB_NONUNIFORM_T vb = GD_HEAP_BAB_NONUNIFORM( attach ? AttachVbSlot : VobVbSlot );
+    // The three vertices, as VSMain or VSMainAttach output them. Written out per vertex rather than as an
+    // [unroll] loop: DXC's SPIR-V path kept that loop, so the arrays lived in scratch memory indexed by the
+    // counter (RGA: 144 B scratch on Vulkan). Constant indices let them stay in registers.
+    const GD_HEAP_BAB_T vb = GD_HEAP_BAB( attach ? AttachVbSlot : VobVbSlot );
     float3 wpos[3], wnrm[3];
     float2 uv[3];
     float3 hc[3];   // clip x, y, w
     float clipZ[3];
-    [unroll] for ( uint k = 0; k < 3; ++k )
-    {
-        const FetchedVertex f = LoadFull( vb, VF_EX60, c.tri[k] );
-        if ( attach )
-        {
-            wpos[k] = mul( inst.world, float4( ApplyAttachFatness( f.pos, f.nrm, inst.wind ), 1.0 ) );
-            wnrm[k] = mul( (float3x3)inst.world, f.nrm );
-        }
-        else
-        {
-            const float3 local = VobWindDisplaceEx( f.pos, inst.wind, inst.world, WindGlobalTime, false, w );
-            wpos[k] = mul( inst.world, float4( local, 1.0 ) );
-            wpos[k] += MaterialWaveOffset( wpos[k], MatDiffuseIndex, false );
-            wnrm[k] = mul( (float3x3)inst.world, VobWindNormal( f.pos, f.nrm, inst.wind, inst.world, WindGlobalTime, w ) );
-        }
-        uv[k] = f.uv;
-        const float4 clip = mul( float4( wpos[k], 1.0 ), ViewProj );
-        hc[k] = clip.xyw;
-        clipZ[k] = clip.z;
+#define VIS_VOB_VERTEX( k ) \
+    { \
+        const ResolvedVobVertex rv = ResolveVobVertex( vb, c.tri[k], attach, inst, w ); \
+        wpos[k] = rv.wpos; wnrm[k] = rv.wnrm; uv[k] = rv.uv; hc[k] = rv.clip.xyw; clipZ[k] = rv.clip.z; \
     }
+    VIS_VOB_VERTEX( 0 )
+    VIS_VOB_VERTEX( 1 )
+    VIS_VOB_VERTEX( 2 )
+#undef VIS_VOB_VERTEX
 
     float3 b, bdx, bdy;
     VisBarycentrics( input.pos.xy, hc[0], hc[1], hc[2], b, bdx, bdy );

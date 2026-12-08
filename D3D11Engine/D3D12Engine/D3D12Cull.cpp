@@ -57,6 +57,7 @@ namespace {
         uint32_t InstanceCapacity;   // cube commands only: the view's instance region
     };
     constexpr UINT kSceneArgsConstants = sizeof( SceneArgsCB ) / sizeof( uint32_t );   // CreateCull's CullSceneArgs
+    constexpr uint32_t kSceneStartIsCommand = 2u;   // SceneArgsCB.UseLodIndices bit 1, VobCull.hlsl SCENE_ARGS_START_IS_COMMAND
 }
 
 bool D3D12GraphicsEngine::CreateHiZResources( INT2 size ) {
@@ -282,11 +283,11 @@ UINT D3D12GraphicsEngine::GpuSceneOutputOffset() const {
 }
 
 
-void D3D12GraphicsEngine::DrawGpuSceneVobs( bool alphaTested ) {
+void D3D12GraphicsEngine::DrawGpuSceneVobs( bool alphaTested, Rhi::CommandSignature* sig, UINT64 argOffset ) {
     if ( !m_GpuSceneActive || !m_GpuScene->ArgsDrawable ) return;
     const UINT capacity = m_GpuScene->CommandCapacity();
-    m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), capacity, m_GpuScene->Args(),
-        alphaTested ? static_cast<UINT64>( capacity ) * sizeof( VobDrawCommand ) : 0ull,
+    m_CmdList->ExecuteIndirect( sig ? sig : m_VobIndirectCmdSig.Get(), capacity, m_GpuScene->Args(),
+        argOffset + ( alphaTested ? static_cast<UINT64>( capacity ) * sizeof( VobDrawCommand ) : 0ull ),
         m_GpuScene->ArgCount(), alphaTested ? sizeof( uint32_t ) : 0u );
 }
 
@@ -366,7 +367,7 @@ void D3D12GraphicsEngine::CullVobsGPU() {
         D3D12ResourceTransition pre[3] = {};
         UINT n = 0;
         if ( m_VobDrawArgsGpuInIndirectState ) {
-            pre[n++] = { m_VobDrawArgsGpu.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COPY_DEST };
+            pre[n++] = { m_VobDrawArgsGpu.Get(), kVobArgsRestState, D3D12_RESOURCE_STATE_COPY_DEST };
             m_VobDrawArgsGpuInIndirectState = false;
         }
         // Cull-record overflow safety net: a visual that didn't fit kMaxCullVisuals keeps VisualIndex
@@ -471,7 +472,7 @@ void D3D12GraphicsEngine::CullVobsGPU() {
 
     struct VobPatchCB {
         uint32_t CmdCount, CmdStride, InstCountOffset, VisualIdxOffset;
-        uint32_t StartInstOffset, LodBucketOffset, Pad0;
+        uint32_t StartInstOffset, LodBucketOffset, KeepStart;
     } patch{};
     static_assert( sizeof( VobPatchCB ) == 7 * sizeof( uint32_t ), "VobPatchCB must match the 7 root constants in CreateCull()" );
     patch.CmdCount = m_VobDrawCount;
@@ -480,6 +481,8 @@ void D3D12GraphicsEngine::CullVobsGPU() {
     patch.VisualIdxOffset = static_cast<uint32_t>( offsetof( VobDrawCommand, VisualIndex ) );
     patch.StartInstOffset = static_cast<uint32_t>( offsetof( VobDrawCommand, Draw ) + offsetof( D3D12_DRAW_INDEXED_ARGUMENTS, StartInstanceLocation ) );
     patch.LodBucketOffset = static_cast<uint32_t>( offsetof( VobDrawCommand, LodBucket ) );
+    // Vertex pulling: StartInstanceLocation is the command's own index (VOB_CMD_STREAM); the pulled VS walks InstanceBase.
+    patch.KeepStart = m_VertexPullWorld ? 1u : 0u;
 
     m_CmdList->SetPipelineState( m_Pipelines.Cull.PatchPSO.Get() );
     m_CmdList->SetComputeRootSignature( m_Pipelines.Cull.PatchRootSig.Get() );
@@ -491,7 +494,7 @@ void D3D12GraphicsEngine::CullVobsGPU() {
 
     // --- Hand both buffers to the two VOB passes ---
     m_CmdList->TransitionBarriers( {
-    	{ m_VobDrawArgsGpu.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT },
+    	{ m_VobDrawArgsGpu.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kVobArgsRestState },
     	{ m_VobCulledInstances.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kVobInstanceRead },
     } );
     m_VobDrawArgsGpuInIndirectState = true;
@@ -514,7 +517,7 @@ void D3D12GraphicsEngine::CullGpuScene( const void* cullCb ) {
             scene.CountsReadable = false;
         }
         if ( scene.ArgsDrawable ) {
-            pre[n++] = { scene.Args(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+            pre[n++] = { scene.Args(), kVobArgsRestState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
             pre[n++] = { scene.ArgCount(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
             scene.ArgsDrawable = false;
         }
@@ -539,7 +542,9 @@ void D3D12GraphicsEngine::CullGpuScene( const void* cullCb ) {
     scene.CountsReadable = true;
 
     // --- Generate the opaque and alpha-tested command lists, with their counts ---
-    const SceneArgsCB acb = { scene.TemplateCount(), scene.CommandCapacity(), scene.CommandCapacity(), cb.OutputOffset, 0u, 0u, 0u };
+    // UseLodIndices bit 1: StartInstanceLocation = the command's index (vertex pulling, VOB_CMD_STREAM; VobCull.hlsl).
+    const SceneArgsCB acb = { scene.TemplateCount(), scene.CommandCapacity(), scene.CommandCapacity(), cb.OutputOffset,
+        m_VertexPullWorld ? kSceneStartIsCommand : 0u, 0u, 0u };
     m_CmdList->SetComputeRootSignature( m_Pipelines.Cull.SceneArgsRootSig.Get() );
     m_CmdList->SetPipelineState( m_Pipelines.Cull.SceneClearPSO.Get() );
     m_CmdList->SetComputeRoot32BitConstants( 0, kSceneArgsConstants, &acb, 0 );
@@ -555,7 +560,7 @@ void D3D12GraphicsEngine::CullGpuScene( const void* cullCb ) {
         m_CmdList->Dispatch( ( scene.TemplateCount() + 63 ) / 64, 1, 1 );
     }
     m_CmdList->TransitionBarriers( {
-        { scene.Args(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT },
+        { scene.Args(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kVobArgsRestState },
         { scene.ArgCount(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT },
     } );
     scene.ArgsDrawable = true;
@@ -591,7 +596,7 @@ bool D3D12GraphicsEngine::CullGpuSceneCasters( const GpuSceneCasterView* views, 
             scene.CasterCountsReadable = false;
         }
         if ( scene.CasterArgsDrawable ) {
-            pre[n++] = { scene.CasterArgs(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+            pre[n++] = { scene.CasterArgs(), kVobArgsRestState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
             pre[n++] = { scene.CasterArgCount(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
             scene.CasterArgsDrawable = false;
         }
@@ -644,8 +649,9 @@ bool D3D12GraphicsEngine::CullGpuSceneCasters( const GpuSceneCasterView* views, 
         for ( UINT c = 0; c < count; ++c ) {
             if ( !views[c].Active ) continue;
             const UINT r = first + c;
+            // UseLodIndices bit 1 as for the main list: StartInstanceLocation = the command's index within this view's region.
             const SceneArgsCB acb = { scene.TemplateCount(), scene.CommandCapacity(), scene.CommandCapacity(), r * slots,
-                views[c].UseLod ? 1u : 0u, 0u, 0u };
+                ( views[c].UseLod ? 1u : 0u ) | ( m_VertexPullWorld ? kSceneStartIsCommand : 0u ), 0u, 0u };
             m_CmdList->SetComputeRoot32BitConstants( 0, kSceneArgsConstants, &acb, 0 );
             m_CmdList->SetComputeRootShaderResourceView( 3, scene.CasterCounts()->GetGPUVirtualAddress() + r * scene.CasterCountsStride() );
             m_CmdList->SetComputeRootUnorderedAccessView( 4, scene.CasterArgs()->GetGPUVirtualAddress() + r * scene.CasterArgsStride() );
@@ -654,7 +660,7 @@ bool D3D12GraphicsEngine::CullGpuSceneCasters( const GpuSceneCasterView* views, 
         }
     }
     m_CmdList->TransitionBarriers( {
-        { scene.CasterArgs(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT },
+        { scene.CasterArgs(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kVobArgsRestState },
         { scene.CasterArgCount(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT },
         { scene.CasterInstances(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kVobInstanceRead },
     } );
@@ -774,10 +780,14 @@ void D3D12GraphicsEngine::DrawGpuScenePoints( D3D12CmdList& cmdList, UINT view, 
 }
 
 
-void D3D12GraphicsEngine::DrawGpuSceneCasters( D3D12CmdList& cmdList, UINT view, bool alphaTested ) const {
+void D3D12GraphicsEngine::DrawGpuSceneCasters( D3D12CmdList& cmdList, UINT view, bool alphaTested, bool stream ) const {
     const D3D12GpuScene& scene = *m_GpuScene;
     const UINT capacity = scene.CommandCapacity();
-    cmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), capacity, scene.CasterArgs(),
-        view * scene.CasterArgsStride() + ( alphaTested ? static_cast<UINT64>( capacity ) * sizeof( VobDrawCommand ) : 0ull ),
+    // VOB_CMD_STREAM: the view's region is vertex slot 2 (its command indices count from the region's start) and the
+    // draw-only signature reads just the draw.
+    if ( stream ) BindVobCmdStream( cmdList, scene.CasterArgs(), view * scene.CasterArgsStride() );
+    cmdList->ExecuteIndirect( stream ? m_VobDrawOnlyCmdSig.Get() : m_VobIndirectCmdSig.Get(), capacity, scene.CasterArgs(),
+        ( stream ? offsetof( VobDrawCommand, Draw ) : 0ull )
+        + view * scene.CasterArgsStride() + ( alphaTested ? static_cast<UINT64>( capacity ) * sizeof( VobDrawCommand ) : 0ull ),
         scene.CasterArgCount(), view * D3D12GpuScene::kCasterArgCountStride + ( alphaTested ? sizeof( uint32_t ) : 0u ) );
 }

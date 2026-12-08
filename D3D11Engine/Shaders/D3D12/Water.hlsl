@@ -82,7 +82,8 @@ cbuffer WaterCB : register(b2)
     uint   SkyEnvIndex;          // sky-IBL radiance cube, linear (0xFFFFFFFF = none)
     float  SkyEnvMip;            // mip the reflection fallback reads
     float  SkyCoupling;          // 0..1: the fallback cube follows the live sky instead of reflect_cube.dds
-    float2 SkyPad;
+    uint   VisGateIndex;         // PSVisible: the SSR copy gate's UAV slot + 1 (Shaders/D3D12/SsrGate.hlsl), 0 = none
+    float  SkyPad;
 };
 
 #define WATER_FIELDS_BATCH( F, S ) F( S, uint, IsOcean )   // per texture batch: NW_WATER_LAKE*, pushed (include/RootLayout_Passes.hlsli)
@@ -169,6 +170,22 @@ VS_OUT VSMain( VS_ENTRY_IN e )
 // z-fighting/shimmering patchwork of stacked water textures. Same VS => bit-identical depth => coplanar
 // layers all compare EQUAL and blend, stable. Only the PS below is swapped out.
 void PSDepth( float4 clip : SV_POSITION ) {}   // subset of VS_OUT's signature; writes nothing
+
+// Visibility test before the opaque snapshot (D3D12Water.cpp DrawWaterVisibility): the prepass geometry, depth-tested
+// against the opaque depth without writing it. Any surviving pixel asks the gate for the snapshot this frame, so
+// water hidden behind terrain costs no full-screen copy. Helper lanes' stores are dropped, so a real lane writes.
+[earlydepthstencil]
+void PSVisible( float4 clip : SV_POSITION )
+{
+    [branch] if ( VisGateIndex != 0u && !IsHelperLane() )
+    {
+        if ( WaveIsFirstLane() )
+        {
+            RWByteAddressBuffer gate = GD_HEAP( VisGateIndex - 1u );
+            gate.Store( 0, 1u );
+        }
+    }
+}
 
 //--------------------------------------------------------------------------------------
 // Depth helpers

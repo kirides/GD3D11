@@ -15,6 +15,7 @@
 
 using Microsoft::WRL::ComPtr;
 #include "D3D12EngineCommon.h"
+#include "../RHI/GpuDebug.h"
 
 /** (Re)creates the two persistent history textures. Called from the same resize path as the motion/TAA
     resources (CreateFrameResources); heap slots persist across resizes, only the resources and views are
@@ -39,6 +40,7 @@ bool D3D12GraphicsEngine::CreateSsrHistoryResources( INT2 size ) {
         dd.Format = kSceneColorFormat;
         dd.SampleDesc.Count = 1;
         dd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;   // the gated copy (SsrGate.hlsl CSCopy) writes it
         if ( FAILED( m_Rhi->CreateResource( heapDefault.HeapType, &dd, kSsrPrevReadState, nullptr, m_SsrPrevColor.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) ) {
             Logging::Wrn( "D3D12: failed to create the SSR previous-frame color history ({}x{}).", size.x, size.y );
             return false;
@@ -60,6 +62,7 @@ bool D3D12GraphicsEngine::CreateSsrHistoryResources( INT2 size ) {
         dd.Format = DXGI_FORMAT_R32_FLOAT;
         dd.SampleDesc.Count = 1;
         dd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         if ( FAILED( m_Rhi->CreateResource( heapDefault.HeapType, &dd, kSsrPrevReadState, nullptr, m_SsrPrevDepth.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) ) {
             Logging::Wrn( "D3D12: failed to create the SSR previous-frame depth history ({}x{}).", size.x, size.y );
             return false;
@@ -82,7 +85,72 @@ bool D3D12GraphicsEngine::CreateSsrHistoryResources( INT2 size ) {
     srv.Format = DXGI_FORMAT_R32_FLOAT;
     device->CreateShaderResourceView( m_SsrPrevDepth.Get(), &srv, GetSrvCpuHandle( m_SsrPrevDepthSrvSlot ) );
 
+    // The GPU gate (Shaders/D3D12/SsrGate.hlsl). Optional: without it the snapshot is copied whenever SSR is on.
+    m_SsrGateResetPending = true;
+    if ( ensureSlot( m_SsrPrevColorUavSlot ) && ensureSlot( m_SsrPrevDepthUavSlot ) ) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
+        uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        uav.Format = kSceneColorFormat;
+        device->CreateUnorderedAccessView( m_SsrPrevColor.Get(), nullptr, &uav, GetSrvCpuHandle( m_SsrPrevColorUavSlot ) );
+        uav.Format = DXGI_FORMAT_R32_FLOAT;
+        device->CreateUnorderedAccessView( m_SsrPrevDepth.Get(), nullptr, &uav, GetSrvCpuHandle( m_SsrPrevDepthUavSlot ) );
+    }
+    if ( !m_SsrGate && ensureSlot( m_SsrGateUavSlot ) ) {
+        D3D12_RESOURCE_DESC bd = {};
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        bd.Width = 64;
+        bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+        bd.Format = DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count = 1;
+        bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        bd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        if ( SUCCEEDED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &bd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+            m_SsrGate.ReleaseAndGetAddressOf() ) ) ) {
+            m_SsrGate->SetName( L"SsrGate" );
+            D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
+            uav.Format = DXGI_FORMAT_R32_TYPELESS;
+            uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+            uav.Buffer.NumElements = 16;
+            uav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+            device->CreateUnorderedAccessView( m_SsrGate.Get(), nullptr, &uav, GetSrvCpuHandle( m_SsrGateUavSlot ) );
+        } else {
+            m_SsrGate.Reset();
+        }
+    }
+    if ( !m_SsrGateDispatchSig ) {
+        D3D12_INDIRECT_ARGUMENT_DESC arg = {};
+        arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
+        D3D12_COMMAND_SIGNATURE_DESC sig = {};
+        sig.ByteStride = sizeof( D3D12_DISPATCH_ARGUMENTS );
+        sig.NumArgumentDescs = 1;
+        sig.pArgumentDescs = &arg;
+        if ( FAILED( m_Rhi->CreateCommandSignature( &sig, nullptr, m_SsrGateDispatchSig.ReleaseAndGetAddressOf() ) ) )
+            m_SsrGateDispatchSig.Reset();
+    }
     return true;
+}
+
+bool D3D12GraphicsEngine::SsrGateReady() const {
+    return m_SsrGate && m_SsrGateDispatchSig && m_Pipelines.SsrGate.CopyPSO && m_SsrGateUavSlot != UINT_MAX
+        && m_SsrPrevColorUavSlot != UINT_MAX && m_SsrPrevDepthUavSlot != UINT_MAX
+        && m_SceneColorSrvSlot != UINT_MAX && m_DepthSrvSlot != UINT_MAX && !GpuDebug::NoSsrGate();
+}
+
+void D3D12GraphicsEngine::RunSsrGate( Rhi::PipelineState* pso, UINT mode ) {
+    const UINT c[8] = { m_SsrGateUavSlot, mode, m_SceneColorSrvSlot, m_DepthSrvSlot, m_SsrPrevColorUavSlot, m_SsrPrevDepthUavSlot,
+        static_cast<UINT>( m_Resolution.x ), static_cast<UINT>( m_Resolution.y ) };
+    m_CmdList->UAVBarrier( m_SsrGate.Get() );   // the lit shaders' flag writes, or the previous gate pass
+    m_CmdList->SetPipelineState( pso );
+    m_CmdList->SetComputeRootSignature( m_Pipelines.SsrGate.RootSig.Get() );
+    m_CmdList->SetComputeRoot32BitConstants( 0, 8, c, 0 );
+    m_CmdList->Dispatch( 1, 1, 1 );
+    m_CmdList->UAVBarrier( m_SsrGate.Get() );
+}
+
+/** Clears this frame's "a pixel wants SSR" flag and carries "last frame took a snapshot" into the word the march reads. */
+void D3D12GraphicsEngine::BeginSsrGateFrame() {
+    if ( !m_FrameOpen || !m_CmdList || !SsrGateReady() ) return;
+    RunSsrGate( m_Pipelines.SsrGate.BeginPSO.Get(), m_SsrGateResetPending ? 1u : 0u );
+    m_SsrGateResetPending = false;
 }
 
 /** Snapshots the just-finished OPAQUE scene (color + depth) into the SSR history textures, for next frame's
@@ -99,6 +167,28 @@ bool D3D12GraphicsEngine::CreateSsrHistoryResources( INT2 size ) {
 void D3D12GraphicsEngine::CaptureSsrOpaqueHistory() {
     if ( !m_FrameOpen || !m_CmdList || !m_SceneColor || !m_DepthBuffer ) return;
     if ( !m_SsrPrevColor || !m_SsrPrevDepth ) return;
+
+    // Only when something reads it: opaque SSR and SSGI next frame, water this frame. The transparent passes'
+    // gamma-space add takes its own post-fog copy instead when this one is skipped (D3D12Scene.cpp).
+    UINT ssrSteps = 0, ssrRefine = 0;
+    SsrStepsForQuality( Engine::GAPI->GetRendererState().RendererSettings.OpaqueSSRQuality, ssrSteps, ssrRefine );
+    const bool gate = SsrGateReady();
+    // Water tested on the GPU (DrawWaterVisibility) sets the gate flag only where it is actually visible.
+    const bool waterReads = m_Pipelines.Water.PSO && !FrameWaterSurfacesEmpty() && !( gate && m_WaterVisibilityTested );
+    // Readers the CPU knows about this frame take the plain copy; opaque SSR alone leaves it to the GPU gate.
+    const bool cpuNeeds = IsSsgiEnabled() || waterReads || ( ssrSteps > 0 && !gate );
+    if ( !cpuNeeds ) {
+        m_SsrHistoryValid = false;   // next frame must not read an old snapshot if SSR/SSGI gets switched on
+        if ( gate ) {
+            m_CmdList->OMSetRenderTargets( 0, nullptr, FALSE, nullptr );
+            const bool gated = ssrSteps > 0 || m_WaterVisibilityTested;
+            RunSsrGate( m_Pipelines.SsrGate.ArgsPSO.Get(), gated ? 2u : 0u );
+            if ( gated ) CopySsrHistoryGated();
+            m_SsrGatedThisFrame = gated;
+            BindSceneColorTarget();
+        }
+        return;
+    }
 
     DX_ZONE( m_CmdList.Get(), "SSR history capture" );
     TracyD3D12ZoneCGX( m_CmdList.Get(), "SSR history capture" );
@@ -124,9 +214,41 @@ void D3D12GraphicsEngine::CaptureSsrOpaqueHistory() {
     post[postCount++] = { m_SsrPrevDepth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kSsrPrevReadState };
     m_CmdList->TransitionBarriers( post, postCount );
 
+    // Next frame's march may read it (SsrGate.hlsl: "this frame took the snapshot").
+    if ( gate ) RunSsrGate( m_Pipelines.SsrGate.ArgsPSO.Get(), 1u );
+
     BindSceneColorTarget();
     m_SsrHistoryValid = true;
     m_OpaqueSceneCapturedThisFrame = true;
+}
+
+/** The snapshot as a compute copy whose dispatch size CSArgs wrote: zero groups when no pixel wanted SSR this frame. */
+void D3D12GraphicsEngine::CopySsrHistoryGated() {
+    DX_ZONE( m_CmdList.Get(), "SSR history capture (gated)" );
+    TracyD3D12ZoneCGX( m_CmdList.Get(), "SSR history capture (gated)" );
+    Rhi::ResourceTransition pre[5];
+    UINT n = 0;
+    if ( SceneColorTransition( D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, pre[n] ) ) ++n;
+    if ( SceneDepthTransition( D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, pre[n] ) ) ++n;
+    pre[n++] = { m_SsrPrevColor.Get(), kSsrPrevReadState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+    pre[n++] = { m_SsrPrevDepth.Get(), kSsrPrevReadState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+    pre[n++] = { m_SsrGate.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT };
+    m_CmdList->TransitionBarriers( pre, n );
+
+    const UINT c[8] = { m_SsrGateUavSlot, 0u, m_SceneColorSrvSlot, m_DepthSrvSlot, m_SsrPrevColorUavSlot, m_SsrPrevDepthUavSlot,
+        static_cast<UINT>( m_Resolution.x ), static_cast<UINT>( m_Resolution.y ) };
+    m_CmdList->SetPipelineState( m_Pipelines.SsrGate.CopyPSO.Get() );
+    m_CmdList->SetComputeRootSignature( m_Pipelines.SsrGate.RootSig.Get() );
+    m_CmdList->SetComputeRoot32BitConstants( 0, 8, c, 0 );
+    m_CmdList->ExecuteIndirect( m_SsrGateDispatchSig.Get(), 1, m_SsrGate.Get(), kSsrGateArgsOffset, nullptr, 0 );
+
+    Rhi::ResourceTransition post[4];
+    n = 0;
+    if ( SceneColorTransition( D3D12_RESOURCE_STATE_RENDER_TARGET, post[n] ) ) ++n;
+    post[n++] = { m_SsrPrevColor.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kSsrPrevReadState };
+    post[n++] = { m_SsrPrevDepth.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kSsrPrevReadState };
+    post[n++] = { m_SsrGate.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+    m_CmdList->TransitionBarriers( post, n );
 }
 
 UINT D3D12GraphicsEngine::GetOpaqueSceneSrvIndex() {

@@ -489,9 +489,13 @@ void D3D12GraphicsEngine::CollectTransparencyQueue() {
 
     if ( renderSettings.DrawParticleEffects ) {
         // Blended decals only; the opaque/alpha-test ones drew with the opaque scene.
-        static std::vector<zCVob*> decals;   // static to get around reallocations
-        decals.clear();
-        Engine::GAPI->GetVisibleDecalList( decals );
+        // The opaque decal pass already collected this frame's visible decals (same camera); reuse that list.
+        static std::vector<zCVob*> ownDecals;   // static to get around reallocations
+        if ( !m_FrameDecalsReady ) {
+            ownDecals.clear();
+            Engine::GAPI->GetVisibleDecalList( ownDecals );
+        }
+        const std::vector<zCVob*>& decals = m_FrameDecalsReady ? m_FrameDecals : ownDecals;
         for ( zCVob* decal : decals ) {
             float distanceSq;
             XMStoreFloat( &distanceSq, XMVector3LengthSq( decal->GetPositionWorldXM() - camPos ) );
@@ -531,6 +535,8 @@ void D3D12GraphicsEngine::CollectTransparencyQueue() {
         queue.AddPolyStrip( distanceSq, it.first, &it.second );
     }
 #endif
+
+    m_FrameDecalsReady = false;   // next frame collects again
 
     // categoryMajor reproduces the old per-category pass order without a second set of emitters
     queue.Sort( !renderSettings.SortedTransparency );

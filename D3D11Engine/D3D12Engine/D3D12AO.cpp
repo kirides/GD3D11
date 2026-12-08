@@ -141,7 +141,8 @@ void D3D12GraphicsEngine::UploadAoScreenConstants() {
     // shader's whole "don't bother" gate, so every early-out below just leaves the step counts at 0 rather
     // than skipping the memcpy — a partially-written CB is worse than a correctly-zeroed one.
     UINT maxSteps = 0, refineSteps = 0;
-    if ( m_SsrHistoryValid && m_SsrPrevColorSrvSlot != UINT_MAX && m_SsrPrevDepthSrvSlot != UINT_MAX ) {
+    // With the GPU gate the march itself checks that last frame took a snapshot (Shaders/D3D12/SsrGate.hlsl).
+    if ( ( m_SsrHistoryValid || SsrGateReady() ) && m_SsrPrevColorSrvSlot != UINT_MAX && m_SsrPrevDepthSrvSlot != UINT_MAX ) {
         auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
         SsrStepsForQuality( settings.OpaqueSSRQuality, maxSteps, refineSteps );
     }
@@ -169,6 +170,7 @@ void D3D12GraphicsEngine::RenderSSAO() {
     // including on frames where AO is off or bailed out below.
     m_ActiveAOMaskSrvSlot = m_WhiteTexture ? m_WhiteTexture->GetSrvSlot() : UINT_MAX;
     UploadAoScreenConstants();
+    BeginSsrGateFrame();   // before the lit passes set this frame's flag
 
     if ( Engine::GAPI->GetRendererState().RendererSettings.AoMode == AOMode::AO_NONE ) return;
 

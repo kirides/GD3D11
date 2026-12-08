@@ -787,7 +787,15 @@ namespace VulkanRhi {
             if ( binding == vbBindings.end() ) {
                 const bool instanced = e.InputSlotClass == D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA;
                 vbBindings.push_back( { e.InputSlot, 0, instanced ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX } );
-                if ( instanced && e.InstanceDataStepRate != 1 ) {
+                // UINT_MAX = "one element for the whole draw" (the element at StartInstanceLocation): divisor 0 here.
+                // Without zero-divisor support such a stream would advance per instance, so the pipeline fails instead.
+                if ( instanced && e.InstanceDataStepRate == UINT_MAX ) {
+                    if ( !VkCaps().InstanceDivisor || !VkCaps().InstanceDivisorZero ) {
+                        Logging::Wrn( "Vulkan: a per-draw instance stream (slot {}) needs a zero vertex-attribute divisor; pipeline refused.", e.InputSlot );
+                        return E_NOTIMPL;
+                    }
+                    divisors.push_back( { e.InputSlot, 0u } );
+                } else if ( instanced && e.InstanceDataStepRate != 1 ) {
                     const bool ok = VkCaps().InstanceDivisor && ( e.InstanceDataStepRate || VkCaps().InstanceDivisorZero );
                     if ( ok ) {
                         divisors.push_back( { e.InputSlot, e.InstanceDataStepRate } );

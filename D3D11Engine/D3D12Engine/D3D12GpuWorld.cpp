@@ -4,6 +4,7 @@
 #include "D3D12GraphicsEngine.h"
 #include "D3D12GpuScene.h"
 #include "D3D12GpuTimers.h"
+#include "../RHI/GpuDebug.h"
 #include "D3D12VertexBuffer.h"
 #include "../Engine.h"
 #include "../GothicAPI.h"
@@ -478,6 +479,11 @@ bool D3D12GpuWorld::BeginFrame( Rhi::CmdList& cmd ) {
     if ( m_StatsPending[f] && m_StatsPtr[f] && m_E.m_GpuTimers ) {
         static constexpr const char* kNames[kStatViews] = { "tris early", "tris late", "tris csm0", "tris csm1", "tris csm2" };
         for ( UINT s = 0; s < kStatViews; ++s ) m_E.m_GpuTimers->Note( kNames[s], m_StatsPtr[f][s * 4 + 2] / 3.0 );
+        // Commands the GPU emitted per view (opaque + alpha), against the ExecuteIndirect max count m_Capacity.
+        static constexpr const char* kCmdNames[kStatViews] = { "cmds early", "cmds late", "cmds csm0", "cmds csm1", "cmds csm2" };
+        for ( UINT s = 0; s < kStatViews; ++s )
+            m_E.m_GpuTimers->Note( kCmdNames[s], static_cast<double>( m_StatsPtr[f][s * 4] ) + m_StatsPtr[f][s * 4 + 1] );
+        m_E.m_GpuTimers->Note( "cmd capacity", m_Capacity );
     }
     m_StatsPending[f] = false;
     ProcessFeedback();
@@ -537,7 +543,7 @@ bool D3D12GpuWorld::Cull( Rhi::CmdList& cmd, const View* views, UINT first, UINT
         for ( UINT i = 0; i < count; ++i ) {
             const UINT v = first + i;
             if ( !views[i].Active || !m_ArgsDrawable[v] ) continue;
-            pre[n++] = { m_Args[v].Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+            pre[n++] = { m_Args[v].Get(), kArgsRestState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
             pre[n++] = { m_ArgCount[v].Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
             m_ArgsDrawable[v] = false;
         }
@@ -588,8 +594,9 @@ bool D3D12GpuWorld::Cull( Rhi::CmdList& cmd, const View* views, UINT first, UINT
     cmd.SetComputeRootShaderResourceView( 11, worldBuffers ? wib->GetGpuVirtualAddress() : m_Clusters->GetGPUVirtualAddress() );
     cmd.SetComputeRootShaderResourceView( 12, worldBuffers ? wvb->GetGpuVirtualAddress() : m_Clusters->GetGPUVirtualAddress() );
     const UINT frame = m_E.GetFrameIndex();
-    for ( UINT i = 0; i < count; ++i ) {
-        if ( !views[i].Active ) continue;
+    // Binds view i's constants and buffers. All clears go first, then one barrier, then all culls: a barrier
+    // between each view's clear and cull would also wait for the previous view's cull, serialising the views.
+    auto bindView = [&]( UINT i ) {
         const UINT v = first + i;
         const bool isMain = v == kViewMain || v == kViewMainLate;
         const bool late = v == kViewMainLate;
@@ -627,11 +634,25 @@ bool D3D12GpuWorld::Cull( Rhi::CmdList& cmd, const View* views, UINT first, UINT
         const D3D12_GPU_VIRTUAL_ADDRESS feedback = isMain ? m_Seen->GetGPUVirtualAddress()
             : views[i].Report ? views[i].Report : m_ArgCount[v]->GetGPUVirtualAddress();
         cmd.SetComputeRootUnorderedAccessView( 7, feedback );
-        cmd.SetPipelineState( pipe.WorldClearPSO.Get() );
-        cmd.Dispatch( isMain && !late ? std::max<UINT>( 1u, ( cb.MaterialCount + 63 ) / 64 ) : 1u, 1, 1 );
-        cmd.UAVBarrier( m_ArgCount[v].Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING );
-        if ( isMain ) cmd.UAVBarrier( m_Seen.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING );
-        cmd.SetPipelineState( pipe.WorldCullPSO.Get() );
+        return isMain && !late;
+    };
+    cmd.SetPipelineState( pipe.WorldClearPSO.Get() );
+    Rhi::Resource* cleared[kViews + 1] = {};
+    UINT numCleared = 0;
+    bool seenCleared = false;
+    for ( UINT i = 0; i < count; ++i ) {
+        if ( !views[i].Active ) continue;
+        const bool clearsSeen = bindView( i );
+        cmd.Dispatch( clearsSeen ? std::max<UINT>( 1u, ( cb.MaterialCount + 63 ) / 64 ) : 1u, 1, 1 );
+        cleared[numCleared++] = m_ArgCount[first + i].Get();
+        seenCleared = seenCleared || first + i == kViewMain || first + i == kViewMainLate;
+    }
+    if ( seenCleared ) cleared[numCleared++] = m_Seen.Get();
+    if ( numCleared ) cmd.UAVBarriers( cleared, numCleared, D3D12_BARRIER_SYNC_COMPUTE_SHADING );
+    cmd.SetPipelineState( pipe.WorldCullPSO.Get() );
+    for ( UINT i = 0; i < count; ++i ) {
+        if ( !views[i].Active ) continue;
+        bindView( i );
         cmd.Dispatch( static_cast<UINT>( m_MeshCount ), 1, 1 );
     }
 
@@ -645,7 +666,7 @@ bool D3D12GpuWorld::Cull( Rhi::CmdList& cmd, const View* views, UINT first, UINT
                 post[n++] = { m_Compact[v].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDEX_BUFFER };
                 m_CompactReadable[v] = m_Compacted[v] = true;
             }
-            post[n++] = { m_Args[v].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT };
+            post[n++] = { m_Args[v].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kArgsRestState };
             post[n++] = { m_ArgCount[v].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT };
             m_ArgsDrawable[v] = true;
         }
@@ -699,8 +720,33 @@ void D3D12GpuWorld::RecordStats( Rhi::CmdList& cmd ) {
 
 
 void D3D12GpuWorld::Draw( Rhi::CmdList& cmd, UINT view, bool alphaTested ) const {
-    cmd.ExecuteIndirect( m_E.m_WorldIndirectCmdSig.Get(), m_Capacity, m_Args[view].Get(),
+    // -GPUEXPMAXCOUNT (timing experiment, may drop draws): a small max count, to see whether the cost follows it.
+    const UINT maxCount = GpuDebug::ExpWorldMaxCount() ? std::min( m_Capacity, 1024u ) : m_Capacity;
+    cmd.ExecuteIndirect( m_E.m_WorldIndirectCmdSig.Get(), maxCount, m_Args[view].Get(),
         alphaTested ? static_cast<UINT64>( m_Capacity ) * kCommandStride : 0ull,
+        m_ArgCount[view].Get(), alphaTested ? sizeof( uint32_t ) : 0u );
+}
+
+
+void D3D12GpuWorld::DrawDepthOnly( Rhi::CmdList& cmd, UINT view ) const {
+    static_assert( D3D12GraphicsEngine::kWorldDrawArgsOffset + sizeof( D3D12_DRAW_INDEXED_ARGUMENTS ) <= kCommandStride );
+    if ( !m_E.m_WorldDepthOnlyCmdSig ) { Draw( cmd, view, false ); return; }
+    D3D12GraphicsEngine::BindNeutralWorldMaterial( cmd );
+    cmd.ExecuteIndirect( m_E.m_WorldDepthOnlyCmdSig.Get(), m_Capacity, m_Args[view].Get(), D3D12GraphicsEngine::kWorldDrawArgsOffset,
+        m_ArgCount[view].Get(), 0u );
+}
+
+
+void D3D12GpuWorld::BindCommandStream( Rhi::CmdList& cmd, UINT view ) const {
+    const D3D12_VERTEX_BUFFER_VIEW vbv = { m_Args[view]->GetGPUVirtualAddress(),
+        static_cast<UINT>( static_cast<UINT64>( CommandCapacity( view ) ) * 2u * CommandStride( view ) ), CommandStride( view ) };
+    cmd.IASetVertexBuffers( 1, 1, &vbv );
+}
+
+
+void D3D12GpuWorld::DrawStream( Rhi::CmdList& cmd, UINT view, bool alphaTested ) const {
+    cmd.ExecuteIndirect( m_E.m_WorldDepthOnlyCmdSig.Get(), m_Capacity, m_Args[view].Get(),
+        D3D12GraphicsEngine::kWorldDrawArgsOffset + ( alphaTested ? static_cast<UINT64>( m_Capacity ) * kCommandStride : 0ull ),
         m_ArgCount[view].Get(), alphaTested ? sizeof( uint32_t ) : 0u );
 }
 

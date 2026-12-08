@@ -570,7 +570,11 @@ namespace {
     bool IsLitShaderFile( const std::string& fileName ) {
         const size_t slash = fileName.find_last_of( "/\\" );
         const char* base = fileName.c_str() + ( slash == std::string::npos ? 0 : slash + 1 );
-        for ( const char* lit : { "World.hlsl", "Vob.hlsl", "Skeletal.hlsl", "Vegetation.hlsl", "Decal.hlsl" } )
+        // The visibility-buffer resolves shade through World/Vob/Skeletal.hlsl's lit code by #include, so they take
+        // the same permutation macros; matched by top-level file name, they were missing here and never got the
+        // integrated-GPU tuning (IGPU_TUNING / FEAT_*) with VisBufferResolve on.
+        for ( const char* lit : { "World.hlsl", "Vob.hlsl", "Skeletal.hlsl", "Vegetation.hlsl", "Decal.hlsl",
+                                  "VisResolve.hlsl", "VisResolveVob.hlsl", "VisResolveSkel.hlsl" } )
             if ( _stricmp( base, lit ) == 0 ) return true;
         return false;
     }
@@ -611,6 +615,8 @@ void D3D12ShaderBackend::AppendGlobalMacros( std::vector<D3D_SHADER_MACRO>& list
     const uint32_t key = t_Precompiling ? t_PrecompileKey : SettingsKey( s );
     if ( !t_Precompiling ) g_CompiledSettingsKey = key;
     list.push_back( { "IGPU_TUNING", ( key & kKeyTuning ) ? "1" : "0" } );
+    static const char* const sExp[] = { "0", "1", "2", "3", "4" };
+    if ( const int e = GpuDebug::ExpPointShadow(); e > 0 && e < 5 ) list.push_back( { "GPU_EXP_POINT_SHADOW", sExp[e] } );
     if ( key & kKeyTuning ) {
         // Features that are switched off compile out of the lit shaders (they would only cost registers).
         list.push_back( { "FEAT_RT_SHADOWS", ( key & kKeyRtShadows ) ? "1" : "0" } );

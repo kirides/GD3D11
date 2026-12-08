@@ -66,6 +66,7 @@ using Microsoft::WRL::ComPtr;
 #include "D3D12GpuScene.h"
 #include "D3D12GpuWorld.h"
 #include "D3D12GpuTimers.h"
+#include "../RHI/GpuDebug.h"
 #include "D3D12MeshArena.h"
 #include "../TransparencyQueue.h"
 #include "../StaticLightFarField.h"
@@ -866,7 +867,10 @@ void D3D12GraphicsEngine::FinishShadowPasses() {
 	// --- 1. join the per-cascade cull -> build -> record chains ---
 	// Launched in D3D12ShadowMap::Prepare, so they should already be finished. This cannot move any later
 	// regardless: the lit geometry pass below samples the cascade array.
-	m_ShadowMap.WaitCascadeJobs();
+	{
+		const D3D12CpuTimerScope wait( "wait cascade jobs" );
+		m_ShadowMap.WaitCascadeJobs();
+	}
 
 	// --- 2a. cascades that could NOT record inside their job (threading off, sun down, or the per-slot command
 	// lists don't exist) still need their draws — and, when the sun is down, their clear — emitted somewhere.
@@ -890,6 +894,7 @@ void D3D12GraphicsEngine::FinishShadowPasses() {
 	if ( m_ShadowRecordingPending ) {
 		{
 			ZoneScopedN( "Join shadow recording" );
+			const D3D12CpuTimerScope wait( "wait shadow recording" );
 			for ( auto& j : g_ShadowRecordJobs ) if ( j.valid() ) j.get();
 		}
 		g_ShadowRecordJobs.clear();
@@ -1386,6 +1391,7 @@ void D3D12GraphicsEngine::UpdateFarField() {
 		FarFieldCBData cb = {};
 		StaticLightFarField::Crossfade( active, cb.Near, cb.InvFade );
 		cb.Enabled = active ? 1u : 0u;
+		cb.SsrGate = SsrGateReady() ? m_SsrGateUavSlot + 1u : 0u;
 		memcpy( mapped + kFarFieldCbOffset, &cb, sizeof( cb ) );
 	}
 	if ( farField.GetVersion() == m_FarFieldVersion ) return;
@@ -2177,6 +2183,34 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 
 	if ( gpu.empty() ) return;
 
+	// Resolve each decal's texture once per run of the same texture: not-yet-cached surfaces are SKIPPED, never
+	// drawn with a fallback (the 1x1 OPAQUE BLACK texture would rasterize as a solid black quad, since alpha 1
+	// passes both the lit pass's clip and the blend pass's alpha; D3D11's draw loop `continue`s likewise).
+	// Pulled (VERTEX_PULL): the texture's heap slot rides in the instance (Color.y, Decal.hlsl texSlot), so decals
+	// with different textures share a draw and only a PSO change splits it.
+	const bool pulled = m_VertexPullWorld && m_Pipelines.Decal.LitPSOPull;
+	static std::vector<UINT> texSlot;   // UINT_MAX: not drawable this frame
+	texSlot.assign( gpu.size(), UINT_MAX );
+	{
+		zCTexture* prev = nullptr;
+		UINT prevSlot = UINT_MAX;
+		for ( size_t i = 0; i < gpu.size(); ++i ) {
+			zCTexture* tex = meta[i].texture;
+			if ( tex != prev ) {
+				prev = tex;
+				prevSlot = UINT_MAX;
+				if ( tex->CacheIn( 0.6f ) == zRES_CACHED_IN ) {
+					MyDirectDrawSurface7* surface = tex->GetSurface();
+					GfxTexture* gfx = surface ? surface->GetEngineTexture() : nullptr;
+					D3D12Texture* d12 = gfx ? D3D12Texture::From( gfx ) : nullptr;
+					if ( d12 && d12->HasSRV() ) prevSlot = d12->GetSrvSlot();
+				}
+			}
+			texSlot[i] = prevSlot;
+			if ( pulled && prevSlot != UINT_MAX ) memcpy( &gpu[i].Color.y, &prevSlot, sizeof( UINT ) );
+		}
+	}
+
 	// Snapshot the instances into this frame's ring; bind as the slot-1 stream (StartInstanceLocation picks
 	// each decal, so we keep the exact submission order without splitting the memcpy).
 	const UINT frame = m_FrameIndex;
@@ -2222,7 +2256,6 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 	m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 
 	// Pulled: quad VB + the whole frame ring are the t6/t7 root SRVs; b8 carries this pass's first element, and each draw adds its own index.
-	const bool pulled = m_VertexPullWorld && m_Pipelines.Decal.LitPSOPull;
 	const UINT pullParam = m_Pipelines.Decal.PullRootParam;
 	const UINT firstInstance = instOffset / static_cast<UINT>( sizeof( DecalInstanceInfo ) );   // the ring advances in whole instances
 	if ( pulled ) {
@@ -2244,7 +2277,26 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 	zCTexture* lastTex = nullptr;
 	unsigned int drawnTris = 0;
 
+	// Consecutive decals with the same blend PSO (and, on the input assembler, the same texture) go out as ONE
+	// instanced draw: instances rasterize in order, so back-to-front blending is unchanged, and each draw costs
+	// real CPU time (about 3x on Vulkan, cpu1).
+	UINT runFirst = 0, runCount = 0;
+	auto flushRun = [&]() {
+		if ( runCount == 0 ) return;
+		if ( pulled ) {
+			const UINT instance = firstInstance + runFirst;
+			m_CmdList->SetGraphicsRoot32BitConstants( pullParam + 2, 1, &instance, 0 );
+			m_CmdList->DrawInstanced( 6, runCount, 0, 0 );
+		} else {
+			m_CmdList->DrawInstanced( 6, runCount, 0, runFirst );
+		}
+		drawnTris += 2 * runCount;
+		runCount = 0;
+	};
+
 	for ( size_t i = 0; i < gpu.size(); ++i ) {
+		if ( texSlot[i] == UINT_MAX ) continue;   // texture not resident yet (see above)
+		Rhi::PipelineState* pso = lastPso;
 		if ( !lighting ) {
 			GothicBlendStateInfo blend;
 			switch ( meta[i].alphaFunc ) {
@@ -2257,36 +2309,27 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 			// D3D11 skips those too rather than falling back to alpha blending.
 			default: continue;
 			}
-			Rhi::PipelineState* pso = m_Pipelines.GetOrCreateDecalBlendPipeline( blend, pulled );
+			pso = m_Pipelines.GetOrCreateDecalBlendPipeline( blend, pulled );
 			if ( !pso ) continue;
-			if ( pso != lastPso ) { m_CmdList->SetPipelineState( pso ); lastPso = pso; }
 		}
 
-		// Not-yet-cached surfaces are SKIPPED, never drawn with a fallback: the fallback is the 1x1 OPAQUE
-		// BLACK texture, so a decal whose texture is still streaming in used to rasterize as a solid black
-		// quad (alpha 1 passes both the lit pass's clip and the blend pass's alpha) instead of not being
-		// there yet. Same reason D3D11's draw loop `continue`s on a failed CacheIn.
 		zCTexture* tex = meta[i].texture;
-		if ( tex != lastTex ) {
-			if ( tex->CacheIn( 0.6f ) != zRES_CACHED_IN ) continue;
-			MyDirectDrawSurface7* surface = tex->GetSurface();
-			GfxTexture* gfx = surface ? surface->GetEngineTexture() : nullptr;
-			if ( !gfx ) continue;
-			D3D12Texture* d12 = D3D12Texture::From( gfx );
-			if ( !d12->HasSRV() ) continue;
-			m_CmdList->SetGraphicsRootDescriptorTable( 1, d12->GetSrvGpuHandle() );
+		const bool sameState = pso == lastPso && ( pulled || tex == lastTex );
+		if ( sameState && runCount > 0 && runFirst + runCount == i ) {
+			++runCount;   // extends the open run
+			continue;
+		}
+		flushRun();
+		if ( pso != lastPso ) { m_CmdList->SetPipelineState( pso ); lastPso = pso; }
+		// Pulled: the table is never sampled (the PS reads the heap slot), but stays bound to a valid texture once.
+		if ( tex != lastTex && ( !pulled || !lastTex ) ) {
+			m_CmdList->SetGraphicsRootDescriptorTable( 1, GetSrvGpuHandle( texSlot[i] ) );
 			lastTex = tex;
 		}
-
-		if ( pulled ) {
-			const UINT instance = firstInstance + static_cast<UINT>( i );
-			m_CmdList->SetGraphicsRoot32BitConstants( pullParam + 2, 1, &instance, 0 );
-			m_CmdList->DrawInstanced( 6, 1, 0, 0 );
-		} else {
-			m_CmdList->DrawInstanced( 6, 1, 0, static_cast<UINT>(i) );
-		}
-		drawnTris += 2;
+		runFirst = static_cast<UINT>( i );
+		runCount = 1;
 	}
+	flushRun();
 
 	rs.RendererInfo.FrameDrawnTriangles += drawnTris;
 }
@@ -2826,6 +2869,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// the first OnStartWorldRendering after a Present() will be the correct one to draw the world.
 	if ( m_PresentPending ) return XR_SUCCESS;
 	if ( !m_SceneEnabled ) return XR_SUCCESS;   // Vulkan whose scene failed to initialize: menus and UI only
+	const D3D12CpuTimerScope cpuWorld( "world render" );
 
     TracyD3D12ZoneCGX(m_CmdList.Get(), "OnStartWorldRendering");
     
@@ -3020,6 +3064,12 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	if ( Engine::GAPI->GetRendererState().RendererSettings.DrawVOBs && m_VobDrawArgsPtr[m_FrameIndex] ) {
 		m_VobDrawCount = BuildVobDrawCommands( g_FrameVobUploads, m_VobDrawArgsPtr[m_FrameIndex], true,
 			kMaxVobDrawCommands, m_GpuVobCullActive, true, kVobIndicesMainView, &m_VobOpaqueDrawCount );
+		// Vertex pulling: the pulled VS walks InstanceBase, so StartInstanceLocation names the command itself for the
+		// VOB_CMD_STREAM pipelines (include/VobCmdStream.hlsl). CSPatchArgs leaves it alone then (KeepStart).
+		if ( m_VertexPullWorld ) {
+			VobDrawCommand* cmds = reinterpret_cast<VobDrawCommand*>( m_VobDrawArgsPtr[m_FrameIndex] );
+			for ( UINT i = 0; i < m_VobDrawCount; ++i ) cmds[i].Draw.StartInstanceLocation = i;
+		}
 	} else {
 		m_VobDrawCount = 0;
 		m_VobOpaqueDrawCount = 0;
@@ -3142,12 +3192,10 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 
 	// Join the shadow recorders and slot their lists in between — the lit passes below are the first thing this
 	// frame that samples the cascade map / point-shadow cubes. Also re-establishes the scene-color RT + depth.
-	{
-		// Brackets the shadow lists, which execute between the two halves of the main list.
-		const UINT shadowZone = m_GpuTimers ? m_GpuTimers->Begin( m_CmdList, "shadows" ) : UINT_MAX;
-		FinishShadowPasses();
-		if ( m_GpuTimers ) m_GpuTimers->End( m_CmdList, shadowZone );
-	}
+	// No GPU timer zone around this: its begin would sit at the end of part B1 and its end at the start of B2,
+	// which is only submitted after the CPU records the rest of the frame, so it measured GPU idle time (seconds
+	// per frame under GBV). The shadow lists time themselves ("Sun Shadow Cascade", "Point Shadows", ...).
+	FinishShadowPasses();
 	// Sky geometry, now that the depth prepass has something for it to be rejected against. After
 	// FinishShadowPasses because the fixed-function path inherits whatever OM state that re-established.
 	DrawSky();
@@ -3173,13 +3221,14 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 
 	// Opaque/alpha-test decals only; the blended ones are transparency-queue content.
 	{
-		static std::vector<zCVob*> decals;
-		decals.clear();
-		Engine::GAPI->GetVisibleDecalList( decals );
+		// Collected once per frame: CollectTransparencyQueue below takes the blended ones from the same list.
+		m_FrameDecals.clear();
+		Engine::GAPI->GetVisibleDecalList( m_FrameDecals );
+		m_FrameDecalsReady = true;
 
 		DX_ZONE( m_CmdList.Get(), "Draw decals (opaque)" );
 		TracyD3D12ZoneCGX( m_CmdList.Get(), "Draw decals (opaque)" );
-		DrawDecalList( decals, true );
+		DrawDecalList( m_FrameDecals, true );
 	}
 	// Only the opaque passes above shade the surface the shadow mask was traced for
 	m_RtShadowMaskSlot = UINT_MAX;
@@ -3188,6 +3237,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 
 	// Opaque scene is now final (world/skeletal/VOBs/vegetation/opaque decals) — snapshot it for NEXT frame's
 	// SSR march before water/transparents draw over it. See D3D12Ssr.cpp.
+	DrawWaterVisibility();   // visible water asks the snapshot's GPU gate for it
 	CaptureSsrOpaqueHistory();
 
 	// Low clouds are marched before water, which reflects them, and blended in after the fog.
@@ -3205,7 +3255,8 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		fogGraph.Compile();
 		fogGraph.Execute( m_CmdList );
 	}
-	PrepareTransparencyFrame( m_TransparencyFogActive ? CaptureTransparencyBackdrop() : UINT_MAX );
+	// Without fog the opaque snapshot above is the backdrop, unless nothing needed it this frame.
+	PrepareTransparencyFrame( m_TransparencyFogActive || !m_OpaqueSceneCapturedThisFrame ? CaptureTransparencyBackdrop() : UINT_MAX );
 	// Fog leaves the depth readable; Gothic's transparency state machine can write it again.
 	TransitionSceneDepth( m_CmdList, D3D12_RESOURCE_STATE_DEPTH_WRITE );
 	BindSceneColorTarget();   // the fog composite and the backdrop copy leave no DSV bound
@@ -3529,6 +3580,8 @@ XRESULT D3D12GraphicsEngine::DrawSky() {
 
 
 /** Built on m_Pipelines.World.RootSig, so rebuilt with it (RebuildRootSignatureDependents). */
+// Per-draw data: prefer the draw-only signature + command stream over constant arguments (the DECIDED note in
+// Shaders/D3D12/include/WorldCmdStream.hlsl); the constant-argument signature is the fallback path.
 bool D3D12GraphicsEngine::CreateWorldIndirectSignature() {
     D3D12_INDIRECT_ARGUMENT_DESC args[2] = {};
     args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
@@ -3546,6 +3599,17 @@ bool D3D12GraphicsEngine::CreateWorldIndirectSignature() {
         m_WorldIndirectCmdSig.ReleaseAndGetAddressOf() ) ) ) {
         Logging::Wrn( "D3D12: failed to create the world indirect command signature." );
         return false;
+    }
+    // Draw-only twin for the no-pixel-shader runs (see m_WorldDepthOnlyCmdSig). Non-fatal.
+    D3D12_INDIRECT_ARGUMENT_DESC drawOnly = {};
+    drawOnly.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+    D3D12_COMMAND_SIGNATURE_DESC depthDesc = {};
+    depthDesc.ByteStride = sizeof( WorldDrawCommand );
+    depthDesc.NumArgumentDescs = 1;
+    depthDesc.pArgumentDescs = &drawOnly;
+    if ( FAILED( m_Rhi->CreateCommandSignature( &depthDesc, nullptr, m_WorldDepthOnlyCmdSig.ReleaseAndGetAddressOf() ) ) ) {
+        Logging::Wrn( "D3D12: failed to create the draw-only world command signature; depth-only world runs keep the material one." );
+        m_WorldDepthOnlyCmdSig.Reset();
     }
     return true;
 }
@@ -3978,6 +4042,8 @@ void D3D12GraphicsEngine::BuildWorldDrawCommands() {
 
 
 /** Built on m_Pipelines.World.RootSig, so rebuilt with it (RebuildRootSignatureDependents). */
+// Per-draw data: prefer the draw-only signature + command stream over constant arguments (the DECIDED note in
+// Shaders/D3D12/include/WorldCmdStream.hlsl); the constant-argument signature is the fallback path.
 bool D3D12GraphicsEngine::CreateVobIndirectSignature() {
     D3D12_INDIRECT_ARGUMENT_DESC args[4] = {};
     args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
@@ -4003,6 +4069,35 @@ bool D3D12GraphicsEngine::CreateVobIndirectSignature() {
         m_VobIndirectCmdSig.ReleaseAndGetAddressOf() ) ) ) {
         Logging::Wrn( "D3D12: failed to create the VOB indirect command signature." );
         return false;
+    }
+
+    // VOB_CMD_STREAM: the draw arguments alone (from offsetof( VobDrawCommand, Draw )); the stream carries the rest.
+    {
+        D3D12_COMMAND_SIGNATURE_DESC drawOnly = sigDesc;
+        drawOnly.pArgumentDescs = &args[3];
+        drawOnly.NumArgumentDescs = 1;
+        if ( FAILED( m_Rhi->CreateCommandSignature( &drawOnly, nullptr, m_VobDrawOnlyCmdSig.ReleaseAndGetAddressOf() ) ) ) {
+            Logging::Wrn( "D3D12: VOB draw-only command signature failed; VOBs keep their per-draw constants." );
+            m_VobDrawOnlyCmdSig.Reset();
+        }
+    }
+
+    // Timing experiments (GpuDebug): the same command stream read from a later argument on.
+    m_VobExpCmdSig.Reset();
+    m_VobExpArgOffset = 0;
+    if ( GpuDebug::ExpVobPrepassB10Only() || GpuDebug::ExpVobPrepassNoConstants() ) {
+        const bool b10 = !GpuDebug::ExpVobPrepassNoConstants();
+        D3D12_COMMAND_SIGNATURE_DESC exp = sigDesc;
+        exp.pArgumentDescs = b10 ? &args[2] : &args[3];
+        exp.NumArgumentDescs = b10 ? 2u : 1u;
+        m_VobExpArgOffset = b10 ? offsetof( VobDrawCommand, VertexBase ) : offsetof( VobDrawCommand, Draw );
+        if ( FAILED( m_Rhi->CreateCommandSignature( &exp, b10 ? m_Pipelines.World.RootSig.Get() : nullptr,
+            m_VobExpCmdSig.ReleaseAndGetAddressOf() ) ) ) {
+            Logging::Wrn( "D3D12: VOB experiment command signature failed; the experiment is off." );
+            m_VobExpCmdSig.Reset();
+        } else {
+            Logging::Inf( "D3D12: VOB depth prepass timing experiment on ({}): materials render wrong.", b10 ? "b10 only" : "draw only" );
+        }
     }
     return true;
 }
@@ -4555,6 +4650,14 @@ bool D3D12GraphicsEngine::CreateSkeletalIndirectSignature() {
         Logging::Wrn( "D3D12: failed to create the skeletal indirect command signature." );
         return false;
     }
+    // SKEL_CMD_STREAM: the draw arguments alone (from offsetof( SkeletalDrawCommand, Draw )); the stream carries the rest.
+    D3D12_COMMAND_SIGNATURE_DESC drawOnly = sigDesc;
+    drawOnly.pArgumentDescs = &args[2];
+    drawOnly.NumArgumentDescs = 1;
+    if ( FAILED( m_Rhi->CreateCommandSignature( &drawOnly, nullptr, m_SkeletalDrawOnlyCmdSig.ReleaseAndGetAddressOf() ) ) ) {
+        Logging::Wrn( "D3D12: skeletal draw-only command signature failed; skeletals keep their per-draw constants." );
+        m_SkeletalDrawOnlyCmdSig.Reset();
+    }
     return true;
 }
 
@@ -4701,6 +4804,10 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
             std::memcpy( cmds + count, alphaSkelCmds.data(), alphaSkelCmds.size() * sizeof( SkeletalDrawCommand ) );
             count += static_cast<UINT>( alphaSkelCmds.size() );
         }
+        // SKEL_CMD_STREAM reads the command at StartInstanceLocation (include/SkelCmdStream.hlsl); the pulled VS
+        // never reads the instance index otherwise.
+        if ( m_VertexPullWorld )
+            for ( UINT i = 0; i < count; ++i ) cmds[i].Draw.StartInstanceLocation = i;
         m_SkeletalDrawCount = count;
     }
 
@@ -4850,6 +4957,10 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
             count += static_cast<UINT>( alphaAttachCmds.size() );
         }
         m_AttachDrawCount = count;
+        // Vertex pulling: StartInstanceLocation names the command for the VOB_CMD_STREAM attachment PSOs (the pulled
+        // VS walks InstanceBase, which the vis-buffer resolve and pick read too).
+        if ( m_VertexPullWorld )
+            for ( UINT i = 0; i < count; ++i ) cmds[i].Draw.StartInstanceLocation = i;
     }
 }
 
@@ -4933,10 +5044,16 @@ void D3D12GraphicsEngine::DrawDepthPrepass( bool lateWorld ) {
 
     const D3D12PipelineState::WorldPipeline& wp = m_Pipelines.World;
     // Tessellated (patch) twins while m_WorldTessActive; the clipping PSO is also the alpha-suffix PSO below.
-    Rhi::PipelineState* clipPso = WorldTessPick( PullPick( wp.DepthPrepassPSO.Get(), wp.DepthPrepassPSOPull.Get() ), wp.TessDepthPrepassPSO.Get() );
-    m_CmdList->SetPipelineState( gbuf ? WorldTessPick( PullPick( wp.DepthPrepassGBufPSO.Get(), wp.DepthPrepassGBufPSOPull.Get() ), wp.TessDepthPrepassGBufPSO.Get() )
-                                      : ( splitAlpha ? WorldTessPick( PullPick( wp.DepthPrepassNoAlphaPSO.Get(), wp.DepthPrepassNoAlphaPSOPull.Get() ), wp.TessDepthPrepassNoAlphaPSO.Get() )
-                                                     : clipPso ) );
+    // With the G-buffer on, the opaque prefix gets the clip-free twin (no diffuse fetch, early depth) when it exists.
+    Rhi::PipelineState* clipPso = gbuf ? WorldTessPick( PullPick( wp.DepthPrepassGBufPSO.Get(), wp.DepthPrepassGBufPSOPull.Get() ), wp.TessDepthPrepassGBufPSO.Get() )
+                                       : WorldTessPick( PullPick( wp.DepthPrepassPSO.Get(), wp.DepthPrepassPSOPull.Get() ), wp.TessDepthPrepassPSO.Get() );
+    Rhi::PipelineState* opaquePso = gbuf
+        ? OpaqueGBufPick( wp.DepthPrepassGBufPSO.Get(), wp.DepthPrepassGBufPSOPull.Get(), wp.TessDepthPrepassGBufPSO.Get(),
+                          wp.DepthPrepassGBufOpaquePSO.Get(), wp.DepthPrepassGBufOpaquePSOPull.Get(), wp.TessDepthPrepassGBufOpaquePSO.Get() )
+        : ( splitAlpha ? WorldTessPick( PullPick( wp.DepthPrepassNoAlphaPSO.Get(), wp.DepthPrepassNoAlphaPSOPull.Get() ), wp.TessDepthPrepassNoAlphaPSO.Get() )
+                       : clipPso );
+    const bool splitPso = opaquePso != clipPso;
+    m_CmdList->SetPipelineState( opaquePso );
     m_CmdList->SetGraphicsRootSignature( m_Pipelines.World.RootSig.Get() );
     BindWorldPull( m_CmdList, m_Pipelines.World.PullRootParam );
     const WorldTessScope tessScope( m_CmdList, m_WorldTessActive );
@@ -4963,14 +5080,38 @@ void D3D12GraphicsEngine::DrawDepthPrepass( bool lateWorld ) {
     if ( m_GpuWorldActive ) {
         const UINT worldView = lateWorld ? D3D12GpuWorld::kViewMainLate : D3D12GpuWorld::kViewMain;
         if ( !m_GpuWorld->Drawable( worldView ) ) return;
-        m_GpuWorld->Draw( m_CmdList, worldView, false );
-        if ( splitAlpha ) m_CmdList->SetPipelineState( clipPso );
+        // WORLD_CMD_STREAM twins of the two PSOs picked above: same split, no per-draw constants.
+        Rhi::PipelineState* const streamClip = gbuf ? wp.DepthPrepassGBufPSOStream.Get() : wp.DepthPrepassPSOStream.Get();
+        Rhi::PipelineState* const streamOpaque = !splitPso ? streamClip
+            : gbuf ? wp.DepthPrepassGBufOpaquePSOStream.Get() : wp.DepthPrepassNoAlphaPSOStream.Get();
+        if ( streamClip && streamOpaque && WorldCmdStreamAllowed( m_WorldTessActive ) && !GpuDebug::ExpWorldPrepassNoConstants() ) {
+            m_CmdList->SetPipelineState( streamOpaque );
+            m_GpuWorld->BindCommandStream( m_CmdList, worldView );
+            m_GpuWorld->DrawStream( m_CmdList, worldView, false );
+            if ( streamOpaque != streamClip ) m_CmdList->SetPipelineState( streamClip );
+            m_GpuWorld->DrawStream( m_CmdList, worldView, true );
+            m_WorldPrepassDrawn = true;
+            return;
+        }
+        if ( GpuDebug::ExpWorldPrepassNoConstants() ) m_GpuWorld->DrawDepthOnly( m_CmdList, worldView );
+        else m_GpuWorld->Draw( m_CmdList, worldView, false );
+        if ( splitPso ) m_CmdList->SetPipelineState( clipPso );
         m_GpuWorld->Draw( m_CmdList, worldView, true );
         m_WorldPrepassDrawn = true;
         return;
     }
     if ( m_WorldDrawCount == 0 ) return;
     m_WorldPrepassDrawn = true;
+    if ( gbuf && splitPso ) {   // G-buffer: opaque prefix clip-free (keeps b6: the draw key), alpha-tested suffix clipping
+        if ( m_WorldOpaqueDrawCount > 0 )
+            m_CmdList->ExecuteIndirect( m_WorldIndirectCmdSig.Get(), m_WorldOpaqueDrawCount, m_WorldDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
+        if ( m_WorldDrawCount > m_WorldOpaqueDrawCount ) {
+            m_CmdList->SetPipelineState( clipPso );
+            m_CmdList->ExecuteIndirect( m_WorldIndirectCmdSig.Get(), m_WorldDrawCount - m_WorldOpaqueDrawCount,
+                m_WorldDrawArgs[m_FrameIndex].Get(), static_cast<UINT64>( m_WorldOpaqueDrawCount ) * sizeof( WorldDrawCommand ), nullptr, 0 );
+        }
+        return;
+    }
     if ( !splitAlpha ) {
         m_CmdList->ExecuteIndirect( m_WorldIndirectCmdSig.Get(), m_WorldDrawCount,
             m_WorldDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
@@ -5479,12 +5620,30 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
     const bool gbuf = motionCb && MotionGBufferActive();
     m_VobPrepassVis = gbuf && VisBufferActive();
 
-    // See DrawDepthPrepass: opaque prefix with no pixel shader, alpha-tested suffix with the clipping one.
-    const bool splitAlpha = !gbuf && m_Pipelines.World.DepthPrepassVobNoAlphaPSO != nullptr;
+    // See DrawDepthPrepass: opaque prefix with no pixel shader (G-buffer: the clip-free twin), alpha-tested suffix
+    // with the clipping one.
+    const D3D12PipelineState::WorldPipeline& wp = m_Pipelines.World;
+    Rhi::PipelineState* clipPso = gbuf ? PullPick( wp.DepthPrepassVobGBufPSO.Get(), wp.DepthPrepassVobGBufPSOPull.Get() )
+                                       : PullPick( wp.DepthPrepassVobIndirectPSO.Get(), wp.DepthPrepassVobIndirectPSOPull.Get() );
+    Rhi::PipelineState* opaquePso = gbuf
+        ? OpaqueGBufPick( wp.DepthPrepassVobGBufPSO.Get(), wp.DepthPrepassVobGBufPSOPull.Get(), nullptr,
+                          wp.DepthPrepassVobGBufOpaquePSO.Get(), wp.DepthPrepassVobGBufOpaquePSOPull.Get(), nullptr )
+        : ( wp.DepthPrepassVobNoAlphaPSO ? PullPick( wp.DepthPrepassVobNoAlphaPSO.Get(), wp.DepthPrepassVobNoAlphaPSOPull.Get() ) : clipPso );
+    const bool splitAlpha = opaquePso != clipPso;
 
-    m_CmdList->SetPipelineState( gbuf ? PullPick( m_Pipelines.World.DepthPrepassVobGBufPSO.Get(), m_Pipelines.World.DepthPrepassVobGBufPSOPull.Get() )
-                                      : ( splitAlpha ? PullPick( m_Pipelines.World.DepthPrepassVobNoAlphaPSO.Get(), m_Pipelines.World.DepthPrepassVobNoAlphaPSOPull.Get() )
-                                                     : PullPick( m_Pipelines.World.DepthPrepassVobIndirectPSO.Get(), m_Pipelines.World.DepthPrepassVobIndirectPSOPull.Get() ) ) );
+    // VOB_CMD_STREAM (vertex pulling): the same split through the stream twins, no per-draw constants; the command
+    // list is vertex slot 2 and StartInstanceLocation names each command (include/VobCmdStream.hlsl).
+    Rhi::PipelineState* const streamClip = gbuf ? wp.DepthPrepassVobGBufPSOStream.Get() : wp.DepthPrepassVobIndirectPSOStream.Get();
+    Rhi::PipelineState* const streamOpaque = !splitAlpha ? streamClip
+        : gbuf ? wp.DepthPrepassVobGBufOpaquePSOStream.Get() : wp.DepthPrepassVobNoAlphaPSOStream.Get();
+    const bool stream = m_VertexPullWorld && streamClip && streamOpaque && m_VobDrawOnlyCmdSig && !m_VobExpCmdSig
+        && !GpuDebug::NoWorldCmdStream();
+    if ( stream ) {
+        clipPso = streamClip;
+        opaquePso = streamOpaque;
+    }
+
+    m_CmdList->SetPipelineState( opaquePso );
     m_CmdList->SetGraphicsRootSignature( m_Pipelines.World.RootSig.Get() );
     m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );   // b0 ViewProj (fog/lights not referenced)
     if ( gbuf ) m_CmdList->SetGraphicsRootConstantBufferView( 13, motionCb );   // b5 MotionCB (VSDepthGBuf)
@@ -5505,29 +5664,40 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
     // wind, then DrawIndexedInstanced — replacing the per-mesh IASetVertexBuffers/table/draw the CPU path issued.
     // drawArgs (GetVobDrawArgsBuffer): the GPU-culled DEFAULT copy (instance counts patched by CullVobsGPU) when
     // culling is active, else the CPU-written UPLOAD ring.
+    Rhi::CommandSignature* const sig = stream ? m_VobDrawOnlyCmdSig.Get()
+                                     : m_VobExpCmdSig ? m_VobExpCmdSig.Get() : m_VobIndirectCmdSig.Get();   // GpuDebug experiments
+    const UINT64 off = stream ? offsetof( VobDrawCommand, Draw ) : m_VobExpCmdSig ? m_VobExpArgOffset : 0ull;
+    // The stream reads the list being drawn: the CPU ring (or its culled copy), then the GPU scene's.
+    auto bindCpu = [&] { if ( stream ) BindVobCmdStream( drawArgs ); };
+    auto bindScene = [&] { if ( stream && sceneDraws ) BindVobCmdStream( m_GpuScene->Args() ); };
     if ( !splitAlpha ) {
         // Motion-G-buffer prepass: everything draws, including the far alpha-tested run — omitting it leaves
         // distant cutout pixels with no motion vector and no normal (TAA ghosting, wrong XeGTAO normals).
-        if ( cpuDraws ) m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), m_VobDrawCount, drawArgs, 0, nullptr, 0 );
-        DrawGpuSceneVobs( false );
-        DrawGpuSceneVobs( true );
+        if ( cpuDraws ) { bindCpu(); m_CmdList->ExecuteIndirect( sig, m_VobDrawCount, drawArgs, off, nullptr, 0 ); }
+        bindScene();
+        DrawGpuSceneVobs( false, sig, off );
+        DrawGpuSceneVobs( true, sig, off );
         return;
     }
     // drawArgs may be the GPU-culled DEFAULT copy, but CSPatchArgs only rewrites InstanceCount in place, so
     // the opaque/alpha-tested partition the CPU build laid out survives the cull. See D3D12Cull.cpp.
     if ( cpuDraws && m_VobOpaqueDrawCount > 0 ) {
-        m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), m_VobOpaqueDrawCount, drawArgs, 0, nullptr, 0 );
+        bindCpu();
+        m_CmdList->ExecuteIndirect( sig, m_VobOpaqueDrawCount, drawArgs, off, nullptr, 0 );
     }
-    DrawGpuSceneVobs( false );
+    bindScene();
+    DrawGpuSceneVobs( false, sig, off );
     // The alpha-tested run, whole — no distance trim. Leaving alpha-tested surfaces out of the prepass lets
     // grass and other later geometry draw on top of them.
     const UINT alphaCount = cpuDraws ? m_VobDrawCount - m_VobOpaqueDrawCount : 0u;
-    m_CmdList->SetPipelineState( PullPick( m_Pipelines.World.DepthPrepassVobIndirectPSO.Get(), m_Pipelines.World.DepthPrepassVobIndirectPSOPull.Get() ) );
+    m_CmdList->SetPipelineState( clipPso );
     if ( alphaCount > 0 ) {
-        m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), alphaCount, drawArgs,
-            static_cast<UINT64>( m_VobOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );
+        bindCpu();
+        m_CmdList->ExecuteIndirect( sig, alphaCount, drawArgs,
+            off + static_cast<UINT64>( m_VobOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );
     }
-    DrawGpuSceneVobs( true );
+    bindScene();
+    DrawGpuSceneVobs( true, sig, off );
 }
 
 
@@ -6072,11 +6242,24 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         // gives NPCs true per-vertex velocity on limbs.
         const bool skelGbuf = motionCb && MotionGBufferActive();
         m_SkelPrepassVis = skelGbuf && VisBufferActive();
-        // See DrawDepthPrepass: opaque prefix with no pixel shader, alpha-tested suffix with the clipping one.
-        const bool splitAlpha = !skelGbuf && m_Pipelines.Skeletal.DepthPrepassNoAlphaPSO != nullptr;
-        m_CmdList->SetPipelineState( skelGbuf ? PullPick( m_Pipelines.Skeletal.DepthPrepassGBufPSO.Get(), m_Pipelines.Skeletal.DepthPrepassGBufPSOPull.Get() )
-                                              : ( splitAlpha ? PullPick( m_Pipelines.Skeletal.DepthPrepassNoAlphaPSO.Get(), m_Pipelines.Skeletal.DepthPrepassNoAlphaPSOPull.Get() )
-                                                             : PullPick( m_Pipelines.Skeletal.DepthPrepassPSO.Get(), m_Pipelines.Skeletal.DepthPrepassPSOPull.Get() ) ) );
+        // See DrawDepthPrepass: opaque prefix with no pixel shader (G-buffer: the clip-free twin), alpha-tested
+        // suffix with the clipping one.
+        const D3D12PipelineState::SkeletalPipeline& sp = m_Pipelines.Skeletal;
+        Rhi::PipelineState* const clipPso = skelGbuf ? PullPick( sp.DepthPrepassGBufPSO.Get(), sp.DepthPrepassGBufPSOPull.Get() )
+                                                     : PullPick( sp.DepthPrepassPSO.Get(), sp.DepthPrepassPSOPull.Get() );
+        Rhi::PipelineState* const opaquePso = skelGbuf
+            ? OpaqueGBufPick( sp.DepthPrepassGBufPSO.Get(), sp.DepthPrepassGBufPSOPull.Get(), nullptr,
+                              sp.DepthPrepassGBufOpaquePSO.Get(), sp.DepthPrepassGBufOpaquePSOPull.Get(), nullptr )
+            : ( sp.DepthPrepassNoAlphaPSO ? PullPick( sp.DepthPrepassNoAlphaPSO.Get(), sp.DepthPrepassNoAlphaPSOPull.Get() ) : clipPso );
+        const bool splitAlpha = opaquePso != clipPso;
+        // SKEL_CMD_STREAM twins: draw-only commands, the per-draw data from the command stream (slot 2).
+        Rhi::PipelineState* const streamClip = skelGbuf ? sp.DepthPrepassGBufPSOStream.Get() : sp.DepthPrepassPSOStream.Get();
+        Rhi::PipelineState* const streamOpaque = !splitAlpha ? streamClip
+            : ( skelGbuf ? sp.DepthPrepassGBufOpaquePSOStream.Get() : sp.DepthPrepassNoAlphaPSOStream.Get() );
+        const bool stream = m_VertexPullWorld && streamClip && streamOpaque && m_SkeletalDrawOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
+        Rhi::CommandSignature* const sig = stream ? m_SkeletalDrawOnlyCmdSig.Get() : m_SkeletalIndirectCmdSig.Get();
+        const UINT64 off = stream ? offsetof( SkeletalDrawCommand, Draw ) : 0;
+        m_CmdList->SetPipelineState( stream ? streamOpaque : opaquePso );
         m_CmdList->SetGraphicsRootSignature( m_Pipelines.Skeletal.RootSig.Get() );
         m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
         if ( skelGbuf ) m_CmdList->SetGraphicsRootConstantBufferView( 7, motionCb );   // b9 MotionCB
@@ -6084,20 +6267,20 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         m_CmdList->RSSetScissorRects( 1, &sc );
         m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
         BindSkinnedGeometry( m_CmdList, 1, m_Pipelines.Skeletal.PullRootParam );
-        // Each command sets only its b6 material consts + b10 { instance row, vertex base }, then DrawIndexed into the arena.
+        if ( stream ) BindSkelCmdStream( m_CmdList, m_SkeletalDrawArgs[m_FrameIndex].Get() );
+        // Each command sets only its b6 material consts + b10 { instance row, vertex base } (or, streamed, nothing),
+        // then DrawIndexed into the arena.
         if ( !splitAlpha ) {
-            m_CmdList->ExecuteIndirect( m_SkeletalIndirectCmdSig.Get(), m_SkeletalDrawCount,
-                m_SkeletalDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
+            m_CmdList->ExecuteIndirect( sig, m_SkeletalDrawCount, m_SkeletalDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
         } else {
             if ( m_SkeletalOpaqueDrawCount > 0 ) {
-                m_CmdList->ExecuteIndirect( m_SkeletalIndirectCmdSig.Get(), m_SkeletalOpaqueDrawCount,
-                    m_SkeletalDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
+                m_CmdList->ExecuteIndirect( sig, m_SkeletalOpaqueDrawCount, m_SkeletalDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
             }
             if ( m_SkeletalDrawCount > m_SkeletalOpaqueDrawCount ) {
-                m_CmdList->SetPipelineState( PullPick( m_Pipelines.Skeletal.DepthPrepassPSO.Get(), m_Pipelines.Skeletal.DepthPrepassPSOPull.Get() ) );
-                m_CmdList->ExecuteIndirect( m_SkeletalIndirectCmdSig.Get(),
+                m_CmdList->SetPipelineState( stream ? streamClip : clipPso );
+                m_CmdList->ExecuteIndirect( sig,
                     m_SkeletalDrawCount - m_SkeletalOpaqueDrawCount, m_SkeletalDrawArgs[m_FrameIndex].Get(),
-                    static_cast<UINT64>( m_SkeletalOpaqueDrawCount ) * sizeof( SkeletalDrawCommand ), nullptr, 0 );
+                    off + static_cast<UINT64>( m_SkeletalOpaqueDrawCount ) * sizeof( SkeletalDrawCommand ), nullptr, 0 );
             }
         }
     }
@@ -6111,11 +6294,26 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         TracyD3D12ZoneCGX( m_CmdList.Get(), "Depth Prepass (attachments)" );
         const bool attachGbuf = motionCb && MotionGBufferActive();
         m_AttachPrepassVis = attachGbuf && VisBufferActive();
-        // See DrawDepthPrepass: opaque prefix with no pixel shader, alpha-tested suffix with the clipping one.
-        const bool attachSplit = !attachGbuf && m_Pipelines.World.DepthPrepassVobAttachNoAlphaPSO != nullptr;
-        m_CmdList->SetPipelineState( attachGbuf ? PullPick( m_Pipelines.World.DepthPrepassVobAttachGBufPSO.Get(), m_Pipelines.World.DepthPrepassVobAttachGBufPSOPull.Get() )
-                                                : ( attachSplit ? PullPick( m_Pipelines.World.DepthPrepassVobAttachNoAlphaPSO.Get(), m_Pipelines.World.DepthPrepassVobAttachNoAlphaPSOPull.Get() )
-                                                                : PullPick( m_Pipelines.World.DepthPrepassVobAttachPSO.Get(), m_Pipelines.World.DepthPrepassVobAttachPSOPull.Get() ) ) );
+        // See DrawDepthPrepass: opaque prefix with no pixel shader (G-buffer: the clip-free twin), alpha-tested
+        // suffix with the clipping one.
+        const D3D12PipelineState::WorldPipeline& wp = m_Pipelines.World;
+        Rhi::PipelineState* const clipPso = attachGbuf ? PullPick( wp.DepthPrepassVobAttachGBufPSO.Get(), wp.DepthPrepassVobAttachGBufPSOPull.Get() )
+                                                       : PullPick( wp.DepthPrepassVobAttachPSO.Get(), wp.DepthPrepassVobAttachPSOPull.Get() );
+        Rhi::PipelineState* const opaquePso = attachGbuf
+            ? OpaqueGBufPick( wp.DepthPrepassVobAttachGBufPSO.Get(), wp.DepthPrepassVobAttachGBufPSOPull.Get(), nullptr,
+                              wp.DepthPrepassVobAttachGBufOpaquePSO.Get(), wp.DepthPrepassVobAttachGBufOpaquePSOPull.Get(), nullptr )
+            : ( wp.DepthPrepassVobAttachNoAlphaPSO ? PullPick( wp.DepthPrepassVobAttachNoAlphaPSO.Get(), wp.DepthPrepassVobAttachNoAlphaPSOPull.Get() ) : clipPso );
+        const bool attachSplit = opaquePso != clipPso;
+        // VOB_CMD_STREAM: per-draw data from the attachment list itself (vertex slot 2), draw-only signature.
+        Rhi::PipelineState* const streamClip = attachGbuf ? wp.DepthPrepassVobAttachGBufPSOStream.Get() : wp.DepthPrepassVobAttachPSOStream.Get();
+        Rhi::PipelineState* const streamOpaque = !attachSplit ? streamClip
+            : attachGbuf ? wp.DepthPrepassVobAttachGBufOpaquePSOStream.Get() : wp.DepthPrepassVobAttachNoAlphaPSOStream.Get();
+        const bool stream = m_VertexPullWorld && streamClip && streamOpaque && m_VobDrawOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
+        Rhi::PipelineState* const attachClip = stream ? streamClip : clipPso;
+        Rhi::PipelineState* const attachOpaque = stream ? streamOpaque : opaquePso;
+        Rhi::CommandSignature* const sig = stream ? m_VobDrawOnlyCmdSig.Get() : m_VobIndirectCmdSig.Get();
+        const UINT64 off = stream ? offsetof( VobDrawCommand, Draw ) : 0ull;
+        m_CmdList->SetPipelineState( attachOpaque );
         m_CmdList->SetGraphicsRootSignature( m_Pipelines.World.RootSig.Get() );
         m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
         if ( attachGbuf ) m_CmdList->SetGraphicsRootConstantBufferView( 13, motionCb );   // b5 MotionCB
@@ -6126,19 +6324,17 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         m_CmdList->RSSetScissorRects( 1, &sc );
         m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
         BindAttachArenaIA( m_CmdList, &m_Pipelines.World.VobPull );
+        if ( stream ) BindVobCmdStream( m_AttachDrawArgs[m_FrameIndex].Get() );
         if ( !attachSplit ) {
-            m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), m_AttachDrawCount,
-                m_AttachDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
+            m_CmdList->ExecuteIndirect( sig, m_AttachDrawCount, m_AttachDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
         } else {
             if ( m_AttachOpaqueDrawCount > 0 ) {
-                m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), m_AttachOpaqueDrawCount,
-                    m_AttachDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
+                m_CmdList->ExecuteIndirect( sig, m_AttachOpaqueDrawCount, m_AttachDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
             }
             if ( m_AttachDrawCount > m_AttachOpaqueDrawCount ) {
-                m_CmdList->SetPipelineState( PullPick( m_Pipelines.World.DepthPrepassVobAttachPSO.Get(), m_Pipelines.World.DepthPrepassVobAttachPSOPull.Get() ) );
-                m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(),
-                    m_AttachDrawCount - m_AttachOpaqueDrawCount, m_AttachDrawArgs[m_FrameIndex].Get(),
-                    static_cast<UINT64>( m_AttachOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );
+                m_CmdList->SetPipelineState( attachClip );
+                m_CmdList->ExecuteIndirect( sig, m_AttachDrawCount - m_AttachOpaqueDrawCount, m_AttachDrawArgs[m_FrameIndex].Get(),
+                    off + static_cast<UINT64>( m_AttachOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );
             }
         }
     }

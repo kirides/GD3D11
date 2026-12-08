@@ -127,6 +127,12 @@ public:
     /** CULL_NONE, no-PS world caster for MaterialInfo::MT_SunBlocker shells (null if it failed to build). */
     Rhi::PipelineState* GetWorldCasterTwoSidedPSO() const { return m_CasterWorldTwoSidedPSO.Get(); }
     Rhi::PipelineState* GetVobIndirectCasterNoAlphaPSO() const;
+    // The command-stream casters (include/WorldCmdStream.hlsl, VobCmdStream.hlsl), for the rain map too.
+    /** Whether VOB caster lists draw through the VOB_CMD_STREAM twins this frame (StartInstanceLocation = command index). */
+    bool VobStreamCasters() const;
+    Rhi::PipelineState* GetVobCasterStreamPSO( bool noAlpha ) const { return noAlpha ? m_CasterVobNoAlphaPSOStream.Get() : m_CasterVobPSOStream.Get(); }
+    /** The GPU world's WORLD_CMD_STREAM casters; null when unavailable. */
+    Rhi::PipelineState* GetWorldCasterStreamPSO( bool noAlpha ) const { return noAlpha ? m_CasterWorldNoAlphaPSOStream.Get() : m_CasterWorldPSOStream.Get(); }
     Rhi::PipelineState* GetVobAttachCasterPSO() const;
     Rhi::PipelineState* GetVobAttachCasterNoAlphaPSO() const;
 
@@ -181,14 +187,23 @@ private:
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterWorldTwoSidedPSO;
     // [Debug] VertexPulling A/B twins of the two world casters (World.DepthPrepassVsBlobPull, no input layout).
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterWorldPSOPull, m_CasterWorldNoAlphaPSOPull;
+    // WORLD_CMD_STREAM twins of the pulled world casters (World.DepthPrepassPSOStream); the GPU world's cascades
+    // draw through them with the draw-only signature. Null keeps the b6 root constants.
+    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterWorldPSOStream, m_CasterWorldNoAlphaPSOStream;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobIndirectNoAlphaPSO;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobAttachNoAlphaPSO;
     // ...and of the VOB / attachment casters (World.DepthPrepassVob[Attach]VsBlobPull, no input layout).
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobIndirectPSOPull, m_CasterVobIndirectNoAlphaPSOPull;
+    // VOB_CMD_STREAM twins of the pulled VOB casters (World.DepthPrepassVobIndirectPSOStream): the cascades' CPU and
+    // GPU scene lists draw through them with the draw-only signature (VobStreamCasters). Null keeps the root constants.
+    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobPSOStream, m_CasterVobNoAlphaPSOStream;
+    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobAttachPSOStream, m_CasterVobAttachNoAlphaPSOStream;   // ...for node attachments
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobAttachPSOPull, m_CasterVobAttachNoAlphaPSOPull;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterSkeletalNoAlphaPSO;
     // [Debug] VertexPulling A/B twins of the two skeletal casters (Skeletal.DepthPrepassVsBlobPull).
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterSkeletalPSOPull, m_CasterSkeletalNoAlphaPSOPull;
+    // SKEL_CMD_STREAM twins (draw-only commands, include/SkelCmdStream.hlsl).
+    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterSkeletalPSOStream, m_CasterSkeletalNoAlphaPSOStream;
     // CULL_NONE (not front-cull): grass cards are thin double-sided planes, matching Grass.PSO's own culling.
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterGrassPSO;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterGrassPSOPull;   // [Debug] VertexPulling A/B twin (Grass.DepthVsBlobPull)
@@ -260,6 +275,9 @@ private:
     // Every pixel this cascade would shade takes the ray-traced sun alone: it is not rendered, and the lit passes
     // get a matrix that never selects it. Implies !m_ShouldUpdateCascade.
     bool m_CascadeSkipped[kShadowCascades] = {};
+    // [Shadows] EnableShadows is off: no cascade is drawn and the lit passes get matrices that never select one, so
+    // they fall back to the baked vertex light (D3D11's SHD_ENABLE=0).
+    bool m_SunShadowsOff = false;
     // The GPU scene culled its static casters into this frame's cascades (Prepare), so the cascade jobs skip the
     // leaves' static lists and draw the scene's lists instead. Resolved before the jobs launch.
     bool m_SceneCasters = false;

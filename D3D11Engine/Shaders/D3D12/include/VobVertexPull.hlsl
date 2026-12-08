@@ -5,7 +5,8 @@
 // buffer start). b10 = per-draw { VertexBase, InstanceBase }, since SV_VertexID/SV_InstanceID exclude the draw's bases.
 #include "WorldVertexPull.hlsl"
 
-#ifdef VOBDRAWCB_DECL   // a layout header declares it (include/RootLayout_*.hlsli)
+#ifdef VOB_CMD_STREAM   // VobVertexBase / VobInstanceBase are statics from the command stream (include/VobCmdStream.hlsl)
+#elif defined( VOBDRAWCB_DECL )   // a layout header declares it (include/RootLayout_*.hlsli)
 VOBDRAWCB_DECL
 #else
 cbuffer VobDrawCB : register(b10) { uint VobVertexBase; uint VobInstanceBase; };

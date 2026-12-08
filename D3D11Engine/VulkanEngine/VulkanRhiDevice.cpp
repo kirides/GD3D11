@@ -631,7 +631,7 @@ namespace VulkanRhi {
                 "writes: {} root-constant UBOs, {} root CBVs, {} root SRV/UAVs, {} table slots; {} push-constant bytes; {} ExecuteIndirects replayed for UBO-read constants.",
                 s.ConstUploads / f, s.ConstUploadBytes / f, s.ConstUboReused / f, s.ConstUboWritesSkipped / f, s.WritesConstUbo / f, s.WritesRootCbv / f, s.WritesRootBuffer / f,
                 s.WritesTable / f, s.PushConstantBytes / f, s.DgcUboFallbacks / f );
-            Logging::Inf( "Vulkan recording per frame, summed over threads: ExecuteIndirect {:.2f} ms, direct draws/dispatches {:.2f} ms; "
+            if ( GpuDebug::VkRecordTicks() ) Logging::Inf( "Vulkan recording per frame, summed over threads: ExecuteIndirect {:.2f} ms, direct draws/dispatches {:.2f} ms; "
                 "of both, driver push descriptors {:.2f} ms and driver draw calls {:.2f} ms.",
                 ms( s.IndirectTicks ), ms( s.DrawTicks ), ms( s.PushTicks ), ms( s.DriverDrawTicks ) );
             if ( s.Generated || s.HostMirrors ) {
@@ -2018,19 +2018,35 @@ namespace VulkanRhi {
 
     void WriteTimestamp( Rhi::CommandList* list, uint64_t pool, uint32_t query ) {
         VkCommandBuffer cmd = CommandBufferOf( list );
-        if ( !cmd || !pool ) return;
+        if ( !cmd || !pool || !IsDirectList( list ) ) return;   // the pool is the graphics queue's
         vkCmdWriteTimestamp2( cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, PoolOf( pool ), query );
     }
 
-    void ReadTimestamps( Rhi::Device* device, uint64_t pool, uint32_t first, uint32_t count, uint64_t* out ) {
-        DeviceImpl* d = static_cast<DeviceImpl*>( device );
-        if ( !d || !pool || !count ) return;
+    void CopyTimestamps( Rhi::CommandList* list, uint64_t pool, uint32_t first, uint32_t count, Rhi::Resource* dst, uint64_t dstOffset ) {
+        ResourceImpl* d = ToImpl( dst );
+        if ( !list || !pool || !count || !d || !d->m_Buffer || !IsDirectList( list ) ) return;
+        VkCommandBuffer cmd = BeginNativeCompute( list );   // outside any rendering scope
+        if ( !cmd ) return;
         const VkQueryPool p = PoolOf( pool );
-        std::vector<uint64_t> pairs( count * 2u );   // value, availability
-        vkGetQueryPoolResults( d->Vk(), p, first, count, pairs.size() * sizeof( uint64_t ), pairs.data(), 2 * sizeof( uint64_t ),
+        // The timestamps before this point (earlier submits are ordered by the queue) are available to the copy.
+        VkMemoryBarrier2 before = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+        before.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        before.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        VkDependencyInfo dep = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+        dep.memoryBarrierCount = 1;
+        dep.pMemoryBarriers = &before;
+        vkCmdPipelineBarrier2( cmd, &dep );
+        // { value, availability } pairs; no WAIT: a zone that never ran reads as unavailable instead of stalling.
+        vkCmdCopyQueryPoolResults( cmd, p, first, count, d->m_Buffer, dstOffset, 2 * sizeof( uint64_t ),
             VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT );
-        for ( uint32_t i = 0; i < count; ++i ) out[i] = pairs[i * 2 + 1] ? pairs[i * 2] : 0;
-        vkResetQueryPool( d->Vk(), p, first, count );
+        vkCmdResetQueryPool( cmd, p, first, count );   // ordered after the copy; the next writes come next frame
+        VkMemoryBarrier2 after = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+        after.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        after.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        after.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+        after.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+        dep.pMemoryBarriers = &after;
+        vkCmdPipelineBarrier2( cmd, &dep );
     }
     int VkFormatOf( DXGI_FORMAT format ) { return static_cast<int>( ToVkFormat( format ) ); }
     std::mutex& QueueMutex( Rhi::Device* device ) { return static_cast<DeviceImpl*>( device )->Base().GetGraphicsQueueMutex(); }

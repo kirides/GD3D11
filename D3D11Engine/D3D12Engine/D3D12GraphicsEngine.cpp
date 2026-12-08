@@ -451,6 +451,9 @@ bool D3D12GraphicsEngine::InitScene() {
     if ( !m_Pipelines.CreateOcean() ) {
         Logging::Wrn( "D3D12GraphicsEngine::Init: ocean simulation compute (Ocean.hlsl) unavailable; the sea keeps the vertex waves." );
     }
+    if ( !m_Pipelines.CreateSsrGate() ) {
+        Logging::Wrn( "D3D12GraphicsEngine::Init: SSR copy gate unavailable (SsrGate.hlsl); the opaque snapshot is copied every frame while SSR is on." );
+    }
     if ( !m_Pipelines.CreateWaterSkyAverage() || !CreateWaterSkyAverage() ) {
         Logging::Wrn( "D3D12GraphicsEngine::Init: water sky average unavailable; missed sky reflections use the cube." );
     }
@@ -2427,6 +2430,7 @@ bool D3D12GraphicsEngine::AcquireBackBufferRTVs() {
 
 
 void D3D12GraphicsEngine::WaitForFrameLatencyWaitable() {
+    const D3D12CpuTimerScope wait( "wait frame latency" );
     if ( m_FrameLatencyWaitableObject ) {
         BaseGraphicsEngine::WaitForFrameLatencyWaitable();
     } else if ( m_SwapChainReady && m_SwapChain ) {
@@ -2598,7 +2602,7 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     if ( m_MipFeedback ) m_MipFeedback->BeginFrame( m_CmdList, m_FrameIndex, TextureStreamer::IsActive() );
     if ( m_GpuTimers ) {
         m_GpuTimers->BeginFrame( m_FrameIndex );
-        m_GpuFrameZone = m_GpuTimers->Begin( m_CmdList, "frame" );
+        m_GpuFrameZone = m_GpuTimers->BeginRoot( m_CmdList, "frame" );
     }
 
     m_CmdList->TransitionBarrier( m_BackBuffers[m_BackBufferIndex].Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET );
@@ -2689,6 +2693,9 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     ApplyZViewModeIfChanged( m_BackbufferResolution );
 
     m_OpaqueSceneCapturedThisFrame = false;
+    m_SsrGatedThisFrame = false;
+    m_WaterVisibilityTested = false;
+    m_WaterModesReady = false;
     m_FrameOpen = true;
 
     // Meshes last frame's late passes (ghosts, item previews, point cubes) met for the first time. No recorder
@@ -3052,7 +3059,7 @@ XRESULT D3D12GraphicsEngine::Present() {
         FlushTextureUploads();
     }
     if ( m_GpuTimers ) {
-        m_GpuTimers->End( m_CmdList, m_GpuFrameZone );
+        m_GpuTimers->EndRoot( m_CmdList, m_GpuFrameZone );
         m_GpuTimers->Resolve( m_CmdList );
     }
 
@@ -3081,7 +3088,11 @@ XRESULT D3D12GraphicsEngine::Present() {
         presentFlags |= DXGI_PRESENT_ALLOW_TEARING;
     }
     
-    HRESULT hr = m_SwapChain->Present( syncInterval, presentFlags );
+    HRESULT hr;
+    {
+        const D3D12CpuTimerScope cpuPresent( "swapchain present" );
+        hr = m_SwapChain->Present( syncInterval, presentFlags );
+    }
     if ( FAILED( hr ) ) {
         auto r = static_cast<uint32_t>(hr);
         if ( hr == DXGI_ERROR_DEVICE_REMOVED) {
@@ -3108,6 +3119,7 @@ bool D3D12GraphicsEngine::WaitOnFrameFence( UINT64 value, const char* site ) {
     if ( !m_Fence || !m_FenceEvent ) return false;
     if ( m_Fence->GetCompletedValue() >= value ) return true;
     if ( FAILED( m_Fence->SetEventOnCompletion( value, m_FenceEvent ) ) ) return false;
+    const D3D12CpuTimerScope wait( "wait frame fence" );
 
     // The registration stays armed across a timed-out wait, so re-waiting on the same event is legal and
     // loses no wakeup. See the header for why this must never be an INFINITE wait.

@@ -139,6 +139,24 @@ public:
         Microsoft::WRL::ComPtr<ID3DBlob>            DepthPrepassVobGBufPsBlob;   // PSDepthClipBindlessGBuf
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassVobAttachGBufPSO; // node attachments
         Microsoft::WRL::ComPtr<ID3DBlob>            DepthPrepassVobAttachGBufVsBlob; // VSDepthAttachGBuf
+        // Opaque-prefix twins of the three above (PSOpaqueGBuf / PSDepthOpaqueBindlessGBuf: no diffuse fetch, no clip,
+        // so depth stays early). Optional: the engine draws the opaque prefix through the clipping PSO when null.
+        Microsoft::WRL::ComPtr<ID3DBlob>            DepthPrepassGBufOpaquePsBlob, DepthPrepassVobGBufOpaquePsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassGBufOpaquePSO, DepthPrepassGBufOpaquePSOPull, TessDepthPrepassGBufOpaquePSO;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassVobGBufOpaquePSO, DepthPrepassVobGBufOpaquePSOPull;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassVobAttachGBufOpaquePSO, DepthPrepassVobAttachGBufOpaquePSOPull;
+        // WORLD_CMD_STREAM twins of the pulled world prepass PSOs (include/WorldCmdStream.hlsl): the material comes
+        // from the command buffer bound as instance stream 1, so the GPU world draws them through the draw-only
+        // signature. Optional: null keeps the b6 root-constant path. Flat (not tessellated) world only.
+        Microsoft::WRL::ComPtr<ID3DBlob>            StreamVsBlob, StreamCasterVsBlob, StreamGBufVsBlob;   // VSWorld, VSWorldCaster, VSWorldGBuf
+        Microsoft::WRL::ComPtr<ID3DBlob>            StreamClipPsBlob, StreamShadowClipPsBlob, StreamClipGBufPsBlob, StreamOpaqueGBufPsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassPSOStream, DepthPrepassNoAlphaPSOStream, DepthPrepassGBufPSOStream, DepthPrepassGBufOpaquePSOStream;
+        // VOB_CMD_STREAM twins of the pulled VOB prepass PSOs (include/VobCmdStream.hlsl): the VobDrawCommand is vertex slot 2.
+        Microsoft::WRL::ComPtr<ID3DBlob>            VobStreamDepthVsBlob, VobStreamClipPsBlob, VobStreamShadowClipPsBlob, VobStreamAttachDepthVsBlob, VobStreamAttachGBufVsBlob, VobStreamGBufVsBlob, VobStreamClipGBufPsBlob, VobStreamOpaqueGBufPsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassVobIndirectPSOStream, DepthPrepassVobNoAlphaPSOStream, DepthPrepassVobGBufPSOStream, DepthPrepassVobGBufOpaquePSOStream;
+        // ...and of the node-attachment prepass (VSDepthAttach / VSDepthAttachGBuf under VOB_CMD_STREAM).
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassVobAttachPSOStream, DepthPrepassVobAttachNoAlphaPSOStream,
+                                                   DepthPrepassVobAttachGBufPSOStream, DepthPrepassVobAttachGBufOpaquePSOStream;
         // Unlit BLENDED instanced VOBs (cobwebs, hanging cloth) — port of D3D11's DrawFrameAlphaMeshes. Same
         // VSMain + input layout as VobIndirectPSO, but PSAlphaBlendBindless (no alpha clip, real alpha out) and
         // blended without depth-write. Two PSOs for the two blend alpha funcs D3D11 peels VOB materials out for
@@ -199,6 +217,10 @@ public:
         // Tessellated wave water (WaterTessellation): VSOcean control points through HSWater/DSWater, plus pull twins. Optional like the ocean.
         Microsoft::WRL::ComPtr<ID3DBlob>            TessHsBlob, TessDsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> TessPSO, TessDepthPrepassPSO, TessPSOPull, TessDepthPrepassPSOPull;
+        // Visibility twins of every prepass PSO above (PSVisible, no depth write): flag the SSR copy gate when any water
+        // pixel survives the opaque depth. Optional: null keeps the CPU-side "water in the frame list" test.
+        Microsoft::WRL::ComPtr<ID3DBlob>            VisiblePsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> VisPSO, VisPSOPull, OceanVisPSO, OceanVisPSOPull, TessVisPSO, TessVisPSOPull;
     };
     // 2D UI / HUD family: one root sig (b0 viewport consts, t0 SRV, b1 FF state) + one VS/PS pair.
     // PSOs are built per (blend,depth) key on demand and cached. Vertex ring buffers stay in the engine.
@@ -251,6 +273,7 @@ public:
         Microsoft::WRL::ComPtr<ID3DBlob>            VsBlob;
         Microsoft::WRL::ComPtr<ID3DBlob>            LitPsBlob;
         Microsoft::WRL::ComPtr<ID3DBlob>            BlendPsBlob;
+        Microsoft::WRL::ComPtr<ID3DBlob>            LitPsBlobPull, BlendPsBlobPull;   // DECAL_BINDLESS: texture slot from the pulled instance
         Microsoft::WRL::ComPtr<Rhi::PipelineState> LitPSO;   // opaque/alpha-test, depth-write on
         std::unordered_map<uint32_t, Microsoft::WRL::ComPtr<Rhi::PipelineState>> BlendPipelines; // key = BlendKey (| bit 31 = pulled twin)
         // [Debug] VertexPulling A/B: VERTEX_PULL=1 VS + LitPSOPull. PullRootParam = t6 quad VB root SRV, +1 = t7 instance ring, +2 = b8 { first instance }.
@@ -277,10 +300,19 @@ public:
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassGBufPSO;
         Microsoft::WRL::ComPtr<ID3DBlob>            DepthPrepassGBufVsBlob;  // VSDepthGBuf
         Microsoft::WRL::ComPtr<ID3DBlob>            DepthPrepassGBufPsBlob;  // PSDepthClipGBuf
+        // Opaque-prefix twin (PSDepthOpaqueGBuf, no clip; see World.DepthPrepassGBufOpaquePSO). Optional.
+        Microsoft::WRL::ComPtr<ID3DBlob>            DepthPrepassGBufOpaquePsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassGBufOpaquePSO, DepthPrepassGBufOpaquePSOPull;
         // [Debug] VertexPulling A/B twins (Skeletal.hlsl VERTEX_PULL=1, no input layout); PullRootParam = the b11 stream-base constant (appended last).
         UINT PullRootParam = UINT_MAX;
         Microsoft::WRL::ComPtr<ID3DBlob>            VsBlobPull, DepthPrepassVsBlobPull, DepthPrepassGBufVsBlobPull;   // the CSM casters reuse DepthPrepassVsBlobPull
         Microsoft::WRL::ComPtr<Rhi::PipelineState> PSOPull, DepthPrepassPSOPull, DepthPrepassNoAlphaPSOPull, DepthPrepassGBufPSOPull;
+        // SKEL_CMD_STREAM twins of the pulled prepass PSOs (include/SkelCmdStream.hlsl): the SkeletalDrawCommand is vertex
+        // slot 2, so the skeletal ExecuteIndirects are draw-only. The CSM casters build theirs over StreamDepthVsBlob.
+        Microsoft::WRL::ComPtr<ID3DBlob>            StreamDepthVsBlob, StreamDepthClipPsBlob, StreamShadowClipPsBlob,
+                                                    StreamGBufVsBlob, StreamClipGBufPsBlob, StreamOpaqueGBufPsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassPSOStream, DepthPrepassNoAlphaPSOStream,
+                                                    DepthPrepassGBufPSOStream, DepthPrepassGBufOpaquePSOStream;
     };
     // Point-light shadow cubes: one root sig (6-face view-proj CBV at b0), three VS/PS blobs, and three single-pass
     // 6-face caster PSOs (world, VOB, and compute-skinned skeletals through the world VS). The cube
@@ -739,6 +771,7 @@ public:
     bool CreateLumAdapt();    // two-pass GPU luminance reduction + temporal adaptation (feeds Tonemap's exposure)
     bool CreateWater();       // alpha-blended water (own root sig: b0 ViewProj, t0, b1 fog, b2 water)
     bool CreateWaterSkyAverage();   // single-group sky average compute (b0 8 consts, bindless)
+    bool CreateSsrGate();           // SsrGate.hlsl CSBegin/CSArgs/CSCopy (optional)
     bool CreateWaterRT();     // ray-traced water reflections (RayQuery compute); no-op without Caps::RayQuery
     bool CreateRtShadows();   // ray-traced sun + point-light shadow mask (RayQuery compute); no-op without Caps::RayQuery
     bool CreateRtScene();     // GPU scene -> TLAS instances (RtSceneInstances.hlsl); no-op without Caps::RayQuery
@@ -823,6 +856,11 @@ public:
     GraphicsPipeline HdrEncode;   // ST.2084 scanout encode; only created when real HDR output is active
     WaterPipeline    Water;
     ComputePipeline  WaterSkyAverage;   // average on-screen sky for the water's sky fill (optional)
+    // The opaque-snapshot gate (Shaders/D3D12/SsrGate.hlsl): one root signature (b0 8 consts, bindless), three entries.
+    struct SsrGatePipeline {
+        Microsoft::WRL::ComPtr<Rhi::RootSignature> RootSig;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> BeginPSO, ArgsPSO, CopyPSO;
+    } SsrGate;
     ComputePipeline  WaterRT;           // Shaders/D3D12/WaterRT.hlsl (optional, ray-query devices only)
     ComputePipeline  RtShadows;         // Shaders/D3D12/RtShadows.hlsl (optional, ray-query devices only)
     ComputePipeline  RtShadowFilter;    // RtShadows.hlsl:CSFilter, same root signature; blurs the "Smooth" modes
@@ -899,7 +937,17 @@ public:
             ? WorldTransparency.DepthFillPSOPull.Get() : WorldTransparency.DepthFillPSO.Get();
     }
 
+    /** The WORLD_CMD_STREAM twin of a pulled world PSO `desc`: instance-stream input layout, `vs`, and `ps` in place of
+        desc's pixel shader when it has one. Optional: a failure leaves `out` null. */
+    // Public: D3D12ShadowMap builds its world caster twins with it.
+    void CreateWorldStreamTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* vs, ID3DBlob* ps, Rhi::PipelineState** out, const char* what,
+                                bool vob = false );   // vob: VOB_CMD_STREAM's layout (VobDrawCommand, slot 2, one element per draw)
+    /** The SKEL_CMD_STREAM twin of a pulled skeletal PSO `desc` (SkeletalDrawCommand as vertex slot 2, one element per
+        draw), with `vs`, and `ps` in place of desc's pixel shader when it has one. Optional: a failure leaves `out` null. */
+    void CreateSkelStreamTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* vs, ID3DBlob* ps, Rhi::PipelineState** out, const char* what );
 private:
+    /** Compiles a Skeletal.hlsl entry with VERTEX_PULL + SKEL_CMD_STREAM (+ VISBUFFER when `vis`); false (blob reset) on failure. */
+    bool CompileSkelStream( const char* entry, const char* model, bool vis, Microsoft::WRL::ComPtr<ID3DBlob>& out, D3D12_SHADER_VISIBILITY visibility );
     // Returns the retained root layout registered under `name`, cleared and ready to declare into.
     // Keyed by name (rather than appended) so re-running a Create*() — a shader hot-reload, say —
     // reuses its slot instead of accumulating layouts. std::map keeps references stable, which
@@ -911,6 +959,13 @@ private:
     D3D12RootLayout* GetLayout( const char* name );
     // [Debug] VertexPulling A/B: builds the pulled twin of `desc` (VS swapped, no input layout); a failure sets VertexPullFailed.
     void CreatePullTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* pulledVs, Rhi::PipelineState** out, const char* what );
+    /** Optional opaque twin of a G-buffer prepass PSO: `desc` with pixel shader `ps`, plus its pulled twin when
+        `pulledVs` is set. A failure only leaves the twins null (the clipping PSO then draws the opaque prefix). */
+    /** Compiles a DepthPrepass.hlsl entry with WORLD_CMD_STREAM (+ VISBUFFER when `vis`); false (blob reset) on failure. */
+    bool CompileWorldStream( const char* entry, const char* model, bool vis, Microsoft::WRL::ComPtr<ID3DBlob>& out, D3D12_SHADER_VISIBILITY visibility,
+                             bool vob = false );   // vob: a Vob.hlsl entry with VOB_CMD_STREAM
+    void CreateOpaqueGBufTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* ps, ID3DBlob* pulledVs,
+                               Rhi::PipelineState** ia, Rhi::PipelineState** pulled, const char* what );
     /** Records a pulled Vob.hlsl VS compile (a failure sets VertexPullFailed) and validates the blob against the World root signature. */
     bool VobPullCompiled( bool compiled, const Microsoft::WRL::ComPtr<ID3DBlob>& blob, const char* name );
     /** World tessellation twin of `desc`: VS/HS/DS swapped in, PATCH topology, no input layout. Returns false on failure. */

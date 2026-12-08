@@ -23,10 +23,15 @@
 GD_PUSH_LAYOUT( Skeletal, SKEL_SLOTS )
 GD_PUSH_LAYOUT( GhostSkeletal, GSKEL_SLOTS )
 #else
+#ifdef SKEL_CMD_STREAM   // the command stream carries them (include/SkelCmdStream.hlsl); the blocks stay, unread
+#define SKEL_FIELDS_DRAW( F, S ) F( S, uint, _skelDrawCbRow ) F( S, uint, _skelDrawCbVertexBase ) F( S, uint, _skelDrawCbKey )
+#define SKEL_FIELDS_MATERIAL( F, S ) F( S, uint, _skelMatCbNormal ) F( S, uint, _skelMatCbOrm ) F( S, uint, _skelMatCbDiffuse )
+#else
 #define SKEL_FIELDS_DRAW( F, S ) F( S, uint, SkelInstanceRow ) F( S, uint, SkelVertexBase ) F( S, uint, SkelDrawKey )
 #define SKEL_FIELDS_MATERIAL( F, S ) F( S, uint, MatNormalIndex ) F( S, uint, MatOrmIndex ) F( S, uint, MatDiffuseIndex )
-#define GSKEL_FIELDS_DRAW SKEL_FIELDS_DRAW
-#define GSKEL_FIELDS_MATERIAL SKEL_FIELDS_MATERIAL
+#endif
+#define GSKEL_FIELDS_DRAW( F, S ) F( S, uint, SkelInstanceRow ) F( S, uint, SkelVertexBase ) F( S, uint, SkelDrawKey )
+#define GSKEL_FIELDS_MATERIAL( F, S ) F( S, uint, MatNormalIndex ) F( S, uint, MatOrmIndex ) F( S, uint, MatDiffuseIndex )
 #define GSKEL_FIELDS_GHOST( F, S ) F( S, float, GhostAlpha )
 
 // The shared includes declare these blocks through their *_DECL hooks.

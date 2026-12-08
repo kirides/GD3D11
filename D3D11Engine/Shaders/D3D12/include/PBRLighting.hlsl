@@ -84,10 +84,22 @@ float3 DelightDiffuse( float3 linearAlbedo )
 //
 // The static tier is half the overlay's resolution per axis, so its bias and PCF disk are scaled to match or
 // it acnes on the flat walls it exists to occlude.
+#ifndef POINT_SHADOW_LITE
+#define POINT_SHADOW_LITE IGPU_TUNING   // 2 cube taps per tier instead of 4 (see SamplePointShadow)
+#endif
+#ifndef GPU_EXP_POINT_SHADOW
+#define GPU_EXP_POINT_SHADOW 0   // -GPUEXPPOINTSHADOW:n timing experiment (GpuDebug::ExpPointShadow)
+#endif
 float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPos, float range )
 {
+#if GPU_EXP_POINT_SHADOW == 1
+    return 1.0;
+#endif
     int staticSlot = ( encodedIndex & kShadowSlotMask ) - 1;
     int dynSlot    = ( ( encodedIndex >> kShadowSlotShift ) & kShadowSlotMask ) - 1;
+#if GPU_EXP_POINT_SHADOW == 2
+    dynSlot = -1;
+#endif
     if ( staticSlot < 0 )
         return 1.0;
 
@@ -113,12 +125,28 @@ float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPo
 
     const bool hasDyn = dynSlot >= 0;
     float sh = 0.0;
+    // POINT_SHADOW_LITE (iGPU): the two opposite disk taps only. Each comparison tap already filters 2x2 texels,
+    // so the penumbra stays soft; point-shadow lookups are the largest share of the lit resolves indoors.
+#if GPU_EXP_POINT_SHADOW == 3
+    const int kTaps = 2;
+    const bool lite = true;
+#elif GPU_EXP_POINT_SHADOW == 4
+    const int kTaps = 1;
+    const bool lite = true;
+#else
+    const int kTaps = POINT_SHADOW_LITE ? 2 : 4;
+    const bool lite = POINT_SHADOW_LITE;
+#endif
     [loop]
-    for ( int s = 0; s < 4; ++s )
+    for ( int k = 0; k < kTaps; ++k )
     {
+        const int s = lite ? k * 3 : k;   // lite: kDisk[0] and kDisk[3]
         float3 off = kDisk[s].x * t + kDisk[s].y * bt;
         float3 o = normalize( L + off * r );
         float v = PointShadowCubes.SampleCmpLevelZero( shadowCmp, float4( o, (float)staticSlot ), compareDepth );
+        [branch]
+        // Not `&& v > 0.0`: skipping the overlay under an occluded static tap is exact, but the divergent branch cost
+        // the torch-lit Xardas' tower +0.05 ms world resolve on the 7900 XTX (2bca5d0 vs 912d0ca, reproducible).
         if ( hasDyn )
         {
             // The overlay's texels are finer, so it takes the un-scaled bias and a proportionally tighter disk.
@@ -128,7 +156,7 @@ float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPo
         }
         sh += v;
     }
-    return sh * 0.25;
+    return sh / (float)kTaps;
 }
 
 // PCF footprint, expressed as a WORLD radius rather than a texel count. The kernel used to step
@@ -827,6 +855,10 @@ void ApplyTiledLight( uint lightIndex, float3 wpos, float3 N, float3 V, float3 a
     if ( wet.wetness > 0.0 && WetLightReflections > 0.0 && L.WetCoatScale > 0.0 )
         lit += L.Color.rgb * WetCoatRolloff( WetCoatSpecular( wet.coatN, V, dir, dist, wet.roughness )
             * falloff * wet.wetness * L.WetCoatScale * WetLightReflections );
+    // Back-facing or out of the lobe: nothing to shadow, so skip the visibility (up to 8 cube taps) altogether.
+    // Exact - the shadow only scales `lit`, and an all-zero `lit` adds nothing to `total` or `maxLit`.
+    [branch]
+    if ( !any( lit > 0.0 ) ) return;
     [branch]
     if ( rtVisibility >= 0.0 )
     {
@@ -839,10 +871,15 @@ void ApplyTiledLight( uint lightIndex, float3 wpos, float3 N, float3 V, float3 a
     {
         // ShadowOrigin/ShadowRange, not PositionWorld/Range: a clustered static light samples a cube
         // centred on its cluster, while its own position/range still drive the shading above.
-        float sh = SamplePointShadow( L.ShadowCubeIndex, wpos, N, L.ShadowOrigin, L.ShadowRange );
         float camDist = length( L.PositionView );
         float fade    = saturate( ( camDist - L.Range * 6.0 ) / ( L.Range * 3.0 ) );
-        lit *= lerp( sh, 1.0, fade );
+        // Faded out entirely with camera distance: the lookup would be multiplied away.
+        [branch]
+        if ( fade < 1.0 )
+        {
+            float sh = SamplePointShadow( L.ShadowCubeIndex, wpos, N, L.ShadowOrigin, L.ShadowRange );
+            lit *= lerp( sh, 1.0, fade );
+        }
     }
     lit *= realShare;
     total += lit;
@@ -1016,6 +1053,17 @@ float3 EvaluateOpaqueSSR( float3 wpos, float3 N, float3 V, float roughness, out 
 #else
     uint maxSteps = SsrPrevColorIndex >> kSsrStepsShift;
     if ( maxSteps == 0 || roughness > kSsrOpaqueRoughnessGate ) return float3( 0.0, 0.0, 0.0 );
+    // The snapshot is copied only on frames where some pixel gets here (Shaders/D3D12/SsrGate.hlsl): flag this frame,
+    // and march only if the previous frame took one. Helper lanes' stores are dropped, so a real lane writes.
+    [branch] if ( SsrGateIndex != 0u )
+    {
+        RWByteAddressBuffer gate = GD_HEAP( SsrGateIndex - 1u );
+        [branch] if ( !IsHelperLane() )
+        {
+            if ( WaveIsFirstLane() ) gate.Store( 0, 1u );
+        }
+        if ( gate.Load( 4 ) == 0u ) return float3( 0.0, 0.0, 0.0 );
+    }
     uint refineSteps = SsrPrevDepthIndex >> kSsrStepsShift;
     uint colorIdx = SsrPrevColorIndex & kSsrIndexMask;
     uint depthIdx = SsrPrevDepthIndex & kSsrIndexMask;

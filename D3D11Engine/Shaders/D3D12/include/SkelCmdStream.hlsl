@@ -1,0 +1,31 @@
+// SKEL_CMD_STREAM (VERTEX_PULL only): a skeletal indirect draw's per-draw data comes from its own SkeletalDrawCommand
+// instead of the b10 / b6 root constants (AMD's D3D12 ExecuteIndirect runs slowly with those, see include/WorldCmdStream.hlsl).
+// The command's StartInstanceLocation is its index in the command buffer, which is bound as vertex slot 2 with one element
+// per draw (InstanceDataStepRate UINT_MAX). The posed vertices come from SV_VertexID + SkelVertexBase, so nothing else
+// reads the instance index. Same scheme as include/VobCmdStream.hlsl. Without SKEL_CMD_STREAM the macros are empty.
+#ifndef D3D12_SKELCMDSTREAM_HLSL
+#define D3D12_SKELCMDSTREAM_HLSL
+
+#ifdef SKEL_CMD_STREAM
+static uint SkelInstanceRow;
+static uint SkelVertexBase;
+static uint SkelDrawKey;
+static uint MatNormalIndex;
+static uint MatOrmIndex;
+static uint MatDiffuseIndex;
+// SkeletalDrawCommand: { instance row, VertexBase, draw key } @0, { normal, orm, diffuse } @12.
+#define SKEL_CMD_IN uint3 scmd0 : SKELCMD0; uint3 scmd1 : SKELCMD1;
+#define SKEL_CMD_VARYING nointerpolation uint scmd : SKELCMDV;   // MatDiffuseIndex
+#define SKEL_CMD_VS_LOAD( e ) SkelInstanceRow = e.scmd0.x; SkelVertexBase = e.scmd0.y; SkelDrawKey = e.scmd0.z; \
+    MatNormalIndex = e.scmd1.x; MatOrmIndex = e.scmd1.y; MatDiffuseIndex = e.scmd1.z
+#define SKEL_CMD_VS_STORE( o ) o.scmd = MatDiffuseIndex
+#define SKEL_CMD_PS_LOAD( i ) MatDiffuseIndex = i.scmd
+#else
+#define SKEL_CMD_IN
+#define SKEL_CMD_VARYING
+#define SKEL_CMD_VS_LOAD( e )
+#define SKEL_CMD_VS_STORE( o )
+#define SKEL_CMD_PS_LOAD( i )
+#endif
+
+#endif // D3D12_SKELCMDSTREAM_HLSL

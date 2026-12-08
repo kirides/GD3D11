@@ -27,14 +27,18 @@ namespace VulkanRhi {
     void SetImageLayout( Rhi::CommandList* list, Rhi::Resource* image, int layout );
     /** The VkImage of a texture (0 for buffers) and a create info describing it (pNext left null). */
     uint64_t NativeImage( Rhi::Resource* resource, VkImageCreateInfo* outInfo );
-    // -GPUTIMERS on Vulkan: a timestamp query pool reset from the host (Vulkan 1.2 hostQueryReset).
+    // -GPUTIMERS on Vulkan: a timestamp query pool, copied out and reset on the GPU each frame.
     /** A reset pool of `count` timestamps (as uint64), 0 when timestamps are unavailable; `outTicksPerMs` its tick rate. */
     uint64_t CreateTimestampPool( Rhi::Device* device, uint32_t count, double& outTicksPerMs );
     void DestroyTimestampPool( Rhi::Device* device, uint64_t pool );
     /** A timestamp after all prior work of the list (bottom of pipe); legal inside a rendering scope. */
     void WriteTimestamp( Rhi::CommandList* list, uint64_t pool, uint32_t query );
-    /** Reads `count` timestamps whose submits retired (0 where not available) and resets them for the next write. */
-    void ReadTimestamps( Rhi::Device* device, uint64_t pool, uint32_t first, uint32_t count, uint64_t* out );
+    /** A graphics-queue list; timestamps go only on those. */
+    bool IsDirectList( Rhi::CommandList* list );
+    /** Copies `count` timestamps as { value, availability } uint64 pairs into a READBACK buffer on the GPU, then resets
+        them, at the end of the list's work. Not read on the host: a host vkGetQueryPoolResults + vkResetQueryPool
+        cost 0.6 ms of main-thread time per frame on AMD (-GPUTIMERS, cpu1 profile). */
+    void CopyTimestamps( Rhi::CommandList* list, uint64_t pool, uint32_t first, uint32_t count, Rhi::Resource* dst, uint64_t dstOffset );
     /** Queue lock for code that submits on its own (imgui_impl_vulkan's texture uploads). */
     std::mutex& QueueMutex( Rhi::Device* device );
     /** The image behind a shader-visible SRV, its VkImageView and the VkImageLayout to sample it in (imgui_impl_vulkan). */

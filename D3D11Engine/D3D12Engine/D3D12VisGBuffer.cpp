@@ -47,7 +47,7 @@ bool D3D12VisSources::Gather( D3D12GraphicsEngine& E, D3D12_RESOURCE_STATES read
         for ( UINT i = 0; i < 2; ++i ) {
             if ( !E.m_GpuWorld->Drawable( views[i] ) || !E.m_GpuWorld->Args( views[i] ) ) continue;
             Rhi::Resource* args = E.m_GpuWorld->Args( views[i] );
-            readAlso( args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT );
+            readAlso( args, D3D12GpuWorld::kArgsRestState );
             Srv[1 + i] = args->GetGPUVirtualAddress();
             if ( Rhi::Resource* compact = E.m_GpuWorld->CompactIndices( views[i] ) ) {
                 readAlso( compact, D3D12_RESOURCE_STATE_INDEX_BUFFER );
@@ -64,7 +64,7 @@ bool D3D12VisSources::Gather( D3D12GraphicsEngine& E, D3D12_RESOURCE_STATES read
         Flags |= kVobs;
     }
     if ( E.m_GpuSceneActive && E.m_GpuScene && E.m_GpuScene->ArgsDrawable && E.m_GpuScene->Args() && vobInstances ) {
-        readAlso( E.m_GpuScene->Args(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT );
+        readAlso( E.m_GpuScene->Args(), D3D12GraphicsEngine::kVobArgsRestState );
         Srv[4] = E.m_GpuScene->Args()->GetGPUVirtualAddress();
         Flags |= kScene;
     }
