@@ -594,8 +594,9 @@ bool D3D12GpuWorld::Cull( Rhi::CmdList& cmd, const View* views, UINT first, UINT
     cmd.SetComputeRootShaderResourceView( 11, worldBuffers ? wib->GetGpuVirtualAddress() : m_Clusters->GetGPUVirtualAddress() );
     cmd.SetComputeRootShaderResourceView( 12, worldBuffers ? wvb->GetGpuVirtualAddress() : m_Clusters->GetGPUVirtualAddress() );
     const UINT frame = m_E.GetFrameIndex();
-    for ( UINT i = 0; i < count; ++i ) {
-        if ( !views[i].Active ) continue;
+    // Binds view i's constants and buffers. All clears go first, then one barrier, then all culls: a barrier
+    // between each view's clear and cull would also wait for the previous view's cull, serialising the views.
+    auto bindView = [&]( UINT i ) {
         const UINT v = first + i;
         const bool isMain = v == kViewMain || v == kViewMainLate;
         const bool late = v == kViewMainLate;
@@ -633,11 +634,25 @@ bool D3D12GpuWorld::Cull( Rhi::CmdList& cmd, const View* views, UINT first, UINT
         const D3D12_GPU_VIRTUAL_ADDRESS feedback = isMain ? m_Seen->GetGPUVirtualAddress()
             : views[i].Report ? views[i].Report : m_ArgCount[v]->GetGPUVirtualAddress();
         cmd.SetComputeRootUnorderedAccessView( 7, feedback );
-        cmd.SetPipelineState( pipe.WorldClearPSO.Get() );
-        cmd.Dispatch( isMain && !late ? std::max<UINT>( 1u, ( cb.MaterialCount + 63 ) / 64 ) : 1u, 1, 1 );
-        cmd.UAVBarrier( m_ArgCount[v].Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING );
-        if ( isMain ) cmd.UAVBarrier( m_Seen.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING );
-        cmd.SetPipelineState( pipe.WorldCullPSO.Get() );
+        return isMain && !late;
+    };
+    cmd.SetPipelineState( pipe.WorldClearPSO.Get() );
+    Rhi::Resource* cleared[kViews + 1] = {};
+    UINT numCleared = 0;
+    bool seenCleared = false;
+    for ( UINT i = 0; i < count; ++i ) {
+        if ( !views[i].Active ) continue;
+        const bool clearsSeen = bindView( i );
+        cmd.Dispatch( clearsSeen ? std::max<UINT>( 1u, ( cb.MaterialCount + 63 ) / 64 ) : 1u, 1, 1 );
+        cleared[numCleared++] = m_ArgCount[first + i].Get();
+        seenCleared = seenCleared || first + i == kViewMain || first + i == kViewMainLate;
+    }
+    if ( seenCleared ) cleared[numCleared++] = m_Seen.Get();
+    if ( numCleared ) cmd.UAVBarriers( cleared, numCleared, D3D12_BARRIER_SYNC_COMPUTE_SHADING );
+    cmd.SetPipelineState( pipe.WorldCullPSO.Get() );
+    for ( UINT i = 0; i < count; ++i ) {
+        if ( !views[i].Active ) continue;
+        bindView( i );
         cmd.Dispatch( static_cast<UINT>( m_MeshCount ), 1, 1 );
     }
 

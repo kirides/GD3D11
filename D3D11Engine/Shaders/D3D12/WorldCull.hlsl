@@ -246,10 +246,12 @@ bool IsTriangleDrawn( uint3 idx )
 }
 
 groupshared uint gCompactTotal, gCompactBase, gCompactCount;
-groupshared uint gWaveKept[WORLDCULL_GROUP_SIZE];
 
-// One command per mesh over its surviving triangles; clusters past the bitmask are taken whole. The survivors keep
-// their original order (prefix sums per 64-triangle chunk), which preserves the IB's vertex reuse.
+// One command per mesh over its surviving triangles; clusters past the bitmask are taken whole. The group reserves
+// room for every index of its visible clusters, then each wave walks its own clusters and appends the triangles it
+// keeps, one atomic per wave-sized chunk. No group barriers in the loop: a chunk stays a contiguous run of one
+// cluster's triangles in IB order, which keeps the vertex reuse, and the order between chunks does not matter for
+// a depth-only caster.
 void CompactMesh( WorldMesh m, WorldMaterial mat, uint gtid, uint culled )
 {
     if ( gtid == 0u ) { gCompactTotal = 0u; gCompactCount = 0u; }
@@ -263,15 +265,16 @@ void CompactMesh( WorldMesh m, WorldMaterial mat, uint gtid, uint culled )
     if ( gtid == 0u && gCompactTotal > 0u ) ArgCount.InterlockedAdd( 12u, gCompactTotal, gCompactBase );
     GroupMemoryBarrierWithGroupSync();
     if ( gCompactTotal == 0u ) return;
-    for ( uint c = 0u; c < m.ClusterCount; ++c )
+    const uint lanes = WaveGetLaneCount();
+    const uint waves = ( WORLDCULL_GROUP_SIZE + lanes - 1u ) / lanes;
+    const uint lane = WaveGetLaneIndex();
+    for ( uint c = gtid / lanes; c < m.ClusterCount; c += waves )
     {
-        if ( c < culled && !IsClusterVisible( c ) ) continue;
+        if ( c < culled && !IsClusterVisible( c ) ) continue;   // wave-uniform: c is
         const WorldCluster cl = Clusters[m.ClusterFirst + c];
-        const uint lanes = WaveGetLaneCount();
-        const uint wave = gtid / lanes;
-        for ( uint chunk = 0u; chunk * 3u < cl.IndexCount; chunk += WORLDCULL_GROUP_SIZE )
+        for ( uint chunk = 0u; chunk * 3u < cl.IndexCount; chunk += lanes )
         {
-            const uint t = chunk + gtid;
+            const uint t = chunk + lane;
             uint3 idx = uint3( 0u, 0u, 0u );
             bool keep = false;
             if ( t * 3u < cl.IndexCount )
@@ -279,21 +282,12 @@ void CompactMesh( WorldMesh m, WorldMaterial mat, uint gtid, uint culled )
                 idx = WorldIndices.Load3( ( cl.IndexStart + t * 3u ) * 4u );
                 keep = IsTriangleDrawn( idx );
             }
-            const uint before = WavePrefixCountBits( keep );
             const uint kept = WaveActiveCountBits( keep );
-            if ( WaveIsFirstLane() ) gWaveKept[wave] = kept;
-            GroupMemoryBarrierWithGroupSync();
-            uint at = gCompactCount + before;
-            uint total = 0u;
-            for ( uint w = 0u; w * lanes < WORLDCULL_GROUP_SIZE; ++w )
-            {
-                if ( w < wave ) at += gWaveKept[w];
-                total += gWaveKept[w];
-            }
+            if ( kept == 0u ) continue;
+            uint at = 0u;
+            if ( WaveIsFirstLane() ) InterlockedAdd( gCompactCount, kept, at );
+            at = WaveReadLaneFirst( at ) + WavePrefixCountBits( keep );
             if ( keep ) CompactIndices.Store3( ( gCompactBase + at * 3u ) * 4u, idx );
-            GroupMemoryBarrierWithGroupSync();
-            if ( gtid == 0u ) gCompactCount += total;
-            GroupMemoryBarrierWithGroupSync();
         }
     }
     GroupMemoryBarrierWithGroupSync();
