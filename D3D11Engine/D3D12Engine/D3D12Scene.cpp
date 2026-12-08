@@ -3192,12 +3192,10 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 
 	// Join the shadow recorders and slot their lists in between — the lit passes below are the first thing this
 	// frame that samples the cascade map / point-shadow cubes. Also re-establishes the scene-color RT + depth.
-	{
-		// Brackets the shadow lists, which execute between the two halves of the main list.
-		const UINT shadowZone = m_GpuTimers ? m_GpuTimers->Begin( m_CmdList, "shadows" ) : UINT_MAX;
-		FinishShadowPasses();
-		if ( m_GpuTimers ) m_GpuTimers->End( m_CmdList, shadowZone );
-	}
+	// No GPU timer zone around this: its begin would sit at the end of part B1 and its end at the start of B2,
+	// which is only submitted after the CPU records the rest of the frame, so it measured GPU idle time (seconds
+	// per frame under GBV). The shadow lists time themselves ("Sun Shadow Cascade", "Point Shadows", ...).
+	FinishShadowPasses();
 	// Sky geometry, now that the depth prepass has something for it to be rejected against. After
 	// FinishShadowPasses because the fixed-function path inherits whatever OM state that re-established.
 	DrawSky();
