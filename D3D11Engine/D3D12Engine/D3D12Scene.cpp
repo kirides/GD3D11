@@ -3239,6 +3239,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 
 	// Opaque scene is now final (world/skeletal/VOBs/vegetation/opaque decals) — snapshot it for NEXT frame's
 	// SSR march before water/transparents draw over it. See D3D12Ssr.cpp.
+	DrawWaterVisibility();   // visible water asks the snapshot's GPU gate for it
 	CaptureSsrOpaqueHistory();
 
 	// Low clouds are marched before water, which reflects them, and blended in after the fog.

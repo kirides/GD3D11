@@ -172,16 +172,19 @@ void D3D12GraphicsEngine::CaptureSsrOpaqueHistory() {
     // gamma-space add takes its own post-fog copy instead when this one is skipped (D3D12Scene.cpp).
     UINT ssrSteps = 0, ssrRefine = 0;
     SsrStepsForQuality( Engine::GAPI->GetRendererState().RendererSettings.OpaqueSSRQuality, ssrSteps, ssrRefine );
-    const bool waterReads = m_Pipelines.Water.PSO && !FrameWaterSurfacesEmpty();
     const bool gate = SsrGateReady();
+    // Water tested on the GPU (DrawWaterVisibility) sets the gate flag only where it is actually visible.
+    const bool waterReads = m_Pipelines.Water.PSO && !FrameWaterSurfacesEmpty() && !( gate && m_WaterVisibilityTested );
     // Readers the CPU knows about this frame take the plain copy; opaque SSR alone leaves it to the GPU gate.
     const bool cpuNeeds = IsSsgiEnabled() || waterReads || ( ssrSteps > 0 && !gate );
     if ( !cpuNeeds ) {
         m_SsrHistoryValid = false;   // next frame must not read an old snapshot if SSR/SSGI gets switched on
         if ( gate ) {
             m_CmdList->OMSetRenderTargets( 0, nullptr, FALSE, nullptr );
-            RunSsrGate( m_Pipelines.SsrGate.ArgsPSO.Get(), ssrSteps > 0 ? 2u : 0u );
-            if ( ssrSteps > 0 ) CopySsrHistoryGated();
+            const bool gated = ssrSteps > 0 || m_WaterVisibilityTested;
+            RunSsrGate( m_Pipelines.SsrGate.ArgsPSO.Get(), gated ? 2u : 0u );
+            if ( gated ) CopySsrHistoryGated();
+            m_SsrGatedThisFrame = gated;
             BindSceneColorTarget();
         }
         return;

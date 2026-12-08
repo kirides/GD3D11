@@ -8,6 +8,8 @@
 //   [4]  the snapshot the lit shaders read this frame is valid (CSBegin copies [20] of the previous frame)
 //   [8]  { x, y, z } dispatch arguments of CSCopy (CSArgs)
 //   [20] this frame took the snapshot (CSArgs)
+//   [24] { taken, 1, 1 } dispatch arguments of the water sky average, which reads the snapshot (CSArgs)
+//   The flag at [0] is also set by Water.hlsl PSVisible when a water pixel survives the opaque depth.
 cbuffer SsrGateCB : register( b0 )
 {
     uint  SG_GateIndex;       // gate UAV slot
@@ -34,6 +36,7 @@ void CSArgs()
     const bool run = SG_Mode == 1u || ( SG_Mode == 2u && gate.Load( 0 ) != 0u );
     gate.Store3( 8, run && SG_Mode == 2u ? uint3( ( SG_Size.x + 7u ) / 8u, ( SG_Size.y + 7u ) / 8u, 1u ) : uint3( 0u, 1u, 1u ) );
     gate.Store( 20, run ? 1u : 0u );
+    gate.Store3( 24, uint3( run ? 1u : 0u, 1u, 1u ) );
 }
 
 [numthreads( 8, 8, 1 )]

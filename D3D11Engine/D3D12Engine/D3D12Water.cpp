@@ -104,7 +104,8 @@ namespace {
         UINT SkyEnvIndex;             // sky-IBL radiance cube; 0xFFFFFFFF => reflect_cube.dds only
         float SkyEnvMip;
         float SkyCoupling;            // GSky::GetSkyCoupling
-        float SkyPad[2];
+        UINT VisGateIndex;            // PSVisible: SSR copy gate UAV slot + 1, 0 = none
+        float SkyPad;
     };
     static_assert( sizeof( WaterCBData ) == 384, "WaterCBData must match Water.hlsl's b2 layout" );
 
@@ -239,7 +240,14 @@ bool D3D12GraphicsEngine::UpdateWaterSkyAverage( UINT sceneSrvSlot, UINT depthSr
     m_CmdList->SetPipelineState( m_Pipelines.WaterSkyAverage.PSO.Get() );
     m_CmdList->SetComputeRootSignature( m_Pipelines.WaterSkyAverage.RootSig.Get() );
     m_CmdList->SetComputeRoot32BitConstants( 0, 8, &c, 0 );
-    m_CmdList->Dispatch( 1, 1, 1 );
+    if ( m_SsrGatedThisFrame && !m_OpaqueSceneCapturedThisFrame ) {
+        // The snapshot it averages may not exist this frame: dispatched only if the gate took it (SsrGate.hlsl [24]).
+        m_CmdList->TransitionBarriers( { { m_SsrGate.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT } } );
+        m_CmdList->ExecuteIndirect( m_SsrGateDispatchSig.Get(), 1, m_SsrGate.Get(), kSsrGateSkyArgsOffset, nullptr, 0 );
+        m_CmdList->TransitionBarriers( { { m_SsrGate.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS } } );
+    } else {
+        m_CmdList->Dispatch( 1, 1, 1 );
+    }
 
     m_CmdList->TransitionBarriers( { { m_WaterSkyAverage.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE } } );
     m_WaterSkyAverageState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -372,6 +380,107 @@ bool D3D12GraphicsEngine::LoadReflectionCube() {
 }
 
 
+/** The per-frame water draw modes, once: the FFT ocean steps its simulation here. */
+void D3D12GraphicsEngine::ResolveWaterModes() {
+    if ( m_WaterModesReady ) return;
+    m_WaterModesReady = true;
+    // Optional FFT ocean: simulated only while the sea is drawn (D3D12Ocean.h); false falls back to the vertex waves
+    if ( m_Ocean && !g_FrameWaterSurfaces[1].empty() && Engine::GAPI->GetRendererState().RendererSettings.WaterSimulation != GothicRendererSettings::WATER_SIM_OFF
+        && ( !m_Pipelines.Water.OceanPSO || !m_Pipelines.Water.OceanDepthPrepassPSO ) ) {
+        static bool warned = false;
+        if ( !warned ) { warned = true; Logging::Wrn( "D3D12: ocean simulation is on but the tessellated water pipelines do not exist (device tessellation or pipeline creation failed above)." ); }
+    }
+    m_WaterOceanSimulated = m_Ocean && !g_FrameWaterSurfaces[1].empty() && m_Pipelines.Water.OceanPSO && m_Pipelines.Water.OceanDepthPrepassPSO
+        && m_Ocean->Update( Engine::GAPI->GetRendererState().RendererSettings );
+
+    // Tessellated wave water: only the smooth DX11 mode (Original is piecewise constant per cell), same build gate as WaveAnimation
+    m_WaterTessWaves = false;
+#ifdef BUILD_GOTHIC_2_6_fix
+    {
+        const auto& rs = Engine::GAPI->GetRendererState().RendererSettings;
+        m_WaterTessWaves = rs.WaterTessellation && rs.WaterWaves == GothicRendererSettings::WATER_WAVES_D3D11
+            && m_Pipelines.Water.TessPSO && m_Pipelines.Water.TessDepthPrepassPSO;
+    }
+#endif
+}
+
+/** Draws this frame's water surfaces depth-tested against the finished opaque depth, without writing it, through
+    Water.hlsl's PSVisible: a surviving pixel sets the SSR snapshot gate's flag, so the snapshot the water reads is
+    taken only when some water is actually on screen (a pond behind a hill is in the frame list but costs no copy).
+    Same geometry, PSO family and CB as the Z-prepass in DrawWaterSurfaces, so it passes exactly where that does.
+    The water CB is filled later in the frame; the GPU reads it at execution. */
+void D3D12GraphicsEngine::DrawWaterVisibility() {
+    const D3D12PipelineState::WaterPipeline& wp = m_Pipelines.Water;
+    if ( !m_FrameOpen || !wp.PSO || !wp.RootSig || !m_DepthBuffer || FrameWaterSurfacesEmpty() || !wp.VisPSO
+        || !SsrGateReady() || !m_WaterCBMapped[m_FrameIndex] || m_SsrPrevColorSrvSlot == UINT_MAX || m_SsrPrevDepthSrvSlot == UINT_MAX )
+        return;
+    MeshInfo* wm = Engine::GAPI->GetWrappedWorldMesh();
+    if ( !wm || !wm->GetMeshVertexBuffer() || !wm->GetMeshIndexBuffer() ) return;
+    D3D12VertexBuffer* vb = D3D12VertexBuffer::From( wm->GetMeshVertexBuffer() );
+    D3D12VertexBuffer* ib = D3D12VertexBuffer::From( wm->GetMeshIndexBuffer() );
+    if ( !vb->GetResource() || !ib->GetResource() ) return;
+
+    ResolveWaterModes();
+    // DrawWaterSurfaces then reuses the gated snapshot, so its copies are ready: the same PSO choice as its prepass.
+    auto pickVis = [&]( UINT ocean ) -> Rhi::PipelineState* {
+        if ( ocean == 1 && m_WaterOceanSimulated ) return wp.OceanVisPSO ? PullPick( wp.OceanVisPSO.Get(), wp.OceanVisPSOPull.Get() ) : nullptr;
+        if ( m_WaterTessWaves ) return wp.TessVisPSO ? PullPick( wp.TessVisPSO.Get(), wp.TessVisPSOPull.Get() ) : nullptr;
+        return PullPick( wp.VisPSO.Get(), wp.VisPSOPull.Get() );
+    };
+    auto isTessellated = [&]( UINT ocean ) { return ( ocean == 1 && m_WaterOceanSimulated ) || m_WaterTessWaves; };
+    for ( UINT ocean = 0; ocean < 2; ++ocean )
+        if ( !g_FrameWaterSurfaces[ocean].empty() && !pickVis( ocean ) ) return;   // a missing twin: keep the CPU test
+
+    DX_ZONE( m_CmdList.Get(), "Water visibility" );
+    TracyD3D12ZoneCGX( m_CmdList.Get(), "Water visibility" );
+
+    XMMATRIX view = Engine::GAPI->GetViewMatrixXM();
+    Engine::GAPI->SetViewTransformXM( view );
+    Engine::GAPI->ResetWorldTransform();
+    const XMFLOAT4X4& viewM = Engine::GAPI->GetRendererState().TransformState.TransformView;
+    const XMFLOAT4X4& projM = Engine::GAPI->GetProjectionMatrix();
+    XMFLOAT4X4 viewProj;
+    XMStoreFloat4x4( &viewProj, XMMatrixMultiply( XMLoadFloat4x4( &projM ), XMLoadFloat4x4( &viewM ) ) );
+
+    m_CmdList->SetGraphicsRootSignature( wp.RootSig.Get() );
+    BindWorldPull( m_CmdList, wp.PullRootParam );
+    m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
+    m_CmdList->SetGraphicsRootConstantBufferView( 2, m_WaterCBGpu[m_FrameIndex] );
+    m_CmdList->SetGraphicsRootConstantBufferView( 3, m_WaterCBGpu[m_FrameIndex] + kWaterAtmosphereCbOffset );
+    m_CmdList->SetGraphicsRootDescriptorTable( 1, GetSrvGpuHandle( m_BlackTexture->GetSrvSlot() ) );
+    m_CmdList->SetGraphicsRoot32BitConstant( 4, 0u, 0 );
+
+    const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( m_Resolution.x ), static_cast<float>( m_Resolution.y ), 0.0f, 1.0f };
+    const D3D12_RECT     sc = { 0, 0, m_Resolution.x, m_Resolution.y };
+    m_CmdList->RSSetViewports( 1, &vp );
+    m_CmdList->RSSetScissorRects( 1, &sc );
+    TransitionSceneDepth( m_CmdList, D3D12_RESOURCE_STATE_DEPTH_WRITE );
+    TransitionSceneColor( m_CmdList, D3D12_RESOURCE_STATE_RENDER_TARGET );
+    {
+        const D3D12_CPU_DESCRIPTOR_HANDLE dsv = SceneDsv();
+        m_CmdList->OMSetRenderTargets( 1, &m_SceneColorRtv, FALSE, &dsv );
+    }
+    const D3D12_VERTEX_BUFFER_VIEW vbv = { vb->GetGpuVirtualAddress(), vb->GetSizeInBytes(), sizeof( ExVertexStructGPU ) };
+    const D3D12_INDEX_BUFFER_VIEW  ibv = { ib->GetGpuVirtualAddress(), ib->GetSizeInBytes(), DXGI_FORMAT_R32_UINT };
+    m_CmdList->IASetVertexBuffers( 0, 1, &vbv );
+    m_CmdList->IASetIndexBuffer( &ibv );
+
+    m_CmdList->UAVBarrier( m_SsrGate.Get() );   // after CSBegin cleared the flag
+    for ( UINT ocean = 0; ocean < 2; ++ocean ) {
+        if ( g_FrameWaterSurfaces[ocean].empty() ) continue;
+        m_CmdList->SetPipelineState( pickVis( ocean ) );
+        m_CmdList->IASetPrimitiveTopology( isTessellated( ocean ) ? D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+        for ( auto const& [tex, meshes] : g_FrameWaterSurfaces[ocean] ) {
+            for ( MeshInfo* mesh : meshes ) {
+                if ( !mesh || mesh->Indices.empty() ) continue;
+                m_CmdList->DrawIndexedInstanced( static_cast<UINT>( mesh->Indices.size() ), 1, mesh->BaseIndexLocation, 0, 0 );
+            }
+        }
+    }
+    m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+    m_WaterVisibilityTested = true;
+}
+
 void D3D12GraphicsEngine::DrawWaterSurfaces() {
     if ( !m_FrameOpen || !m_Pipelines.Water.PSO || !m_Pipelines.Water.RootSig || !m_DepthBuffer || FrameWaterSurfacesEmpty() )
         return;
@@ -384,24 +493,9 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
     D3D12VertexBuffer* ib = D3D12VertexBuffer::From( wm->GetMeshIndexBuffer() );
     if ( !vb->GetResource() || !ib->GetResource() ) { ClearFrameWaterSurfaces(); return; }
 
-    // Optional FFT ocean: simulated only while the sea is drawn (D3D12Ocean.h); false falls back to the vertex waves
-    if ( m_Ocean && !g_FrameWaterSurfaces[1].empty() && Engine::GAPI->GetRendererState().RendererSettings.WaterSimulation != GothicRendererSettings::WATER_SIM_OFF
-        && ( !m_Pipelines.Water.OceanPSO || !m_Pipelines.Water.OceanDepthPrepassPSO ) ) {
-        static bool warned = false;
-        if ( !warned ) { warned = true; Logging::Wrn( "D3D12: ocean simulation is on but the tessellated water pipelines do not exist (device tessellation or pipeline creation failed above)." ); }
-    }
-    const bool oceanSimulated = m_Ocean && !g_FrameWaterSurfaces[1].empty() && m_Pipelines.Water.OceanPSO && m_Pipelines.Water.OceanDepthPrepassPSO
-        && m_Ocean->Update( Engine::GAPI->GetRendererState().RendererSettings );
-
-    // Tessellated wave water: only the smooth DX11 mode (Original is piecewise constant per cell), same build gate as WaveAnimation
-    bool waveWaterTess = false;
-#ifdef BUILD_GOTHIC_2_6_fix
-    {
-        const auto& rs = Engine::GAPI->GetRendererState().RendererSettings;
-        waveWaterTess = rs.WaterTessellation && rs.WaterWaves == GothicRendererSettings::WATER_WAVES_D3D11
-            && m_Pipelines.Water.TessPSO && m_Pipelines.Water.TessDepthPrepassPSO;
-    }
-#endif
+    ResolveWaterModes();
+    const bool oceanSimulated = m_WaterOceanSimulated;
+    const bool waveWaterTess = m_WaterTessWaves;
 
     // ViewProj — identical derivation to DrawWorldMesh (water verts are already world-space).
     XMMATRIX view = Engine::GAPI->GetViewMatrixXM();
@@ -429,7 +523,9 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
     // to the scene in between: low clouds march into their own layer). Reuse those copies: at high render
     // scales each full-screen copy costs 0.2-0.4 ms once the target no longer fits the GPU's last-level cache.
     // Both rest in PIXEL|NON_PIXEL_SHADER_RESOURCE, the same state the water PS and sky average expect.
-    if ( m_WaterCBMapped[m_FrameIndex] && m_OpaqueSceneCapturedThisFrame
+    // With the GPU gate the copy ran if DrawWaterVisibility found a visible water pixel; without one, no pixel
+    // of the passes below reads it.
+    if ( m_WaterCBMapped[m_FrameIndex] && ( m_OpaqueSceneCapturedThisFrame || m_SsrGatedThisFrame )
         && m_SsrPrevColorSrvSlot != UINT_MAX && m_SsrPrevDepthSrvSlot != UINT_MAX ) {
         static_assert( kSsrPrevReadState == kWaterCopyReadState, "the water pass reads the SSR history in its resting state" );
         waterSceneSrvSlot = m_SsrPrevColorSrvSlot;
@@ -607,6 +703,7 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
             memset( m_WaterCBMapped[m_FrameIndex] + kWaterAtmosphereCbOffset, 0, sizeof( AtmosphereConstantBuffer ) );
         }
 
+        cb.VisGateIndex = SsrGateReady() ? m_SsrGateUavSlot + 1u : 0u;   // DrawWaterVisibility's PSVisible
         memcpy( m_WaterCBMapped[m_FrameIndex], &cb, sizeof( cb ) );
     }
 

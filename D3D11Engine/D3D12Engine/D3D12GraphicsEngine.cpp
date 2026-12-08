@@ -2693,6 +2693,9 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     ApplyZViewModeIfChanged( m_BackbufferResolution );
 
     m_OpaqueSceneCapturedThisFrame = false;
+    m_SsrGatedThisFrame = false;
+    m_WaterVisibilityTested = false;
+    m_WaterModesReady = false;
     m_FrameOpen = true;
 
     // Meshes last frame's late passes (ghosts, item previews, point cubes) met for the first time. No recorder

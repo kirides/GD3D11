@@ -3189,6 +3189,26 @@ bool D3D12PipelineState::CreateWater() {
     }
     CreatePullTwin( pso, Water.VsBlobPull.Get(), Water.DepthPrepassPSOPull.ReleaseAndGetAddressOf(), "water prepass" );
 
+    // Visibility twins (PSVisible, depth test only). A failure only costs the GPU water test.
+    Water.VisPSO.Reset(); Water.VisPSOPull.Reset(); Water.OceanVisPSO.Reset(); Water.OceanVisPSOPull.Reset();
+    Water.TessVisPSO.Reset(); Water.TessVisPSOPull.Reset();
+    if ( !m_Shaders->CompileFromFile( "Water.hlsl", "PSVisible", Shadermodel_PS, Water.VisiblePsBlob.ReleaseAndGetAddressOf() ) )
+        Water.VisiblePsBlob.Reset();
+    // Builds the visibility twin of prepass desc `d` (and of its pulled twin when `pullVs` is set).
+    auto buildVis = [&]( Rhi::GraphicsPipelineStateDesc d, ID3DBlob* pullVs, Microsoft::WRL::ComPtr<Rhi::PipelineState>& vis,
+                         Microsoft::WRL::ComPtr<Rhi::PipelineState>& visPull ) {
+        if ( !Water.VisiblePsBlob ) return;
+        d.PS = { Water.VisiblePsBlob->GetBufferPointer(), Water.VisiblePsBlob->GetBufferSize() };
+        d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+        if ( FAILED( device->CreateGraphicsPipelineState( &d, vis.ReleaseAndGetAddressOf() ) ) ) { vis.Reset(); return; }
+        if ( pullVs ) {
+            d.InputLayout = { nullptr, 0 };
+            d.VS = { pullVs->GetBufferPointer(), pullVs->GetBufferSize() };
+            if ( FAILED( device->CreateGraphicsPipelineState( &d, visPull.ReleaseAndGetAddressOf() ) ) ) visPull.Reset();
+        }
+        };
+    buildVis( pso, Water.DepthPrepassPSOPull ? Water.VsBlobPull.Get() : nullptr, Water.VisPSO, Water.VisPSOPull );
+
     // Simulated ocean variants (optional): the same state, tessellated
     Water.OceanPSO.Reset();
     Water.OceanDepthPrepassPSO.Reset();
@@ -3207,7 +3227,8 @@ bool D3D12PipelineState::CreateWater() {
         // Colour + depth-prepass PSOs (and pull twins) for one HS/DS pair over the shared VSOcean control points
         auto buildTess = [&]( Microsoft::WRL::ComPtr<ID3DBlob>& hs, Microsoft::WRL::ComPtr<ID3DBlob>& ds,
                               Microsoft::WRL::ComPtr<Rhi::PipelineState>& color, Microsoft::WRL::ComPtr<Rhi::PipelineState>& depth,
-                              Microsoft::WRL::ComPtr<Rhi::PipelineState>& colorPull, Microsoft::WRL::ComPtr<Rhi::PipelineState>& depthPull, const char* what ) {
+                              Microsoft::WRL::ComPtr<Rhi::PipelineState>& colorPull, Microsoft::WRL::ComPtr<Rhi::PipelineState>& depthPull,
+                              Microsoft::WRL::ComPtr<Rhi::PipelineState>& vis, Microsoft::WRL::ComPtr<Rhi::PipelineState>& visPull, const char* what ) {
             rs.ValidateShaders( {
                 { hs.Get(), "Water.hlsl:HS", D3D12_SHADER_VISIBILITY_HULL },
                 { ds.Get(), "Water.hlsl:DS", D3D12_SHADER_VISIBILITY_DOMAIN },
@@ -3231,6 +3252,7 @@ bool D3D12PipelineState::CreateWater() {
             }
             // od still holds the prepass state; the color twin restores PS/blend/depth from colorDesc.
             CreatePullTwin( od, pullVs ? Water.OceanVsBlobPull.Get() : nullptr, depthPull.ReleaseAndGetAddressOf(), what );
+            buildVis( od, depthPull && pullVs ? Water.OceanVsBlobPull.Get() : nullptr, vis, visPull );
             od.PS = colorDesc.PS;
             od.BlendState = colorDesc.BlendState;
             od.DepthStencilState = colorDesc.DepthStencilState;
@@ -3239,11 +3261,11 @@ bool D3D12PipelineState::CreateWater() {
         if ( m_Shaders->CompileFromFile( "Water.hlsl", "HSOcean", Shadermodel_HS, Water.OceanHsBlob.ReleaseAndGetAddressOf() )
             && m_Shaders->CompileFromFile( "Water.hlsl", "DSOcean", Shadermodel_DS, Water.OceanDsBlob.ReleaseAndGetAddressOf() ) )
             buildTess( Water.OceanHsBlob, Water.OceanDsBlob, Water.OceanPSO, Water.OceanDepthPrepassPSO,
-                Water.OceanPSOPull, Water.OceanDepthPrepassPSOPull, "ocean" );
+                Water.OceanPSOPull, Water.OceanDepthPrepassPSOPull, Water.OceanVisPSO, Water.OceanVisPSOPull, "ocean" );
         if ( m_Shaders->CompileFromFile( "Water.hlsl", "HSWater", Shadermodel_HS, Water.TessHsBlob.ReleaseAndGetAddressOf() )
             && m_Shaders->CompileFromFile( "Water.hlsl", "DSWater", Shadermodel_DS, Water.TessDsBlob.ReleaseAndGetAddressOf() ) )
             buildTess( Water.TessHsBlob, Water.TessDsBlob, Water.TessPSO, Water.TessDepthPrepassPSO,
-                Water.TessPSOPull, Water.TessDepthPrepassPSOPull, "wave water" );
+                Water.TessPSOPull, Water.TessDepthPrepassPSOPull, Water.TessVisPSO, Water.TessVisPSOPull, "wave water" );
     }
     return true;
 }

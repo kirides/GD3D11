@@ -2235,6 +2235,13 @@ private:
     UINT m_SsrGateUavSlot = UINT_MAX;
     bool m_SsrGateResetPending = true;   // the next CSBegin marks the history invalid (new textures, new buffer)
     static constexpr UINT kSsrGateArgsOffset = 8;
+    static constexpr UINT kSsrGateSkyArgsOffset = 24;   // { taken, 1, 1 }: the water sky average over the snapshot
+    bool m_SsrGatedThisFrame = false;      // the snapshot went through the gate: the GPU decided whether it was taken
+    bool m_WaterVisibilityTested = false;  // DrawWaterVisibility ran: visible water sets the gate flag itself
+    // Water draw modes, resolved once per frame (the ocean simulation runs in ResolveWaterModes).
+    bool m_WaterModesReady = false, m_WaterOceanSimulated = false, m_WaterTessWaves = false;
+    void ResolveWaterModes();
+    void DrawWaterVisibility();   // before CaptureSsrOpaqueHistory; see Water.hlsl PSVisible
     bool SsrGateReady() const;
     void RunSsrGate( Rhi::PipelineState* pso, UINT mode );   // one CSBegin/CSArgs thread
     void BeginSsrGateFrame();                                  // CSBegin, before the lit passes

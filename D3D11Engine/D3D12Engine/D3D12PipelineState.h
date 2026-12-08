@@ -217,6 +217,10 @@ public:
         // Tessellated wave water (WaterTessellation): VSOcean control points through HSWater/DSWater, plus pull twins. Optional like the ocean.
         Microsoft::WRL::ComPtr<ID3DBlob>            TessHsBlob, TessDsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> TessPSO, TessDepthPrepassPSO, TessPSOPull, TessDepthPrepassPSOPull;
+        // Visibility twins of every prepass PSO above (PSVisible, no depth write): flag the SSR copy gate when any water
+        // pixel survives the opaque depth. Optional: null keeps the CPU-side "water in the frame list" test.
+        Microsoft::WRL::ComPtr<ID3DBlob>            VisiblePsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> VisPSO, VisPSOPull, OceanVisPSO, OceanVisPSOPull, TessVisPSO, TessVisPSOPull;
     };
     // 2D UI / HUD family: one root sig (b0 viewport consts, t0 SRV, b1 FF state) + one VS/PS pair.
     // PSOs are built per (blend,depth) key on demand and cached. Vertex ring buffers stay in the engine.
