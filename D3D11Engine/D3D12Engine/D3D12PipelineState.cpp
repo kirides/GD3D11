@@ -2879,6 +2879,33 @@ bool D3D12PipelineState::CreateOcean() {
     return ok;
 }
 
+bool D3D12PipelineState::CreateSsrGate() {
+    Rhi::Device* device = m_Device;
+    if ( !device ) return false;
+    SsrGate = {};
+    D3D12RootLayout& rs = Layout( "SsrGate" );
+    rs.AddConstants( 0, 8, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 SsrGateCB
+    if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )
+        return false;
+    SsrGate.RootSig = rs.RootSig();
+
+    auto make = [&]( const char* entry, Microsoft::WRL::ComPtr<Rhi::PipelineState>& out ) -> bool {
+        Microsoft::WRL::ComPtr<ID3DBlob> cs;
+        if ( !m_Shaders->CompileFromFile( "SsrGate.hlsl", entry, Shadermodel_CS, cs.ReleaseAndGetAddressOf() ) ) return false;
+        const std::string name = std::string( "SsrGate.hlsl:" ) + entry;
+        rs.ValidateShaders( { { cs.Get(), name.c_str(), D3D12_SHADER_VISIBILITY_ALL } } );
+        Rhi::ComputePipelineStateDesc pso = {};
+        pso.pRootSignature = SsrGate.RootSig.Get();
+        pso.CS = { cs->GetBufferPointer(), cs->GetBufferSize() };
+        return SUCCEEDED( device->CreateComputePipelineState( &pso, out.ReleaseAndGetAddressOf() ) );
+        };
+    if ( !make( "CSBegin", SsrGate.BeginPSO ) || !make( "CSArgs", SsrGate.ArgsPSO ) || !make( "CSCopy", SsrGate.CopyPSO ) ) {
+        SsrGate = {};
+        return false;
+    }
+    return true;
+}
+
 bool D3D12PipelineState::CreateWaterSkyAverage() {
     Rhi::Device* device = m_Device;
     if ( !device ) return false;

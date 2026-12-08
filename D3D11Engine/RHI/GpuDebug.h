@@ -126,6 +126,9 @@ namespace GpuDebug {
     /** A/B switch: the GPU world's prepass and cascade draws keep their per-draw b6 root constants instead of the
         WORLD_CMD_STREAM pipelines (material from the command buffer as an instance stream, draw-only signature). */
     inline bool NoWorldCmdStream() { static const bool s = CommandLineHas( "-GPUNOWORLDSTREAM" ); return s; }
+    /** A/B switch: the opaque scene snapshot is copied every frame while opaque SSR is on, instead of only on frames
+        whose lit pixels want SSR (Shaders/D3D12/SsrGate.hlsl). */
+    inline bool NoSsrGate() { static const bool s = CommandLineHas( "-GPUNOSSRGATE" ); return s; }
     inline bool ClipOpaqueGBuf() { static const bool s = CommandLineHas( "-GPUCLIPOPAQUEGBUF" ); return s; }
     /** Timing experiment for the point-light shadow lookups in the lit shaders (PBRLighting.hlsl GPU_EXP_POINT_SHADOW):
         -GPUEXPPOINTSHADOW:1 no cube lookups (lit), :2 static tier only (no dynamic overlay), :3 two taps per tier,

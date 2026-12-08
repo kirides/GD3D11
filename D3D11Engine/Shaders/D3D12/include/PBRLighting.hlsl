@@ -1053,6 +1053,17 @@ float3 EvaluateOpaqueSSR( float3 wpos, float3 N, float3 V, float roughness, out 
 #else
     uint maxSteps = SsrPrevColorIndex >> kSsrStepsShift;
     if ( maxSteps == 0 || roughness > kSsrOpaqueRoughnessGate ) return float3( 0.0, 0.0, 0.0 );
+    // The snapshot is copied only on frames where some pixel gets here (Shaders/D3D12/SsrGate.hlsl): flag this frame,
+    // and march only if the previous frame took one. Helper lanes' stores are dropped, so a real lane writes.
+    [branch] if ( SsrGateIndex != 0u )
+    {
+        RWByteAddressBuffer gate = GD_HEAP( SsrGateIndex - 1u );
+        [branch] if ( !IsHelperLane() )
+        {
+            if ( WaveIsFirstLane() ) gate.Store( 0, 1u );
+        }
+        if ( gate.Load( 4 ) == 0u ) return float3( 0.0, 0.0, 0.0 );
+    }
     uint refineSteps = SsrPrevDepthIndex >> kSsrStepsShift;
     uint colorIdx = SsrPrevColorIndex & kSsrIndexMask;
     uint depthIdx = SsrPrevDepthIndex & kSsrIndexMask;

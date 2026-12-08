@@ -2226,6 +2226,19 @@ private:
     UINT m_SsrPrevColorSrvSlot = UINT_MAX;
     UINT m_SsrPrevDepthSrvSlot = UINT_MAX;
     bool m_SsrHistoryValid = false;   // false until the first CaptureSsrOpaqueHistory() has run this world/resize
+    // The GPU gate (Shaders/D3D12/SsrGate.hlsl): the snapshot is copied by a compute pass whose dispatch the lit
+    // shaders' "a pixel wants SSR" flag decides; the march checks on the GPU that last frame took one.
+    UINT m_SsrPrevColorUavSlot = UINT_MAX;
+    UINT m_SsrPrevDepthUavSlot = UINT_MAX;
+    Microsoft::WRL::ComPtr<Rhi::Resource>         m_SsrGate;        // 64 B raw buffer, see SsrGate.hlsl for the layout
+    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_SsrGateDispatchSig;
+    UINT m_SsrGateUavSlot = UINT_MAX;
+    bool m_SsrGateResetPending = true;   // the next CSBegin marks the history invalid (new textures, new buffer)
+    static constexpr UINT kSsrGateArgsOffset = 8;
+    bool SsrGateReady() const;
+    void RunSsrGate( Rhi::PipelineState* pso, UINT mode );   // one CSBegin/CSArgs thread
+    void BeginSsrGateFrame();                                  // CSBegin, before the lit passes
+    void CopySsrHistoryGated();                                // CSCopy through the indirect dispatch CSArgs sized
     bool m_OpaqueSceneCapturedThisFrame = false;   // reset in OnBeginFrame; transparency reads the copy as THIS frame's
     bool CreateSsrHistoryResources( INT2 size );   // (re)builds the two persistent history textures + their SRVs
     // Copies the finished opaque scene color+depth; post-opaque/pre-water. Also the gamma-space-add reference
@@ -2457,7 +2470,7 @@ private:
         float Near;
         float InvFade;
         UINT  Enabled;
-        float _pad;
+        UINT  SsrGate;   // the SSR copy gate's UAV slot + 1, 0 = none (include/ShadowCB.hlsl SsrGateIndex)
     };
     // Screen-space GI block, written by UploadSsgiConstants; mirrors the SSGI fields of include/ShadowCB.hlsl
     static constexpr UINT kSsgiCbOffset = kFarFieldCbOffset + sizeof( FarFieldCBData );

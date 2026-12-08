@@ -65,7 +65,8 @@ cbuffer ShadowCB : register(SHADOWCB_REGISTER)
     // --- Inline sun ray of the blended surfaces (RtSunInline.hlsl): RtScene heap base + 1 (0 = CSM only)
     uint     RtSunSceneIndex;    float RtSunDistance;   float RtSunFadeBand;
     // --- Static-light far field (kFarFieldCbOffset = 512), UploadFarFieldConstants. Enabled 0 = no bake.
-    float    FarFieldNear;       float FarFieldInvFade; uint FarFieldEnabled;   float _ffpad;
+    // SsrGateIndex: the SSR copy gate's UAV slot + 1 (Shaders/D3D12/SsrGate.hlsl), 0 = no gate.
+    float    FarFieldNear;       float FarFieldInvFade; uint FarFieldEnabled;   uint SsrGateIndex;
     // --- Screen-space GI (kSsgiCbOffset = 528), UploadSsgiConstants. SsgiIndex = SRV slot + 1, 0 = GI off.
     uint     SsgiIndex;          float SsgiIntensity;   float2 SsgiHalfRes;
     float    SsgiProjA;          float SsgiProjB;       float SsgiSaturation;  float GiFogGlow;   // GiFogGlow: DDGI fog

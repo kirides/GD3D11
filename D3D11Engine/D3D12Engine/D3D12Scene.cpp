@@ -1391,6 +1391,7 @@ void D3D12GraphicsEngine::UpdateFarField() {
 		FarFieldCBData cb = {};
 		StaticLightFarField::Crossfade( active, cb.Near, cb.InvFade );
 		cb.Enabled = active ? 1u : 0u;
+		cb.SsrGate = SsrGateReady() ? m_SsrGateUavSlot + 1u : 0u;
 		memcpy( mapped + kFarFieldCbOffset, &cb, sizeof( cb ) );
 	}
 	if ( farField.GetVersion() == m_FarFieldVersion ) return;

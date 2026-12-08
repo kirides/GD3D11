@@ -451,6 +451,9 @@ bool D3D12GraphicsEngine::InitScene() {
     if ( !m_Pipelines.CreateOcean() ) {
         Logging::Wrn( "D3D12GraphicsEngine::Init: ocean simulation compute (Ocean.hlsl) unavailable; the sea keeps the vertex waves." );
     }
+    if ( !m_Pipelines.CreateSsrGate() ) {
+        Logging::Wrn( "D3D12GraphicsEngine::Init: SSR copy gate unavailable (SsrGate.hlsl); the opaque snapshot is copied every frame while SSR is on." );
+    }
     if ( !m_Pipelines.CreateWaterSkyAverage() || !CreateWaterSkyAverage() ) {
         Logging::Wrn( "D3D12GraphicsEngine::Init: water sky average unavailable; missed sky reflections use the cube." );
     }
