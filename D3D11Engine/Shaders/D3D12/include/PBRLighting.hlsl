@@ -87,10 +87,19 @@ float3 DelightDiffuse( float3 linearAlbedo )
 #ifndef POINT_SHADOW_LITE
 #define POINT_SHADOW_LITE IGPU_TUNING   // 2 cube taps per tier instead of 4 (see SamplePointShadow)
 #endif
+#ifndef GPU_EXP_POINT_SHADOW
+#define GPU_EXP_POINT_SHADOW 0   // -GPUEXPPOINTSHADOW:n timing experiment (GpuDebug::ExpPointShadow)
+#endif
 float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPos, float range )
 {
+#if GPU_EXP_POINT_SHADOW == 1
+    return 1.0;
+#endif
     int staticSlot = ( encodedIndex & kShadowSlotMask ) - 1;
     int dynSlot    = ( ( encodedIndex >> kShadowSlotShift ) & kShadowSlotMask ) - 1;
+#if GPU_EXP_POINT_SHADOW == 2
+    dynSlot = -1;
+#endif
     if ( staticSlot < 0 )
         return 1.0;
 
@@ -118,11 +127,20 @@ float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPo
     float sh = 0.0;
     // POINT_SHADOW_LITE (iGPU): the two opposite disk taps only. Each comparison tap already filters 2x2 texels,
     // so the penumbra stays soft; point-shadow lookups are the largest share of the lit resolves indoors.
+#if GPU_EXP_POINT_SHADOW == 3
+    const int kTaps = 2;
+    const bool lite = true;
+#elif GPU_EXP_POINT_SHADOW == 4
+    const int kTaps = 1;
+    const bool lite = true;
+#else
     const int kTaps = POINT_SHADOW_LITE ? 2 : 4;
+    const bool lite = POINT_SHADOW_LITE;
+#endif
     [loop]
     for ( int k = 0; k < kTaps; ++k )
     {
-        const int s = POINT_SHADOW_LITE ? k * 3 : k;   // lite: kDisk[0] and kDisk[3]
+        const int s = lite ? k * 3 : k;   // lite: kDisk[0] and kDisk[3]
         float3 off = kDisk[s].x * t + kDisk[s].y * bt;
         float3 o = normalize( L + off * r );
         float v = PointShadowCubes.SampleCmpLevelZero( shadowCmp, float4( o, (float)staticSlot ), compareDepth );

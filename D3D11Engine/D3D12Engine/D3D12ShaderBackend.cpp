@@ -615,6 +615,8 @@ void D3D12ShaderBackend::AppendGlobalMacros( std::vector<D3D_SHADER_MACRO>& list
     const uint32_t key = t_Precompiling ? t_PrecompileKey : SettingsKey( s );
     if ( !t_Precompiling ) g_CompiledSettingsKey = key;
     list.push_back( { "IGPU_TUNING", ( key & kKeyTuning ) ? "1" : "0" } );
+    static const char* const sExp[] = { "0", "1", "2", "3", "4" };
+    if ( const int e = GpuDebug::ExpPointShadow(); e > 0 && e < 5 ) list.push_back( { "GPU_EXP_POINT_SHADOW", sExp[e] } );
     if ( key & kKeyTuning ) {
         // Features that are switched off compile out of the lit shaders (they would only cost registers).
         list.push_back( { "FEAT_RT_SHADOWS", ( key & kKeyRtShadows ) ? "1" : "0" } );
