@@ -36,7 +36,8 @@ void CSClassify( uint3 dt : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi
         p.Flags = Flags;
         p.WorldOpaqueCount = WorldOpaqueCount;
         p.GpuOpaqueCapacity = GpuOpaqueCapacity;
-        if ( VisResolves( vis.Load( int3( dt.xy, 0 ) ), p ) ) gsResolve = 1u;   // a benign race: all write 1
+        // Atomic, so the store isn't a shared-memory race (Vulkan GPU-AV flagged the plain "all write 1" store).
+        if ( VisResolves( vis.Load( int3( dt.xy, 0 ) ), p ) ) InterlockedOr( gsResolve, 1u );
     }
     GroupMemoryBarrierWithGroupSync();
     if ( gi == 0u && gsResolve != 0u )
