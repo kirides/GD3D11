@@ -128,6 +128,9 @@ namespace GpuDebug {
     inline bool NoWorldCmdStream() { static const bool s = CommandLineHas( "-GPUNOWORLDSTREAM" ); return s; }
     /** A/B switch: the opaque scene snapshot is copied every frame while opaque SSR is on, instead of only on frames
         whose lit pixels want SSR (Shaders/D3D12/SsrGate.hlsl). */
+    /** Diagnostic: D3D12GpuWorld logs every change of a world material's resolved slots (diffuse/normal/ORM/flags),
+        with the material and texture names, why it was resolved and whether the material is animated. */
+    inline bool WorldMaterialLog() { static const bool s = CommandLineHas( "-GPUWORLDMATLOG" ); return s; }
     inline bool NoSsrGate() { static const bool s = CommandLineHas( "-GPUNOSSRGATE" ); return s; }
     inline bool ClipOpaqueGBuf() { static const bool s = CommandLineHas( "-GPUCLIPOPAQUEGBUF" ); return s; }
     /** Timing experiment for the point-light shadow lookups in the lit shaders (PBRLighting.hlsl GPU_EXP_POINT_SHADOW):

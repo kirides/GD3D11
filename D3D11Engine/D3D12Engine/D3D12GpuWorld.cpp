@@ -187,6 +187,25 @@ void D3D12GpuWorld::Resolve( uint32_t i, bool cacheIn ) {
     m.Ready = r.TextureReady;
     if ( cacheIn ) m.LastTouch = m_Frame;
     if ( memcmp( &g, &m.Gpu, sizeof( g ) ) != 0 ) {
+        if ( GpuDebug::WorldMaterialLog() ) {
+            static uint32_t s_Logged = 0;
+            if ( s_Logged < 4000 ) {
+                ++s_Logged;
+                auto safe = []( std::string_view v ) {
+                    return ( v.data() && v.size() < 256 && !IsBadReadPtr( v.data(), v.size() ) ) ? std::string( v ) : std::string( "?" ); };
+                zCTexture* single = m.Key->Material->GetTextureSingle();
+                zCTexture* ani = m.Key->Material->GetCurrentTexture();   // no AdvanceAni: logging must not move animations
+                zCTexture* keyTex = m.Key->Texture;
+                Logging::Inf( "GpuWorldMat f{} #{} {} cacheIn={} anim={} mat={:08X} '{}' tex={:08X}'{}' ani={:08X}'{}' keyTex={:08X}'{}' "
+                    "diffuse {:08X}->{:08X} normal {:08X}->{:08X} orm {:08X}->{:08X} flags {}->{}",
+                    m_Frame, i, m.Gpu.Diffuse == 0 && m.Gpu.Flags == 0 ? "init" : "change", cacheIn ? 1 : 0, m.Animated ? 1 : 0,
+                    reinterpret_cast<uintptr_t>( m.Key->Material ), safe( m.Key->Material->GetNameView() ),
+                    reinterpret_cast<uintptr_t>( single ), single ? safe( single->GetNameView() ) : std::string( "-" ),
+                    reinterpret_cast<uintptr_t>( ani ), ani ? safe( ani->GetNameView() ) : std::string( "-" ),
+                    reinterpret_cast<uintptr_t>( keyTex ), keyTex ? safe( keyTex->GetNameView() ) : std::string( "-" ),
+                    m.Gpu.Diffuse, g.Diffuse, m.Gpu.Normal, g.Normal, m.Gpu.Orm, g.Orm, m.Gpu.Flags, g.Flags );
+            }
+        }
         m.Gpu = g;
         m_DirtyMaterials.push_back( i );
     }
@@ -228,8 +247,19 @@ bool D3D12GpuWorld::Build( Rhi::CmdList& cmd ) {
                     m.Key = &key;
                     m.Animated = key.Material->HasAnimatedTexture();
                     m_Materials.push_back( m );
+                } else if ( GpuDebug::WorldMaterialLog() && m_Materials[it->second].Key->Texture != key.Texture ) {
+                    Logging::Inf( "GpuWorldMat merge #{} mat={:08X} keyTex {:08X} vs {:08X}", it->second,
+                        reinterpret_cast<uintptr_t>( key.Material ), reinterpret_cast<uintptr_t>( m_Materials[it->second].Key->Texture ),
+                        reinterpret_cast<uintptr_t>( key.Texture ) );
                 }
 
+                if ( GpuDebug::WorldMaterialLog() ) {
+                    const std::string_view mn = key.Material->GetNameView();
+                    Logging::Inf( "GpuWorldMesh {:08X} sec {},{} mat #{} {:08X} '{}' keyTex={:08X} base {} idx {} flags {} box {:.0f} {:.0f} {:.0f} .. {:.0f} {:.0f} {:.0f}",
+                        reinterpret_cast<uintptr_t>( mesh ), x, y, it->second, reinterpret_cast<uintptr_t>( key.Material ),
+                        mn.size() < 256 ? std::string( mn ) : std::string( "?" ), reinterpret_cast<uintptr_t>( key.Texture ),
+                        mesh->BaseIndexLocation, mesh->Indices.size(), flags, box.Min.x, box.Min.y, box.Min.z, box.Max.x, box.Max.y, box.Max.z );
+                }
                 MeshGpu mg = {};
                 mg.ClusterFirst = static_cast<uint32_t>( clusters.size() );
                 mg.MaterialIndex = it->second;
