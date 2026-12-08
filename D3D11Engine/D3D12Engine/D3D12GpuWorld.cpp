@@ -187,6 +187,22 @@ void D3D12GpuWorld::Resolve( uint32_t i, bool cacheIn ) {
     m.Ready = r.TextureReady;
     if ( cacheIn ) m.LastTouch = m_Frame;
     if ( memcmp( &g, &m.Gpu, sizeof( g ) ) != 0 ) {
+        if ( GpuDebug::WorldMaterialLog() ) {
+            static uint32_t s_Logged = 0;
+            if ( s_Logged < 4000 ) {
+                ++s_Logged;
+                zCTexture* single = m.Key->Material->GetTextureSingle();
+                zCTexture* ani = m.Key->Material->GetCurrentTexture();   // no AdvanceAni: logging must not move animations
+                Logging::Inf( "GpuWorldMat f{} #{} {} cacheIn={} anim={} mat={:08X} '{}' tex='{}' ani='{}' keyTex='{}' "
+                    "diffuse {:08X}->{:08X} normal {:08X}->{:08X} orm {:08X}->{:08X} flags {}->{}",
+                    m_Frame, i, m.Gpu.Diffuse == 0 && m.Gpu.Flags == 0 ? "init" : "change", cacheIn ? 1 : 0, m.Animated ? 1 : 0,
+                    reinterpret_cast<uintptr_t>( m.Key->Material ), std::string( m.Key->Material->GetNameView() ),
+                    single ? std::string( single->GetNameView() ) : std::string( "-" ),
+                    ani ? std::string( ani->GetNameView() ) : std::string( "-" ),
+                    m.Key->Texture ? std::string( m.Key->Texture->GetNameView() ) : std::string( "-" ),
+                    m.Gpu.Diffuse, g.Diffuse, m.Gpu.Normal, g.Normal, m.Gpu.Orm, g.Orm, m.Gpu.Flags, g.Flags );
+            }
+        }
         m.Gpu = g;
         m_DirtyMaterials.push_back( i );
     }
