@@ -812,7 +812,9 @@ private:
     static constexpr UINT kMaterialMapsSlot = 65531;
     // Below that, the mip feedback buffer: RWByteAddressBuffer, one uint per heap slot (D3D12MipFeedback.h).
     static constexpr UINT kMipFeedbackSlot = 65530;
-    static constexpr UINT kReservedTopSlots = 6;
+    // Below that, the world vertices' wave sources (MaterialFx::GetWorldWaveSources, Shaders/D3D12/include/MaterialFx.hlsl).
+    static constexpr UINT kWorldWaveSourceSlot = 65529;
+    static constexpr UINT kReservedTopSlots = 7;
     static constexpr UINT kMaterialMapsNone = 0xFFFFFFFFu;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_MaterialFxTable;    // DEFAULT, MaterialFx::Entry[kMaxSlots]
     Microsoft::WRL::ComPtr<Rhi::Resource> m_MaterialFxUpload;   // UPLOAD, one table per frame in flight
@@ -2590,6 +2592,10 @@ private:
     Microsoft::WRL::ComPtr<Rhi::Resource> m_FarFieldVertexBuffer;
     uint32_t m_FarFieldVersion = UINT32_MAX;
     bool m_FarFieldUploaded = false;
+    /** Once per frame before any world pass: uploads MaterialFx::GetWorldWaveSources to heap slot kWorldWaveSourceSlot when it changed. */
+    void UpdateWorldWaveSources();
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_WorldWaveSourceBuffer;   // a one-element zero placeholder while no world needs it
+    uint32_t m_WorldWaveSourceVersion = UINT32_MAX;
 
     // Dynamic exposure / auto-exposure: a two-pass GPU luminance reduction of the finished HDR scene color,
     // temporally adapted (Pattanaik's technique) toward last frame's value, feeding Tonemap's exposure divisor

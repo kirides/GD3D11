@@ -66,7 +66,7 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 
 	float3 positionWorld = mul(float4(Input.vPosition,1), cbInstance.M_World).xyz;
 	const float3 positionRest = positionWorld;
-	positionWorld += MaterialWaveOffset(positionRest, false);
+	positionWorld += WorldWaveOffset(positionRest, Input.vertexId, false);
 
 	Output.vPosition = mul( float4(positionWorld,1), frame.M_ViewProj);
 	Output.vTexcoord2 = Input.vTex2;
@@ -82,7 +82,7 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	// Motion Vectors - use UNJITTERED matrices for correct velocity
 	Output.vCurrClipPos = mul(float4(positionWorld, 1.0), frame.M_UnjitteredViewProj);
 	// Static geometry: only the material waves move it
-	Output.vPrevClipPos = mul(float4(positionRest + MaterialWaveOffset(positionRest, true), 1.0), frame.M_PrevViewProj);
+	Output.vPrevClipPos = mul(float4(positionRest + WorldWaveOffset(positionRest, Input.vertexId, true), 1.0), frame.M_PrevViewProj);
 
 	uint ffCount, ffStride;
 	FF_VertexIrradiance.GetDimensions( ffCount, ffStride );

@@ -3,6 +3,7 @@
 #include "Engine.h"
 #include "GothicAPI.h"
 #include "zCMaterial.h"
+#include <atomic>
 
 namespace {
     std::mutex g_Mutex;
@@ -13,9 +14,16 @@ namespace {
     uint32_t g_HighestSlot = 0;
     bool g_OverflowLogged = false;
 
+    // Lock order: g_Mutex before g_BorderMutex
+    std::mutex g_BorderMutex;
+    std::unordered_set<zCMaterial*> g_WaveBorder;
+    std::atomic<bool> g_AnyWaveBorder = false;   // lock-free "no" for the per-draw checks of the usual world without borders
+    std::vector<uint32_t> g_WorldWaveSources;
+    uint32_t g_WorldWaveSourcesVersion = 0;
+
     bool HasStage( zCMaterial* mat ) {
         return mat->HasTexAniMap() || ( mat->GetEnvMapEnabled() && mat->GetEnvMapStrength() > 0.0f ) || mat->GetDetailTexture()
-            || MaterialFx::HasWaves( mat );
+            || MaterialFx::HasVertexMotion( mat );
     }
 
     size_t g_WaveFrame = SIZE_MAX;
@@ -70,6 +78,48 @@ bool MaterialFx::HasWaves( zCMaterial* mat ) {
 #endif
 }
 
+bool MaterialFx::IsWaveBorder( zCMaterial* mat ) {
+    if ( !mat || !g_AnyWaveBorder.load( std::memory_order_acquire ) ) return false;
+    std::lock_guard lock( g_BorderMutex );
+    return mat && g_WaveBorder.contains( mat );
+}
+
+bool MaterialFx::HasVertexMotion( zCMaterial* mat ) {
+    return HasWaves( mat ) || IsWaveBorder( mat );
+}
+
+const std::vector<uint32_t>& MaterialFx::GetWorldWaveSources() {
+    return g_WorldWaveSources;
+}
+
+uint32_t MaterialFx::GetWorldWaveSourcesVersion() {
+    return g_WorldWaveSourcesVersion;
+}
+
+void MaterialFx::SetWorldWaveSources( const std::vector<zCMaterial*>& sources, const std::vector<zCMaterial*>& border ) {
+    std::vector<uint32_t> packed;
+    if ( !border.empty() ) {
+        // Slots first (g_Mutex), then the border set (g_BorderMutex): never both at once in the other order
+        std::unordered_map<zCMaterial*, uint32_t> slotOf;
+        packed.assign( ( sources.size() + 1 ) / 2, 0u );
+        for ( size_t v = 0; v < sources.size(); ++v ) {
+            zCMaterial* src = sources[v];
+            if ( !src ) continue;
+            auto [it, inserted] = slotOf.try_emplace( src, 0u );
+            if ( inserted ) it->second = AcquireSlot( src );
+            packed[v >> 1] |= ( it->second & 0xFFFFu ) << ( ( v & 1 ) * 16 );
+        }
+    }
+    {
+        std::lock_guard lock( g_BorderMutex );
+        g_WaveBorder.clear();
+        g_WaveBorder.insert( border.begin(), border.end() );
+        g_AnyWaveBorder.store( !g_WaveBorder.empty(), std::memory_order_release );
+    }
+    g_WorldWaveSources = std::move( packed );
+    ++g_WorldWaveSourcesVersion;
+}
+
 bool MaterialFx::GetWave( zCMaterial* mat, float4& wave ) {
     if ( !HasWaves( mat ) || Engine::GAPI->GetRendererState().RendererSettings.WaterWaves == GothicRendererSettings::WATER_WAVES_OFF )
         return false;
@@ -113,6 +163,8 @@ bool MaterialFx::FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot,
     table[0].EnvCubeSlot = envGlobal > 0.0f ? envCubeSlot : 0xFFFFFFFFu;
     table[0].EnvGlobal = envGlobal;
     bool anyWave = false;
+    const bool wavesOn = Engine::GAPI->GetRendererState().RendererSettings.WaterWaves != GothicRendererSettings::WATER_WAVES_OFF;
+    std::lock_guard borderLock( g_BorderMutex );
     for ( uint32_t s = 1; s < count; ++s ) {
         Entry& e = table[s];
         e = {};
@@ -130,6 +182,8 @@ bool MaterialFx::FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot,
         if ( GetWave( mat, wave ) ) {
             e.Wave[0] = wave.x; e.Wave[1] = wave.y; e.Wave[2] = wave.z; e.Wave[3] = wave.w;
             anyWave = true;
+        } else if ( wavesOn && !g_WaveBorder.empty() && g_WaveBorder.contains( mat ) ) {
+            e.Wave[0] = -1.0f;   // MaterialFx.hlsl WorldWaveOffset: the vertex's wave source decides
         }
     }
     // The clock only ticks while something waves, so a still table isn't re-uploaded every frame
@@ -146,4 +200,7 @@ void MaterialFx::OnMaterialDeleted( zCMaterial* mat ) {
         g_SlotMaterial[it->second] = nullptr;
         g_MaterialSlot.erase( it );
     }
+    std::lock_guard borderLock( g_BorderMutex );
+    g_WaveBorder.erase( mat );
+    g_AnyWaveBorder.store( !g_WaveBorder.empty(), std::memory_order_release );
 }

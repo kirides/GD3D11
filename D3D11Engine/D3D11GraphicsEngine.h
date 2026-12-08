@@ -6,6 +6,7 @@
 #include <functional>
 #include <array>
 #include "D3D11TracyDebug.h"
+#include "MaterialFx.h"
 
 struct RenderToDepthStencilBuffer;
 
@@ -500,6 +501,11 @@ public:
         t21 and reports whether the lit passes should apply it this frame. */
     bool UpdateFarFieldBuffer();
     bool IsFarFieldActive() const { return m_FarFieldActive; }
+    /** Per frame: the world vertices' wave sources (MaterialFx::GetWorldWaveSources) and the MaterialFx table their
+        waves come from, bound to VS t22/t23 for VS_ExPacked while a world needs them (Shaders/MaterialFx.h). */
+    void UpdateWorldWaveSources();
+    static constexpr UINT kWaveSourceSlot = 22;
+    static constexpr UINT kWaveTableSlot = 23;
     static constexpr UINT kFarFieldSlot = 21;   // VS: per-vertex buffer; PS/CS: the far-field G-buffer
 
     const XMFLOAT4X4& GetPrevViewProjMatrix() const { return m_PrevViewProjMatrix; }
@@ -888,6 +894,11 @@ private:
 
     std::unique_ptr<RenderToTextureBuffer> VelocityBuffer;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_FarFieldVertexSRV;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_WaveSourceSRV;
+    uint32_t m_WaveSourceVersion = UINT32_MAX;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> m_WaveTableBuffer;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_WaveTableSRV;
+    std::vector<MaterialFx::Entry> m_WaveTableScratch;
     uint32_t m_FarFieldVersion = UINT32_MAX;
     bool m_FarFieldActive = false;
     XMFLOAT4X4 m_PrevViewProjMatrix;

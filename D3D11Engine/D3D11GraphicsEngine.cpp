@@ -2543,6 +2543,10 @@ void D3D11GraphicsEngine::BindMaterialFx( zCMaterial* mat, bool objectFx ) {
     if ( MaterialFx::GetWave( mat, wave ) ) {
         cb.Wave = wave;
         MaterialFx::GetWaveTimes( cb.WaveTimeMs, cb.WavePrevTimeMs );
+    } else if ( m_WaveSourceSRV && MaterialFx::IsWaveBorder( mat )
+            && Engine::GAPI->GetRendererState().RendererSettings.WaterWaves != GothicRendererSettings::WATER_WAVES_OFF ) {
+        cb.Wave.x = -1.0f;   // Shaders/MaterialFx.h WorldWaveOffset: the vertex's wave source decides
+        MaterialFx::GetWaveTimes( cb.WaveTimeMs, cb.WavePrevTimeMs );
     }
 
     ID3D11ShaderResourceView* detailSrv = nullptr;
@@ -4112,6 +4116,7 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
     RGResourceHandle specularResource;
     RGResourceHandle reactiveMaskResource;
     UpdateFarFieldBuffer();
+    UpdateWorldWaveSources();
     // Re-evaluate active renderer each frame (allows runtime switching)
     SelectActiveRenderer();
     ActiveSceneRenderer->AddGeometryPasses( graph, *this,
@@ -5499,7 +5504,7 @@ XRESULT D3D11GraphicsEngine::DrawWorldMesh( bool noTextures ) {
         auto isAlphaMesh = []( const auto& mesh ) {
             zCTexture* texture = mesh.Range.Key.Texture;
             return texture->HasAlphaChannel() || (mesh.Range.Key.Material && mesh.Range.Key.Material->HasAlphaTest())
-                || MaterialFx::HasWaves( mesh.Range.Key.Material );
+                || MaterialFx::HasVertexMotion( mesh.Range.Key.Material );
         };
         auto isSkipped = []( const auto& mesh ) {
             const auto alphaFunc = mesh.Range.Key.Material->GetAlphaFunc();
@@ -6175,7 +6180,7 @@ void D3D11GraphicsEngine::ShadowPass_DrawWorldMesh_Indirect( const std::vector<W
                 unsigned int indexCount = 0;
 
                 // Waving casters draw per material like alpha-tested ones, so BindMaterialFx reaches the VS
-                if ( ( texSingle && texSingle->HasAlphaChannel() && alphaRef > 0.0f ) || MaterialFx::HasWaves( meshPair.first.Material ) ) {
+                if ( ( texSingle && texSingle->HasAlphaChannel() && alphaRef > 0.0f ) || MaterialFx::HasVertexMotion( meshPair.first.Material ) ) {
                     zCTexture* tex = meshPair.first.Material->GetAniTexture();
                     if ( tex && tex->GetCacheState() == zRES_CACHED_IN ) {
                         alphaMeshes.emplace_back( tex, mesh, meshPair.first.Material );
@@ -6333,7 +6338,7 @@ void D3D11GraphicsEngine::ShadowPass_DrawWorldMesh( const std::vector<WorldMeshS
                 zCTexture* texSingle = meshPair.first.Material ? meshPair.first.Material->GetTextureSingle() : nullptr;
 
                 // Waving casters draw per material like alpha-tested ones, so BindMaterialFx reaches the VS
-                if ( ( texSingle && texSingle->HasAlphaChannel() && alphaRef > 0.0f ) || MaterialFx::HasWaves( meshPair.first.Material ) ) {
+                if ( ( texSingle && texSingle->HasAlphaChannel() && alphaRef > 0.0f ) || MaterialFx::HasVertexMotion( meshPair.first.Material ) ) {
                     // Need alpha testing - cache texture
                     zCTexture* tex = meshPair.first.Material->GetAniTexture();
                     if ( tex && tex->GetCacheState() == zRES_CACHED_IN ) {
@@ -8186,6 +8191,64 @@ XRESULT D3D11GraphicsEngine::DrawSky() {
     }
 
     return XR_SUCCESS;
+}
+
+void D3D11GraphicsEngine::UpdateWorldWaveSources() {
+    if ( MaterialFx::GetWorldWaveSourcesVersion() != m_WaveSourceVersion ) {
+        m_WaveSourceVersion = MaterialFx::GetWorldWaveSourcesVersion();
+        m_WaveSourceSRV.Reset();
+        const std::vector<uint32_t>& data = MaterialFx::GetWorldWaveSources();
+        if ( !data.empty() ) {
+            D3D11_BUFFER_DESC desc = {};
+            desc.ByteWidth = static_cast<UINT>( data.size() * sizeof( uint32_t ) );
+            desc.Usage = D3D11_USAGE_IMMUTABLE;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+            desc.StructureByteStride = sizeof( uint32_t );
+            const D3D11_SUBRESOURCE_DATA init = { data.data(), 0, 0 };
+            Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
+            D3D11_SHADER_RESOURCE_VIEW_DESC srv = {};
+            srv.Format = DXGI_FORMAT_UNKNOWN;
+            srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+            srv.Buffer.NumElements = static_cast<UINT>( data.size() );
+            if ( FAILED( GetDevice()->CreateBuffer( &desc, &init, buffer.GetAddressOf() ) )
+                || FAILED( GetDevice()->CreateShaderResourceView( buffer.Get(), &srv, m_WaveSourceSRV.GetAddressOf() ) ) ) {
+                m_WaveSourceSRV.Reset();
+                Logging::Err( "D3D11: wave-source buffer could not be created; material borders won't follow waves." );
+            }
+        }
+        if ( m_WaveSourceSRV && !m_WaveTableSRV ) {
+            D3D11_BUFFER_DESC desc = {};
+            desc.ByteWidth = static_cast<UINT>( MaterialFx::kMaxSlots * sizeof( MaterialFx::Entry ) );
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+            desc.StructureByteStride = sizeof( MaterialFx::Entry );
+            m_WaveTableScratch.assign( MaterialFx::kMaxSlots, MaterialFx::Entry{} );
+            const D3D11_SUBRESOURCE_DATA init = { m_WaveTableScratch.data(), 0, 0 };
+            D3D11_SHADER_RESOURCE_VIEW_DESC srv = {};
+            srv.Format = DXGI_FORMAT_UNKNOWN;
+            srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+            srv.Buffer.NumElements = MaterialFx::kMaxSlots;
+            if ( FAILED( GetDevice()->CreateBuffer( &desc, &init, m_WaveTableBuffer.ReleaseAndGetAddressOf() ) )
+                || FAILED( GetDevice()->CreateShaderResourceView( m_WaveTableBuffer.Get(), &srv, m_WaveTableSRV.ReleaseAndGetAddressOf() ) ) ) {
+                m_WaveTableBuffer.Reset();
+                m_WaveTableSRV.Reset();
+                m_WaveSourceSRV.Reset();
+                Logging::Err( "D3D11: MaterialFx wave table could not be created; material borders won't follow waves." );
+            }
+        }
+    }
+    if ( m_WaveSourceSRV && m_WaveTableBuffer ) {
+        // Only .Wave of the sources' entries is read; FillTable reports whether anything changed since last frame
+        uint32_t count = 0;
+        if ( MaterialFx::FillTable( m_WaveTableScratch.data(), count, 0xFFFFFFFFu, []( zCTexture* ) { return UINT32_MAX; } ) && count > 0 ) {
+            const D3D11_BOX box = { 0, 0, 0, static_cast<UINT>( count * sizeof( MaterialFx::Entry ) ), 1, 1 };
+            GetContext()->UpdateSubresource( m_WaveTableBuffer.Get(), 0, &box, m_WaveTableScratch.data(), 0, 0 );
+        }
+    }
+    ID3D11ShaderResourceView* srvs[2] = { m_WaveSourceSRV.Get(), m_WaveSourceSRV ? m_WaveTableSRV.Get() : nullptr };
+    GetContext()->VSSetShaderResources( kWaveSourceSlot, 2, srvs );
 }
 
 /** True when something downstream actually consumes the main velocity buffer this frame. Mirrors the gate the
