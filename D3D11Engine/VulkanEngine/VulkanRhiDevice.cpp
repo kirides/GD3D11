@@ -631,7 +631,7 @@ namespace VulkanRhi {
                 "writes: {} root-constant UBOs, {} root CBVs, {} root SRV/UAVs, {} table slots; {} push-constant bytes; {} ExecuteIndirects replayed for UBO-read constants.",
                 s.ConstUploads / f, s.ConstUploadBytes / f, s.ConstUboReused / f, s.ConstUboWritesSkipped / f, s.WritesConstUbo / f, s.WritesRootCbv / f, s.WritesRootBuffer / f,
                 s.WritesTable / f, s.PushConstantBytes / f, s.DgcUboFallbacks / f );
-            Logging::Inf( "Vulkan recording per frame, summed over threads: ExecuteIndirect {:.2f} ms, direct draws/dispatches {:.2f} ms; "
+            if ( GpuDebug::VkRecordTicks() ) Logging::Inf( "Vulkan recording per frame, summed over threads: ExecuteIndirect {:.2f} ms, direct draws/dispatches {:.2f} ms; "
                 "of both, driver push descriptors {:.2f} ms and driver draw calls {:.2f} ms.",
                 ms( s.IndirectTicks ), ms( s.DrawTicks ), ms( s.PushTicks ), ms( s.DriverDrawTicks ) );
             if ( s.Generated || s.HostMirrors ) {

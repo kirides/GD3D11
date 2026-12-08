@@ -127,4 +127,8 @@ namespace GpuDebug {
         WORLD_CMD_STREAM pipelines (material from the command buffer as an instance stream, draw-only signature). */
     inline bool NoWorldCmdStream() { static const bool s = CommandLineHas( "-GPUNOWORLDSTREAM" ); return s; }
     inline bool ClipOpaqueGBuf() { static const bool s = CommandLineHas( "-GPUCLIPOPAQUEGBUF" ); return s; }
+    /** Vulkan: time the RHI's recording calls (draws, dispatches, descriptor pushes, ExecuteIndirect) for the per-frame
+        "Vulkan recording" log line. Off by default: four QueryPerformanceCounter calls per draw cost 0.05-0.07 ms of
+        main-thread time per frame (run18 CPU profile). */
+    inline bool VkRecordTicks() { static const bool s = CommandLineHas( "-VKRECORDTICKS" ); return s; }
 }

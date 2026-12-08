@@ -1,4 +1,5 @@
 #pragma once
+#include "../RHI/GpuDebug.h"
 // Implementation classes of the Vulkan RHI, shared by the VulkanRhi*.cpp files. Nothing outside
 // VulkanEngine/ includes this; the renderer only sees Rhi:: interfaces (RHI/Rhi.h).
 #include "VulkanCommon.h"
@@ -143,10 +144,10 @@ namespace VulkanRhi {
         std::vector<uint64_t> Values;   // content hash per flush
     };
 
-    /** Adds the ticks spent in its scope to `sink`. */
+    /** Adds the ticks spent in its scope to `sink`, with -VKRECORDTICKS only (GpuDebug::VkRecordTicks). */
     struct TickScope {
-        explicit TickScope( int64_t& sink ) : Sink( sink ), Start( QpcNow() ) {}
-        ~TickScope() { Sink += QpcNow() - Start; }
+        explicit TickScope( int64_t& sink ) : Sink( sink ), Start( GpuDebug::VkRecordTicks() ? QpcNow() : 0 ) {}
+        ~TickScope() { if ( Start ) Sink += QpcNow() - Start; }
         int64_t& Sink;
         int64_t Start;
     };
