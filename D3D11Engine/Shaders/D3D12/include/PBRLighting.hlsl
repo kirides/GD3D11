@@ -127,7 +127,9 @@ float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPo
         float3 o = normalize( L + off * r );
         float v = PointShadowCubes.SampleCmpLevelZero( shadowCmp, float4( o, (float)staticSlot ), compareDepth );
         [branch]
-        if ( hasDyn && v > 0.0 )   // min() with an occluded static tap stays 0
+        // Not `&& v > 0.0`: skipping the overlay under an occluded static tap is exact, but the divergent branch cost
+        // the torch-lit Xardas' tower +0.05 ms world resolve on the 7900 XTX (2bca5d0 vs 912d0ca, reproducible).
+        if ( hasDyn )
         {
             // The overlay's texels are finer, so it takes the un-scaled bias and a proportionally tighter disk.
             TextureCubeArray dynCubes = GD_HEAP( PointShadowDynIndex );
