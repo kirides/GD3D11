@@ -150,7 +150,8 @@ def run_one(rga, dxc, entry, asics, work, isa_dir):
     rows, errs = [], []
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         spv = os.path.join(tmp, tag + ".spv")
-        cmd = [dxc, *dxc_args(defines, glob_set), "-I", ".", "-E", ep, "-T", target, file, "-Fo", spv]
+        # The engine puts include/HeapCheck.hlsl in front of every shader (GD_HEAP); validate_spirv's wrapper does the same.
+        cmd = [dxc, *dxc_args(defines, glob_set), "-I", ".", "-E", ep, "-T", target, vs.write_wrapper(tmp, file), "-Fo", spv]
         r = subprocess.run(cmd, cwd=vs.SHADER_DIR, capture_output=True, text=True)
         if r.returncode != 0:
             return tag, [], [("dxc", "", (r.stderr or r.stdout).strip()[-600:])]

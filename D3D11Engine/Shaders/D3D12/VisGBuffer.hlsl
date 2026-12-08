@@ -177,14 +177,20 @@ VisVerts WorldVerts( Buf1 args, Buf2 ib, uint index, uint prim )
     const uint mat = VisCommandMaterial( args, index, kVisWorldStride );
     const GD_HEAP_BAB_T vb = GD_HEAP_BAB( WorldVbSlot );
     VisVerts t;
-    [unroll] for ( uint k = 0; k < 3; ++k )
-    {
-        const FetchedVertex f = LoadFull( vb, VF_PACKED36, tri[k] );   // world space already; only waves move it
-        const float3 wave = MaterialWaveOffset( f.pos, mat, false );
-        t.pos[k] = f.pos + wave;
-        t.move[k] = MaterialWaveOffset( f.pos, mat, true ) - wave;
-        t.nrm[k] = f.nrm;
+    // Written out per vertex: DXC's SPIR-V path kept an [unroll] loop here, which put pos/move/nrm in scratch
+    // memory (RGA: CSVisGBuffer 288 B scratch on Vulkan). Constant indices keep them in registers.
+#define VIS_WORLD_VERT( k ) \
+    { \
+        const FetchedVertex f = LoadFull( vb, VF_PACKED36, tri[k] );   /* world space already; only waves move it */ \
+        const float3 wave = MaterialWaveOffset( f.pos, mat, false ); \
+        t.pos[k] = f.pos + wave; \
+        t.move[k] = MaterialWaveOffset( f.pos, mat, true ) - wave; \
+        t.nrm[k] = f.nrm; \
     }
+    VIS_WORLD_VERT( 0 )
+    VIS_WORLD_VERT( 1 )
+    VIS_WORLD_VERT( 2 )
+#undef VIS_WORLD_VERT
     return t;
 }
 
@@ -208,19 +214,24 @@ VisVerts VobVerts( Buf1 args, uint index, uint2 v )
     const VobInstance inst = LoadVobInstance( VisVobInst, InstanceStride, VisVobInstance( instanceBase, v.y >> kVisInstanceShift ) );
     const float3x3 r = (float3x3)inst.world;
     VisVerts t;
-    [unroll] for ( uint k = 0; k < 3; ++k )
-    {
-        const FetchedVertex f = LoadFull( vb, VF_EX60, tri[k] );
-        const float3 local = VobWindDisplace( f.pos, inst.wind, inst.world, WindGlobalTime, w );
-        const float3 prevLocal = VobWindDisplace( f.pos, inst.wind, inst.world, WindPrevGlobalTime, w );
-        const float3 world = mul( inst.world, float4( local, 1.0 ) );
-        const float3 prevWorld = mul( inst.prevWorld, float4( prevLocal, 1.0 ) );
-        const float3 wave = MaterialWaveOffset( world, mat, false );
-        t.pos[k] = world + wave;
-        t.move[k] = mul( inst.prevWorld - inst.world, float4( prevLocal, 1.0 ) ) + mul( r, prevLocal - local )
-            + MaterialWaveOffset( prevWorld, mat, true ) - wave;
-        t.nrm[k] = mul( r, VobWindNormal( f.pos, f.nrm, inst.wind, inst.world, WindGlobalTime, w ) );
+    // Written out per vertex for the same reason as WorldVerts.
+#define VIS_VOB_VERT( k ) \
+    { \
+        const FetchedVertex f = LoadFull( vb, VF_EX60, tri[k] ); \
+        const float3 local = VobWindDisplace( f.pos, inst.wind, inst.world, WindGlobalTime, w ); \
+        const float3 prevLocal = VobWindDisplace( f.pos, inst.wind, inst.world, WindPrevGlobalTime, w ); \
+        const float3 world = mul( inst.world, float4( local, 1.0 ) ); \
+        const float3 prevWorld = mul( inst.prevWorld, float4( prevLocal, 1.0 ) ); \
+        const float3 wave = MaterialWaveOffset( world, mat, false ); \
+        t.pos[k] = world + wave; \
+        t.move[k] = mul( inst.prevWorld - inst.world, float4( prevLocal, 1.0 ) ) + mul( r, prevLocal - local ) \
+            + MaterialWaveOffset( prevWorld, mat, true ) - wave; \
+        t.nrm[k] = mul( r, VobWindNormal( f.pos, f.nrm, inst.wind, inst.world, WindGlobalTime, w ) ); \
     }
+    VIS_VOB_VERT( 0 )
+    VIS_VOB_VERT( 1 )
+    VIS_VOB_VERT( 2 )
+#undef VIS_VOB_VERT
     return t;
 }
 
