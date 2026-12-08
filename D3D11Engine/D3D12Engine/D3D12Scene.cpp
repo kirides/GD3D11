@@ -1415,6 +1415,48 @@ void D3D12GraphicsEngine::UploadMaterialMaps() {
 	m_MaterialMapsBuffer = std::move( buffer );
 }
 
+void D3D12GraphicsEngine::UpdateWorldWaveSources() {
+	const uint32_t version = MaterialFx::GetWorldWaveSourcesVersion();
+	if ( version == m_WorldWaveSourceVersion ) return;
+	m_WorldWaveSourceVersion = version;
+
+	const std::vector<uint32_t>& data = MaterialFx::GetWorldWaveSources();
+	// One element = the placeholder, which MaterialFx.hlsl never reads: a lone real element gets a zero pad
+	const UINT count = std::max<UINT>( static_cast<UINT>( data.size() ), data.empty() ? 1u : 2u );
+	D3D12_RESOURCE_DESC desc = {};
+	desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	desc.Width = static_cast<UINT64>( count ) * sizeof( uint32_t );
+	desc.Height = 1;
+	desc.DepthOrArraySize = 1;
+	desc.MipLevels = 1;
+	desc.SampleDesc.Count = 1;
+	desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+	Microsoft::WRL::ComPtr<Rhi::Resource> buffer;
+	if ( FAILED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, buffer.ReleaseAndGetAddressOf() ) ) ) {
+		Logging::Err( "D3D12: wave-source buffer ({} elements) could not be created; material borders won't follow waves.", count );
+		return;
+	}
+	buffer->SetName( L"WorldWaveSources" );
+	if ( !data.empty() ) {
+		std::vector<uint32_t> padded( data );
+		padded.resize( count, 0u );
+		if ( !UploadBufferData( buffer.Get(), padded.data(), desc.Width ) ) {
+			Logging::Err( "D3D12: wave-source upload failed; material borders won't follow waves." );
+			return;
+		}
+		FlushTextureUploads();
+	}
+	D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+	srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	srv.Buffer.NumElements = count;
+	srv.Buffer.StructureByteStride = sizeof( uint32_t );
+	m_Rhi->CreateShaderResourceView( buffer.Get(), &srv, GetSrvCpuHandle( kWorldWaveSourceSlot ) );
+	// Frames still in flight read the old one: keep it alive until they retire
+	if ( m_WorldWaveSourceBuffer ) QueueResourceForRelease( std::move( m_WorldWaveSourceBuffer ) );
+	m_WorldWaveSourceBuffer = std::move( buffer );
+}
+
 void D3D12GraphicsEngine::UpdateFarField() {
 	const StaticLightFarField& farField = GetStaticLightFarField();
 	const GothicRendererSettings& s = Engine::GAPI->GetRendererState().RendererSettings;
@@ -3058,6 +3100,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// Last arena flush/growth of the frame is behind us (VOB arena, BeginSkinningFrame, the two above) and no cascade
 	// job has launched yet: rewrite this frame slot's stream table here. Passes recorded after this point may read it.
 	UpdateMaterialMaps();     // before any pass reads the table (lit world, prepass tess VS); resolves the heights UpdateWorldTessTable bakes
+	UpdateWorldWaveSources(); // before any world pass waves a wave-border material
 	UpdateWorldTessTable();   // before the stream table so its SRV sees the new resource this frame
 	m_GeometryStreams->Update();
 	{
@@ -3872,7 +3915,7 @@ D3D12GraphicsEngine::WorldMaterial D3D12GraphicsEngine::ResolveWorldMaterial(con
     m.AlphaTested = ( tex && tex->HasAlphaChannel() ) || key.Material->HasAlphaTest();
     if ( m.AlphaTested ) m.Orm |= kBacklitFoliage;
     // Waving materials take the per-material depth run too, never a merged command: their VS reads b6
-    m.AlphaTested |= MaterialFx::HasWaves( key.Material );
+    m.AlphaTested |= MaterialFx::HasVertexMotion( key.Material );
     // POM discards/offsets UVs in the prepass PS, so height materials need the per-material PS run
     m.AlphaTested |= heightPom;
     m.Diffuse = PackMaterialFx( m.Diffuse, key.Material );

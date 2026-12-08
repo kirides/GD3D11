@@ -1,6 +1,7 @@
 #pragma once
 #include "Types.h"
 #include <functional>
+#include <vector>
 
 class zCMaterial;
 class zCTexture;
@@ -40,6 +41,24 @@ namespace MaterialFx {
 
     /** Whether the material has a waveMode the non-water shaders animate. Ignores settings, so it is stable. */
     bool HasWaves( zCMaterial* mat );
+
+    /** Whether a non-waving world material shares vertices with a waving one. ZenGin moves each shared zCVertex,
+        so those vertices move with the waving material; its table entry's Wave.x is -1 and the world shaders look
+        up the vertex's wave source (GetWorldWaveSources). */
+    bool IsWaveBorder( zCMaterial* mat );
+
+    /** HasWaves or IsWaveBorder: the world VS moves some of the material's vertices, so it needs the material. */
+    bool HasVertexMotion( zCMaterial* mat );
+
+    /** The waving materials' table slot of every wrapped world vertex, two 16-bit slots per element (vertex 2n in
+        the low half), 0 = the vertex follows its own material. Empty when no non-waving material borders a
+        waving one. The version changes with every SetWorldWaveSources. */
+    const std::vector<uint32_t>& GetWorldWaveSources();
+    uint32_t GetWorldWaveSourcesVersion();
+
+    /** WorldConverter: `sources[v]` = the waving material that moves wrapped world vertex v, nullptr = none.
+        `border` = the non-waving materials owning such vertices. Replaces the previous world's set. */
+    void SetWorldWaveSources( const std::vector<zCMaterial*>& sources, const std::vector<zCMaterial*>& border );
 
     /** { max amplitude, grid size, zTFFT time scale, 1 = wall mode (pushes x and z) } of a waving material;
         false when it doesn't wave or WaterWaves is off. */

@@ -177,9 +177,9 @@ VisVerts WorldVerts( ByteAddressBuffer args, ByteAddressBuffer ib, uint index, u
     [unroll] for ( uint k = 0; k < 3; ++k )
     {
         const FetchedVertex f = LoadFull( vb, VF_PACKED36, tri[k] );   // world space already; only waves move it
-        const float3 wave = MaterialWaveOffset( f.pos, mat, false );
+        const float3 wave = WorldWaveOffset( f.pos, tri[k], mat, false );
         t.pos[k] = f.pos + wave;
-        t.move[k] = MaterialWaveOffset( f.pos, mat, true ) - wave;
+        t.move[k] = WorldWaveOffset( f.pos, tri[k], mat, true ) - wave;
         t.nrm[k] = f.nrm;
     }
     return t;

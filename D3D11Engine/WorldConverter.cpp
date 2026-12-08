@@ -12,6 +12,7 @@
 #include "zCMeshSoftSkin.h"
 #include "zCModel.h"
 #include "zCMorphMesh.h"
+#include "MaterialFx.h"
 #include <array>
 #include <bit>
 #include <set>
@@ -1234,10 +1235,22 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
         return c;
     };
     std::unordered_map<PosKey, DWORD, PosKeyHash> waveByPos;
+    // The same for the other waving materials (MaterialFx waves): a vertex they share with a non-waving material
+    // moves with them there too, so a still strip stretches with the flag it holds instead of tearing off it.
+    std::unordered_map<PosKey, zCMaterial*, PosKeyHash> waveSourceByPos;
     for ( unsigned int i = 0; i < numPolygons; i++ ) {
         zCPolygon* poly = polys[i];
         zCMaterial* mat = poly->GetMaterial();
-        if ( !mat || poly->GetPolyFlags()->GhostOccluder || mat->GetMatGroup() != zMAT_GROUP_WATER || mat->GetWaveMode() == zTMode_NONE ) {
+        if ( !mat || poly->GetPolyFlags()->GhostOccluder ) {
+            continue;
+        }
+        if ( mat->GetMatGroup() != zMAT_GROUP_WATER && MaterialFx::HasWaves( mat ) && !checkWaterFallCached( mat->GetTextureSingle() ) ) {
+            for ( int v = 0; v < poly->GetNumPolyVertices(); v++ ) {
+                waveSourceByPos.try_emplace( makeKey( poly->getVertices()[v]->Position ), mat );   // ZenGin: the first poly to morph it
+            }
+            continue;
+        }
+        if ( mat->GetMatGroup() != zMAT_GROUP_WATER || mat->GetWaveMode() == zTMode_NONE ) {
             continue;
         }
         const DWORD packed = packWave( mat );
@@ -1514,6 +1527,37 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
 
         totalWorldVertices += mesh->Vertices.size();
         totalWorldIndices += mesh->Indices.size();
+    }
+
+    // Wave sources of the wrapped vertices, in WrapVertexBuffers' order (see waveSourceByPos)
+    {
+        std::vector<zCMaterial*> waveSources;
+        std::vector<zCMaterial*> waveBorder;
+        if ( !waveSourceByPos.empty() ) {
+            for ( size_t m = 0; m < allMeshes.size(); ++m ) {
+                zCMaterial* mat = tessRefs[m].Material;
+                if ( !mat || MaterialFx::HasWaves( mat ) ) continue;
+                const MaterialInfo* matInfo = Engine::GAPI->GetMaterialInfoFrom( mat );
+                if ( matInfo && ( matInfo->MaterialType == MaterialInfo::MT_Water || matInfo->MaterialType == MaterialInfo::MT_Ocean
+                        || matInfo->MaterialType == MaterialInfo::MT_WaterfallFoam ) ) {
+                    continue;   // the water shaders don't run MaterialFx waves
+                }
+                const WorldMeshInfo* mesh = allMeshes[m];
+                bool border = false;
+                for ( size_t v = 0; v < mesh->Vertices.size(); ++v ) {
+                    const auto src = waveSourceByPos.find( makeKey( mesh->Vertices[v].Position ) );
+                    if ( src == waveSourceByPos.end() ) continue;
+                    if ( waveSources.empty() ) waveSources.assign( totalWorldVertices, nullptr );
+                    waveSources[mesh->BaseVertexLocation + v] = src->second;
+                    border = true;
+                }
+                if ( border && std::find( waveBorder.begin(), waveBorder.end(), mat ) == waveBorder.end() ) waveBorder.push_back( mat );
+            }
+            if ( !waveBorder.empty() ) {
+                Logging::Inf( "Worldmesh: {} non-waving materials share vertices with waving ones", waveBorder.size() );
+            }
+        }
+        MaterialFx::SetWorldWaveSources( waveSources, waveBorder );
     }
 
     // Worth watching in a 32-bit process: the vertex count follows the weld key

@@ -100,7 +100,7 @@ VS_OUT VSMain( VS_ENTRY_IN e )
     const VS_IN i = FetchWorldVertex( e );
     VS_OUT o;
     // World verts are already world-space; DepthPrepass.hlsl's VSWorld waves them identically
-    const float3 wpos = i.pos + MaterialWaveOffset( i.pos, MatDiffuseIndex, false );
+    const float3 wpos = i.pos + WorldWaveOffset( i.pos, i.vid, MatDiffuseIndex, false );
     o.clip = mul( float4( wpos, 1.0 ), ViewProj );
     o.uv  = i.uv;
     o.col = i.col;
@@ -155,6 +155,7 @@ WorldTessCP VSWorldTess( uint vid : SV_VertexID )
     o.col = v.col;
     o.farField = LoadWorldFarField( vid );
     o.mat = MatDiffuseIndex;
+    o.waveSrc = WorldWaveBorderSource( vid, MatDiffuseIndex );
     return o;
 }
 
@@ -162,7 +163,7 @@ WorldTessCP VSWorldTess( uint vid : SV_VertexID )
 VS_OUT DSWorld( WorldTessPatch t, float3 bary : SV_DomainLocation, const OutputPatch<WorldTessCP, 3> p )
 {
     const float3 rest = WorldTessPosition( p, t, bary );
-    const float3 wpos = rest + MaterialWaveOffset( rest, p[0].mat, false );
+    const float3 wpos = rest + WorldTessWaveOffset( rest, uint3( p[0].waveSrc, p[1].waveSrc, p[2].waveSrc ), bary, p[0].mat, false );
     VS_OUT o;
     o.clip = mul( float4( wpos, 1.0 ), ViewProj );
     o.uv = p[0].uv * bary.x + p[1].uv * bary.y + p[2].uv * bary.z;
@@ -361,7 +362,7 @@ VST_OUT VSTransparent( VS_ENTRY_IN e )
 {
     const VS_IN i = FetchWorldVertex( e );
     VST_OUT o;
-    const float3 wpos = i.pos + MaterialWaveOffset( i.pos, MatDiffuseIndex, false );   // already world-space
+    const float3 wpos = i.pos + WorldWaveOffset( i.pos, i.vid, MatDiffuseIndex, false );   // already world-space
     o.clip = mul( float4( wpos, 1.0 ), ViewProj );
     o.uv = i.uv;
     o.col = i.col;
@@ -402,7 +403,7 @@ VSTE_OUT VSTransparentEnv( VS_ENTRY_IN e )
 {
     const VS_IN i = FetchWorldVertex( e );
     VSTE_OUT o;
-    const float3 wpos = i.pos + MaterialWaveOffset( i.pos, MatDiffuseIndex, false );   // already world-space
+    const float3 wpos = i.pos + WorldWaveOffset( i.pos, i.vid, MatDiffuseIndex, false );   // already world-space
     o.clip = mul( float4( wpos, 1.0 ), ViewProj );
     o.wpos = wpos;
     o.wnrm = DecodeOctNormal( i.nrm );       // already world-space

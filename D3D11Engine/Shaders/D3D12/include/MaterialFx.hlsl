@@ -62,6 +62,87 @@ float3 MaterialWaveOffset( float3 positionWorld, uint packedDiffuse, bool previo
     return offset;
 }
 
+// World mesh: ZenGin moves a shared zCVertex once, with the waving material that reaches it first, so a non-waving
+// material's vertices on the border to a waving one move too (zCPolygon::ApplyMorphing). Such a material's entry has
+// Wave.x = -1; the waving material's slot for each wrapped world vertex (0 = none) sits behind this heap slot, two
+// 16-bit slots per element (MaterialFx::GetWorldWaveSources).
+static const uint kWorldWaveSourceSlot = 65530;   // D3D12GraphicsEngine::kWorldWaveSourceSlot
+
+/** The MaterialFx slot whose wave moves world vertex `vid`; 0 = none. */
+uint WorldWaveSource( uint vid )
+{
+    StructuredBuffer<uint> buf = GD_HEAP( kWorldWaveSourceSlot );
+    uint count, stride;
+    buf.GetDimensions( count, stride );
+    const uint i = vid >> 1;
+    return ( count > 1u && i < count ) ? ( buf[i] >> ( ( vid & 1u ) * 16u ) ) & 0xFFFFu : 0u;
+}
+
+/** The world vertex's wave source when its material borders a waving one, else 0 (its own material decides). */
+uint WorldWaveBorderSource( uint vid, uint packedDiffuse )
+{
+    uint src = 0;
+    const uint slot = packedDiffuse >> kMaterialFxSlotShift;
+    [branch]
+    if ( slot != 0 )
+    {
+        StructuredBuffer<MaterialFxEntry> table = GD_HEAP( kMaterialFxTableSlot );
+        [branch]
+        if ( table[slot].Wave.x < 0.0 ) src = WorldWaveSource( vid );
+    }
+    return src;
+}
+
+/** World-space offset of slot `src`'s wave at a position; 0 for slot 0 or a still entry. */
+float3 MaterialSlotWaveOffset( float3 positionWorld, uint src, bool previous )
+{
+    float3 offset = float3( 0.0, 0.0, 0.0 );
+    [branch]
+    if ( src != 0 )
+    {
+        StructuredBuffer<MaterialFxEntry> table = GD_HEAP( kMaterialFxTableSlot );
+        const float4 wave = table[src].Wave;
+        [branch]
+        if ( wave.x > 0.0 )
+        {
+            const MaterialFxEntry frame = table[0];
+            offset = ZenGinMaterialWaveOffset( positionWorld, wave, previous ? frame.Wave.x : frame.WaveTimeMs );
+        }
+    }
+    return offset;
+}
+
+/** MaterialWaveOffset for world vertex `vid`: a wave-border material's vertex moves with its wave source. */
+float3 WorldWaveOffset( float3 positionWorld, uint vid, uint packedDiffuse, bool previous )
+{
+    float3 offset = float3( 0.0, 0.0, 0.0 );
+    const uint slot = packedDiffuse >> kMaterialFxSlotShift;
+    [branch]
+    if ( slot != 0 )
+    {
+        StructuredBuffer<MaterialFxEntry> table = GD_HEAP( kMaterialFxTableSlot );
+        const float wx = table[slot].Wave.x;
+        [branch]
+        if ( wx > 0.0 ) offset = MaterialSlotWaveOffset( positionWorld, slot, previous );
+        else if ( wx < 0.0 ) offset = MaterialSlotWaveOffset( positionWorld, WorldWaveSource( vid ), previous );
+    }
+    return offset;
+}
+
+/** Tessellated world: WorldWaveOffset at a domain point. A wave-border patch blends its corners' sources by `bary`,
+    so an edge between two moving corners follows their wave exactly and a still corner stays put. */
+float3 WorldTessWaveOffset( float3 positionWorld, uint3 cornerSrc, float3 bary, uint packedDiffuse, bool previous )
+{
+    [branch]
+    if ( any( cornerSrc != 0u ) )
+    {
+        return bary.x * MaterialSlotWaveOffset( positionWorld, cornerSrc.x, previous )
+            + bary.y * MaterialSlotWaveOffset( positionWorld, cornerSrc.y, previous )
+            + bary.z * MaterialSlotWaveOffset( positionWorld, cornerSrc.z, previous );
+    }
+    return MaterialWaveOffset( positionWorld, packedDiffuse, previous );
+}
+
 /** `uv` shifted by the material's scroll offset this frame. */
 float2 TexAniUv( float2 uv, uint packedDiffuse )
 {

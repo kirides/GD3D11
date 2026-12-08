@@ -1087,8 +1087,8 @@ bool D3D12GraphicsEngine::CreateSrvHeap() {
 	static_assert( kMaterialFxTableSlot == kSrvHeapCapacity - 1, "the MaterialFx table owns the heap's last slot" );
 	static_assert( kSrvHeapCapacity - 1 <= MaterialFx::kDiffuseSlotMask, "packed diffuse indices hold 16-bit slots" );
 	static_assert( D3D12HeapCheck::kReportSlot == kSrvHeapCapacity - 3 && D3D12HeapCheck::kLiveSlot == kSrvHeapCapacity - 2
-		&& kMaterialMapsSlot == kSrvHeapCapacity - kReservedTopSlots && kFarFieldVertexSlot == kMaterialMapsSlot + 1
-		&& D3D12HeapCheck::kFirstReservedSlot == kMaterialMapsSlot
+		&& kWorldWaveSourceSlot == kSrvHeapCapacity - kReservedTopSlots && kMaterialMapsSlot == kWorldWaveSourceSlot + 1
+		&& kFarFieldVertexSlot == kMaterialMapsSlot + 1 && D3D12HeapCheck::kFirstReservedSlot == kWorldWaveSourceSlot
 		&& D3D12HeapCheck::kHeapSize == kSrvHeapCapacity, "heap-check slots sit just below the MaterialFx table" );
 	m_SrvHeapCapacity = kSrvHeapCapacity - kReservedTopSlots;
 	m_SrvAllocated = 0;
@@ -1147,6 +1147,17 @@ bool D3D12GraphicsEngine::CreateMaterialFxTable() {
 	farSrv.Buffer.NumElements = 1;
 	farSrv.Buffer.StructureByteStride = sizeof( uint32_t );
 	m_Rhi->CreateShaderResourceView( m_FarFieldVertexBuffer.Get(), &farSrv, GetSrvCpuHandle( kFarFieldVertexSlot ) );
+
+	// The world shaders read kWorldWaveSourceSlot for wave-border materials only; a one-element placeholder (never read,
+	// like the far field's) until a world needs it
+	if ( FAILED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &farDesc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+			m_WorldWaveSourceBuffer.ReleaseAndGetAddressOf() ) ) ) {
+		Logging::Err( "D3D12: failed to create the wave-source placeholder buffer." );
+		return false;
+	}
+	m_WorldWaveSourceBuffer->SetName( L"WorldWaveSources" );
+	m_Rhi->CreateShaderResourceView( m_WorldWaveSourceBuffer.Get(), &farSrv, GetSrvCpuHandle( kWorldWaveSourceSlot ) );
+	m_WorldWaveSourceVersion = UINT32_MAX;   // UpdateWorldWaveSources uploads whatever the loaded world has
 
 	// Material maps: all "none"; the first world frame uploads the table (UpdateMaterialMaps) before any pass reads it
 	{
