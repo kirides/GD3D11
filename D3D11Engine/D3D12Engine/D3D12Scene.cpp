@@ -2249,7 +2249,24 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 	zCTexture* lastTex = nullptr;
 	unsigned int drawnTris = 0;
 
+	// Consecutive decals with the same texture and blend PSO go out as ONE instanced draw: instances rasterize in
+	// order, so back-to-front blending is unchanged, and each draw costs real CPU time (about 3x on Vulkan, cpu1).
+	UINT runFirst = 0, runCount = 0;
+	auto flushRun = [&]() {
+		if ( runCount == 0 ) return;
+		if ( pulled ) {
+			const UINT instance = firstInstance + runFirst;
+			m_CmdList->SetGraphicsRoot32BitConstants( pullParam + 2, 1, &instance, 0 );
+			m_CmdList->DrawInstanced( 6, runCount, 0, 0 );
+		} else {
+			m_CmdList->DrawInstanced( 6, runCount, 0, runFirst );
+		}
+		drawnTris += 2 * runCount;
+		runCount = 0;
+	};
+
 	for ( size_t i = 0; i < gpu.size(); ++i ) {
+		Rhi::PipelineState* pso = lastPso;
 		if ( !lighting ) {
 			GothicBlendStateInfo blend;
 			switch ( meta[i].alphaFunc ) {
@@ -2262,9 +2279,8 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 			// D3D11 skips those too rather than falling back to alpha blending.
 			default: continue;
 			}
-			Rhi::PipelineState* pso = m_Pipelines.GetOrCreateDecalBlendPipeline( blend, pulled );
+			pso = m_Pipelines.GetOrCreateDecalBlendPipeline( blend, pulled );
 			if ( !pso ) continue;
-			if ( pso != lastPso ) { m_CmdList->SetPipelineState( pso ); lastPso = pso; }
 		}
 
 		// Not-yet-cached surfaces are SKIPPED, never drawn with a fallback: the fallback is the 1x1 OPAQUE
@@ -2272,6 +2288,12 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 		// quad (alpha 1 passes both the lit pass's clip and the blend pass's alpha) instead of not being
 		// there yet. Same reason D3D11's draw loop `continue`s on a failed CacheIn.
 		zCTexture* tex = meta[i].texture;
+		const bool sameState = pso == lastPso && tex == lastTex;
+		if ( sameState && runCount > 0 && runFirst + runCount == i ) {
+			++runCount;   // extends the open run
+			continue;
+		}
+		flushRun();
 		if ( tex != lastTex ) {
 			if ( tex->CacheIn( 0.6f ) != zRES_CACHED_IN ) continue;
 			MyDirectDrawSurface7* surface = tex->GetSurface();
@@ -2279,19 +2301,16 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 			if ( !gfx ) continue;
 			D3D12Texture* d12 = D3D12Texture::From( gfx );
 			if ( !d12->HasSRV() ) continue;
-			m_CmdList->SetGraphicsRootDescriptorTable( 1, d12->GetSrvGpuHandle() );
+		}
+		if ( pso != lastPso ) { m_CmdList->SetPipelineState( pso ); lastPso = pso; }
+		if ( tex != lastTex ) {
+			m_CmdList->SetGraphicsRootDescriptorTable( 1, D3D12Texture::From( tex->GetSurface()->GetEngineTexture() )->GetSrvGpuHandle() );
 			lastTex = tex;
 		}
-
-		if ( pulled ) {
-			const UINT instance = firstInstance + static_cast<UINT>( i );
-			m_CmdList->SetGraphicsRoot32BitConstants( pullParam + 2, 1, &instance, 0 );
-			m_CmdList->DrawInstanced( 6, 1, 0, 0 );
-		} else {
-			m_CmdList->DrawInstanced( 6, 1, 0, static_cast<UINT>(i) );
-		}
-		drawnTris += 2;
+		runFirst = static_cast<UINT>( i );
+		runCount = 1;
 	}
+	flushRun();
 
 	rs.RendererInfo.FrameDrawnTriangles += drawnTris;
 }
