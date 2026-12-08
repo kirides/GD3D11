@@ -1247,6 +1247,28 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
         }
     }
 
+    // Exact duplicate triangles z-fight, and the GPU world's draw order changes every frame: the first poly keeps them.
+    // 64-bit hash of the position bits, rotated, winding kept (a two-sided poly's back face is not a duplicate).
+    auto triHash = [&makeKey]( const XMFLOAT3& a, const XMFLOAT3& b, const XMFLOAT3& c ) {
+        const std::array<PosKey, 3> p = { makeKey( a ), makeKey( b ), makeKey( c ) };
+        auto less = []( const PosKey& l, const PosKey& r ) { return std::tie( l.x, l.y, l.z ) < std::tie( r.x, r.y, r.z ); };
+        const size_t s = less( p[1], p[0] ) ? ( less( p[2], p[1] ) ? 2 : 1 ) : ( less( p[2], p[0] ) ? 2 : 0 );
+        uint64_t h = 0xCBF29CE484222325ull;
+        for ( size_t k = 0; k < 3; k++ ) {
+            const PosKey& q = p[( s + k ) % 3];
+            for ( UINT x : { q.x, q.y, q.z } ) h = ( h ^ x ) * 0x100000001B3ull ^ ( h >> 29 );
+        }
+        return h;
+    };
+    gtl::flat_hash_map<uint64_t, zCMaterial*> seenTris;
+    {
+        size_t numTris = 0;
+        for ( unsigned int i = 0; i < numPolygons; i++ ) numTris += std::max( polys[i]->GetNumPolyVertices() - 2, 0 );
+        seenTris.reserve( numTris );
+    }
+    std::vector<uint8_t> dropTri;
+    size_t droppedTris = 0, droppedOtherMat = 0, droppedLogged = 0;
+
     for ( unsigned int i = 0; i < numPolygons; i++ ) {
         zCPolygon* poly = polys[i];
 
@@ -1298,6 +1320,35 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
 
         if ( poly->GetNumPolyVertices() < 3 ) {
             Logging::Wrn( "Poly with less than 3 vertices!" );
+        }
+
+        // Mark the fan triangles that exactly repeat an earlier opaque-world triangle; a poly with none left is skipped.
+        const int numPolyVerts = poly->GetNumPolyVertices();
+        dropTri.assign( numPolyVerts > 2 ? numPolyVerts - 2 : 0, 0 );
+        size_t polyDropped = 0;
+        // Blended polys stack on purpose; water and portals have passes of their own.
+        const int dupAlphaFunc = mat->GetAlphaFunc();
+        const bool dupCandidate = !_tex && mat->GetMatGroup() != zMAT_GROUP_WATER
+            && ( dupAlphaFunc <= zMAT_ALPHA_FUNC_NONE || dupAlphaFunc == zMAT_ALPHA_FUNC_TEST )
+            && !( dupAlphaFunc == zMAT_ALPHA_FUNC_MAT_DEFAULT && zColor( mat->GetColor() ).bgra.alpha < 255 );
+        if ( dupCandidate ) {
+            for ( int t = 1; t + 1 < numPolyVerts; t++ ) {
+                auto [seen, inserted] = seenTris.try_emplace( triHash( verts[0]->Position, verts[t]->Position, verts[t + 1]->Position ), mat );
+                if ( inserted ) continue;
+                dropTri[t - 1] = 1;
+                ++polyDropped;
+                if ( seen->second != mat ) {
+                    ++droppedOtherMat;
+                    if ( droppedLogged < 8 ) {
+                        ++droppedLogged;
+                        Logging::Inf( "Worldmesh: duplicate triangle of '{}' dropped, kept '{}'", matName, seen->second->GetNameView() );
+                    }
+                }
+            }
+        }
+        droppedTris += polyDropped;
+        if ( polyDropped && polyDropped == dropTri.size() ) {
+            continue;
         }
 
         // Use the map to put the polygon to those using the same material
@@ -1396,6 +1447,15 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
         it->second->Vertices.reserve( polyVertices.size() * 3 );
         const size_t firstNewVertex = it->second->Vertices.size();
         TriangleFanToList( &polyVertices[0], polyVertices.size(), &it->second->Vertices );
+        if ( polyDropped ) {
+            auto& out = it->second->Vertices;
+            size_t w = firstNewVertex;
+            for ( size_t t = 0; t < dropTri.size(); t++ ) {
+                if ( dropTri[t] ) continue;
+                for ( size_t k = 0; k < 3; k++ ) out[w++] = out[firstNewVertex + t * 3 + k];
+            }
+            out.resize( w );
+        }
         // The simulated sea tessellates the original triangles; split the huge ones first so the hull shader's cap suffices
         if ( matGroup == zMAT_GROUP_WATER && !mat->HasAlphaTest() ) {
             const auto& rs = Engine::GAPI->GetRendererState().RendererSettings;
@@ -1437,6 +1497,11 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
 #endif
         }
     }
+
+    if ( droppedTris ) {
+        Logging::Inf( "Worldmesh: dropped {} exact duplicate triangles, {} of them under a different material", droppedTris, droppedOtherMat );
+    }
+    gtl::flat_hash_map<uint64_t, zCMaterial*>().swap( seenTris );
 
     XMVECTOR avgSections = XMVectorZero();
     int numSections = 0;
