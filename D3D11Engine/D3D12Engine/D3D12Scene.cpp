@@ -3255,7 +3255,8 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		fogGraph.Compile();
 		fogGraph.Execute( m_CmdList );
 	}
-	PrepareTransparencyFrame( m_TransparencyFogActive ? CaptureTransparencyBackdrop() : UINT_MAX );
+	// Without fog the opaque snapshot above is the backdrop, unless nothing needed it this frame.
+	PrepareTransparencyFrame( m_TransparencyFogActive || !m_OpaqueSceneCapturedThisFrame ? CaptureTransparencyBackdrop() : UINT_MAX );
 	// Fog leaves the depth readable; Gothic's transparency state machine can write it again.
 	TransitionSceneDepth( m_CmdList, D3D12_RESOURCE_STATE_DEPTH_WRITE );
 	BindSceneColorTarget();   // the fog composite and the backdrop copy leave no DSV bound

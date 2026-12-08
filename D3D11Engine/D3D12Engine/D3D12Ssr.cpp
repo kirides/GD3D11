@@ -100,6 +100,16 @@ void D3D12GraphicsEngine::CaptureSsrOpaqueHistory() {
     if ( !m_FrameOpen || !m_CmdList || !m_SceneColor || !m_DepthBuffer ) return;
     if ( !m_SsrPrevColor || !m_SsrPrevDepth ) return;
 
+    // Only when something reads it: opaque SSR and SSGI next frame, water this frame. The transparent passes'
+    // gamma-space add takes its own post-fog copy instead when this one is skipped (D3D12Scene.cpp).
+    UINT ssrSteps = 0, ssrRefine = 0;
+    SsrStepsForQuality( Engine::GAPI->GetRendererState().RendererSettings.OpaqueSSRQuality, ssrSteps, ssrRefine );
+    const bool waterReads = m_Pipelines.Water.PSO && !FrameWaterSurfacesEmpty();
+    if ( ssrSteps == 0 && !IsSsgiEnabled() && !waterReads ) {
+        m_SsrHistoryValid = false;   // next frame must not read an old snapshot if SSR/SSGI gets switched on
+        return;
+    }
+
     DX_ZONE( m_CmdList.Get(), "SSR history capture" );
     TracyD3D12ZoneCGX( m_CmdList.Get(), "SSR history capture" );
 
