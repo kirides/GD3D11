@@ -127,6 +127,17 @@ namespace GpuDebug {
         WORLD_CMD_STREAM pipelines (material from the command buffer as an instance stream, draw-only signature). */
     inline bool NoWorldCmdStream() { static const bool s = CommandLineHas( "-GPUNOWORLDSTREAM" ); return s; }
     inline bool ClipOpaqueGBuf() { static const bool s = CommandLineHas( "-GPUCLIPOPAQUEGBUF" ); return s; }
+    /** Timing experiment for the point-light shadow lookups in the lit shaders (PBRLighting.hlsl GPU_EXP_POINT_SHADOW):
+        -GPUEXPPOINTSHADOW:1 no cube lookups (lit), :2 static tier only (no dynamic overlay), :3 two taps per tier,
+        :4 one tap per tier. 0 (default) = normal. Changes the image; for A/B timing only. */
+    inline int ExpPointShadow() {
+        static const int s = [] {
+            const char* cmd = GetCommandLineA();
+            const char* at = cmd ? strstr( cmd, "-GPUEXPPOINTSHADOW:" ) : nullptr;
+            return at ? atoi( at + 19 ) : 0;
+        }();
+        return s;
+    }
     /** Vulkan: time the RHI's recording calls (draws, dispatches, descriptor pushes, ExecuteIndirect) for the per-frame
         "Vulkan recording" log line. Off by default: four QueryPerformanceCounter calls per draw cost 0.05-0.07 ms of
         main-thread time per frame (run18 CPU profile). */
