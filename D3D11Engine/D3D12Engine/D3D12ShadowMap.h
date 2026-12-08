@@ -127,6 +127,12 @@ public:
     /** CULL_NONE, no-PS world caster for MaterialInfo::MT_SunBlocker shells (null if it failed to build). */
     Rhi::PipelineState* GetWorldCasterTwoSidedPSO() const { return m_CasterWorldTwoSidedPSO.Get(); }
     Rhi::PipelineState* GetVobIndirectCasterNoAlphaPSO() const;
+    // The command-stream casters (include/WorldCmdStream.hlsl, VobCmdStream.hlsl), for the rain map too.
+    /** Whether VOB caster lists draw through the VOB_CMD_STREAM twins this frame (StartInstanceLocation = command index). */
+    bool VobStreamCasters() const;
+    Rhi::PipelineState* GetVobCasterStreamPSO( bool noAlpha ) const { return noAlpha ? m_CasterVobNoAlphaPSOStream.Get() : m_CasterVobPSOStream.Get(); }
+    /** The GPU world's WORLD_CMD_STREAM casters; null when unavailable. */
+    Rhi::PipelineState* GetWorldCasterStreamPSO( bool noAlpha ) const { return noAlpha ? m_CasterWorldNoAlphaPSOStream.Get() : m_CasterWorldPSOStream.Get(); }
     Rhi::PipelineState* GetVobAttachCasterPSO() const;
     Rhi::PipelineState* GetVobAttachCasterNoAlphaPSO() const;
 
@@ -191,7 +197,6 @@ private:
     // VOB_CMD_STREAM twins of the pulled VOB casters (World.DepthPrepassVobIndirectPSOStream): the cascades' CPU and
     // GPU scene lists draw through them with the draw-only signature (VobStreamCasters). Null keeps the root constants.
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobPSOStream, m_CasterVobNoAlphaPSOStream;
-    bool VobStreamCasters() const;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobAttachPSOPull, m_CasterVobAttachNoAlphaPSOPull;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterSkeletalNoAlphaPSO;
     // [Debug] VertexPulling A/B twins of the two skeletal casters (Skeletal.DepthPrepassVsBlobPull).
