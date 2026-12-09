@@ -138,6 +138,18 @@ namespace GpuDebug {
         return o < 0 ? s : o == 0;
     }
     inline bool SkelInstancingLog() { static const bool s = CommandLineHas( "-GPUSKELINSTLOG" ); return s; }
+    /** Visibility-buffer resolves: fetch a pixel's material textures in one WaveReadLaneFirst loop over the wave's
+        materials (Shaders/D3D12/include/MaterialFetch.hlsl) instead of a NonUniformResourceIndex waterfall around every
+        fetch. Off unless -GPUVISMATLOOP; automation `vismatloop on|off|default` overrides it at runtime
+        (-1 = the command line decides, 0 = off, 1 = on). */
+    inline std::atomic<int>& VisMatLoopOverride() { static std::atomic<int> s{ -1 }; return s; }
+    inline bool VisMatLoop() {
+        static const bool s = CommandLineHas( "-GPUVISMATLOOP" );
+        const int o = VisMatLoopOverride().load( std::memory_order_relaxed );
+        return o < 0 ? s : o == 1;
+    }
+    /** -VISMATSTATS: the resolves count waves and distinct materials per wave; logged every 5 s (D3D12VisResolve). */
+    inline bool VisMatStats() { static const bool s = CommandLineHas( "-VISMATSTATS" ); return s; }
     /** A/B switch: the opaque scene snapshot is copied every frame while opaque SSR is on, instead of only on frames
         whose lit pixels want SSR (Shaders/D3D12/SsrGate.hlsl). */
     inline bool NoSsrGate() { static const bool s = CommandLineHas( "-GPUNOSSRGATE" ); return s; }

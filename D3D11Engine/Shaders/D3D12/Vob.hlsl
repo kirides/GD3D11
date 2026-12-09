@@ -67,6 +67,7 @@ SamplerState smpAoClamp : register(s1);
 #include "include/RtSunInline.hlsl"
 // Wet-ground / scene-wetness (rain) — see World.hlsl.
 #include "include/Wetness.hlsl"
+#include "include/MaterialFetch.hlsl"   // VIS_MATERIAL_LOOP: the resolves fetch a material's textures in one loop
 
 // Shared by VSMain and VSDepth so the depth prepass writes EXACTLY the bit-for-bit same swayed position as the
 // color pass — any divergence here would make the reversed-Z GREATER_EQUAL depth test discard swaying geometry
@@ -301,8 +302,13 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
 {
     const MaterialFxEntry fx = LoadMaterialFx( MatDiffuseIndex );
     i.uv += fx.Scroll;
+#if VIS_MATERIAL_LOOP
+    const MaterialTexels mt = FetchMaterialTexels( i.uv, g, true );
+    float4 t = mt.diffuse;
+#else
     Texture2D difTex = GD_HEAP_MAT( DiffuseSlot( MatDiffuseIndex ) );
     float4 t = difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy );
+#endif
     MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );
 #ifndef SHADE_VOB_NO_CLIP
     clip( t.a - 0.5 );
@@ -311,12 +317,22 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     float3 geomN = N;
     if ( MatNormalIndex != 0xffffffff )
     {
+#if VIS_MATERIAL_LOOP
+        N = PerturbNormalTexel( N, g, mt.normal );
+#else
         Texture2D nrmTex = GD_HEAP_MAT( MatNormalIndex );
         N = PerturbNormal( N, g, nrmTex, i.uv, smp );
+#endif
     }
+#if VIS_MATERIAL_LOOP
+    N = BendFoliageNormalTexel( N, BacklitClassOf( MatOrmIndex ), mt.diffuseAvg );
+    float3 orm = DecodeOrm( MatOrmIndex, mt.orm );
+    float3 albedo = SrgbToLinear( ApplyDetailTexel( t.rgb, fx, mt.detail ) );
+#else
     N = BendFoliageNormal( N, BacklitClassOf( MatOrmIndex ), difTex, smp );
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );
     float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, g, fx, smp ) );
+#endif
     albedo = DelightDiffuse( albedo );
     float vertLighting = i.col.g;
     uint2 rtMask = LoadRtShadowMask( i.clip.xy );

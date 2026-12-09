@@ -45,6 +45,40 @@ bool VisResolves( uint2 v, VisResolveParams p )
     return false;
 }
 
+// -VISMATSTATS (D3D12VisResolve.cpp builds the resolves with VIS_MAT_STATS=1): Flags >> VIS_RS_STATS_SHIFT is the heap
+// slot of a RWByteAddressBuffer that counts, per pass (world, VOB, attachment, skeletal; 16 bytes each): waves, shaded
+// lanes, distinct materials summed over the waves, and waves with more than one material. A material is the
+// (diffuse, normal, ORM) index triple that include/MaterialFetch.hlsl keys its loop on.
+static const uint VIS_RS_STATS_SHIFT = 16u;
+
+#if VIS_MAT_STATS
+void VisMaterialStats( uint flags, uint3 key )
+{
+    const uint slot = flags >> VIS_RS_STATS_SHIFT;
+    [branch] if ( slot == 0u || IsHelperLane() ) return;
+    uint distinct = 0u;
+    [loop] for ( uint n = 0u; n < 128u; ++n )
+    {
+        ++distinct;
+        if ( all( key == WaveReadLaneFirst( key ) ) ) break;
+    }
+    const uint materials = WaveActiveMax( distinct );
+    const uint lanes = WaveActiveCountBits( true );
+    if ( WaveIsFirstLane() )
+    {
+        const uint pass = ( flags & VIS_RS_PASS_SKEL ) ? 3u : ( flags & VIS_RS_PASS_VOB ) ? ( ( flags & VIS_RS_ATTACH ) ? 2u : 1u ) : 0u;
+        RWByteAddressBuffer stats = ResourceDescriptorHeap[slot];
+        stats.InterlockedAdd( pass * 16u + 0u, 1u );
+        stats.InterlockedAdd( pass * 16u + 4u, lanes );
+        stats.InterlockedAdd( pass * 16u + 8u, materials );
+        if ( materials > 1u ) stats.InterlockedAdd( pass * 16u + 12u, 1u );
+    }
+}
+#define VIS_MATERIAL_STATS( flags ) VisMaterialStats( flags, uint3( MatDiffuseIndex, MatNormalIndex, MatOrmIndex ) )
+#else
+#define VIS_MATERIAL_STATS( flags )
+#endif
+
 static const uint kVisTileSize = 8u;
 static const uint kVisTileListOffset = 16u;   // the tile list follows the indirect draw arguments
 

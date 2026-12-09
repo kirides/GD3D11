@@ -322,14 +322,18 @@ static const uint ORM_FORMAT_SHIFT = 30;
 //   0 = ORM       (_ORM.DDS, or the 1x1 default when the material has no FxMap): r=AO g=Roughness b=Metallic
 //   1 = AoRoughness (_OR.DDS): r=AO g=Roughness, Metallic defaults to 0
 //   2 = Roughness   (_R.DDS):  r=Roughness only, AO defaults to 1, Metallic to 0
-float3 SampleOrm( uint packedOrmIndex, float2 uv, SurfGrad g )
+// DecodeOrm is the decode alone, for a texel fetched elsewhere (include/MaterialFetch.hlsl).
+float3 DecodeOrm( uint packedOrmIndex, float4 s )
 {
-    Texture2D ormTex = GD_HEAP_MAT( packedOrmIndex & ORM_INDEX_MASK );
-    float4 s = ormTex.SampleGrad( smp, uv, g.uvDx, g.uvDy );
     uint fmt = packedOrmIndex >> ORM_FORMAT_SHIFT;
     if ( fmt == 1 ) return float3( s.r, s.g, 0.0 );
     if ( fmt == 2 ) return float3( 1.0, s.r, 0.0 );
     return s.rgb;
+}
+float3 SampleOrm( uint packedOrmIndex, float2 uv, SurfGrad g )
+{
+    Texture2D ormTex = GD_HEAP_MAT( packedOrmIndex & ORM_INDEX_MASK );
+    return DecodeOrm( packedOrmIndex, ormTex.SampleGrad( smp, uv, g.uvDx, g.uvDy ) );
 }
 
 // --- Cook-Torrance GGX PBR (ported verbatim from the D3D11 feat/pbr branch: Shaders/include/PointLightShadows.h) ---
@@ -606,25 +610,36 @@ float3x3 CotangentFrame( float3 N, SurfGrad g )
     return CotangentFrame( N, -g.posDx, -g.posDy, g.uvDx, g.uvDy );
 }
 
-float3 PerturbNormal( float3 N, SurfGrad g, Texture2D nrmTex, float2 uv, SamplerState samp, float strength = 1.0 )
+// The tangent-space normal from a normal-map texel (BC5/BC1: Z reconstructed when NORMAL_MAP_RESTORE_Z).
+float3 DecodeNormalTexel( float4 texel, float strength )
 {
 #if NORMAL_MAP_RESTORE_Z == 1
-    float2 nxy = nrmTex.SampleGrad( samp, uv, g.uvDx, g.uvDy ).xy * 2.0 - 1.0;
+    float2 nxy = texel.xy * 2.0 - 1.0;
   #if NORMAL_MAP_MODE == 2
     nxy.y = -nxy.y;   // flip G channel for DirectX-convention normal maps
   #endif
     nxy *= strength;
     float  nz  = sqrt( saturate( 1.0 - dot( nxy, nxy ) ) );   // reconstruct Z (BC5/BC1)
-    float3 nrm = normalize( float3( nxy, nz ) );
+    return normalize( float3( nxy, nz ) );
 #else
-    float3 nrm = nrmTex.SampleGrad( samp, uv, g.uvDx, g.uvDy ).xyz * 2.0 - 1.0;
+    float3 nrm = texel.xyz * 2.0 - 1.0;
   #if NORMAL_MAP_MODE == 2
     nrm.y = -nrm.y;
   #endif
     nrm.xy *= strength;
-    nrm = normalize( nrm );
+    return normalize( nrm );
 #endif
-    return normalize( mul( nrm, CotangentFrame( N, g ) ) );
+}
+
+// The *Texel variants take the normal-map texel fetched elsewhere (include/MaterialFetch.hlsl).
+float3 PerturbNormalTexel( float3 N, SurfGrad g, float4 texel, float strength = 1.0 )
+{
+    return normalize( mul( DecodeNormalTexel( texel, strength ), CotangentFrame( N, g ) ) );
+}
+
+float3 PerturbNormal( float3 N, SurfGrad g, Texture2D nrmTex, float2 uv, SamplerState samp, float strength = 1.0 )
+{
+    return PerturbNormalTexel( N, g, nrmTex.SampleGrad( samp, uv, g.uvDx, g.uvDy ), strength );
 }
 
 // Builds a TBN from a precomputed (MikkTSpace) vertex tangent. tangent.w is the bitangent handedness sign.
@@ -642,31 +657,20 @@ float3x3 TangentFrameExplicit( float3 N, float3 T, float sign )
 // derivative CotangentFrame when the tangent is absent/degenerate (e.g. quad marks, VOBs, skeletals — none
 // of which carry a packed tangent) — mirrors Toolbox.h's tangent-taking perturb_normal overload exactly,
 // including its dot(T,T) < 0.25 threshold for "no real tangent here".
-float3 PerturbNormal( float3 N, SurfGrad g, float4 vertexTangent, Texture2D nrmTex, float2 uv, SamplerState samp, float strength = 1.0 )
+float3 PerturbNormalTexel( float3 N, SurfGrad g, float4 vertexTangent, float4 texel, float strength = 1.0 )
 {
     // The gradients come in from the caller (taken before any per-pixel branch: ddx/ddy in a branch that
     // splits a quad read inactive lanes and give garbage normals, dark dots along the threshold).
     float3x3 derivFrame = CotangentFrame( N, g );
-
-#if NORMAL_MAP_RESTORE_Z == 1
-    float2 nxy = nrmTex.SampleGrad( samp, uv, g.uvDx, g.uvDy ).xy * 2.0 - 1.0;
-  #if NORMAL_MAP_MODE == 2
-    nxy.y = -nxy.y;
-  #endif
-    nxy *= strength;
-    float  nz  = sqrt( saturate( 1.0 - dot( nxy, nxy ) ) );
-    float3 nrm = normalize( float3( nxy, nz ) );
-#else
-    float3 nrm = nrmTex.SampleGrad( samp, uv, g.uvDx, g.uvDy ).xyz * 2.0 - 1.0;
-  #if NORMAL_MAP_MODE == 2
-    nrm.y = -nrm.y;
-  #endif
-    nrm.xy *= strength;
-    nrm = normalize( nrm );
-#endif
+    float3 nrm = DecodeNormalTexel( texel, strength );
     float3x3 vertexFrame = TangentFrameExplicit( normalize( N ), vertexTangent.xyz, vertexTangent.w );
     float3x3 frame = dot( vertexTangent.xyz, vertexTangent.xyz ) < 0.25 ? derivFrame : vertexFrame;
     return normalize( mul( nrm, frame ) );
+}
+
+float3 PerturbNormal( float3 N, SurfGrad g, float4 vertexTangent, Texture2D nrmTex, float2 uv, SamplerState samp, float strength = 1.0 )
+{
+    return PerturbNormalTexel( N, g, vertexTangent, nrmTex.SampleGrad( samp, uv, g.uvDx, g.uvDy ), strength );
 }
 
 // Backlit vegetation class packed into MatOrmIndex by D3D12Scene.cpp: 1 = leaf foliage, 2 = thin two-sided plant.
@@ -677,14 +681,23 @@ uint BacklitClassOf( uint packedOrmIndex ) { return ( packedOrmIndex >> 28 ) & 3
 #ifndef FOLIAGE_NORMAL_BEND
 #define FOLIAGE_NORMAL_BEND 0.7
 #endif
-float3 BendFoliageNormal( float3 N, uint backlitClass, Texture2D difTex, SamplerState samp )
+// Whether BendFoliageNormal reads the texture at all (include/MaterialFetch.hlsl fetches its texel up front).
+bool FoliageBends( uint backlitClass ) { return backlitClass == 1u && FOLIAGE_NORMAL_BEND > 0.0; }
+
+// avg = the diffuse texture's last mip (its average colour), fetched elsewhere.
+float3 BendFoliageNormalTexel( float3 N, uint backlitClass, float3 avg )
 {
-    [branch] if ( backlitClass != 1u || FOLIAGE_NORMAL_BEND <= 0.0 ) return N;
+    [branch] if ( !FoliageBends( backlitClass ) ) return N;
     // Greenness of the texture's average colour (last mip), so a whole material bends alike: fences/grates stay put.
-    float3 avg = difTex.SampleLevel( samp, float2( 0.5, 0.5 ), 16.0 ).rgb;
     float greenness = ( avg.g - max( avg.r, avg.b ) ) / max( avg.g, 1e-3 );
     float w = smoothstep( 0.08, 0.25, greenness ) * FOLIAGE_NORMAL_BEND;
     return normalize( lerp( N, float3( 0, 1, 0 ), w ) );
+}
+
+float3 BendFoliageNormal( float3 N, uint backlitClass, Texture2D difTex, SamplerState samp )
+{
+    [branch] if ( !FoliageBends( backlitClass ) ) return N;
+    return BendFoliageNormalTexel( N, backlitClass, difTex.SampleLevel( samp, float2( 0.5, 0.5 ), 16.0 ).rgb );
 }
 
 // Sun or moon light through leaves (after MarcoMarwin's GD3D11): thin plants take a share of the light on

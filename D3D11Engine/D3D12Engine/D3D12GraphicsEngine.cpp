@@ -2600,6 +2600,7 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     for ( UINT s = 0; s < kShadowRecordSlots; ++s ) m_ShadowCmdLists[s][m_FrameIndex].ResetStats();
     if ( m_HeapCheck ) m_HeapCheck->BeginFrame( m_CmdList, m_FrameIndex );
     if ( m_MipFeedback ) m_MipFeedback->BeginFrame( m_CmdList, m_FrameIndex, TextureStreamer::IsActive() );
+    if ( m_VisResolve ) m_VisResolve->BeginFrame( m_CmdList, m_FrameIndex );
     if ( m_GpuTimers ) {
         m_GpuTimers->BeginFrame( m_FrameIndex );
         m_GpuFrameZone = m_GpuTimers->BeginRoot( m_CmdList, "frame" );
