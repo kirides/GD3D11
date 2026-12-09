@@ -269,6 +269,12 @@ struct SkeletalMeshInfo {
     zCMeshSoftSkin* visual;
     uint16_t meshId;
 
+    /** Same value = same index list (content and count), whichever NPC's copy holds it: the modern renderer's
+        skinned instancing draws every NPC that shares one from the first one's arena indices. Every NPC
+        extracts its own SkeletalMeshInfo, so neither the pointer nor the arena slot can serve as that key, and
+        meshId is a 16-bit id of a zCSubMesh address that a later mesh may reuse. 0 = never batched. */
+    uint32_t IndexClass = 0;
+
     /** D3D12 skinned-mesh arena; released through OnSkeletalMeshInfoDestroyed. Mutable: a backend cache. */
     mutable GpuArenaSlot ArenaSlot;
 };

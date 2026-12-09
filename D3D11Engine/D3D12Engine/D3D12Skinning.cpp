@@ -123,7 +123,7 @@ uint32_t D3D12GraphicsEngine::ReserveSkinned( const SkeletalMeshVisualInfo* visu
     for ( auto const& [mat, meshList] : visual->SkeletalMeshes ) {
         for ( auto const& mesh : meshList ) {
             SkinnedSubmesh& sub = g_SkinSubmeshes[g_SkinSubmeshCount++];
-            sub = { kNoSkinnedOutput, mesh ? mesh->ArenaSlot.Get() : GpuArenaSlot::kNone, matIndex, mat };
+            sub = { kNoSkinnedOutput, mesh ? mesh->ArenaSlot.Get() : GpuArenaSlot::kNone, matIndex, mat, mesh ? mesh->IndexClass : 0u };
             if ( !mesh || mesh->Indices.empty() ) continue;
             const UINT vertices = static_cast<UINT>( mesh->Vertices.size() );
             m_SkinnedDemand += vertices;

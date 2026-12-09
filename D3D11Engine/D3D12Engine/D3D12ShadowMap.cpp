@@ -653,6 +653,12 @@ bool D3D12ShadowMap::CreateSkeletalArgRings() {
 			if ( !makeRing( static_cast<UINT64>( kMaxAttachCasterCommands ) * sizeof( D3D12GraphicsEngine::VobDrawCommand ),
 				m_AttachDrawArgs[c][i], m_AttachDrawArgsPtr[c][i], L"ShadowAttachDrawArgsRing" ) )
 				return false;
+			// Optional, like the main view's: without it the cascade draws one command per sub-mesh.
+			if ( !makeRing( static_cast<UINT64>( kMaxSkelCasterCommands ) * sizeof( D3D12_DRAW_INDEXED_ARGUMENTS ),
+				m_SkelBatchArgs[c][i], m_SkelBatchArgsPtr[c][i], L"ShadowSkelBatchArgsRing" ) ) {
+				m_SkelBatchArgs[c][i].Reset();
+				m_SkelBatchArgsPtr[c][i] = nullptr;
+			}
 		}
 	}
 	return true;
@@ -1149,6 +1155,7 @@ if ( !m_E->m_FrameOpen || !m_Map || !m_CasterWorldPSO || !m_DsvHeap || !m_E->m_P
 			m_WorldDepthMergedCount[c] = 0;
 			m_VobDrawCount[c] = 0;
 			m_SkelDrawCount[c] = 0;
+			m_SkelBatchCount[c] = m_SkelOpaqueBatchCount[c] = 0;
 			m_AttachDrawCount[c] = 0;
 			g_GrassBoxes[c].clear();
 			g_SunBlockerDraws[c].clear();
@@ -1287,6 +1294,7 @@ void D3D12ShadowMap::BuildCascade( UINT cascade ) {
 	m_VobDrawCount[c] = 0;
 	m_CascadeHasAnimatedCaster[c] = m_SceneAnimatedCaster[c];
 	m_SkelDrawCount[c] = 0;
+	m_SkelBatchCount[c] = m_SkelOpaqueBatchCount[c] = 0;
 	m_AttachDrawCount[c] = 0;
 	if ( !m_SunUp ) return;
 	BuildCascadeSkeletals( c );
@@ -1345,10 +1353,14 @@ void D3D12ShadowMap::BuildCascadeSkeletals( UINT cascade ) {
 		Logging::Wrn( "D3D12: shadow cascade {} caster ring overflow ({} commands/frame); some NPC shadows dropped.", what, cap );
 		};
 
-	thread_local std::vector<SkelCmd> alphaSkel;
+	// Staged, then written grouped by IndexClass (D3D12GraphicsEngine::EmitSkeletalBatches): the stream path draws each
+	// group as one instanced draw from m_SkelBatchArgs, the per-draw path keeps one command per sub-mesh.
+	using SkelSrc = D3D12GraphicsEngine::SkelBatchSource;
+	thread_local std::vector<SkelSrc> opaqueSkel, alphaSkel;
+	thread_local std::vector<uint32_t> batchOrder, batchCursor;
 	if ( !SkelDraws[c].empty() && m_SkelDrawArgsPtr[c][frame] && m_E->m_SkelArena->Ready() && m_E->m_SkinnedPosUv ) {
 		SkelCmd* cmds = reinterpret_cast<SkelCmd*>( m_SkelDrawArgsPtr[c][frame] );
-		UINT count = 0;
+		opaqueSkel.clear();
 		alphaSkel.clear();
 		bool full = false;
 		for ( const FrameSkelDraw& d : SkelDraws[c] ) {
@@ -1358,11 +1370,12 @@ void D3D12ShadowMap::BuildCascadeSkeletals( UINT cascade ) {
 				if ( sub.Posed == kNoSkinnedOutput ) continue;
 				const D3D12MeshArena::Range* range = m_E->m_SkelArena->Find( sub.ArenaSlot );
 				if ( !range ) continue;
-				if ( count + alphaSkel.size() >= kMaxSkelCasterCommands ) { full = true; break; }
+				if ( opaqueSkel.size() + alphaSkel.size() >= kMaxSkelCasterCommands ) { full = true; break; }
 				const SkelMatSlot* snap = sub.MatIndex < d.matCount ? &g_SkelMatSlots[d.matFirst + sub.MatIndex] : nullptr;
 				// No snapshot -> assume it clips: a missed cutout is a solid shadow, a needless clip only slower.
 				const bool alphaTested = !snap || snap->alphaTested;
-				SkelCmd cmd{};
+				SkelSrc src{};
+				SkelCmd& cmd = src.Cmd;
 				cmd.InstanceRow = d.instRow;
 				cmd.VertexBase = sub.Posed;
 				cmd.MatNormalIndex = 0xFFFFFFFFu;
@@ -1373,21 +1386,23 @@ void D3D12ShadowMap::BuildCascadeSkeletals( UINT cascade ) {
 				cmd.Draw.StartIndexLocation = range->StartIndex;
 				cmd.Draw.BaseVertexLocation = static_cast<INT>( sub.Posed );   // arena indices over the posed vertices
 				cmd.Draw.StartInstanceLocation = 0;
-				if ( alphaTested ) alphaSkel.push_back( cmd );
-				else               cmds[count++] = cmd;
+				src.IndexClass = sub.IndexClass;
+				( alphaTested ? alphaSkel : opaqueSkel ).push_back( src );
 			}
 			if ( full ) break;
 		}
 		if ( full ) logOverflow( "skeletal", kMaxSkelCasterCommands );
-		m_SkelOpaqueDrawCount[c] = count;
-		if ( !alphaSkel.empty() ) {
-			std::memcpy( cmds + count, alphaSkel.data(), alphaSkel.size() * sizeof( SkelCmd ) );
-			count += static_cast<UINT>( alphaSkel.size() );
-		}
 		// SKEL_CMD_STREAM: StartInstanceLocation = the command's index (include/SkelCmdStream.hlsl).
-		if ( m_E->m_VertexPullWorld )
-			for ( UINT i = 0; i < count; ++i ) cmds[i].Draw.StartInstanceLocation = i;
-		m_SkelDrawCount[c] = count;
+		D3D12_DRAW_INDEXED_ARGUMENTS* batchArgs = reinterpret_cast<D3D12_DRAW_INDEXED_ARGUMENTS*>( m_SkelBatchArgsPtr[c][frame] );
+		const UINT opaqueCount = static_cast<UINT>( opaqueSkel.size() );
+		const bool pull = m_E->m_VertexPullWorld;
+		m_SkelOpaqueBatchCount[c] = D3D12GraphicsEngine::EmitSkeletalBatches( opaqueSkel.data(), opaqueCount, cmds, 0, batchArgs,
+			false, pull, batchOrder, batchCursor );
+		m_SkelBatchCount[c] = m_SkelOpaqueBatchCount[c] + D3D12GraphicsEngine::EmitSkeletalBatches( alphaSkel.data(),
+			static_cast<UINT>( alphaSkel.size() ), cmds, opaqueCount, batchArgs ? batchArgs + m_SkelOpaqueBatchCount[c] : nullptr,
+			false, pull, batchOrder, batchCursor );
+		m_SkelOpaqueDrawCount[c] = opaqueCount;
+		m_SkelDrawCount[c] = opaqueCount + static_cast<UINT>( alphaSkel.size() );
 	}
 
 	// Attachments: one-instance VobDrawCommands over the attachment arena, StartInstanceLocation = the record's
@@ -1781,7 +1796,14 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 		if ( m_E->BindSkinnedGeometry( cmdList, 1, m_E->m_Pipelines.Skeletal.PullRootParam ) ) {
 			const bool stream = m_E->m_VertexPullWorld && m_CasterSkeletalPSOStream && m_CasterSkeletalNoAlphaPSOStream
 				&& m_E->m_SkeletalDrawOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
-			if ( stream ) {
+			// Skinned instancing: one draw per IndexClass run (BuildCascadeSkeletals), instances from the command stream.
+			const bool batched = stream && m_SkelBatchArgs[c][frame] && m_E->SkelInstancingOn();
+			if ( batched ) {
+				D3D12GraphicsEngine::BindSkelCmdStream( cmdList, m_SkelDrawArgs[c][frame].Get() );
+				ExecuteIndirectAlphaSplit( cmdList, m_E->m_SkeletalBatchCmdSig.Get(), m_SkelBatchArgs[c][frame].Get(), 0,
+					sizeof( D3D12_DRAW_INDEXED_ARGUMENTS ), m_SkelBatchCount[c], m_SkelOpaqueBatchCount[c],
+					m_CasterSkeletalPSOStream.Get(), m_CasterSkeletalNoAlphaPSOStream.Get() );
+			} else if ( stream ) {
 				D3D12GraphicsEngine::BindSkelCmdStream( cmdList, m_SkelDrawArgs[c][frame].Get() );
 				ExecuteIndirectAlphaSplit( cmdList, m_E->m_SkeletalDrawOnlyCmdSig.Get(), m_SkelDrawArgs[c][frame].Get(),
 					offsetof( D3D12GraphicsEngine::SkeletalDrawCommand, Draw ), sizeof( D3D12GraphicsEngine::SkeletalDrawCommand ),

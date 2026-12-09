@@ -86,6 +86,7 @@ struct SkinnedSubmesh {
     uint32_t    ArenaSlot;   // skeletal arena slot index (GpuArenaSlot::Get)
     uint32_t    MatIndex;    // its material's entry in visual->SkeletalMeshes -> g_SkelMatSlots[matFirst + MatIndex]
     zCMaterial* Material;    // for the main view, which reads texani state live
+    uint32_t    IndexClass;  // SkeletalMeshInfo::IndexClass: same value = same arena indices, so one instanced draw
 };
 extern std::array<SkinnedSubmesh, kMaxSkinnedSubmeshes> g_SkinSubmeshes;
 

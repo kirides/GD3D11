@@ -4658,6 +4658,13 @@ bool D3D12GraphicsEngine::CreateSkeletalIndirectSignature() {
         Logging::Wrn( "D3D12: skeletal draw-only command signature failed; skeletals keep their per-draw constants." );
         m_SkeletalDrawOnlyCmdSig.Reset();
     }
+    // Skinned instancing: bare D3D12_DRAW_INDEXED_ARGUMENTS (EmitSkeletalBatches), instances from the command stream.
+    D3D12_COMMAND_SIGNATURE_DESC batch = drawOnly;
+    batch.ByteStride = sizeof( D3D12_DRAW_INDEXED_ARGUMENTS );
+    if ( !m_SkeletalDrawOnlyCmdSig
+        || FAILED( m_Rhi->CreateCommandSignature( &batch, nullptr, m_SkeletalBatchCmdSig.ReleaseAndGetAddressOf() ) ) ) {
+        m_SkeletalBatchCmdSig.Reset();
+    }
     return true;
 }
 
@@ -4708,8 +4715,74 @@ bool D3D12GraphicsEngine::CreateSkeletalIndirect() {
         if ( !makeRing( static_cast<UINT64>( kMaxAttachDrawCommands ) * sizeof( VobDrawCommand ),
             m_AttachDrawArgs[i], m_AttachDrawArgsPtr[i], L"AttachDrawArgsRing" ) )
             return false;
+        // Optional: without it the skinned bodies keep one draw per command.
+        if ( m_SkeletalBatchCmdSig && !makeRing( static_cast<UINT64>( kMaxSkeletalDrawCommands ) * sizeof( D3D12_DRAW_INDEXED_ARGUMENTS ),
+            m_SkeletalBatchArgs[i], m_SkeletalBatchArgsPtr[i], L"SkeletalBatchArgsRing" ) ) {
+            Logging::Wrn( "D3D12: skeletal batch ring failed; skinned bodies are drawn one per sub-mesh." );
+            m_SkeletalBatchCmdSig.Reset();
+        }
     }
     return m_ShadowMap.CreateSkeletalArgRings();
+}
+
+
+UINT D3D12GraphicsEngine::EmitSkeletalBatches( const SkelBatchSource* src, UINT count, SkeletalDrawCommand* outCmds, UINT base,
+    D3D12_DRAW_INDEXED_ARGUMENTS* outArgs, bool setDrawKey, bool vertexPull, std::vector<uint32_t>& order,
+    std::vector<uint32_t>& cursor, const SkelBatchSource** emitted ) {
+    // Counting sort by IndexClass, the way D3D12PointShadows::BakeVobs groups by VisualIndex: count, turn the counts
+    // into run starts (in first-seen order), scatter, then reset only the classes this call touched. Class 0 (no
+    // index class) goes behind the runs as singletons. Two passes over `count` and no allocation once warm.
+    if ( count == 0 ) return 0;
+    static thread_local std::vector<uint32_t> touched;
+    touched.clear();
+    for ( UINT i = 0; i < count; ++i ) {
+        const uint32_t c = src[i].IndexClass;
+        if ( c == 0 ) continue;
+        if ( c >= cursor.size() ) cursor.resize( std::max<size_t>( c + 1, cursor.size() * 2 ), 0u );
+        if ( cursor[c]++ == 0 ) touched.push_back( c );
+    }
+    UINT run = 0;
+    for ( const uint32_t c : touched ) {
+        const uint32_t n = cursor[c];
+        cursor[c] = run;
+        run += n;
+    }
+    UINT single = run;
+    order.resize( count );
+    for ( UINT i = 0; i < count; ++i ) {
+        const uint32_t c = src[i].IndexClass;
+        order[c ? cursor[c]++ : single++] = i;
+    }
+    for ( const uint32_t c : touched ) cursor[c] = 0u;
+
+    // Write the commands in order (sequential into the write-combined ring) and close a draw whenever the class
+    // changes. A draw's instances read commands [StartInstanceLocation, +InstanceCount) from slot 2; BaseVertexLocation
+    // stays 0 because each instance's VertexBase comes from its own command.
+    UINT draws = 0;
+    UINT runStart = 0;
+    for ( UINT p = 0; p < count; ++p ) {
+        const SkelBatchSource& s = src[order[p]];
+        SkeletalDrawCommand c = s.Cmd;
+        if ( setDrawKey ) c.DrawKey = VisDrawKey( EVisKind::Skeletal, base + p );
+        if ( vertexPull ) c.Draw.StartInstanceLocation = base + p;
+        outCmds[base + p] = c;
+        if ( emitted ) emitted[p] = &s;
+        const bool last = p + 1 == count || s.IndexClass == 0 || src[order[p + 1]].IndexClass != s.IndexClass;
+        if ( !last ) continue;
+        if ( outArgs ) {
+            const SkelBatchSource& head = src[order[runStart]];
+            D3D12_DRAW_INDEXED_ARGUMENTS a;
+            a.IndexCountPerInstance = head.Cmd.Draw.IndexCountPerInstance;
+            a.InstanceCount = p + 1 - runStart;
+            a.StartIndexLocation = head.Cmd.Draw.StartIndexLocation;
+            a.BaseVertexLocation = 0;
+            a.StartInstanceLocation = base + runStart;
+            outArgs[draws] = a;
+        }
+        ++draws;
+        runStart = p + 1;
+    }
+    return draws;
 }
 
 
@@ -4728,10 +4801,11 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
     m_SkeletalDrawnTriangles = 0;
     if ( !m_FrameOpen ) return;
     const UINT frame = m_FrameIndex;
+    const auto buildStart = std::chrono::steady_clock::now();
 
     // Alpha-test partition staging for both command sets below — see BuildWorldDrawCommands for the rationale.
     // Main thread only (this runs before BeginShadowRecording fans anything out), so plain statics.
-    static std::vector<SkeletalDrawCommand> alphaSkelCmds;
+    static std::vector<SkelBatchSource> alphaSkelCmds;
     static std::vector<VobDrawCommand> alphaAttachCmds;
 
     auto logOverflow = [this]( const char* what, UINT cap ) {
@@ -4743,9 +4817,15 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
         };
 
     // --- Base skinned meshes ---------------------------------------------------------------------------
+    // Staged in plain memory, then written to the UPLOAD ring grouped by IndexClass (EmitSkeletalBatches) so the
+    // stream path can draw each group as one instanced draw. Opaque partition first, as before.
+    static std::vector<SkelBatchSource> opaqueSkel;
+    static std::vector<uint32_t> batchOrder, batchCursor;
+    static std::vector<const SkelBatchSource*> pickOrder;
+    m_SkeletalBatchCount = m_SkeletalOpaqueBatchCount = 0;
     if ( !g_FrameSkelDraws.empty() && m_SkeletalDrawArgsPtr[frame] && m_SkelArena->Ready() && m_SkinnedPosUv ) {
         SkeletalDrawCommand* cmds = reinterpret_cast<SkeletalDrawCommand*>( m_SkeletalDrawArgsPtr[frame] );
-        UINT count = 0;
+        opaqueSkel.clear();
         alphaSkelCmds.clear();
         for ( const FrameSkelDraw& d : g_FrameSkelDraws ) {
             if ( !d.visual || !d.vobInfo || !d.vobInfo->Vob ) continue;
@@ -4763,7 +4843,7 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
                 if ( sub.Posed == kNoSkinnedOutput ) continue;
                 const D3D12MeshArena::Range* range = m_SkelArena->Find( sub.ArenaSlot );
                 if ( !range ) continue;   // requested this frame, not uploaded yet (and not posed)
-                if ( count + alphaSkelCmds.size() >= kMaxSkeletalDrawCommands ) { logOverflow( "base-mesh", kMaxSkeletalDrawCommands ); break; }
+                if ( opaqueSkel.size() + alphaSkelCmds.size() >= kMaxSkeletalDrawCommands ) { logOverflow( "base-mesh", kMaxSkeletalDrawCommands ); break; }
 
                 if ( sub.MatIndex != resolvedMat ) {
                     resolvedMat = sub.MatIndex;
@@ -4778,7 +4858,8 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
                     alphaTested = ( tex && TextureHeaders::HasAlpha( tex ) ) || ( mat && mat->HasAlphaTest() );
                 }
 
-                SkeletalDrawCommand c{};
+                SkelBatchSource src{};
+                SkeletalDrawCommand& c = src.Cmd;
                 c.MatNormalIndex  = mats[0];
                 c.MatOrmIndex     = mats[1];
                 c.MatDiffuseIndex = mats[2];
@@ -4789,26 +4870,34 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
                 c.Draw.StartIndexLocation    = range->StartIndex;
                 c.Draw.BaseVertexLocation    = static_cast<INT>( sub.Posed );   // arena indices, posed vertices
                 c.Draw.StartInstanceLocation = 0;
-                if ( alphaTested ) alphaSkelCmds.push_back( c );
-                else               { c.DrawKey = VisDrawKey( EVisKind::Skeletal, count ); cmds[count++] = c; }
-                if ( m_VisPick->Recording() ) m_VisPick->RecordSkeletal( d.vobInfo, sub.Material, alphaTested );
+                src.IndexClass = sub.IndexClass;
+                src.Vob = d.vobInfo;
+                src.Material = sub.Material;
+                ( alphaTested ? alphaSkelCmds : opaqueSkel ).push_back( src );
                 m_SkeletalDrawnTriangles += range->IndexCount / 3;
             }
-            if ( count + alphaSkelCmds.size() >= kMaxSkeletalDrawCommands ) break;
+            if ( opaqueSkel.size() + alphaSkelCmds.size() >= kMaxSkeletalDrawCommands ) break;
         }
-        // Alpha-tested run appended behind the opaque one — see m_WorldOpaqueDrawCount.
-        if ( m_VisPick->Recording() ) m_VisPick->FinishSkeletal();
-        m_SkeletalOpaqueDrawCount = count;
-        if ( !alphaSkelCmds.empty() ) {
-            for ( size_t i = 0; i < alphaSkelCmds.size(); ++i ) alphaSkelCmds[i].DrawKey = VisDrawKey( EVisKind::Skeletal, count + static_cast<UINT>( i ) );
-            std::memcpy( cmds + count, alphaSkelCmds.data(), alphaSkelCmds.size() * sizeof( SkeletalDrawCommand ) );
-            count += static_cast<UINT>( alphaSkelCmds.size() );
+        // Opaque run, then the alpha-tested one behind it (see m_WorldOpaqueDrawCount), each grouped by IndexClass.
+        // Every command keeps StartInstanceLocation = its own index, so the per-draw fallback (-GPUNOSKELINST, or
+        // the root-constant signature) draws them exactly as before.
+        D3D12_DRAW_INDEXED_ARGUMENTS* batchArgs = reinterpret_cast<D3D12_DRAW_INDEXED_ARGUMENTS*>( m_SkeletalBatchArgsPtr[frame] );
+        const bool pick = m_VisPick->Recording();
+        const UINT opaqueCount = static_cast<UINT>( opaqueSkel.size() );
+        const UINT alphaCount = static_cast<UINT>( alphaSkelCmds.size() );
+        if ( pick ) pickOrder.resize( opaqueCount + alphaCount );
+        m_SkeletalOpaqueBatchCount = EmitSkeletalBatches( opaqueSkel.data(), opaqueCount, cmds, 0, batchArgs, true,
+            m_VertexPullWorld, batchOrder, batchCursor, pick ? pickOrder.data() : nullptr );
+        m_SkeletalBatchCount = m_SkeletalOpaqueBatchCount + EmitSkeletalBatches( alphaSkelCmds.data(), alphaCount, cmds, opaqueCount,
+            batchArgs ? batchArgs + m_SkeletalOpaqueBatchCount : nullptr, true, m_VertexPullWorld, batchOrder, batchCursor,
+            pick ? pickOrder.data() + opaqueCount : nullptr );
+        if ( pick ) {
+            for ( UINT i = 0; i < opaqueCount + alphaCount; ++i )
+                m_VisPick->RecordSkeletal( pickOrder[i]->Vob, pickOrder[i]->Material, i >= opaqueCount );
+            m_VisPick->FinishSkeletal();
         }
-        // SKEL_CMD_STREAM reads the command at StartInstanceLocation (include/SkelCmdStream.hlsl); the pulled VS
-        // never reads the instance index otherwise.
-        if ( m_VertexPullWorld )
-            for ( UINT i = 0; i < count; ++i ) cmds[i].Draw.StartInstanceLocation = i;
-        m_SkeletalDrawCount = count;
+        m_SkeletalOpaqueDrawCount = opaqueCount;
+        m_SkeletalDrawCount = opaqueCount + alphaCount;
     }
 
     // --- Node attachments (weapons/heads/held items) ----------------------------------------------------
@@ -4962,6 +5051,37 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
         if ( m_VertexPullWorld )
             for ( UINT i = 0; i < count; ++i ) cmds[i].Draw.StartInstanceLocation = i;
     }
+
+    TracyPlot( "Skel commands", static_cast<int64_t>( m_SkeletalDrawCount ) );
+    TracyPlot( "Skel draws", static_cast<int64_t>( SkelInstancingOn() ? m_SkeletalBatchCount : m_SkeletalDrawCount ) );
+    if ( GpuDebug::SkelInstancingLog() ) LogSkeletalInstancing( buildStart );
+}
+
+
+void D3D12GraphicsEngine::LogSkeletalInstancing( std::chrono::steady_clock::time_point buildStart ) {
+    // -GPUSKELINSTLOG: averages over 5 s. Cascade 0's counts are the previous frame's (its build runs on a pool
+    // thread later in this frame); the attachment counts are the main view's records vs. its batches.
+    struct Sum { double frames = 0, cmds = 0, draws = 0, casCmds = 0, casDraws = 0, attIn = 0, attOut = 0, us = 0; };
+    static Sum sum;
+    static auto last = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    const bool on = SkelInstancingOn();
+    sum.frames += 1;
+    sum.cmds += m_SkeletalDrawCount;
+    sum.draws += on ? m_SkeletalBatchCount : m_SkeletalDrawCount;
+    sum.casCmds += m_ShadowMap.m_SkelDrawCount[0];
+    sum.casDraws += on && m_ShadowMap.m_SkelBatchArgs[0][m_FrameIndex] ? m_ShadowMap.m_SkelBatchCount[0] : m_ShadowMap.m_SkelDrawCount[0];
+    sum.attIn += static_cast<double>( g_FrameAttachDraws.size() );
+    sum.attOut += m_AttachDrawCount;
+    sum.us += std::chrono::duration<double, std::micro>( now - buildStart ).count();
+    if ( now - last < std::chrono::seconds( 5 ) ) return;
+    const double f = sum.frames;
+    Logging::Inf( "SkelInst: instancing {}; main {:.1f} commands -> {:.1f} draws; cascade0 {:.1f} -> {:.1f}; "
+        "attachments {:.1f} records -> {:.1f} draws; BuildSkeletalDrawCommands {:.1f} us/frame ({} frames)",
+        on ? "on" : "off", sum.cmds / f, sum.draws / f, sum.casCmds / f, sum.casDraws / f, sum.attIn / f, sum.attOut / f,
+        sum.us / f, static_cast<int>( f ) );
+    sum = {};
+    last = now;
 }
 
 
@@ -6257,8 +6377,15 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         Rhi::PipelineState* const streamOpaque = !splitAlpha ? streamClip
             : ( skelGbuf ? sp.DepthPrepassGBufOpaquePSOStream.Get() : sp.DepthPrepassNoAlphaPSOStream.Get() );
         const bool stream = m_VertexPullWorld && streamClip && streamOpaque && m_SkeletalDrawOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
-        Rhi::CommandSignature* const sig = stream ? m_SkeletalDrawOnlyCmdSig.Get() : m_SkeletalIndirectCmdSig.Get();
-        const UINT64 off = stream ? offsetof( SkeletalDrawCommand, Draw ) : 0;
+        // Skinned instancing: one draw per IndexClass run (EmitSkeletalBatches) instead of one per command.
+        const bool batched = stream && SkelInstancingOn();
+        Rhi::CommandSignature* const sig = batched ? m_SkeletalBatchCmdSig.Get()
+            : stream ? m_SkeletalDrawOnlyCmdSig.Get() : m_SkeletalIndirectCmdSig.Get();
+        Rhi::Resource* const argRes = batched ? m_SkeletalBatchArgs[m_FrameIndex].Get() : m_SkeletalDrawArgs[m_FrameIndex].Get();
+        const UINT64 off = batched ? 0 : stream ? offsetof( SkeletalDrawCommand, Draw ) : 0;
+        const UINT64 stride = batched ? sizeof( D3D12_DRAW_INDEXED_ARGUMENTS ) : sizeof( SkeletalDrawCommand );
+        const UINT total = batched ? m_SkeletalBatchCount : m_SkeletalDrawCount;
+        const UINT opaque = batched ? m_SkeletalOpaqueBatchCount : m_SkeletalOpaqueDrawCount;
         m_CmdList->SetPipelineState( stream ? streamOpaque : opaquePso );
         m_CmdList->SetGraphicsRootSignature( m_Pipelines.Skeletal.RootSig.Get() );
         m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
@@ -6271,16 +6398,14 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         // Each command sets only its b6 material consts + b10 { instance row, vertex base } (or, streamed, nothing),
         // then DrawIndexed into the arena.
         if ( !splitAlpha ) {
-            m_CmdList->ExecuteIndirect( sig, m_SkeletalDrawCount, m_SkeletalDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
+            m_CmdList->ExecuteIndirect( sig, total, argRes, off, nullptr, 0 );
         } else {
-            if ( m_SkeletalOpaqueDrawCount > 0 ) {
-                m_CmdList->ExecuteIndirect( sig, m_SkeletalOpaqueDrawCount, m_SkeletalDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
+            if ( opaque > 0 ) {
+                m_CmdList->ExecuteIndirect( sig, opaque, argRes, off, nullptr, 0 );
             }
-            if ( m_SkeletalDrawCount > m_SkeletalOpaqueDrawCount ) {
+            if ( total > opaque ) {
                 m_CmdList->SetPipelineState( stream ? streamClip : clipPso );
-                m_CmdList->ExecuteIndirect( sig,
-                    m_SkeletalDrawCount - m_SkeletalOpaqueDrawCount, m_SkeletalDrawArgs[m_FrameIndex].Get(),
-                    off + static_cast<UINT64>( m_SkeletalOpaqueDrawCount ) * sizeof( SkeletalDrawCommand ), nullptr, 0 );
+                m_CmdList->ExecuteIndirect( sig, total - opaque, argRes, off + static_cast<UINT64>( opaque ) * stride, nullptr, 0 );
             }
         }
     }

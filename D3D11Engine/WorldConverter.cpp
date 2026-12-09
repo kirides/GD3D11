@@ -16,6 +16,7 @@
 #include <array>
 #include <bit>
 #include <set>
+#include <mutex>
 #include <tuple>
 #include <unordered_map>
 #include <DirectXPackedVector.h>
@@ -38,6 +39,27 @@
 #include "MorphGpu.h"
 #include "ThreadPool.h"
 #include "vendor/mikktspace.h"
+
+namespace {
+    /** SkeletalMeshInfo::IndexClass: a small id per distinct skinned index list, so the D3D12 skinned instancing
+        can group by a counting sort instead of hashing per frame. Content-keyed (64-bit FNV-1a over the indices
+        plus their count), so it holds across NPCs, armor swaps and reloads. Extraction runs on worker threads. */
+    uint32_t SkinIndexClassOf( const std::vector<VERTEX_INDEX>& indices ) {
+        if ( indices.empty() ) return 0;
+        uint64_t h = 1469598103934665603ull;
+        const auto* bytes = reinterpret_cast<const uint8_t*>( indices.data() );
+        for ( size_t i = 0, n = indices.size() * sizeof( VERTEX_INDEX ); i < n; ++i ) {
+            h ^= bytes[i];
+            h *= 1099511628211ull;
+        }
+        h ^= static_cast<uint64_t>( indices.size() ) << 40;
+        static std::mutex s_Mutex;
+        static std::unordered_map<uint64_t, uint32_t> s_Classes;
+        std::lock_guard lock( s_Mutex );
+        auto [it, added] = s_Classes.try_emplace( h, static_cast<uint32_t>( s_Classes.size() + 1 ) );
+        return it->second;
+    }
+}
 #include "VertexPacking.h"
 #include "WorldMeshSection.h"
 #include "StaticLightFarField.h"
@@ -1932,6 +1954,7 @@ void WorldConverter::ExtractSkeletalMeshFromVob( zCModel* model, std::span<zCMes
             mi->Indices = std::move(indices);
             mi->visual = s;
             mi->meshId = s_MeshManager->RecordMesh( m );
+            mi->IndexClass = SkinIndexClassOf( mi->Indices );
 
             MeshInfo* bmi = new MeshInfo;
             bmi->Indices = mi->Indices; // copy them

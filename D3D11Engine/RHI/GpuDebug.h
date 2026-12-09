@@ -126,6 +126,10 @@ namespace GpuDebug {
     /** A/B switch: the GPU world's prepass and cascade draws keep their per-draw b6 root constants instead of the
         WORLD_CMD_STREAM pipelines (material from the command buffer as an instance stream, draw-only signature). */
     inline bool NoWorldCmdStream() { static const bool s = CommandLineHas( "-GPUNOWORLDSTREAM" ); return s; }
+    /** -GPUNOSKELINST: skinned bodies go back to one draw per NPC sub-mesh (A/B for the skinned instancing).
+        -GPUSKELINSTLOG: logs skeletal command, draw and attachment batch counts every 5 s. */
+    inline bool NoSkelInstancing() { static const bool s = CommandLineHas( "-GPUNOSKELINST" ); return s; }
+    inline bool SkelInstancingLog() { static const bool s = CommandLineHas( "-GPUSKELINSTLOG" ); return s; }
     /** A/B switch: the opaque scene snapshot is copied every frame while opaque SSR is on, instead of only on frames
         whose lit pixels want SSR (Shaders/D3D12/SsrGate.hlsl). */
     inline bool NoSsrGate() { static const bool s = CommandLineHas( "-GPUNOSSRGATE" ); return s; }
