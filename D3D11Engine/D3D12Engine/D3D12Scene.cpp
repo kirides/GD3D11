@@ -5066,6 +5066,8 @@ void D3D12GraphicsEngine::LogSkeletalInstancing( std::chrono::steady_clock::time
     static auto last = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
     const bool on = SkelInstancingOn();
+    static bool lastOn = on;
+    if ( on != lastOn ) { sum = {}; last = now; lastOn = on; }   // automation `skelinst` flipped it: start a new window
     sum.frames += 1;
     sum.cmds += m_SkeletalDrawCount;
     sum.draws += on ? m_SkeletalBatchCount : m_SkeletalDrawCount;

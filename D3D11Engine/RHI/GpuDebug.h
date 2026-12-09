@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <string>
@@ -128,7 +129,14 @@ namespace GpuDebug {
     inline bool NoWorldCmdStream() { static const bool s = CommandLineHas( "-GPUNOWORLDSTREAM" ); return s; }
     /** -GPUNOSKELINST: skinned bodies go back to one draw per NPC sub-mesh (A/B for the skinned instancing).
         -GPUSKELINSTLOG: logs skeletal command, draw and attachment batch counts every 5 s. */
-    inline bool NoSkelInstancing() { static const bool s = CommandLineHas( "-GPUNOSKELINST" ); return s; }
+    /** Runtime override of -GPUNOSKELINST for in-launch A/B (automation `skelinst on|off|default`):
+        -1 = the command line decides, 0 = off, 1 = on. */
+    inline std::atomic<int>& SkelInstancingOverride() { static std::atomic<int> s{ -1 }; return s; }
+    inline bool NoSkelInstancing() {
+        static const bool s = CommandLineHas( "-GPUNOSKELINST" );
+        const int o = SkelInstancingOverride().load( std::memory_order_relaxed );
+        return o < 0 ? s : o == 0;
+    }
     inline bool SkelInstancingLog() { static const bool s = CommandLineHas( "-GPUSKELINSTLOG" ); return s; }
     /** A/B switch: the opaque scene snapshot is copied every frame while opaque SSR is on, instead of only on frames
         whose lit pixels want SSR (Shaders/D3D12/SsrGate.hlsl). */
