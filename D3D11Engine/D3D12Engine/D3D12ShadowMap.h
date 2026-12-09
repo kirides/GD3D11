@@ -55,6 +55,7 @@ inline constexpr UINT kSkeletalShadowCascades = 1;
 static_assert( kSkeletalShadowCascades <= kShadowCascades );
 
 class D3D12ShadowMap {
+    friend class D3D12GraphicsEngine;   // -GPUSKELINSTLOG reads the cascade-0 skinned counts
 public:
     // Compile-time array bound of the per-cascade indirect-arg buffers; must match
     // D3D12GraphicsEngine::kBackBufferMax (static_assert'd in the .cpp).
@@ -252,6 +253,11 @@ private:
     uint8_t* m_AttachDrawArgsPtr[kSkeletalShadowCascades][kBackBufferMax] = {};
     UINT m_SkelDrawCount[kShadowCascades] = {};
     UINT m_SkelOpaqueDrawCount[kShadowCascades] = {};
+    // Skinned instancing (D3D12GraphicsEngine::EmitSkeletalBatches): one stride-20 draw per IndexClass run.
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_SkelBatchArgs[kSkeletalShadowCascades][kBackBufferMax];
+    uint8_t* m_SkelBatchArgsPtr[kSkeletalShadowCascades][kBackBufferMax] = {};
+    UINT m_SkelBatchCount[kShadowCascades] = {};
+    UINT m_SkelOpaqueBatchCount[kShadowCascades] = {};
     UINT m_AttachDrawCount[kShadowCascades] = {};
     UINT m_AttachOpaqueDrawCount[kShadowCascades] = {};
     bool m_SkelArgsOverflowLogged = false;   // log-once; a racing second log line is harmless

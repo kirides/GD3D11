@@ -10,6 +10,7 @@
 #include "Engine.h"
 #include "GothicAPI.h"
 #include "BaseGraphicsEngine.h"
+#include "RHI/GpuDebug.h"
 #include "D3D12Engine/UploadPeaks.h"
 #include "RHI/GpuDebug.h"
 #include "vendor/renderdoc_app.h"
@@ -543,6 +544,12 @@ namespace AutomationInput {
                 return "OK";
             }
             if ( cmd == "rdocstatus" ) return RenderDocStatus();
+            if ( cmd == "skelinst" ) {   // in-launch A/B of the D3D12/Vulkan skinned instancing (-GPUNOSKELINST)
+                const int v = arg == "on" ? 1 : arg == "off" ? 0 : arg == "default" ? -1 : -2;
+                if ( v == -2 ) return "ERR skelinst on|off|default";
+                GpuDebug::SkelInstancingOverride().store( v );
+                return "OK";
+            }
 #ifdef AUTOMATION_HAS_GAME_CALLS
             if ( cmd == "applyini" ) return ApplyRuntimeSettings( arg == "reload" );
             if ( cmd == "reload" ) {

@@ -483,6 +483,7 @@ private:
     // Turn this frame's g_FrameSkelDraws/g_FrameAttachDraws into the two main-view ExecuteIndirect argument
     // buffers both skeletal passes submit (T9). See CreateSkeletalIndirect / SkeletalDrawCommand below.
     void BuildSkeletalDrawCommands();
+    void LogSkeletalInstancing( std::chrono::steady_clock::time_point buildStart );   // -GPUSKELINSTLOG
     bool CreateParticleInstanceBuffers(); // per-frame dynamic (upload-heap) particle instance ring
     XRESULT DrawParticleEffects();    // collect visible PFX (backend-neutral) + draw billboards, blended over the scene
     bool CreateDecalInstanceBuffers(); // per-frame dynamic (upload-heap) decal instance ring
@@ -1290,6 +1291,35 @@ private:
     uint8_t* m_SkeletalDrawArgsPtr[kBackBufferMax] = {};
     UINT m_SkeletalDrawCount = 0;                    // commands built this frame (prepass + color share them)
     UINT m_SkeletalOpaqueDrawCount = 0;              // alpha-test partition — see m_WorldOpaqueDrawCount
+
+    // ---- Skinned instancing (SKEL_CMD_STREAM only) ----------------------------------------------------------
+    // The SkeletalDrawCommands stay one per NPC sub-mesh (the vis-buffer resolve, pick and the per-draw fallback
+    // read them by index), but sub-meshes with the same SkeletalMeshInfo::IndexClass are laid out next to each
+    // other, so one instanced draw covers a run: slot 2 steps once per instance, instance i of a draw reads the
+    // command at StartInstanceLocation + i, and the pulled VS adds that command's VertexBase to SV_VertexID.
+    // The run's draw arguments go to a separate stride-20 ring drawn through the draw-only signature below.
+    struct SkelBatchSource {                         // one staged command and what the batcher and pick need
+        SkeletalDrawCommand Cmd;
+        uint32_t IndexClass;                         // 0 = never batched
+        SkeletalVobInfo* Vob;                        // VisPick only (main view)
+        zCMaterial* Material;                        // VisPick only (main view)
+    };
+    /** Writes `count` staged commands to `outCmds[base..]` grouped by IndexClass (counting sort over `cursor`, no
+        hashing) and one D3D12_DRAW_INDEXED_ARGUMENTS per group to `outArgs`; returns the number of groups. Each
+        command keeps its own draw fields; DrawKey becomes VisDrawKey( Skeletal, base + position ) when `setDrawKey`.
+        `order` and `cursor` are the caller's scratch (per thread). */
+    static UINT EmitSkeletalBatches( const SkelBatchSource* src, UINT count, SkeletalDrawCommand* outCmds, UINT base,
+        D3D12_DRAW_INDEXED_ARGUMENTS* outArgs, bool setDrawKey, bool vertexPull, std::vector<uint32_t>& order,
+        std::vector<uint32_t>& cursor, const SkelBatchSource** emitted = nullptr );
+    /** Skinned instancing on for this frame's submits: the stream path is in use and -GPUNOSKELINST is not given. */
+    bool SkelInstancingOn() const {
+        return m_VertexPullWorld && m_SkeletalBatchCmdSig && m_SkeletalBatchArgs[m_FrameIndex] && !GpuDebug::NoSkelInstancing();
+    }
+    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_SkeletalBatchCmdSig;     // DrawIndexed only, stride 20
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_SkeletalBatchArgs[kBackBufferMax];
+    uint8_t* m_SkeletalBatchArgsPtr[kBackBufferMax] = {};
+    UINT m_SkeletalBatchCount = 0;                   // instanced draws over this frame's commands
+    UINT m_SkeletalOpaqueBatchCount = 0;             // the opaque partition's share of them
     // Attachments submit VobDrawCommands through m_VobIndirectCmdSig, with the attachment arena bound.
     Microsoft::WRL::ComPtr<Rhi::Resource> m_AttachDrawArgs[kBackBufferMax];
     uint8_t* m_AttachDrawArgsPtr[kBackBufferMax] = {};

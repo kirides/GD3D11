@@ -1,8 +1,10 @@
 // SKEL_CMD_STREAM (VERTEX_PULL only): a skeletal indirect draw's per-draw data comes from its own SkeletalDrawCommand
 // instead of the b10 / b6 root constants (AMD's D3D12 ExecuteIndirect runs slowly with those, see include/WorldCmdStream.hlsl).
-// The command's StartInstanceLocation is its index in the command buffer, which is bound as vertex slot 2 with one element
-// per draw (InstanceDataStepRate UINT_MAX). The posed vertices come from SV_VertexID + SkelVertexBase, so nothing else
-// reads the instance index. Same scheme as include/VobCmdStream.hlsl. Without SKEL_CMD_STREAM the macros are empty.
+// The command buffer is bound as vertex slot 2 with one element per instance (InstanceDataStepRate 1), so instance i of a
+// draw reads the command at StartInstanceLocation + i. A one-instance draw points at its own command; an instanced draw
+// over a run of commands that share their indices (skinned instancing) gives every instance its own row, VertexBase,
+// draw key and materials. The posed vertices come from SV_VertexID + SkelVertexBase (instanced draws use
+// BaseVertexLocation 0), so nothing else reads the instance index. Without SKEL_CMD_STREAM the macros are empty.
 #ifndef D3D12_SKELCMDSTREAM_HLSL
 #define D3D12_SKELCMDSTREAM_HLSL
 

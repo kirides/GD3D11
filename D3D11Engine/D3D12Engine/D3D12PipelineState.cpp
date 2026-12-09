@@ -111,11 +111,13 @@ static const D3D12_INPUT_ELEMENT_DESC kVobCmdStreamLayout[] = {
 };
 static const D3D_SHADER_MACRO kSkelStreamDefines[] = { { "VERTEX_PULL", "1" }, { "SKEL_CMD_STREAM", "1" }, { nullptr, nullptr } };
 static const D3D_SHADER_MACRO kVisBufferSkelStreamDefines[] = { { "VISBUFFER", "1" }, { "VERTEX_PULL", "1" }, { "SKEL_CMD_STREAM", "1" }, { nullptr, nullptr } };
-// SKEL_CMD_STREAM: the SkeletalDrawCommand at StartInstanceLocation of vertex slot 2, one element per draw. Layout in
-// include/SkelCmdStream.hlsl. The pulled skeletal pipelines have no other vertex input.
+// SKEL_CMD_STREAM: SkeletalDrawCommands on vertex slot 2, one element per INSTANCE (step rate 1): instance i of a draw
+// reads the command at StartInstanceLocation + i. A one-instance draw reads its own command; an instanced draw
+// (skinned instancing, EmitSkeletalBatches) walks a run of them. Layout in include/SkelCmdStream.hlsl. The pulled
+// skeletal pipelines have no other vertex input.
 static const D3D12_INPUT_ELEMENT_DESC kSkelCmdStreamLayout[] = {
-    { "SKELCMD", 0, DXGI_FORMAT_R32G32B32_UINT, 2,  0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, UINT_MAX },   // instance row, VertexBase, draw key
-    { "SKELCMD", 1, DXGI_FORMAT_R32G32B32_UINT, 2, 12, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, UINT_MAX },   // normal, orm, diffuse
+    { "SKELCMD", 0, DXGI_FORMAT_R32G32B32_UINT, 2,  0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },   // instance row, VertexBase, draw key
+    { "SKELCMD", 1, DXGI_FORMAT_R32G32B32_UINT, 2, 12, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },   // normal, orm, diffuse
 };
 static const D3D_SHADER_MACRO kVisBufferVelocityDefines[] = { { "VISBUFFER", "1" }, { "VISBUFFER_VELOCITY", "1" }, { nullptr, nullptr } };
 
