@@ -69,6 +69,11 @@ float2 TexAniUv( float2 uv, uint packedDiffuse )
 }
 
 /** ZenGin's MUL2 detail stage, folded into the gamma-space albedo (exact for diffuse light). */
+// The *Texel variant takes the detail texel fetched elsewhere (include/MaterialFetch.hlsl).
+float3 ApplyDetailTexel( float3 albedoGamma, MaterialFxEntry fx, float3 detail )
+{
+    return fx.DetailScale > 0.0 ? saturate( albedoGamma * 2.0 * detail ) : albedoGamma;
+}
 float3 ApplyDetailTexture( float3 albedoGamma, float2 uv, SurfGrad g, MaterialFxEntry fx, SamplerState s )
 {
     [branch]

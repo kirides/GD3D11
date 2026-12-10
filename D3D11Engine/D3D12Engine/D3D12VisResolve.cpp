@@ -11,6 +11,12 @@
 #include "D3D12ShaderBackend.h"
 #include "D3D12VisGBuffer.h"
 #include "../GothicAPI.h"
+#include "../RHI/GpuDebug.h"
+#include "../RHI/RhiCmdList.h"
+#include <algorithm>
+#include <cstring>
+#include <format>
+#include <string>
 
 using Microsoft::WRL::ComPtr;
 
@@ -148,19 +154,32 @@ bool D3D12VisResolve::EnsureShared() {
     return true;
 }
 
+bool D3D12VisResolve::CompileResolvePs( const char* file, const char* entry, ComPtr<ID3DBlob>& ps, ComPtr<ID3DBlob>& psLoop ) {
+    const bool stats = GpuDebug::VisMatStats();
+    const D3D_SHADER_MACRO plain[] = { { "VIS_MAT_STATS", "1" }, { nullptr, nullptr } };
+    const D3D_SHADER_MACRO loop[] = { { "VIS_MATERIAL_LOOP", "1" }, { "VIS_MAT_STATS", "1" }, { nullptr, nullptr } };
+    const D3D_SHADER_MACRO loopOnly[] = { { "VIS_MATERIAL_LOOP", "1" }, { nullptr, nullptr } };
+    if ( !E.m_ShaderBackend.CompileFromFile( file, entry, "ps_6_6", ps.ReleaseAndGetAddressOf(), stats ? plain : nullptr ) ) return false;
+    if ( !E.m_ShaderBackend.CompileFromFile( file, entry, "ps_6_6", psLoop.ReleaseAndGetAddressOf(), stats ? loop : loopOnly ) ) {
+        Logging::Wrn( "D3D12 visibility-buffer resolve: {} with VIS_MATERIAL_LOOP failed to compile; that pass keeps the waterfall fetches.", file );
+        psLoop.Reset();
+    }
+    return true;
+}
+
 bool D3D12VisResolve::EnsureWorldPipeline() {
     Rhi::RootSignature* worldRs = E.m_Pipelines.World.RootSig.Get();
     if ( m_World.Pso && m_World.BuiltFor == worldRs ) return true;
     // The world root signature is rebuilt with the material sampler settings; ours carries the same static samplers.
-    if ( m_World.BuiltFor != worldRs ) { m_World.Failed = false; m_World.Pso.Reset(); }
+    if ( m_World.BuiltFor != worldRs ) { m_World.Failed = false; m_World.Pso.Reset(); m_World.PsoMatLoop.Reset(); }
     if ( m_World.Failed || !worldRs ) return false;
     m_World.Failed = true;   // until everything below succeeded
     m_World.BuiltFor = worldRs;
     Rhi::Device* device = E.GetRhi();
 
-    ComPtr<ID3DBlob> vs, ps;
+    ComPtr<ID3DBlob> vs, ps, psLoop;
     if ( !E.m_ShaderBackend.CompileFromFile( "VisResolve.hlsl", "VSResolveTile", "vs_6_6", vs.GetAddressOf() )
-        || !E.m_ShaderBackend.CompileFromFile( "VisResolve.hlsl", "PSResolveWorld", "ps_6_6", ps.GetAddressOf() ) ) {
+        || !CompileResolvePs( "VisResolve.hlsl", "PSResolveWorld", ps, psLoop ) ) {
         Logging::Wrn( "D3D12 visibility-buffer resolve: VisResolve.hlsl failed to compile; the world stays forward." );
         return false;
     }
@@ -183,6 +202,8 @@ bool D3D12VisResolve::EnsureWorldPipeline() {
         { vs.Get(), "VisResolve.hlsl:VSResolveTile", D3D12_SHADER_VISIBILITY_VERTEX },
         { ps.Get(), "VisResolve.hlsl:PSResolveWorld", D3D12_SHADER_VISIBILITY_PIXEL },
     } );
+    if ( psLoop ) rs.ValidateShaders( { { psLoop.Get(), "VisResolve.hlsl:PSResolveWorld (VIS_MATERIAL_LOOP)", D3D12_SHADER_VISIBILITY_PIXEL } } );
+    if ( !psLoop || !CreateTilePso( device, rs.Get(), vs.Get(), psLoop.Get(), m_World.PsoMatLoop ) ) m_World.PsoMatLoop.Reset();
     if ( !CreateTilePso( device, rs.Get(), vs.Get(), ps.Get(), m_World.Pso ) ) {
         Logging::Wrn( "D3D12 visibility-buffer resolve: world pipeline creation failed; the world stays forward." );
         return false;
@@ -195,15 +216,15 @@ bool D3D12VisResolve::EnsureWorldPipeline() {
 bool D3D12VisResolve::EnsureVobPipeline() {
     Rhi::RootSignature* worldRs = E.m_Pipelines.World.RootSig.Get();
     if ( m_Vob.Pso && m_Vob.BuiltFor == worldRs ) return true;
-    if ( m_Vob.BuiltFor != worldRs ) { m_Vob.Failed = false; m_Vob.Pso.Reset(); }
+    if ( m_Vob.BuiltFor != worldRs ) { m_Vob.Failed = false; m_Vob.Pso.Reset(); m_Vob.PsoMatLoop.Reset(); }
     if ( m_Vob.Failed || !worldRs ) return false;
     m_Vob.Failed = true;   // until everything below succeeded
     m_Vob.BuiltFor = worldRs;
     Rhi::Device* device = E.GetRhi();
 
-    ComPtr<ID3DBlob> vs, ps;
+    ComPtr<ID3DBlob> vs, ps, psLoop;
     if ( !E.m_ShaderBackend.CompileFromFile( "VisResolveVob.hlsl", "VSResolveTile", "vs_6_6", vs.GetAddressOf() )
-        || !E.m_ShaderBackend.CompileFromFile( "VisResolveVob.hlsl", "PSResolveVob", "ps_6_6", ps.GetAddressOf() ) ) {
+        || !CompileResolvePs( "VisResolveVob.hlsl", "PSResolveVob", ps, psLoop ) ) {
         Logging::Wrn( "D3D12 visibility-buffer resolve: VisResolveVob.hlsl failed to compile; VOBs stay forward." );
         return false;
     }
@@ -225,6 +246,8 @@ bool D3D12VisResolve::EnsureVobPipeline() {
         { vs.Get(), "VisResolveVob.hlsl:VSResolveTile", D3D12_SHADER_VISIBILITY_VERTEX },
         { ps.Get(), "VisResolveVob.hlsl:PSResolveVob", D3D12_SHADER_VISIBILITY_PIXEL },
     } );
+    if ( psLoop ) rs.ValidateShaders( { { psLoop.Get(), "VisResolveVob.hlsl:PSResolveVob (VIS_MATERIAL_LOOP)", D3D12_SHADER_VISIBILITY_PIXEL } } );
+    if ( !psLoop || !CreateTilePso( device, rs.Get(), vs.Get(), psLoop.Get(), m_Vob.PsoMatLoop ) ) m_Vob.PsoMatLoop.Reset();
     if ( !CreateTilePso( device, rs.Get(), vs.Get(), ps.Get(), m_Vob.Pso ) ) {
         Logging::Wrn( "D3D12 visibility-buffer resolve: VOB pipeline creation failed; VOBs stay forward." );
         return false;
@@ -237,15 +260,15 @@ bool D3D12VisResolve::EnsureVobPipeline() {
 bool D3D12VisResolve::EnsureSkelPipeline() {
     Rhi::RootSignature* worldRs = E.m_Pipelines.World.RootSig.Get();
     if ( m_Skel.Pso && m_Skel.BuiltFor == worldRs ) return true;
-    if ( m_Skel.BuiltFor != worldRs ) { m_Skel.Failed = false; m_Skel.Pso.Reset(); }
+    if ( m_Skel.BuiltFor != worldRs ) { m_Skel.Failed = false; m_Skel.Pso.Reset(); m_Skel.PsoMatLoop.Reset(); }
     if ( m_Skel.Failed || !worldRs ) return false;
     m_Skel.Failed = true;   // until everything below succeeded
     m_Skel.BuiltFor = worldRs;
     Rhi::Device* device = E.GetRhi();
 
-    ComPtr<ID3DBlob> vs, ps;
+    ComPtr<ID3DBlob> vs, ps, psLoop;
     if ( !E.m_ShaderBackend.CompileFromFile( "VisResolveSkel.hlsl", "VSResolveTile", "vs_6_6", vs.GetAddressOf() )
-        || !E.m_ShaderBackend.CompileFromFile( "VisResolveSkel.hlsl", "PSResolveSkel", "ps_6_6", ps.GetAddressOf() ) ) {
+        || !CompileResolvePs( "VisResolveSkel.hlsl", "PSResolveSkel", ps, psLoop ) ) {
         Logging::Wrn( "D3D12 visibility-buffer resolve: VisResolveSkel.hlsl failed to compile; skinned meshes stay forward." );
         return false;
     }
@@ -274,6 +297,8 @@ bool D3D12VisResolve::EnsureSkelPipeline() {
         { vs.Get(), "VisResolveSkel.hlsl:VSResolveTile", D3D12_SHADER_VISIBILITY_VERTEX },
         { ps.Get(), "VisResolveSkel.hlsl:PSResolveSkel", D3D12_SHADER_VISIBILITY_PIXEL },
     } );
+    if ( psLoop ) rs.ValidateShaders( { { psLoop.Get(), "VisResolveSkel.hlsl:PSResolveSkel (VIS_MATERIAL_LOOP)", D3D12_SHADER_VISIBILITY_PIXEL } } );
+    if ( !psLoop || !CreateTilePso( device, rs.Get(), vs.Get(), psLoop.Get(), m_Skel.PsoMatLoop ) ) m_Skel.PsoMatLoop.Reset();
     if ( !CreateTilePso( device, rs.Get(), vs.Get(), ps.Get(), m_Skel.Pso ) ) {
         Logging::Wrn( "D3D12 visibility-buffer resolve: skeletal pipeline creation failed; skinned meshes stay forward." );
         return false;
@@ -335,7 +360,7 @@ void D3D12VisResolve::BeginTiles( Pass& pass ) {
     const D3D12_RECT sc = { 0, 0, static_cast<LONG>( E.m_Resolution.x ), static_cast<LONG>( E.m_Resolution.y ) };
     cmd->RSSetViewports( 1, &vp );
     cmd->RSSetScissorRects( 1, &sc );
-    cmd->SetPipelineState( pass.Pso.Get() );
+    cmd->SetPipelineState( GpuDebug::VisMatLoop() && pass.PsoMatLoop ? pass.PsoMatLoop.Get() : pass.Pso.Get() );
     cmd->SetGraphicsRootSignature( pass.RootSig.Get() );
     cmd->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 }
@@ -372,9 +397,12 @@ bool D3D12VisResolve::ResolveWorld( const DirectX::XMFLOAT4X4& viewProj ) {
     TracyD3D12ZoneCGX( cmd.Get(), "Visibility buffer world resolve" );
     const D3D12GpuTimerScope timer( E.m_GpuTimers.get(), cmd, "resolve" );
 
-    const uint32_t consts[kConstCount] = { E.m_VisBufferSrvSlot, static_cast<uint32_t>( E.m_Resolution.x ),
+    const uint32_t clsConsts[kConstCount] = { E.m_VisBufferSrvSlot, static_cast<uint32_t>( E.m_Resolution.x ),
         static_cast<uint32_t>( E.m_Resolution.y ), flags, opaqueCount, gpuCapacity };
-    Classify( consts, src );
+    uint32_t consts[kConstCount];
+    std::copy( std::begin( clsConsts ), std::end( clsConsts ), consts );
+    consts[3] |= StatsFlags();
+    Classify( clsConsts, src );
     BeginTiles( m_World );
     const FogConstants fog = MakeSceneFogConstants();
     cmd->SetGraphicsRoot32BitConstants( kRsViewProj, 16, &viewProj, 0 );
@@ -426,7 +454,7 @@ bool D3D12VisResolve::ResolveVobs( const DirectX::XMFLOAT4X4& viewProj, bool att
 
     const uint32_t width = static_cast<uint32_t>( E.m_Resolution.x ), height = static_cast<uint32_t>( E.m_Resolution.y );
     const uint32_t clsConsts[kConstCount] = { E.m_VisBufferSrvSlot, width, height, flags, 0u, 0u };
-    const uint32_t consts[kVobConstCount] = { E.m_VisBufferSrvSlot, width, height, flags,
+    const uint32_t consts[kVobConstCount] = { E.m_VisBufferSrvSlot, width, height, flags | StatsFlags(),
         gs.Slot( S::VobVB ), gs.Slot( S::VobIB ), E.VobInstanceStride(), gs.Slot( S::AttachVB ), gs.Slot( S::AttachIB ) };
     Classify( clsConsts, src );
     BeginTiles( m_Vob );
@@ -465,7 +493,7 @@ bool D3D12VisResolve::ResolveSkeletal( const DirectX::XMFLOAT4X4& viewProj ) {
     const uint32_t width = static_cast<uint32_t>( E.m_Resolution.x ), height = static_cast<uint32_t>( E.m_Resolution.y );
     const uint32_t flags = kRsPassSkel | kRsSkel;
     const uint32_t clsConsts[kConstCount] = { E.m_VisBufferSrvSlot, width, height, flags, 0u, 0u };
-    const uint32_t consts[kSkelConstCount] = { E.m_VisBufferSrvSlot, width, height, flags,
+    const uint32_t consts[kSkelConstCount] = { E.m_VisBufferSrvSlot, width, height, flags | StatsFlags(),
         gs.Slot( S::SkinnedPosUv ), gs.Slot( S::SkinnedNrmPrev ), gs.Slot( S::SkelIB ) };
     Classify( clsConsts, src );
     BeginTiles( m_Skel );
@@ -483,4 +511,110 @@ bool D3D12VisResolve::ResolveSkeletal( const DirectX::XMFLOAT4X4& viewProj ) {
     cmd->SetGraphicsRootShaderResourceView( kSkTiles, m_Tiles->GetGPUVirtualAddress() );
     DrawTiles( src );
     return true;
+}
+
+uint32_t D3D12VisResolve::StatsFlags() const {
+    return m_Stats.Slot != UINT_MAX && m_Stats.Cleared ? m_Stats.Slot << 16 : 0u;
+}
+
+bool D3D12VisResolve::EnsureStats() {
+    if ( m_Stats.Buffer ) return true;
+    if ( m_Stats.Failed ) return false;
+    m_Stats.Failed = true;   // until everything below succeeded
+    Rhi::Device* device = E.GetRhi();
+    auto desc = []( UINT64 bytes, D3D12_RESOURCE_FLAGS flags ) {
+        D3D12_RESOURCE_DESC d = {};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        d.Width = bytes;
+        d.Height = d.DepthOrArraySize = d.MipLevels = 1;
+        d.SampleDesc.Count = 1;
+        d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        d.Flags = flags;
+        return d;
+    };
+    const UINT frameSlots = D3D12GraphicsEngine::kBackBufferMax;
+    const D3D12_RESOURCE_DESC zeroDesc = desc( kStatsBytes, D3D12_RESOURCE_FLAG_NONE );
+    const D3D12_RESOURCE_DESC bufDesc = desc( kStatsBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS );
+    const D3D12_RESOURCE_DESC readbackDesc = desc( static_cast<UINT64>( kStatsBytes ) * frameSlots, D3D12_RESOURCE_FLAG_NONE );
+    if ( FAILED( device->CreateResource( D3D12_HEAP_TYPE_UPLOAD, &zeroDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_Stats.Zero.ReleaseAndGetAddressOf() ) )
+        || FAILED( device->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &bufDesc, D3D12_RESOURCE_STATE_COMMON, nullptr, m_Stats.Buffer.ReleaseAndGetAddressOf() ) )
+        || FAILED( device->CreateResource( D3D12_HEAP_TYPE_READBACK, &readbackDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, m_Stats.Readback.ReleaseAndGetAddressOf() ) ) ) {
+        Logging::Wrn( "VisMatStats: buffer creation failed; no material statistics." );
+        m_Stats.Buffer.Reset();
+        return false;
+    }
+    void* mapped = nullptr;
+    D3D12_RANGE noRead = { 0, 0 };
+    if ( FAILED( m_Stats.Zero->Map( 0, &noRead, &mapped ) ) || !mapped ) { m_Stats.Buffer.Reset(); return false; }
+    std::memset( mapped, 0, kStatsBytes );
+    D3D12_RANGE written = { 0, kStatsBytes };
+    m_Stats.Zero->Unmap( 0, &written );
+    m_Stats.Slot = E.AllocateSrvSlot();
+    if ( m_Stats.Slot == UINT_MAX ) { m_Stats.Buffer.Reset(); return false; }
+    D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
+    uav.Format = DXGI_FORMAT_R32_TYPELESS;
+    uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+    uav.Buffer.NumElements = kStatsCounters;
+    uav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+    device->CreateUnorderedAccessView( m_Stats.Buffer.Get(), nullptr, &uav, E.GetSrvCpuHandle( m_Stats.Slot ) );
+    m_Stats.Buffer->SetName( L"VisMatStats" );
+    m_Stats.Captured.assign( frameSlots, false );
+    m_Stats.Failed = false;
+    Logging::Inf( "VisMatStats: counting materials per resolve wave (heap slot {}), logged every 5 s.", m_Stats.Slot );
+    return true;
+}
+
+void D3D12VisResolve::BeginFrame( Rhi::CmdList& cmd, UINT frameIndex ) {
+    if ( !GpuDebug::VisMatStats() || !EnsureStats() || frameIndex >= m_Stats.Captured.size() ) return;
+    // Same scheme as D3D12MipFeedback: the copy captured when this frame slot last ran is complete by now.
+    if ( m_Stats.Captured[frameIndex] ) {
+        m_Stats.Captured[frameIndex] = false;
+        const SIZE_T begin = static_cast<SIZE_T>( frameIndex ) * kStatsBytes;
+        D3D12_RANGE range = { begin, begin + kStatsBytes };
+        void* mapped = nullptr;
+        if ( SUCCEEDED( m_Stats.Readback->Map( 0, &range, &mapped ) ) && mapped ) {
+            uint32_t counters[kStatsCounters];
+            std::memcpy( counters, static_cast<const uint8_t*>( mapped ) + begin, kStatsBytes );
+            D3D12_RANGE noWrite = { 0, 0 };
+            m_Stats.Readback->Unmap( 0, &noWrite );
+            LogStats( counters );
+        }
+    }
+    // Buffers decay to COMMON between submits, so the list starts with the buffer in COMMON.
+    if ( m_Stats.Cleared ) {
+        cmd->CopyBufferRegion( m_Stats.Readback.Get(), static_cast<UINT64>( frameIndex ) * kStatsBytes, m_Stats.Buffer.Get(), 0, kStatsBytes );
+        cmd->TransitionBarrier( m_Stats.Buffer.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST );
+        m_Stats.Captured[frameIndex] = true;
+    }
+    cmd->CopyBufferRegion( m_Stats.Buffer.Get(), 0, m_Stats.Zero.Get(), 0, kStatsBytes );
+    cmd->TransitionBarrier( m_Stats.Buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
+    m_Stats.Cleared = true;
+}
+
+void D3D12VisResolve::LogStats( const uint32_t* counters ) {
+    const bool loop = GpuDebug::VisMatLoop();
+    const auto now = std::chrono::steady_clock::now();
+    if ( loop != m_Stats.Loop ) {   // automation `vismatloop` flipped it: start a new window
+        std::fill( std::begin( m_Stats.Sum ), std::end( m_Stats.Sum ), 0ull );
+        m_Stats.Frames = 0;
+        m_Stats.Loop = loop;
+        m_Stats.Since = now;
+    }
+    for ( UINT i = 0; i < kStatsCounters; ++i ) m_Stats.Sum[i] += counters[i];
+    m_Stats.Frames += 1;
+    if ( now - m_Stats.Since < std::chrono::seconds( 5 ) ) return;
+    static const char* const kPass[4] = { "world", "vob", "attach", "skel" };
+    std::string line;
+    for ( UINT p = 0; p < 4; ++p ) {
+        const uint64_t* c = m_Stats.Sum + p * 4;
+        if ( !c[0] ) continue;
+        const double waves = static_cast<double>( c[0] );
+        line += std::format( " {}: {:.0f} waves/frame, {:.1f} lanes/wave, {:.2f} materials/wave, {:.1f}% mixed;", kPass[p],
+            waves / static_cast<double>( m_Stats.Frames ), static_cast<double>( c[1] ) / waves, static_cast<double>( c[2] ) / waves,
+            100.0 * static_cast<double>( c[3] ) / waves );
+    }
+    Logging::Inf( "VisMatStats ({} frames, material loop {}):{}", m_Stats.Frames, loop ? "on" : "off", line.empty() ? " no resolve waves" : line );
+    std::fill( std::begin( m_Stats.Sum ), std::end( m_Stats.Sum ), 0ull );
+    m_Stats.Frames = 0;
+    m_Stats.Since = now;
 }

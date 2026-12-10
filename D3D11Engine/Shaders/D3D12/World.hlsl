@@ -79,6 +79,7 @@ float4 DecodeTangent( float4 packed )
 // Wet-ground / scene-wetness (rain): tri-planar ripple normals, desaturate+darken, glossier roughness and
 // the additive wet sheen. Needs the ShadowCB wetness tail above plus `smp`/`shadowCmp`.
 #include "include/Wetness.hlsl"
+#include "include/MaterialFetch.hlsl"   // VIS_MATERIAL_LOOP: the resolves fetch a material's textures in one loop
 #include "include/WorldTessCB.hlsl"
 #include "include/MaterialMaps.hlsl"
 #include "include/HeightShading.hlsl"
@@ -247,21 +248,35 @@ float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest, bool feedback = true )
     float3 N = normalize( i.wnrm );
     float3 geomN = N;
     if ( alphaTest ) i.uv = PomResolve( heightSlot, i.uv, g, i.wpos, geomN, i.wtan, i.pom );   // same call as the prepass PSClip; height materials run here
-    Texture2D difTex = GD_HEAP_MAT( DiffuseSlot( MatDiffuseIndex ) );   // bindless diffuse (ExecuteIndirect, P2.11)
     // Every fetch uses the gradients of the original uv: POM shifts it per pixel.
+#if VIS_MATERIAL_LOOP
+    const MaterialTexels mt = FetchMaterialTexels( i.uv, g, false );
+    float4 t = mt.diffuse;
+#else
+    Texture2D difTex = GD_HEAP_MAT( DiffuseSlot( MatDiffuseIndex ) );   // bindless diffuse (ExecuteIndirect, P2.11)
     float4 t = difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy );
+#endif
     if ( feedback ) MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );
     if ( alphaTest ) clip( t.a - 0.5 );       // fixed alpha-test cutout (opaque textures have a==1 -> kept)
     const HeightCtx hc = HeightBegin( heightSlot, i.uv, g, geomN, i.wtan, i.pom.x, i.fogDist );
     if ( MatNormalIndex != 0xffffffff )       // bindless normal map (BC5/BC1, Z reconstructed) if this material has one
     {
+#if VIS_MATERIAL_LOOP
+        N = PerturbNormalTexel( N, g, i.wtan, mt.normal, MatNormalStrength );
+#else
         Texture2D nrmTex = GD_HEAP_MAT( MatNormalIndex );
         N = PerturbNormal( N, g, i.wtan, nrmTex, i.uv, smp, MatNormalStrength );
+#endif
     }
     else if ( hc.fade > 0.0 )
         N = HeightNormal( hc, i.uv, N );      // no normal map: the height field supplies the bumps
+#if VIS_MATERIAL_LOOP
+    N = BendFoliageNormalTexel( N, BacklitClassOf( MatOrmIndex ), mt.diffuseAvg );
+    float3 orm = DecodeOrm( MatOrmIndex, mt.orm );
+#else
     N = BendFoliageNormal( N, BacklitClassOf( MatOrmIndex ), difTex, smp );
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );   // AO/Roughness/Metallic, decoded per the material's FxMap layout
+#endif
     if ( hc.fade > 0.0 ) orm.r *= HeightCavity( hc, i.uv );
     float3 albedo = SrgbToLinear( t.rgb );    // linearize for PBR (all HDR-buffer values are linear now)
     albedo = DelightDiffuse( albedo );

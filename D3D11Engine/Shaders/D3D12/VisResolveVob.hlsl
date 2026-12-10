@@ -165,5 +165,6 @@ float4 PSResolveVob( VS_RESOLVE_OUT input ) : SV_Target
     g.posDx = bdx.y * p1 + bdx.z * p2;
     g.posDy = bdy.y * p1 + bdy.z * p2;
 
+    VIS_MATERIAL_STATS( Flags );   // -VISMATSTATS builds only
     return float4( ShadeVob( i, g ).rgb, 1.0 );
 }

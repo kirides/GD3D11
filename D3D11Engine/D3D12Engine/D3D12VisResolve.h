@@ -3,6 +3,10 @@
 #include <d3d12.h>
 #include <DirectXMath.h>
 #include <wrl/client.h>
+#include <chrono>
+#include <vector>
+
+namespace Rhi { class CmdList; }
 
 class D3D12GraphicsEngine;
 struct D3D12VisSources;
@@ -31,10 +35,14 @@ public:
     /** In DrawSkeletalColor, ahead of its base-mesh draw: true when it shaded the skinned meshes. As above. */
     bool ResolveSkeletal( const DirectX::XMFLOAT4X4& viewProj );
 
+    /** Frame start: -VISMATSTATS reads back and clears the material-per-wave counters (VisResolveCommon.hlsl). */
+    void BeginFrame( Rhi::CmdList& cmd, UINT frameIndex );
+
 private:
     struct Pass {
         Microsoft::WRL::ComPtr<Rhi::RootSignature> RootSig;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> Pso;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> PsoMatLoop;   // VIS_MATERIAL_LOOP=1 (GpuDebug::VisMatLoop)
         Rhi::RootSignature* BuiltFor = nullptr;   // World.RootSig it was built next to (rebuilt with its samplers)
         bool Failed = false;
     };
@@ -45,6 +53,13 @@ private:
     bool EnsureVobPipeline();
     bool EnsureSkelPipeline();
     bool EnsureTiles();
+    /** The pass's pixel shader, and its VIS_MATERIAL_LOOP=1 twin (null when that one fails to compile). */
+    bool CompileResolvePs( const char* file, const char* entry, Microsoft::WRL::ComPtr<ID3DBlob>& ps,
+                           Microsoft::WRL::ComPtr<ID3DBlob>& psLoop );
+    /** The bits the resolve's Flags carry for -VISMATSTATS: the counters' heap slot << 16, or 0. */
+    uint32_t StatsFlags() const;
+    bool EnsureStats();
+    void LogStats( const uint32_t* counters );
     /** Lists the pass's tiles and makes them and `src` readable for the draw. */
     void Classify( const uint32_t* consts, D3D12VisSources& src );
     /** The quads: scene color target, viewport, topology; the caller then binds its root state and calls DrawTiles. */
@@ -61,4 +76,18 @@ private:
     Microsoft::WRL::ComPtr<Rhi::Resource> m_Tiles;
     UINT m_TilesFor = 0;   // tile count it was sized for
     bool m_TilesInUav = true;
+
+    // -VISMATSTATS: per pass { waves, lanes, materials summed over waves, mixed waves }, read back per frame slot.
+    static constexpr UINT kStatsCounters = 16;
+    static constexpr UINT kStatsBytes = kStatsCounters * 4;
+    struct Stats {
+        Microsoft::WRL::ComPtr<Rhi::Resource> Buffer, Zero, Readback;
+        UINT Slot = UINT_MAX;
+        std::vector<bool> Captured;
+        bool Cleared = false, Failed = false;
+        uint64_t Sum[kStatsCounters] = {};
+        uint64_t Frames = 0;
+        bool Loop = false;
+        std::chrono::steady_clock::time_point Since = std::chrono::steady_clock::now();
+    } m_Stats;
 };

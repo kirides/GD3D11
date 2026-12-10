@@ -66,6 +66,7 @@ SamplerState smpAoClamp : register(s1);
 // Wet-ground / scene-wetness (rain) — see World.hlsl. NPCs/monsters get wet in D3D11 too (its deferred
 // wetness pass covers every opaque G-buffer pixel), so the skinned pass applies it as well.
 #include "include/Wetness.hlsl"
+#include "include/MaterialFetch.hlsl"   // VIS_MATERIAL_LOOP: the resolves fetch a material's textures in one loop
 
 // motion vectors + octahedral normals; b9 because b5 is the shadow CB on this root signature.
 #define MOTIONCB_REGISTER b9
@@ -140,7 +141,12 @@ float4 ShadeSkeletal( VS_OUT i, SurfGrad g )
 {
     const MaterialFxEntry fx = LoadMaterialFx( MatDiffuseIndex );
     i.uv += fx.Scroll;
+#if VIS_MATERIAL_LOOP
+    const MaterialTexels mt = FetchMaterialTexels( i.uv, g, true );
+    float4 t = mt.diffuse;
+#else
     float4 t = SampleSkelDiffuse( i.uv, g );
+#endif
     MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );
 #ifndef SHADE_SKEL_NO_CLIP
     clip( t.a - 0.5 );
@@ -149,11 +155,20 @@ float4 ShadeSkeletal( VS_OUT i, SurfGrad g )
     float3 geomN = N;
     if ( MatNormalIndex != 0xffffffff )
     {
+#if VIS_MATERIAL_LOOP
+        N = PerturbNormalTexel( N, g, mt.normal );
+#else
         Texture2D nrmTex = GD_HEAP_MAT( MatNormalIndex );
         N = PerturbNormal( N, g, nrmTex, i.uv, smp );
+#endif
     }
+#if VIS_MATERIAL_LOOP
+    float3 orm = DecodeOrm( MatOrmIndex, mt.orm );
+    float3 albedo = SrgbToLinear( ApplyDetailTexel( t.rgb, fx, mt.detail ) );
+#else
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );   // AO/Roughness/Metallic, decoded per the material's FxMap layout
     float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, g, fx, smp ) );
+#endif
     albedo = DelightDiffuse( albedo );
     float vertLighting = i.col.g;               // ModelColor green (white=1 for NPCs → no baked AO reduction)
     uint2 rtMask = LoadRtShadowMask( i.clip.xy );
