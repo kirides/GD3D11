@@ -140,11 +140,11 @@ namespace GpuDebug {
     inline bool SkelInstancingLog() { static const bool s = CommandLineHas( "-GPUSKELINSTLOG" ); return s; }
     /** Visibility-buffer resolves: fetch a pixel's material textures in one WaveReadLaneFirst loop over the wave's
         materials (Shaders/D3D12/include/MaterialFetch.hlsl) instead of a NonUniformResourceIndex waterfall around every
-        fetch. Off unless -GPUVISMATLOOP; automation `vismatloop on|off|default` overrides it at runtime
+        fetch. On unless -GPUNOVISMATLOOP; automation `vismatloop on|off|default` overrides it at runtime
         (-1 = the command line decides, 0 = off, 1 = on). */
     inline std::atomic<int>& VisMatLoopOverride() { static std::atomic<int> s{ -1 }; return s; }
     inline bool VisMatLoop() {
-        static const bool s = CommandLineHas( "-GPUVISMATLOOP" );
+        static const bool s = !CommandLineHas( "-GPUNOVISMATLOOP" );
         const int o = VisMatLoopOverride().load( std::memory_order_relaxed );
         return o < 0 ? s : o == 1;
     }
