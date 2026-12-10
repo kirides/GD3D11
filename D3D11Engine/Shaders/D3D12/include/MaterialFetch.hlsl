@@ -61,13 +61,16 @@ MaterialTexels FetchMaterialTexels( float2 uv, SurfGrad g, bool withDetail )
     if ( IsHelperLane() ) return m;
     const uint3 key = uint3( MatDiffuseIndex, MatNormalIndex, MatOrmIndex );
     // Bounded by the widest wave (128 lanes) so a lane the wave ops never pick can't hang the GPU.
-    [loop] for ( uint n = 0u; n < 128u; ++n )
+    // A `done` flag, not `break`: with break, AMD's Vulkan compiler sank the fetches below the loop, where every lane
+    // is active again, and sampled the first lane's material in every lane of a mixed wave (wrong textures).
+    bool done = false;
+    [loop] for ( uint n = 0u; n < 128u && !done; ++n )
     {
         const uint3 first = WaveReadLaneFirst( key );
         [branch] if ( all( key == first ) )
         {
             m = FetchMaterialTexelsUniform( first.x, first.y, first.z, withDetail, uv, g );
-            break;
+            done = true;
         }
     }
     return m;
