@@ -48,9 +48,10 @@ float4 SharpenSample(Texture2D tx, float2 uv, float strength = 0.8f)
 	
 	mask /= N*N;
 	
-	mask = max(0, sample.rgb - mask);
+	// Unsharp mask s + k (s - blur), signed: clamping s - blur to >= 0 only ever brightened (bright-only halos).
+	mask = sample.rgb - mask;
 	
-	return sample + float4(mask * strength, 0);
+	return float4(max(0, sample.rgb + mask * strength), sample.a);
 }
 
 //--------------------------------------------------------------------------------------

@@ -37,7 +37,8 @@ VS_OUT VSFullscreen( uint vid : SV_VertexID )
 
 //--------------------------------------------------------------------------------------
 // SHARPEN_SIMPLE — unsharp mask. Verbatim math from CS_PFX_Sharpen.hlsl: subtract a 3x3 box blur
-// to get the high-frequency mask, clamp it to positive, add it back scaled by the strength.
+// to get the high-frequency mask, add it back scaled by the strength (signed, so edges get both their bright and
+// dark side), and keep the result non-negative.
 //--------------------------------------------------------------------------------------
 float4 PSSimple( VS_OUT i ) : SV_TARGET
 {
@@ -57,9 +58,11 @@ float4 PSSimple( VS_OUT i ) : SV_TARGET
     }
     blurred /= ( N * N );
 
-    float3 mask = max( 0.0f, source.rgb - blurred );
+    // Unsharp mask: s + k (s - blur). Clamping the difference to >= 0 dropped the dark side of every edge, and since
+    // s - blur averages to 0 the clamped part averages positive: textured areas brightened, halos were bright only.
+    float3 mask = source.rgb - blurred;
 
-    return source + float4( mask * SharpenStrength, 0.0f );
+    return float4( max( 0.0f, source.rgb + mask * SharpenStrength ), source.a );
 }
 
 //--------------------------------------------------------------------------------------

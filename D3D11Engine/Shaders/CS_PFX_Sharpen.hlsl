@@ -46,7 +46,8 @@ void CSMain( uint3 DTid : SV_DispatchThreadID )
     }
     blurred /= ( N * N );
 
-    float3 mask = max( 0.0f, source.rgb - blurred );
+    // Unsharp mask s + k (s - blur), signed: clamping s - blur to >= 0 only ever brightened (bright-only halos).
+    float3 mask = source.rgb - blurred;
 
-    OutputTexture[DTid.xy] = source + float4( mask * G_SharpenStrength, 0.0f );
+    OutputTexture[DTid.xy] = float4( max( 0.0f, source.rgb + mask * G_SharpenStrength ), source.a );
 }
