@@ -1,6 +1,7 @@
 // D3D12GraphicsEngine — scene renderer: world/vob/skeletal/water/particles/decals/ghost/veg/sky/shadows/lightcull.
 #include "../pch.h"
 #include "../TextureStreamer.h"
+#include "../TextureLoadPriority.h"
 #include "../TextureHeaders.h"
 #include "D3D12GraphicsEngine.h"
 #include "UploadPeaks.h"
@@ -4832,6 +4833,8 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
             // before reading the materials we NEED to TexAni, the models share the same textures, causing
             // incorrect textures if not done correctly.
             model->UpdateMeshLibTexAniState();
+            // Streamed textures of this NPC load in the order of its distance.
+            const TextureLoadPriority::Scope origin( TextureLoadPriority::KeyForSphere( d.vobInfo->Vob->GetPositionWorld(), 0.0f ) );
 
             UINT mats[3] = {};
             bool alphaTested = false;

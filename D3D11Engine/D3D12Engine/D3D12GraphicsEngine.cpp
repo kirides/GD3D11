@@ -1272,6 +1272,8 @@ void D3D12GraphicsEngine::UploadMaterialFxTable() {
 	static MaterialFx::Entry table[MaterialFx::kMaxSlots];   // main thread only
 	uint32_t count = 0;
 	const UINT envCube = m_ReflectionCubeSrvSlot != UINT_MAX ? m_ReflectionCubeSrvSlot : 0xFFFFFFFFu;
+	// Every registered material's detail texture, visible or not: streamed ones load after everything drawn.
+	const TextureLoadPriority::Scope lowest( TextureLoadPriority::kLowestKey );
 	const bool changed = MaterialFx::FillTable( table, count, envCube, []( zCTexture* tex ) -> uint32_t {
 		ResidentTexture r;
 		if ( !ResolveResidentTexture( tex, true, r ) ) return UINT32_MAX;

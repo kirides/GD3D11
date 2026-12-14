@@ -3,6 +3,7 @@
 #include "ZTexFile.h"
 #include "AdditionalTextures.h"
 #include "TextureHeaders.h"
+#include "TextureLoadPriority.h"
 #include "Engine.h"
 #include "GothicAPI.h"
 #include "BaseGraphicsEngine.h"
@@ -11,7 +12,6 @@
 #include "zFILE_VDFS.h"
 
 #include <shared_mutex>
-#include <deque>
 #include <thread>
 #include <condition_variable>
 
@@ -64,6 +64,11 @@ namespace {
         bool FullQueued = false;
         bool HasAlpha = false;
 
+        // Load priority (TextureLoadPriority key: squared camera distance), the smallest of the frame's requests.
+        // Written by the main thread, read by the workers when they pick their next job.
+        std::atomic<float> Key{ TextureLoadPriority::kNeutralKey };
+        std::atomic<uint32_t> KeyFrame{ 0 };
+
         // Published for Peek on any thread.
         std::atomic<State> St{ State::New };
         std::atomic<GfxTexture*> PubDiffuse{ nullptr };
@@ -95,6 +100,7 @@ namespace {
         std::shared_ptr<GfxTexture> Target;   // tiled grow: the texture to stream mips into
         uint32_t TileBase = 0;
         bool Maps = true;                     // tiled grow: also resize the maps to the new top mip
+        uint8_t Need = 0;                     // Full: mip feedback log2 size when queued (larger = drawn larger)
     };
 
     struct JobResult {
@@ -115,6 +121,7 @@ namespace {
         bool Tiled = false;           // Texture is tiled
         uint32_t ResidentMip = 0;
         uint32_t TileBase = 0, ResDim = 0, ResMips = 0;
+        float Key = 0.0f;             // priority key when a worker picked it
     };
 
     struct NameHash {
@@ -128,8 +135,9 @@ namespace {
 
     std::mutex s_QueueMutex;
     std::condition_variable s_QueueCv;
-    std::deque<Job> s_LowQueue;     // drained before s_FullQueue
-    std::deque<Job> s_FullQueue;
+    // Unordered: a worker takes the job whose texture is nearest now (see TakeNext). s_LowQueue goes first.
+    std::vector<Job> s_LowQueue;
+    std::vector<Job> s_FullQueue;
     bool s_Stop = false;
     std::vector<std::thread> s_Workers;
 
@@ -145,6 +153,7 @@ namespace {
 
     std::atomic<uint32_t> s_Generation{ 1 };
     uint32_t s_Frame = 1;
+    std::atomic<uint32_t> s_FrameShared{ 1 };   // s_Frame for the workers
     uint64_t s_FullBytes = 0;
     bool s_ShutDown = false;
 
@@ -301,6 +310,32 @@ namespace {
         r.Ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - start ).count();
     }
 
+    constexpr uint32_t kStaleFrames = 3;   // a texture not requested this long goes behind every requested one
+
+    /** Queue lock held: removes and returns the most urgent job of `q` - textures requested lately first, then
+        the nearest, then (full chains) the one drawn largest. Re-keyed on every pick, so camera moves count. */
+    Job TakeNext( std::vector<Job>& q ) {
+        const uint32_t frame = s_FrameShared.load( std::memory_order_relaxed );
+        size_t best = 0;
+        bool bestStale = true;
+        float bestKey = 0.0f;
+        uint8_t bestNeed = 0;
+        for ( size_t i = 0; i < q.size(); ++i ) {
+            const Entry& e = *q[i].E;
+            const bool stale = frame - e.KeyFrame.load( std::memory_order_relaxed ) > kStaleFrames;
+            const float key = e.Key.load( std::memory_order_relaxed );
+            const uint8_t need = q[i].Need;
+            if ( i == 0 || std::tie( stale, key ) < std::tie( bestStale, bestKey )
+                 || ( stale == bestStale && key == bestKey && need > bestNeed ) ) {
+                best = i; bestStale = stale; bestKey = key; bestNeed = need;
+            }
+        }
+        Job job = std::move( q[best] );
+        if ( best + 1 != q.size() ) q[best] = std::move( q.back() );
+        q.pop_back();
+        return job;
+    }
+
     void WorkerMain( int index ) {
         SetThreadDescription( GetCurrentThread(), ( L"GD3D11-TexStream" + std::to_wstring( index ) ).c_str() );
         for ( ;; ) {
@@ -309,11 +344,10 @@ namespace {
                 std::unique_lock lock( s_QueueMutex );
                 s_QueueCv.wait( lock, [] { return s_Stop || !s_LowQueue.empty() || !s_FullQueue.empty(); } );
                 if ( s_Stop ) return;
-                std::deque<Job>& q = !s_LowQueue.empty() ? s_LowQueue : s_FullQueue;
-                job = std::move( q.front() );
-                q.pop_front();
+                job = TakeNext( !s_LowQueue.empty() ? s_LowQueue : s_FullQueue );
             }
             JobResult r{ job.E, job.Generation, job.Kind };
+            r.Key = job.E->Key.load( std::memory_order_relaxed );
             if ( job.Generation == s_Generation.load( std::memory_order_acquire ) ) RunJob( job, r );   // else flushed meanwhile
             r.Target = std::move( job.Target );   // the last reference to a texture must not die on a worker
             std::scoped_lock lock( s_DoneMutex );
@@ -351,7 +385,10 @@ namespace {
             job.TileBase = e->TileBase;
             job.Maps = !e->Maps.Empty();   // a texture without maps never gains any by growing
         }
-        if ( kind == JobKind::Full ) job.MapCtx = AdditionalTextures::CaptureContext();
+        if ( kind == JobKind::Full ) {
+            job.MapCtx = AdditionalTextures::CaptureContext();
+            job.Need = HasRecentNeed( *e ) ? static_cast<uint8_t>( e->NeedLog2 + 1 ) : 0;
+        }
         {
             std::scoped_lock lock( s_QueueMutex );
             ( kind == JobKind::Low ? s_LowQueue : s_FullQueue ).push_back( std::move( job ) );
@@ -451,6 +488,15 @@ Result Request( zCTexture* tex, Resident& out ) {
         }
     }
     e->LastUsedFrame = s_Frame;
+    {
+        const float key = TextureLoadPriority::CurrentKey();
+        if ( e->KeyFrame.load( std::memory_order_relaxed ) != s_Frame ) {
+            e->Key.store( key, std::memory_order_relaxed );
+            e->KeyFrame.store( s_Frame, std::memory_order_relaxed );
+        } else if ( key < e->Key.load( std::memory_order_relaxed ) ) {
+            e->Key.store( key, std::memory_order_relaxed );
+        }
+    }
 
     const State st = e->St.load( std::memory_order_relaxed );
     if ( st == State::Unsupported ) return Result::NotStreamed;
@@ -494,6 +540,7 @@ void OnBeginFrame() {
     if ( s_ShutDown ) return;
     ZoneScopedN( "TextureStreamer::OnBeginFrame" );
     ++s_Frame;
+    s_FrameShared.store( s_Frame, std::memory_order_relaxed );
 
     std::erase_if( s_Graveyard, []( const Grave& g ) { return s_Frame - g.Frame > kGraveyardFrames; } );
 
@@ -503,6 +550,19 @@ void OnBeginFrame() {
         done.swap( s_Done );
     }
     const uint32_t gen = s_Generation.load();
+    if ( TextureLoadPriority::LogEnabled() && !done.empty() ) {
+        uint32_t low = 0, full = 0;
+        double sum = 0.0;
+        float maxKey = 0.0f;
+        for ( const JobResult& r : done ) {
+            ( r.Kind == JobKind::Low ? low : full ) += 1;
+            sum += std::sqrt( std::min( r.Key, 1.0e12f ) ) * 0.01;
+            maxKey = std::max( maxKey, r.Key );
+        }
+        const Stats st = GetStats();
+        Logging::Inf( "TexStream f{} done {} low / {} full, dist avg {:.1f} max {:.1f} m, queued {} low / {} full",
+            s_Frame, low, full, sum / done.size(), std::sqrt( std::min( maxKey, 1.0e12f ) ) * 0.01f, st.QueuedLow, st.QueuedFull );
+    }
     for ( JobResult& r : done ) {
         if ( r.Generation != gen ) continue;   // flushed: the texture dies here, nothing references it
         Entry& e = *r.E;
