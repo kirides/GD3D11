@@ -87,7 +87,10 @@ float3 ApplyAtmosphericScatteringGround( AtmosphereData a, float3 worldPosition,
 
     // Calculate the ray's starting position, then calculate its scattering offset
     float3 v3Start = camPos;
-    float fDepth = exp( ( innerRadius - a.AC_CameraHeight ) / a.AC_RayleighScaleDepth );
+    // Optical depth at the camera: OverScaleDepth * (inner - height), as in the sky path and the loop below. Dividing by
+    // ScaleDepth alone (O'Neil's sample units, where Scale = 1) gives exp(-huge) = 0 at this pipeline's radii, so the
+    // camera-to-space optical depth was never subtracted and the ground/fog colour was over-attenuated.
+    float fDepth = exp( a.AC_RayleighOverScaleDepth * ( innerRadius - a.AC_CameraHeight ) );
     float fCameraAngle = max( 1.0f, dot( -v3Ray, v3Pos ) / length( v3Pos ) );
     float fLightAngle = dot( a.AC_LightPos, v3Pos ) / length( v3Pos );
     float fCameraScale = AC_Escale( a, fCameraAngle );
