@@ -62,11 +62,12 @@ void CSMain( uint3 DTid : SV_DispatchThreadID )
     {
         float2 uv = float2( 0.5, 0.5 ) + offsets[i];
         float d = TX_Depth.SampleLevel( SS_Linear, uv, 0 ).r;
-        float linearD = LinearizeDepth( d );
-        targetDepth += linearD * weights[i];
+        targetDepth += max( d, 1e-6f ) * weights[i];
         totalWeight += weights[i];
     }
-    targetDepth /= totalWeight;
+    // Average the 1/z device depth and linearize once (harmonic mean of distance): the arithmetic mean of linear
+    // distance let one sky tap (1e6) throw the focus to 40000+. Pure sky still lands on 1e6.
+    targetDepth = LinearizeDepth( targetDepth / totalWeight );
 
     float prevFocus = TX_PrevFocus.SampleLevel( SS_Linear, float2( 0.5, 0.5 ), 0 ).r;
 

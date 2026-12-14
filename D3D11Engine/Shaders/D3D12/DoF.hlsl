@@ -100,10 +100,13 @@ void CSFocusResolve( uint3 DTid : SV_DispatchThreadID )
     {
         float2 uv = float2( 0.5, 0.5 ) + offsets[i];
         float d = depthTex.SampleLevel( SS_LinearClamp, uv, 0 );
-        targetDepth += LinearizeDepth( d ) * weights[i];
+        targetDepth += max( d, 1e-6f ) * weights[i];
         totalWeight += weights[i];
     }
-    targetDepth /= totalWeight;
+    // Average the 1/z device depth, then linearize once: the harmonic mean of distance. The arithmetic mean of
+    // linear distance let one outer tap on sky (1e6, weight 0.04) push the focus out to 40000+, switching DoF off
+    // for everything nearer whenever the focus disc touched a gap. Pure sky still lands on 1e6.
+    targetDepth = LinearizeDepth( targetDepth / totalWeight );
 
     float prevFocus = prevTex.SampleLevel( SS_LinearClamp, float2( 0.5, 0.5 ), 0 );
 
