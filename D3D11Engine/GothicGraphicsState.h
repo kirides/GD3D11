@@ -957,7 +957,7 @@ struct GothicRendererSettings {
         TextureStreamingBudgetMB = 1536;
         TextureStreamingTiles = true;
         TextureLoadNearFirst = true;
-        TextureLoadBudgetMs = 6.0f;
+        TextureLoadBudgetMs = 0.0f;   // ZENGIN loads stay as fast as before; only their order changes
         UseGpuUploadConstants = false;
         UseGpuUploadVertices = false;
         UseGpuUploadDrawArgs = false;
