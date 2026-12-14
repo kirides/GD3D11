@@ -88,7 +88,10 @@ float4 PSMain( PS_INPUT Input ) : SV_TARGET
 	
 	float fog = 1.0f - ComputeVolumetricFog(position, posOriginal);
 		
-	float3 color = ApplyAtmosphericScatteringGround(position, HF_FogColorMod, true);
+	// The scattering function makes its input camera-relative itself (it subtracts AC_SpherePosition = camera + offset,
+	// then AC_CameraPos = -offset), so it takes a WORLD position. Passing the camera-relative vector subtracted the camera
+	// twice (ray = world - 2 * camera) and skewed the tint with the player's map position. Keep the FogHeight shift.
+	float3 color = ApplyAtmosphericScatteringGround(position + HF_CameraPosition, HF_FogColorMod, true);
 
 	//darken / lighten fog based on the day / night cycle
 	// (Increased the R, G, B values. Tweak these up/down if you want it brighter/darker!)

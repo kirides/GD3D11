@@ -11,7 +11,10 @@ float3 HeightfogColor( HeightfogParams p, float3 worldPos, float3 fogColorMod )
 	float3 position = worldPos - p.CameraPosition;
 	position.y -= p.FogHeight;
 
-	float3 color = ApplyAtmosphericScatteringGround( position, fogColorMod, true );
+	// The scattering function makes its input camera-relative itself (it subtracts AC_SpherePosition = camera + offset,
+	// then AC_CameraPos = -offset), so it takes a WORLD position. Passing the camera-relative vector subtracted the camera
+	// twice (ray = world - 2 * camera) and skewed the tint with the player's map position. Keep the FogHeight shift.
+	float3 color = ApplyAtmosphericScatteringGround( position + p.CameraPosition, fogColorMod, true );
 
 	// (Increased the R, G, B values. Tweak these up/down if you want it brighter/darker!)
 	float3 nightFogColor = float3(0.04f, 0.06f, 0.09f);

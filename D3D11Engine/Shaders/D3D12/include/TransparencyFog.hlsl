@@ -79,7 +79,8 @@ float3 ApplyTransparencyFog( TransparencyFrameData tf, uint mode, float3 color, 
     if ( mode == TF_MODE_MODULATE ) return lerp( color, 1.0, coverage );
 
     ConstantBuffer<AtmosphereData> atmo = GD_HEAP( tf.AtmosphereIndex );
-    float3 fogColor = ApplyAtmosphericScatteringGround( atmo, rel, hf.FogColorMod, true );
+    // World position minus the FogHeight shift, as HeightFog.hlsl: the scattering function subtracts the camera itself.
+    float3 fogColor = ApplyAtmosphericScatteringGround( atmo, rel + hf.CameraPosition, hf.FogColorMod, true );
     fogColor = lerp( fogColor, hf.NightFog.w > 0.5 ? hf.NightFog.rgb : float3( 0.12, 0.18, 0.27 ), saturate( -atmo.AC_LightPos.y * 4.0 ) );
     float darkness = 2.5;
     [branch]

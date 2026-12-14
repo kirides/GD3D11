@@ -177,7 +177,10 @@ float4 ComputeHeightFog( float2 texcoord, out float3 glaze )
     position.y -= HF_FogHeight;
 
     float fog = 1.0f - ComputeVolumetricFog( position, posOriginal );
-    float3 color = ApplyAtmosphericScatteringGround( GetAtmosphere(), position, HF_FogColorMod, true );
+    // The scattering function makes its input camera-relative itself (it subtracts AC_SpherePosition = camera + offset,
+    // then AC_CameraPos = -offset), so it takes a WORLD position. Passing the camera-relative vector subtracted the camera
+    // twice (ray = world - 2 * camera) and skewed the tint with the player's map position. Keep the FogHeight shift.
+    float3 color = ApplyAtmosphericScatteringGround( GetAtmosphere(), position + HF_CameraPosition, HF_FogColorMod, true );
 
     // Darken / lighten the fog based on the day/night cycle (values copied from the D3D11 composition shader).
     float3 nightFogColor = float3( 0.12f, 0.18f, 0.27f );
