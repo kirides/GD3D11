@@ -34,7 +34,9 @@ HeightFrame HeightMakeFrame( float3 dp1, float3 dp2, float3 N, float4 wtan, floa
     if ( density > 0.0 && dot( wtan.xyz, wtan.xyz ) >= 0.25 )
     {
         f.T = normalize( wtan.xyz - N * dot( N, wtan.xyz ) );
-        f.B = cross( N, f.T ) * wtan.w;
+        // wtan.w is MikkTSpace's sign NEGATED (VertexPacking.h packs -sign for the normal map's OpenGL Y+ frame), so
+        // cross( N, T ) * w points toward -v. The height field needs +v like the derivative frame above (gV = grad v).
+        f.B = -cross( N, f.T ) * wtan.w;
         f.gU = f.T * density;
         f.gV = f.B * density;
         f.ok = true;
