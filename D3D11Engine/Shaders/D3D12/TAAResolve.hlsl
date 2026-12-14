@@ -479,7 +479,9 @@ fp16_t4 BicubicSampling5( fp32_t2 inHistoryST )
     const fp16_t4 C = fp16_t4( historyTex.SampleLevel( MinMagLinearMipPointClamp, fp32_t2( m0.x, m0.y ), 0 ) );
     const fp16_t4 D = fp16_t4( historyTex.SampleLevel( MinMagLinearMipPointClamp, fp32_t2( tc3.x, m0.y ), 0 ) );
     const fp16_t4 E = fp16_t4( historyTex.SampleLevel( MinMagLinearMipPointClamp, fp32_t2( m0.x, tc3.y ), 0 ) );
-    return ( fp16_t( 0.5f ) * ( A + B ) * w0.x + A * s0.x + fp16_t( 0.5f ) * ( A + B ) * w3.x ) * w0.y
+    // Corner taps are approximated by the two neighbouring edge taps: top-left (A+B), top-right (A+D),
+    // bottom-left (B+E), bottom-right (D+E). The top-right corner used (A+B), a copy of the top-left.
+    return ( fp16_t( 0.5f ) * ( A + B ) * w0.x + A * s0.x + fp16_t( 0.5f ) * ( A + D ) * w3.x ) * w0.y
          + ( B * w0.x + C * s0.x + D * w3.x ) * s0.y
          + ( fp16_t( 0.5f ) * ( B + E ) * w0.x + E * s0.x + fp16_t( 0.5f ) * ( D + E ) * w3.x ) * w3.y;
 }
