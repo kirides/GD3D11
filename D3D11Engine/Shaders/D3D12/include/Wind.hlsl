@@ -90,7 +90,9 @@ float3 ApplyHeroInfluence( float3 playerPosWS, float3 vertexLocalPos, float minH
     float randomOffset = frac( sin( dot( vertexLocalPos.xz, float2( 12.9898, 78.233 ) ) ) * 43758.5453 );
     influence *= 0.9 + 0.1 * randomOffset;
 
-    float3 displaceDirLocal = normalize( mul( displaceDirWorld, (float3x3)instWorldMatrix ) );
+    // World -> local for a direction under this row-vector matrix (world = mul( p, M )) is mul( M, d ) for rotation *
+    // uniform scale; mul( d, M ) is local -> world and rotated the push by the instance's yaw a second time.
+    float3 displaceDirLocal = normalize( mul( (float3x3)instWorldMatrix, displaceDirWorld ) );
     return displaceDirLocal * kHeroAffectStrength * influence;
 }
 
@@ -113,7 +115,10 @@ float3 ApplyHeroInfluenceEx( float3 playerPosWS, float3 vertexLocalPos, float mi
     float randomOffset = smooth ? 0.5 : frac( sin( dot( vertexLocalPos.xz, float2( 12.9898, 78.233 ) ) ) * 43758.5453 );   // smooth: per-vertex hash has no usable gradient
     influence *= 0.9 + 0.1 * randomOffset;
 
-    float3 displaceDirLocal = normalize( mul( (float3x3)instWorldMatrix, displaceDirWorld ) );
+    // World -> local for a direction under world = mul( M, p ) is mul( d, M ) (the transpose, for rotation * uniform
+    // scale). mul( M, d ) is local -> world, which rotated the push by the instance's yaw a second time: a bush turned
+    // 180 degrees bent toward the player.
+    float3 displaceDirLocal = normalize( mul( displaceDirWorld, (float3x3)instWorldMatrix ) );
     return displaceDirLocal * kHeroAffectStrength * influence;
 }
 

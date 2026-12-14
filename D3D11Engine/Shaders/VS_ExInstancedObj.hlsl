@@ -172,7 +172,9 @@ float3 CalculatePlayerInfluence(
     float randomOffset = smooth ? 0.5 : frac(sin(dot(vertexLocalPos.xz, float2(12.9898, 78.233))) * 43758.5453); // smooth: per-vertex hash has no usable gradient
     influence *= 0.9 + 0.1 * randomOffset;
 
-    float3 displaceDirLocal = normalize(mul((float3x3)instWorldMatrix, displaceDirWorld));
+    // World -> local for a direction under world = mul( InstWorld, p ) is mul( d, M ) (the transpose, for rotation *
+    // uniform scale). mul( M, d ) is local -> world and rotated the push by the instance's yaw a second time.
+    float3 displaceDirLocal = normalize(mul(displaceDirWorld, (float3x3)instWorldMatrix));
     return displaceDirLocal * heroAffectStrength * influence;
 }
 #endif
