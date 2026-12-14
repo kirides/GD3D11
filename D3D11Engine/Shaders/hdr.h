@@ -41,7 +41,10 @@ float3 ToneMap_jafEq4(float3 vColor, Texture2D lumTex, SamplerState samplerState
 	// Apply the modified operator (Eq. 4)
 	float fLumScaled = (fLumPixel * HDR_MiddleGray) / fLumAvg;
 	float fLumCompressed = (fLumScaled * (1 + (fLumScaled / (HDR_LumWhite * HDR_LumWhite)))) / (1 + fLumScaled);
-	return pow(max(0.0f, fLumCompressed * vColor), 1/2.2f);
+	// Eq. 4 compresses the exposed luminance to fLumCompressed, so the exposed colour (vColor * MiddleGray / avg) is
+	// scaled by fLumCompressed / fLumScaled, which is vColor * fLumCompressed / fLumPixel. Multiplying vColor by
+	// fLumCompressed itself gave Lc * L (crushed shadows, highlights clipping) and dropped the exposure.
+	return pow(max(0.0f, vColor * (fLumCompressed / max(fLumPixel, 1e-5f))), 1/2.2f);
 	//return pow( vColor, 2.2f );
 } 
 

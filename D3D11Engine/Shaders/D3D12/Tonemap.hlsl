@@ -54,7 +54,9 @@ float3 ToneMap_jafEq4( float3 x )
 {
     float lumPixel = dot( x, float3( 0.333, 0.333, 0.333 ) );
     float lumCompressed = ( lumPixel * ( 1.0 + lumPixel / ( LumWhite * LumWhite ) ) ) / ( 1.0 + lumPixel );
-    return max( 0.0, lumCompressed * x );
+    // Reinhard eq. 4 compresses luminance L to Lc, so the colour is scaled by Lc / L. Scaling by Lc itself gave an
+    // output luminance of Lc * L (mid-grey 0.18 -> 0.028 instead of 0.153, highlights clipping near L 1.4).
+    return max( 0.0, x * ( lumCompressed / max( lumPixel, 1e-5 ) ) );
 }
 
 float3 Uncharted2Operator( float3 x )
