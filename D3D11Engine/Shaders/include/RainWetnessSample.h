@@ -260,7 +260,9 @@ float WetCoatSpecular( float3 N, float3 V, float3 L, float lightDist, float roug
     float NdotL = saturate( dot( N, L ) );
     if ( NdotL <= 0.0f ) return 0.0f;
     float NdotV = saturate( dot( N, V ) );
-    float3 H = normalize( V + L );
+    // V == -L makes V + L zero and normalize(0) NaN, which would reach the HDR target (as PBR_DirectLighting guards).
+    float3 VL = V + L;
+    float3 H = VL * rsqrt( max( dot( VL, VL ), 1e-8f ) );
 
     // Karis sphere-light widening.
     float a = saturate( roughness * roughness + WET_LIGHT_SOURCE_RADIUS / ( 2.0f * max( lightDist, 1.0f ) ) );
