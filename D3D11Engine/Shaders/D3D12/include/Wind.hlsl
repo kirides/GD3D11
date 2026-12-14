@@ -32,7 +32,11 @@ float3 ApplyTreeWind( float3 localPos, float3 direction, float heightNorm, float
     float combinedWave   = ( mainWave + secondaryWave * 0.5 ) * ( 1.0 - topSmoothing * 0.3 ) + inertiaEffect * topSmoothing;
     float leafTurbulence = ( sin( timeSec * 4.0 + localPos.x * 15.0 ) + cos( timeSec * 3.7 + localPos.z * 12.0 ) ) * 0.05 * topSmoothing;
 
-    return direction * windStrength * kWindStrengthMult * ( combinedWave + leafTurbulence ) * heightFactor;
+    // `direction` is the WORLD wind direction but the offset is added in object space; bring it into object space
+    // (row-vector matrix here, so world -> local is mul( M, d ) for rotation * uniform scale) so every instance sways
+    // along the same world gust instead of along its own yaw. normalize keeps the world amplitude at scale * |offset|.
+    float3 dirLocal = normalize( mul( (float3x3)instMatrix, direction ) );
+    return dirLocal * windStrength * kWindStrengthMult * ( combinedWave + leafTurbulence ) * heightFactor;
 }
 
 static const float kHeroAffectRange    = 100.0f;
@@ -62,7 +66,11 @@ float3 ApplyTreeWindEx( float3 localPos, float3 direction, float heightNorm, flo
     float leafTurbulence = ( sin( timeSec * 4.0 + localPos.x * 15.0 ) + cos( timeSec * 3.7 + localPos.z * 12.0 ) ) * 0.05 * topSmoothing;
     if ( smooth ) leafTurbulence = 0;   // per-vertex noise: no coherent gradient for normal probes
 
-    return direction * windStrength * kWindStrengthMult * ( combinedWave + leafTurbulence ) * heightFactor;
+    // `direction` is the WORLD wind direction but the offset is added in object space and then goes through the
+    // instance matrix (world = mul( M, p )), which rotated it by each instance's yaw. World -> local for a direction is
+    // mul( d, M ) (the transpose, for rotation * uniform scale); normalize keeps the world amplitude at scale * |offset|.
+    float3 dirLocal = normalize( mul( direction, (float3x3)instMatrix ) );
+    return dirLocal * windStrength * kWindStrengthMult * ( combinedWave + leafTurbulence ) * heightFactor;
 }
 
 float3 ApplyTreeWind( float3 localPos, float3 direction, float heightNorm, float timeSec, float3x4 instMatrix, float maxHeightValue, float windStrength )

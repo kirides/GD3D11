@@ -127,7 +127,11 @@ float3 ApplyTreeWind(float3 vertexPos, float3 direction, float heightNorm, float
         leafTurbulence = 0; // per-vertex noise: no coherent gradient for normal probes
     
     // Final offset
-    float3 windOffset = direction * windStrength * windStrengMult *
+    // `direction` is the WORLD wind direction but the offset is added in object space and then goes through the
+    // instance matrix (world = mul( InstWorld, p )), which rotated it by each instance's yaw. World -> local for a
+    // direction is mul( d, M ) (the transpose, for rotation * uniform scale); normalize keeps the world amplitude.
+    float3 dirLocal = normalize(mul(direction, (float3x3)instMatrix));
+    float3 windOffset = dirLocal * windStrength * windStrengMult *
                        (combinedWave + leafTurbulence) * heightFactor;
     
     return windOffset;
