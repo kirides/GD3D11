@@ -103,7 +103,9 @@ float3 ACESFilmTonemap(float3 vColor, Texture2D lumTex, SamplerState samplerStat
 
 	vColor *= HDR_MiddleGray / fLumAvg;  // Exposure Adjustment	
 
-	float3 curr = ACESFilmTonemapOperator(fLumScaled*vColor);	
+	// vColor is already exposed above; feeding fLumScaled * vColor applied the exposure twice and multiplied by the
+	// pixel's luminance (quadratic contrast). The D3D12 port takes the exposed colour, like this now does.
+	float3 curr = ACESFilmTonemapOperator(vColor);	
 	
 	// White point maps to 1: divide by op(W) like Uncharted2 (multiplying darkened the image as LumWhite went down).
 	float3 whiteScale = 1.0f / max(ACESFilmTonemapOperator(HDR_LumWhite), 1e-4f);
