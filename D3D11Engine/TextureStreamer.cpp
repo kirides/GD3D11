@@ -4,6 +4,7 @@
 #include "AdditionalTextures.h"
 #include "TextureHeaders.h"
 #include "TextureLoadPriority.h"
+#include "RHI/GpuDebug.h"
 #include "Engine.h"
 #include "GothicAPI.h"
 #include "BaseGraphicsEngine.h"
@@ -39,7 +40,13 @@ namespace {
     constexpr char kCompiledDir[] = R"(\_WORK\DATA\TEXTURES\_COMPILED\)";
 
     enum class State : uint8_t { New, Unsupported, Known };
-    enum class JobKind : uint8_t { Low, Full };
+    enum class JobKind : uint8_t { Low, Full, Map };
+    // Map jobs: which replacement map. Also their rank after the diffuse (Full = 0) within a distance band.
+    enum MapKind : uint8_t { kMapNormal = 1, kMapFx = 2, kMapHeight = 3 };
+
+    std::shared_ptr<SharedAdditionalTexture>& MapSlot( AdditionalTextures::Set& set, uint8_t kind ) {
+        return kind == kMapNormal ? set.Normal : kind == kMapFx ? set.Fx : set.Height;
+    }
 
     struct Entry {
         std::string Name;
@@ -47,7 +54,8 @@ namespace {
         // Main thread only.
         std::unique_ptr<GfxTexture> Low;
         std::shared_ptr<GfxTexture> Full;   // shared with a grow job while one runs (tiled)
-        AdditionalTextures::Set Maps;
+        AdditionalTextures::Set Maps;          // published: loaded maps (old ones stay until their successors load)
+        AdditionalTextures::Set PendingMaps;   // resolved for the current full chain, waiting for their map job
         uint32_t LastUsedFrame = 0;
         uint64_t FullBytes = 0;
         uint64_t MapBytes = 0;      // the maps count toward the budget too
@@ -101,6 +109,9 @@ namespace {
         uint32_t TileBase = 0;
         bool Maps = true;                     // tiled grow: also resize the maps to the new top mip
         uint8_t Need = 0;                     // Full: mip feedback log2 size when queued (larger = drawn larger)
+        uint8_t Map = 0;                      // Map: MapKind
+        std::shared_ptr<SharedAdditionalTexture> MapEntry;   // Map: what to load
+        std::string MapName;                  // Map: file name
     };
 
     struct JobResult {
@@ -122,6 +133,8 @@ namespace {
         uint32_t ResidentMip = 0;
         uint32_t TileBase = 0, ResDim = 0, ResMips = 0;
         float Key = 0.0f;             // priority key when a worker picked it
+        uint8_t Map = 0;              // Map job: MapKind
+        std::shared_ptr<SharedAdditionalTexture> MapEntry;   // Map job: released on the main thread
     };
 
     struct NameHash {
@@ -174,14 +187,10 @@ namespace {
     }
 
     /** The normal/material/height maps without the top mips the diffuse texture left out (file mip `diffuseFirst`
-        is its top), so they follow its size: drawn small, all of its maps are small too. */
-    AdditionalTextures::Set LoadMaps( const Job& job, uint32_t diffuseFirst, std::vector<uint8_t>& storage ) {
-        AdditionalTextures::Set maps = AdditionalTextures::Resolve( job.E->Name, job.MapCtx, diffuseFirst );
-        AdditionalTextures::Load( maps.Normal, job.E->Name + "_NORMAL.DDS", storage );
-        AdditionalTextures::Load( maps.Fx, job.E->Name + maps.FxSuffix, storage );
-        AdditionalTextures::Load( maps.Height, job.E->Name + "_HEIGHT.DDS", storage );
-        TrimScratch( storage );
-        return maps;
+        is its top), so they follow its size: drawn small, all of its maps are small too. Only resolved here (file
+        probes); each map then loads in a job of its own, after the diffuse textures at the same distance. */
+    AdditionalTextures::Set ResolveMaps( const Job& job, uint32_t diffuseFirst ) {
+        return AdditionalTextures::Resolve( job.E->Name, job.MapCtx, diffuseFirst );
     }
 
     void RunJob( Job& job, JobResult& r ) {
@@ -190,6 +199,13 @@ namespace {
         thread_local std::vector<uint8_t> t_Chain;
 
         const auto start = std::chrono::steady_clock::now();
+        if ( job.Kind == JobKind::Map ) {
+            r.Map = job.Map;
+            AdditionalTextures::Load( job.MapEntry, job.MapName, t_Pixels );
+            TrimScratch( t_Pixels );
+            r.Ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - start ).count();
+            return;
+        }
         const std::string path = std::string( kCompiledDir ) + job.E->Name + "-C.TEX";
 
         zFILE_VDFS::Ptr file = zFILE_VDFS::Create( path );
@@ -230,7 +246,7 @@ namespace {
                 r.Grown = false;
                 Logging::Wrn( "TextureStreamer: streaming mips of {} failed", job.E->Name );
             } else if ( job.Maps ) {
-                r.Maps = LoadMaps( job, first, t_Pixels );
+                r.Maps = ResolveMaps( job, first );
                 r.MapsLoaded = true;
             }
             r.Bytes = job.Target->GetResidentBytes();
@@ -303,7 +319,7 @@ namespace {
         TrimScratch( t_Chain );
 
         if ( full && r.Texture ) {
-            r.Maps = LoadMaps( job, first, t_Pixels );
+            r.Maps = ResolveMaps( job, first );
             r.MapsLoaded = true;
         }
 
@@ -312,8 +328,18 @@ namespace {
 
     constexpr uint32_t kStaleFrames = 3;   // a texture not requested this long goes behind every requested one
 
-    /** Queue lock held: removes and returns the most urgent job of `q` - textures requested lately first, then
-        the nearest, then (full chains) the one drawn largest. Re-keyed on every pick, so camera moves count. */
+    /** Distance band of a priority key: 0 up to 4 m, then one band per doubling (4-8 m, 8-16 m, ...). Fine where it
+        matters and coarse far away, so a band holds the diffuse textures of everything around one distance, which
+        all go before that band's maps; exact distances would almost never tie. */
+    uint32_t DistanceBand( float key ) {
+        const float meters = std::sqrt( std::max( 0.0f, key ) ) * 0.01f;
+        if ( !( meters >= 4.0f ) ) return 0;
+        return 1 + static_cast<uint32_t>( std::min( 60.0f, std::log2( meters / 4.0f ) ) );
+    }
+
+    /** Queue lock held: removes and returns the most urgent job of `q` - textures requested lately first, then by
+        distance band, then diffuse > normal > ORM > height, then the nearest, then (full chains) the one drawn
+        largest. Re-keyed on every pick, so camera moves count. */
     Job TakeNext( std::vector<Job>& q ) {
         if ( !Settings().TextureLoadNearFirst ) {   // first come, first served
             Job job = std::move( q.front() );
@@ -322,17 +348,15 @@ namespace {
         }
         const uint32_t frame = s_FrameShared.load( std::memory_order_relaxed );
         size_t best = 0;
-        bool bestStale = true;
-        float bestKey = 0.0f;
-        uint8_t bestNeed = 0;
+        std::tuple<bool, uint32_t, uint8_t, float, int> bestRank;
         for ( size_t i = 0; i < q.size(); ++i ) {
             const Entry& e = *q[i].E;
             const bool stale = frame - e.KeyFrame.load( std::memory_order_relaxed ) > kStaleFrames;
             const float key = e.Key.load( std::memory_order_relaxed );
-            const uint8_t need = q[i].Need;
-            if ( i == 0 || std::tie( stale, key ) < std::tie( bestStale, bestKey )
-                 || ( stale == bestStale && key == bestKey && need > bestNeed ) ) {
-                best = i; bestStale = stale; bestKey = key; bestNeed = need;
+            const std::tuple<bool, uint32_t, uint8_t, float, int> rank( stale, DistanceBand( key ), q[i].Map, key, -int( q[i].Need ) );
+            if ( i == 0 || rank < bestRank ) {
+                best = i;
+                bestRank = rank;
             }
         }
         Job job = std::move( q[best] );
@@ -355,6 +379,7 @@ namespace {
             r.Key = job.E->Key.load( std::memory_order_relaxed );
             if ( job.Generation == s_Generation.load( std::memory_order_acquire ) ) RunJob( job, r );   // else flushed meanwhile
             r.Target = std::move( job.Target );   // the last reference to a texture must not die on a worker
+            r.MapEntry = std::move( job.MapEntry );
             std::scoped_lock lock( s_DoneMutex );
             s_Done.push_back( std::move( r ) );
         }
@@ -388,7 +413,7 @@ namespace {
         if ( kind == JobKind::Full && e->Full && e->Full->IsTiled() ) {
             job.Target = e->Full;
             job.TileBase = e->TileBase;
-            job.Maps = !e->Maps.Empty();   // a texture without maps never gains any by growing
+            job.Maps = !e->Maps.Empty() || !e->PendingMaps.Empty();   // a texture without maps never gains any by growing
         }
         if ( kind == JobKind::Full ) {
             job.MapCtx = AdditionalTextures::CaptureContext();
@@ -403,6 +428,62 @@ namespace {
 
     void Bury( std::shared_ptr<GfxTexture> tex, AdditionalTextures::Set maps = {} ) {
         if ( tex || !maps.Empty() ) s_Graveyard.push_back( { s_Frame, std::move( tex ), std::move( maps ) } );
+    }
+
+    void EnqueueMap( const EntryPtr& e, uint8_t kind, const std::shared_ptr<SharedAdditionalTexture>& entry, std::string name ) {
+        EnsureWorkers();
+        Job job{ e, s_Generation.load(), JobKind::Map, 0 };
+        job.Map = kind;
+        job.MapEntry = entry;
+        job.MapName = std::move( name );
+        {
+            std::scoped_lock lock( s_QueueMutex );
+            s_FullQueue.push_back( std::move( job ) );
+        }
+        s_QueueCv.notify_one();
+    }
+
+    void RecountMapBytes( Entry& e ) {
+        s_FullBytes -= e.MapBytes;
+        e.MapBytes = AdditionalTextures::BytesOf( e.Maps );
+        s_FullBytes += e.MapBytes;
+    }
+
+    /** Main thread: the maps resolved for a new or resized full chain. Each existing one loads in its own job and
+        replaces its predecessor when done (OnMapLoaded); a kind the new set lacks goes away now. */
+    void InstallMaps( const EntryPtr& ep, AdditionalTextures::Set maps ) {
+        Entry& e = *ep;
+        e.PendingMaps = std::move( maps );
+        AdditionalTextures::Set old;
+        for ( uint8_t kind : { kMapNormal, kMapFx, kMapHeight } ) {
+            std::shared_ptr<SharedAdditionalTexture>& next = MapSlot( e.PendingMaps, kind );
+            if ( !next ) {
+                MapSlot( old, kind ) = std::move( MapSlot( e.Maps, kind ) );
+                continue;
+            }
+            const char* suffix = kind == kMapNormal ? "_NORMAL.DDS" : kind == kMapFx ? e.PendingMaps.FxSuffix : "_HEIGHT.DDS";
+            EnqueueMap( ep, kind, next, e.Name + suffix );
+        }
+        if ( old.Empty() ) return;
+        RecountMapBytes( e );
+        e.Publish();
+        Bury( nullptr, std::move( old ) );
+    }
+
+    /** Main thread: a map job finished. Ignored if the entry moved on to other maps meanwhile. */
+    void OnMapLoaded( Entry& e, uint8_t kind, std::shared_ptr<SharedAdditionalTexture>& loaded ) {
+        std::shared_ptr<SharedAdditionalTexture>& pending = MapSlot( e.PendingMaps, kind );
+        if ( !loaded || pending != loaded ) return;
+        AdditionalTextures::Set old;
+        MapSlot( old, kind ) = std::move( MapSlot( e.Maps, kind ) );
+        MapSlot( e.Maps, kind ) = std::move( pending );
+        if ( kind == kMapFx ) {
+            e.Maps.FxMaterial = e.PendingMaps.FxMaterial;
+            e.Maps.FxSuffix = e.PendingMaps.FxSuffix;
+        }
+        RecountMapBytes( e );
+        e.Publish();   // readers switch to the new map before the old one is buried
+        Bury( nullptr, std::move( old ) );
     }
 
     /** Key for a zCTexture, or empty if ZENGIN must keep loading it (procedural, tiled, unnamed). */
@@ -441,16 +522,6 @@ namespace {
         e.FullDim = std::max( 1u, e.ResDim >> mip );
     }
 
-    /** Gives the entry new maps (accounted in the budget); returns the old ones to bury once readers moved on. */
-    AdditionalTextures::Set SwapMaps( Entry& e, AdditionalTextures::Set maps ) {
-        s_FullBytes -= e.MapBytes;
-        AdditionalTextures::Set old = std::move( e.Maps );
-        e.Maps = std::move( maps );
-        e.MapBytes = AdditionalTextures::BytesOf( e.Maps );
-        s_FullBytes += e.MapBytes;
-        return old;
-    }
-
     void Evict( Entry& e ) {
         s_FullBytes -= e.FullBytes + e.MapBytes;
         e.FullBytes = 0;
@@ -459,6 +530,7 @@ namespace {
         std::shared_ptr<GfxTexture> full = std::move( e.Full );
         AdditionalTextures::Set maps = std::move( e.Maps );
         e.Maps = {};
+        e.PendingMaps = {};   // their jobs' results are ignored
         e.Publish();   // readers switch to the low copy before the full one is buried
         Bury( std::move( full ), std::move( maps ) );
         s_Evicted.fetch_add( 1, std::memory_order_relaxed );
@@ -559,28 +631,38 @@ void OnBeginFrame() {
         uint32_t low = 0, full = 0;
         double sum = 0.0;
         float maxKey = 0.0f;
+        uint32_t maps = 0;
         for ( const JobResult& r : done ) {
-            ( r.Kind == JobKind::Low ? low : full ) += 1;
+            ( r.Kind == JobKind::Low ? low : r.Kind == JobKind::Map ? maps : full ) += 1;
             sum += std::sqrt( std::min( r.Key, 1.0e12f ) ) * 0.01;
             maxKey = std::max( maxKey, r.Key );
         }
+        static const bool s_JobLog = GpuDebug::CommandLineHas( "-TEXPRIOJOBLOG" );
+        if ( s_JobLog ) {   // one line per finished job, in completion order
+            for ( const JobResult& r : done ) {
+                const char* kind = r.Kind == JobKind::Low ? "low" : r.Kind == JobKind::Full ? "diffuse"
+                    : r.Map == kMapNormal ? "normal" : r.Map == kMapFx ? "orm" : "height";
+                Logging::Inf( "TexJob f{} {} band {} {:.1f} m {}", s_Frame, kind, DistanceBand( r.Key ),
+                    std::sqrt( std::min( r.Key, 1.0e12f ) ) * 0.01f, r.E->Name );
+            }
+        }
         const Stats st = GetStats();
-        Logging::Inf( "TexStream f{} done {} low / {} full, dist avg {:.1f} max {:.1f} m, queued {} low / {} full",
-            s_Frame, low, full, sum / done.size(), std::sqrt( std::min( maxKey, 1.0e12f ) ) * 0.01f, st.QueuedLow, st.QueuedFull );
+        Logging::Inf( "TexStream f{} done {} low / {} full / {} maps, dist avg {:.1f} max {:.1f} m, queued {} low / {} full",
+            s_Frame, low, full, maps, sum / done.size(), std::sqrt( std::min( maxKey, 1.0e12f ) ) * 0.01f, st.QueuedLow, st.QueuedFull );
     }
     for ( JobResult& r : done ) {
         if ( r.Generation != gen ) continue;   // flushed: the texture dies here, nothing references it
         Entry& e = *r.E;
+        if ( r.Queued == JobKind::Map ) {
+            OnMapLoaded( e, r.Map, r.MapEntry );
+            continue;
+        }
         ( r.Queued == JobKind::Low ? e.LowQueued : e.FullQueued ) = false;
         if ( r.Target ) {   // tiled grow
             if ( r.Grown && r.Target == e.Full ) {
                 const uint32_t before = e.FullDim;
                 SetTiledMip( e, r.ResidentMip );
-                if ( r.MapsLoaded ) {   // readers switch to the resized maps before the old ones are buried
-                    AdditionalTextures::Set old = SwapMaps( e, std::move( r.Maps ) );
-                    e.Publish();
-                    Bury( nullptr, std::move( old ) );
-                }
+                if ( r.MapsLoaded ) InstallMaps( r.E, std::move( r.Maps ) );   // resized maps, loaded one by one
                 if ( e.FullDim <= before ) continue;   // a trim's map job
                 s_Grown.fetch_add( 1, std::memory_order_relaxed );
                 s_FullLoadMicros.fetch_add( static_cast<uint64_t>( r.Ms * 1000.0 ), std::memory_order_relaxed );
@@ -602,9 +684,8 @@ void OnBeginFrame() {
             e.LowFrame = s_Frame;
             s_LoadedLow.fetch_add( 1, std::memory_order_relaxed );
         } else {
-            AdditionalTextures::Set oldMaps = SwapMaps( e, std::move( r.Maps ) );
             if ( e.Full ) s_FullBytes -= e.FullBytes;   // grown or trimmed: the new chain replaces the old one
-            Bury( std::move( e.Full ), std::move( oldMaps ) );
+            Bury( std::move( e.Full ) );
             e.Full = std::move( r.Texture );
             e.TileBase = r.TileBase;
             e.ResDim = r.Tiled ? r.ResDim : 0;
@@ -614,6 +695,8 @@ void OnBeginFrame() {
             s_FullBytes += r.Bytes;
             s_LoadedFull.fetch_add( 1, std::memory_order_relaxed );
             s_FullLoadMicros.fetch_add( static_cast<uint64_t>( r.Ms * 1000.0 ), std::memory_order_relaxed );
+            e.Publish();   // the diffuse draws now; the maps follow by priority
+            InstallMaps( r.E, std::move( r.Maps ) );
         }
         e.Publish();
         e.St.store( State::Known, std::memory_order_release );
