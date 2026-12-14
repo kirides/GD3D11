@@ -33,6 +33,9 @@ float PSMain( PS_INPUT Input ) : SV_TARGET
 {
 	float3 color = TX_Texture0.Sample(SS_Linear, Input.vTexcoord).rgb;
 	
-	return max(MIN_LUM, dot(color, LUM_CONVERT)); 
+	// One Inf/NaN pixel would make the whole mip-chain average Inf and pin auto-exposure; meter it as the floor and
+	// cap finite values at the fp16 maximum (the exponent test cannot be optimised away and also catches NaN).
+	float lum = dot(color, LUM_CONVERT);
+	return ((asuint(lum) & 0x7F800000u) == 0x7F800000u) ? MIN_LUM : clamp(lum, MIN_LUM, 65504.0f); 
 }
 

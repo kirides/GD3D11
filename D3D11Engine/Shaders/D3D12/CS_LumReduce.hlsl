@@ -25,7 +25,13 @@ void CSMain( uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, ui
     if ( dtid.x < Width && dtid.y < Height )
     {
         float3 color = SceneHDR.Load( int3( dtid.xy, 0 ) ).rgb;
-        gs_sum[ti] = max( MIN_LUM, dot( color, LUM_CONVERT ) );
+        // One Inf/NaN pixel (fp16 overflow in lighting) made the whole sum Inf, CS_LumAdapt clamped the adapted value
+        // to its 1e4 cap, and exposure stayed at its minimum for ~20 s while it decayed. Meter such a pixel as black
+        // and cap finite ones at the fp16 maximum, like the bloom prefilter sanitises its input. The exponent test
+        // (not isinf/isnan, not max()) cannot be optimised away and also catches NaN, which max() does not
+        // reliably absorb on SPIR-V.
+        float lum = dot( color, LUM_CONVERT );
+        gs_sum[ti] = ( ( asuint( lum ) & 0x7F800000u ) == 0x7F800000u ) ? MIN_LUM : clamp( lum, MIN_LUM, 65504.0 );
         gs_count[ti] = 1.0;
     }
     else
