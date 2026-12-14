@@ -19,14 +19,12 @@ float3x3 cotangent_frame( float3 N, float3 p, float2 uv )
     float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
     float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
 
-    // Handedness of the derived (T, B) frame flips per-triangle for mirrored UV islands.
-    // Detect it from the signed area of the UV-space triangle so mirrored islands get the
-    // opposite correction instead of relying on one hardcoded global flip.
-    // NOTE: the comparison direction below is our pipeline's calibrated convention bias
-    // (previously expressed as an unconditional X-negate on the sampled normal map).
-    // If specular highlights look mirrored after this change, flip "< 0" to "> 0" here.
-    float handedness = ( duv1.x * duv2.y - duv1.y * duv2.x ) < 0.0f ? 1.0f : -1.0f;
-    T *= handedness;
+    // T and B are the surface gradients of u and v scaled by dot( N, cross( dp1, dp2 ) ), so mirrored UV islands
+    // come out right by themselves: no per-triangle handedness test. That scale has one fixed sign for front faces
+    // (screen y points down, and the callers pass -position), which turns (grad u, grad v) into (-grad u, -grad v).
+    // Negating T leaves (grad u, -grad v): the OpenGL (Y+) frame NORMAL_MAP_MODE 1 expects, the same frame
+    // tangent_frame_explicit builds from the packed MikkTSpace tangent. Keep in step with D3D12 PBRLighting.hlsl.
+    T = -T;
 
     // construct a scale-invariant frame
     float invmax = rsqrt( max( dot(T,T), dot(B,B) ) );

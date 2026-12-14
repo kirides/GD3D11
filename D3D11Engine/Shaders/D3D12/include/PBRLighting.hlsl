@@ -577,15 +577,16 @@ float SampleSkyVisibility( float3 wpos, float3 N )
 // dp1/dp2 = the screen gradients of the surface position, duv1/duv2 those of the uv. Byte-for-byte the same
 // function as Toolbox.h's cotangent_frame (which takes ddx/ddy itself), and it MUST be called the same way:
 // D3D11 passes -position, so the position gradients come in negated (see PerturbNormal below).
-// The handedness comparison is the calibrated convention bias of this pipeline, not a free choice — if
-// normal-mapped specular looks mirrored, flip it in BOTH files at once so the backends never drift apart.
+// T and B come out as the gradients of u and v times dot( N, cross( dp1, dp2 ) ), which has one fixed sign for
+// front faces, so mirrored UV islands need no handedness test. With the negated gradients that sign gives
+// (-grad u, -grad v); negating T leaves the OpenGL (Y+) frame (grad u, -grad v) that TangentFrameExplicit also
+// builds. Change it in BOTH files at once so the backends never drift apart.
 float3x3 CotangentFrame( float3 N, float3 dp1, float3 dp2, float2 duv1, float2 duv2 )
 {
     float3 dp2perp = cross( dp2, N ), dp1perp = cross( N, dp1 );
     float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
     float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
-    float handedness = ( duv1.x * duv2.y - duv1.y * duv2.x ) < 0.0 ? 1.0 : -1.0;
-    T *= handedness;
+    T = -T;
     float invmax = rsqrt( max( dot( T, T ), dot( B, B ) ) );
     return float3x3( T * invmax, B * invmax, N );
 }
