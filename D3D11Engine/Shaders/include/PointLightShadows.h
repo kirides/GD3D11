@@ -112,7 +112,9 @@ float3 PLS_ComputePointLightLighting(
     float specPower,
     float specMod )
 {
-    float3 specBare = pow( spec, specPower ) * specIntensity * lightColor * falloff;
+    // N.H can be positive while N.L <= 0 (light behind the surface), so the highlight is gated by the lit side;
+    // without it faces turned away from a torch still showed its highlight. The sun path gates by `sun` the same way.
+    float3 specBare = pow( spec, specPower ) * specIntensity * lightColor * falloff * ( ndl > 0.0f ? 1.0f : 0.0f );
     float3 specColored = lerp( specBare, specBare * diffuseColor, specMod );
 
     float3 color = saturate( falloff * ndl * lightColor );
