@@ -597,7 +597,11 @@ void CSMain( uint3 inDispatchIdx : SV_DispatchThreadID, uint3 inGroupID : SV_Gro
                                                    velocityConfidenceFactor * velocityConfidenceFactor ) );
 
         const fp16_t3 historyColour = ClipHistoryColour( currentFrameColour, rawHistoryColour.xyz, groupST, varianceGamma );
-        const fp16_t weight = rawHistoryColour.a * velocityConfidenceFactor * depthDiffFactor;
+        // The weight comes through the Catmull-Rom fetch, which overshoots a step (a fresh 0.5 strip beside converged
+        // pixels) by up to ~7%, so .a can read 1.0 or more. newWeight = 1/(2-w) then saturates to exactly 1.0, the
+        // fixed point described above: the pixel stops taking the current frame. Cap at the fp16 plateau 1/(2-w)
+        // converges to anyway (~0.984), which leaves the converged image unchanged.
+        const fp16_t weight = min( rawHistoryColour.a, fp16_t( 0.984f ) ) * velocityConfidenceFactor * depthDiffFactor;
         finalColour = GetFinalColour( currentFrameColour, historyColour, weight );
     }
     else
