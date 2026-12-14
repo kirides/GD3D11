@@ -29,6 +29,8 @@ cbuffer LowCloudCB : register( LOW_CLOUD_CB_REGISTER )
     uint   LC_NoiseIndex;         // D3D12: bindless SRV of the 3D noise texture
     float  LC_Overcast;           // GSky::GetOvercast
     float  LC_Pad;
+    float3 LC_SunDayColor;        // LC_DayColor graded by the time-of-day sun tint: the direct sun light only
+    float  LC_SunGraded;          // 1 when LC_SunDayColor carries the time-of-day sun hue (no built-in sunset ramp)
 };
 
 static const float LOW_CLOUD_SKY_DEPTH = 0.00001f;
@@ -267,7 +269,7 @@ float4 ComputeLowCloudVolume( float3 cameraWorld, float3 endWorld, float cameraD
     float3 lightDir = LowCloudLightRayDir( moonIsMain ? LC_MoonDir : AC_LightPos.xyz );
     float3 lightColor = moonIsMain
         ? LowCloudToLinear( float3( 0.42f, 0.56f, 1.0f ) * 0.20f ) * moonIntensity
-        : LowCloudToLinear( LowCloudTransmittedSunColor() ) * max( LC_DayColor, 0.0f ) * sunIntensity;
+        : LowCloudToLinear( lerp( LowCloudTransmittedSunColor(), 1.0f, saturate( LC_SunGraded ) ) ) * max( LC_SunDayColor, 0.0f ) * sunIntensity;
     bool lightOn = max( sunIntensity, moonIntensity ) > 0.001f;
     float cosTheta = dot( rayDir, LowCloudSafeNormalize( moonIsMain ? LC_MoonDir : AC_LightPos.xyz ) );
     // Beer-powder: dark crinkled edges when the light is behind the viewer, none when looking into it

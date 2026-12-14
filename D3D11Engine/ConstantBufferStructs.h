@@ -503,8 +503,10 @@ struct LowCloudConstantBuffer {
     uint32_t LC_NoiseIndex;       // D3D12: bindless SRV of the 3D noise texture
     float LC_Overcast;            // GSky::GetOvercast
     float LC_Pad;
+    XMFLOAT3 LC_SunDayColor;      // LC_DayColor graded by the time-of-day sun tint: the direct sun light only
+    float LC_SunGraded;           // 1 when LC_SunDayColor carries the time-of-day sun hue (no built-in sunset ramp)
 };
-static_assert( sizeof( LowCloudConstantBuffer ) == 240 );
+static_assert( sizeof( LowCloudConstantBuffer ) == 256 );
 
 /** OceanTess.hlsl b0 (hull + domain) and PS_Water b4: the tessellated FFT ocean. Mirror of include/OceanTessCB.hlsl. */
 struct OceanTessConstants {

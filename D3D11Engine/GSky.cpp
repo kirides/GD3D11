@@ -570,7 +570,12 @@ void GSky::FillLowCloudConstants( LowCloudConstantBuffer& cb ) {
     const XMFLOAT3 weatherFog = GetGradedFogColorMod( settings.FogColorMod );
     XMStoreFloat3( &cb.LC_FogColor, fogOverride > 0.0f ? Engine::GAPI->GetFogColor() : XMLoadFloat3( &weatherFog ) );
 
-    cb.LC_DayColor = GradeSunColor( settings.LowCloudDayColor );   // lit by the low sun's colour at dawn and dusk
+    // Only the direct sun light takes the time-of-day sun hue. The cloud bodies are lit by the sky and the haze (the
+    // graded fog colour above), so grading their base colour too turned whole banks tan and brown in the afternoon, and
+    // the built-in sunset ramp on top of the graded hue warmed the sun twice.
+    cb.LC_DayColor = settings.LowCloudDayColor;
+    cb.LC_SunDayColor = GradeSunColor( settings.LowCloudDayColor );
+    cb.LC_SunGraded = ToDGrade.Active ? 1.0f : 0.0f;
     cb.LC_RainColor = XMFLOAT3( 0.70f, 0.70f, 0.70f );
     cb.LC_NightColor = GradeNightColor( XMFLOAT3( 0.50f, 0.55f, 0.55f ) );
     // Clear days thin the clouds only while the weather model runs; otherwise density is the user's
