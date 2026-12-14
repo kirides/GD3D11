@@ -109,7 +109,8 @@ void Defer( float key ) {
 
 void Charge( float key, double ms ) {
     s_Spent += ms;
-    s_AvgMs = s_AvgMs * 0.9 + ms * 0.1;
+    // One stalled load (a cold file, a GPU wait) must not starve the next frames: cap its weight.
+    s_AvgMs = s_AvgMs * 0.9 + std::min( ms, 4.0 * s_AvgMs + 1.0 ) * 0.1;
     ++s_Loaded;
     ++s_LoadedTotal;
     if ( key < kNoLimit ) {
