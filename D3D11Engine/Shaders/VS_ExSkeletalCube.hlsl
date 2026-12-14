@@ -88,7 +88,8 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	Output.vTexcoord2 = Input.vTex1;
 	Output.vTexcoord = Input.vTex1 + TexAniOffset;
 	Output.vDiffuse  = PI_ModelColor;
-	Output.vNormalWS = mul(Input.vBindPoseNormal, (float3x3)M_World);
+	// Skinned normal, not the bind-pose one: the position is skinned, so a raised or bent limb kept its rest-pose lighting.
+	Output.vNormalWS = normalize(mul(normal, (float3x3)M_World));
 
 	
 	return Output;

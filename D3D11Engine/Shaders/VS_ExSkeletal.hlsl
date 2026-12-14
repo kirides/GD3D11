@@ -147,7 +147,8 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	Output.vTexcoord = Input.vTex1 + TexAniOffset;
 	Output.vDiffuse  = cbInstance.PI_ModelColor;
 	Output.vDiffuse.w  = cbInstance.PI_Pad1.x;
-	Output.vNormalVS = mul(Input.vBindPoseNormal, (float3x3)mul(cbInstance.M_World, frame.M_View));
+	// Skinned normal, not the bind-pose one: the position is skinned, so a raised or bent limb kept its rest-pose lighting.
+	Output.vNormalVS = normalize(mul(normal, (float3x3)mul(cbInstance.M_World, frame.M_View)));
 	Output.vViewPosition = mul(float4(positionWorld,1), frame.M_View).xyz;
 
 	// Motion Vectors - use UNJITTERED matrices for correct velocity
