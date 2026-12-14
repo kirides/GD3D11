@@ -291,9 +291,10 @@ float ComputeSunShadow( float3 wpos, float3 N, float vertLighting )
                 }
                 else
                 {
-                    // Last cascade: nothing coarser to fall into, and the loop's fallthrough is "lit" — so
-                    // fade to lit here too instead of ending the shadow range on a hard edge.
-                    sh = lerp( sh, 1.0, blend );
+                    // Last cascade: nothing coarser to fall into, so fade to what the fallthrough below returns
+                    // past the footprint (the baked vertLighting) instead of ending the shadow range on a hard edge.
+                    // Fading to 1.0 left a ring: lit across the band, then a step down to vertLighting.
+                    sh = lerp( sh, vertLighting, blend );
                 }
             }
             return sh;
