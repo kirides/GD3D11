@@ -321,7 +321,9 @@ void CSUpdateIrradiance( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, 
             if ( ray.a < 0.0 ) { ++backfaces; continue; }
             float w = saturate( dot( texelDir, gsDir[r] ) );
             sum += ray.rgb * w;
-            sky += ray.a >= kDdgiMissDistance * 0.5 ? w : 0.0;
+            // Misses store exactly kDdgiMissDistance; hits are at most MaxRayDistance (6000, D3D12DDGI.cpp), so the
+            // old half-distance threshold (5000) counted real hits between 5000 and 6000 as sky.
+            sky += ray.a >= kDdgiMissDistance - 1.0 ? w : 0.0;
             weightSum += w;
         }
         // A probe whose rays mostly meet back faces is buried in a wall or under the ground
