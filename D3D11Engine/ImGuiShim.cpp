@@ -1661,8 +1661,8 @@ void RenderAdvancedColumn1( GothicRendererSettings& settings, GothicAPI* gapi ) 
             ImGui::SetItemTooltip( "How far from the camera the clouds start and end." );
             ImGui::SliderFloat( "Speed", &settings.LowCloudSpeed, 0.0f, 10.0f );
             ImGui::SliderFloat( "Sun Light", &settings.LowCloudSunLight, 0.0f, 4.0f );
-            ImGui::ColorEdit3( "Day Color", &settings.LowCloudDayColor.x );
-            ImGui::SetItemTooltip( "Set per world on load; not saved." );
+            ImGui::ColorEdit3( "Day Color", &settings.LowCloudDayColor.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR );
+            ImGui::SetItemTooltip( "Set per world on load; not saved. Values above 1 brighten the clouds (G2 default 1.05 / 1.15 / 1.15)." );
             ImGui::EndDisabled();
             ImGui::PopID();
         }
