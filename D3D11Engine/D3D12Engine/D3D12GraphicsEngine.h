@@ -53,6 +53,7 @@ class D3D12Ocean;
 struct GpuSceneCasterView;
 struct GpuScenePointView;
 struct Fsr1LateTargets;   // D3D12Fsr1Late.h
+struct SkinnedSubmesh;    // D3D12EngineCommon.h
 class D3D12GpuWorld;
 class D3D12MeshArena;
 class D3D12RayTracing;
@@ -1002,8 +1003,9 @@ private:
     void DrawGhostRun( std::span<const TransparentItem> items );
     void DrawDecalRun( std::span<const TransparentItem> items );
     // This frame's visible decals (GetVisibleDecalList), collected once by the opaque decal pass and reused by
-    // CollectTransparencyQueue; m_FrameDecalsReady drops at the end of that collection.
-    std::vector<zCVob*> m_FrameDecals;
+    // CollectTransparencyQueue, which empties it again when m_FrameDecalsReady drops: the raw zCVob pointers never
+    // outlive the frame they were collected in, so no member keeps them (see tools/check_engine_pointers.py).
+    static std::vector<zCVob*>& FrameDecals();
     bool m_FrameDecalsReady = false;
     void DrawQuadMarkRun( std::span<const TransparentItem> items );
     void DrawPolyStripRun( std::span<const TransparentItem> items );
@@ -1304,7 +1306,7 @@ private:
         SkeletalDrawCommand Cmd;
         uint32_t IndexClass;                         // 0 = never batched
         SkeletalVobInfo* Vob;                        // VisPick only (main view)
-        zCMaterial* Material;                        // VisPick only (main view)
+        const SkinnedSubmesh* Sub;                   // VisPick only (main view): its Material; g_SkinSubmeshes is stable for the frame
     };
     /** Writes `count` staged commands to `outCmds[base..]` grouped by IndexClass (counting sort over `cursor`, no
         hashing) and one D3D12_DRAW_INDEXED_ARGUMENTS per group to `outArgs`; returns the number of groups. Each

@@ -453,6 +453,11 @@ void D3D12GraphicsEngine::DrawVobAlphaRun( std::span<const TransparentItem> item
 
 /** Fills the queue from this backend's per-kind lists and sorts it. World meshes and alpha VOB batches were
     collected during the command build; the rest is gathered here. Payloads are plain indices. */
+std::vector<zCVob*>& D3D12GraphicsEngine::FrameDecals() {
+    static std::vector<zCVob*> decals;   // static to get around reallocations; emptied at the end of every frame's collection
+    return decals;
+}
+
 void D3D12GraphicsEngine::CollectTransparencyQueue() {
     TransparencyQueue& queue = Engine::GAPI->GetTransparencyQueue();
     queue.BeginFrame();
@@ -495,7 +500,7 @@ void D3D12GraphicsEngine::CollectTransparencyQueue() {
             ownDecals.clear();
             Engine::GAPI->GetVisibleDecalList( ownDecals );
         }
-        const std::vector<zCVob*>& decals = m_FrameDecalsReady ? m_FrameDecals : ownDecals;
+        const std::vector<zCVob*>& decals = m_FrameDecalsReady ? FrameDecals() : ownDecals;
         for ( zCVob* decal : decals ) {
             float distanceSq;
             XMStoreFloat( &distanceSq, XMVector3LengthSq( decal->GetPositionWorldXM() - camPos ) );
@@ -537,6 +542,7 @@ void D3D12GraphicsEngine::CollectTransparencyQueue() {
 #endif
 
     m_FrameDecalsReady = false;   // next frame collects again
+    FrameDecals().clear();        // no zCVob pointer from this frame is kept past it
 
     // categoryMajor reproduces the old per-category pass order without a second set of emitters
     queue.Sort( !renderSettings.SortedTransparency );

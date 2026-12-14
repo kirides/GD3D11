@@ -3264,13 +3264,14 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// Opaque/alpha-test decals only; the blended ones are transparency-queue content.
 	{
 		// Collected once per frame: CollectTransparencyQueue below takes the blended ones from the same list.
-		m_FrameDecals.clear();
-		Engine::GAPI->GetVisibleDecalList( m_FrameDecals );
+		std::vector<zCVob*>& frameDecals = FrameDecals();
+		frameDecals.clear();
+		Engine::GAPI->GetVisibleDecalList( frameDecals );
 		m_FrameDecalsReady = true;
 
 		DX_ZONE( m_CmdList.Get(), "Draw decals (opaque)" );
 		TracyD3D12ZoneCGX( m_CmdList.Get(), "Draw decals (opaque)" );
-		DrawDecalList( m_FrameDecals, true );
+		DrawDecalList( frameDecals, true );
 	}
 	// Only the opaque passes above shade the surface the shadow mask was traced for
 	m_RtShadowMaskSlot = UINT_MAX;
@@ -4916,7 +4917,7 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
                 c.Draw.StartInstanceLocation = 0;
                 src.IndexClass = sub.IndexClass;
                 src.Vob = d.vobInfo;
-                src.Material = sub.Material;
+                src.Sub = &sub;
                 ( alphaTested ? alphaSkelCmds : opaqueSkel ).push_back( src );
                 m_SkeletalDrawnTriangles += range->IndexCount / 3;
             }
@@ -4937,7 +4938,7 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
             pick ? pickOrder.data() + opaqueCount : nullptr );
         if ( pick ) {
             for ( UINT i = 0; i < opaqueCount + alphaCount; ++i )
-                m_VisPick->RecordSkeletal( pickOrder[i]->Vob, pickOrder[i]->Material, i >= opaqueCount );
+                m_VisPick->RecordSkeletal( pickOrder[i]->Vob, pickOrder[i]->Sub->Material, i >= opaqueCount );
             m_VisPick->FinishSkeletal();
         }
         m_SkeletalOpaqueDrawCount = opaqueCount;
