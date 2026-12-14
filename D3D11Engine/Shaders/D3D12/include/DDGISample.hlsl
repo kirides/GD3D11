@@ -151,7 +151,11 @@ float3 DdgiFogLight( DdgiVolume vol, float3 camPos, float3 wpos, float floorLeve
 // The flat ambient the probe hits give off (DDGI.hlsl TraceProbeRay), the base level of every probe
 float DdgiFlatAmbient()
 {
-    return AmbientStrength * dot( pow( saturate( SunColor ), 2.2 ), float3( 0.3333, 0.3333, 0.3333 ) );
+    // The same sRGB decode DDGI.hlsl's probe rays (and the lit passes' flat ambient) apply to SunColor; pow 2.2
+    // gave a different base level, so FogProbeLight subtracted the wrong floor.
+    const float3 c = SunColor;
+    const float3 sunCol = select( c <= 0.04045, c / 12.92, pow( ( max( c, 0.0 ) + 0.055 ) / 1.055, 2.4 ) );
+    return AmbientStrength * dot( sunCol, float3( 0.3333, 0.3333, 0.3333 ) );
 }
 
 DdgiVolume DdgiVolumeFromCB()
