@@ -769,7 +769,9 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
     float cubeStrength = lerp( 0.34f, 0.82f, ssrOn ) * topSide * lerp( 0.70f, 1.0f, flatness );
 
     // Reflection sources
-    float3 cube = WaterCube( reflect( -viewDirection, wavesFres ) );
+    // viewDirection is the incident ray (camera -> surface), so reflect( viewDirection, N ) is the reflected ray, as for
+    // skyDir above. reflect( -viewDirection, N ) is its negation and read the cube behind the camera / below the horizon.
+    float3 cube = WaterCube( reflect( viewDirection, wavesFres ) );
     float3 fallback = WaterReflectionFallback( cube, rain, night, isOcean );
 
     float hitConfidence = 0.0f;
