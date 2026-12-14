@@ -218,7 +218,7 @@ void D3D12GraphicsEngine::RenderGTAO() {
     // This backend's reversed-Z linearization, negated for XeGTAO's mul/(add-depth) convention. Intel's
     // GTAOUpdateConstants is not used: its handedness fix-up assumes a finite far plane and would
     // corrupt this infinite reversed-Z one. See kSkyDepthEpsilon for the bias on `add`.
-    cb.DepthUnpackConsts[0] = -projM._43;
+    cb.DepthUnpackConsts[0] = -projM._34;
     cb.DepthUnpackConsts[1] = projM._33 - kSkyDepthEpsilon;
 
     const float tanHalfFOVX = 1.0f / projM._11;

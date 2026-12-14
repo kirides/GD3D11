@@ -358,8 +358,12 @@ float  PBR_DistributionGGX( float NdotH, float roughness )
 {
     float a = roughness * roughness;
     float a2 = a * a;
-    float denom = NdotH * NdotH * ( a2 - 1.0 ) + 1.0;
-    return a2 / max( PBR_PI * denom * denom, 1e-4 );
+    // denom >= a2 for any NdotH in [0,1], so the guard only has to keep it off zero. It used to clamp the whole
+    // PI*denom^2 at 1e-4, which bit below roughness ~0.27: the peak D = 1/(PI*a2) collapsed to a2/1e-4
+    // (roughness 0.2: 16 instead of 199; 0.045: 0.04 instead of 77,600), so the glossiest surfaces lost their
+    // highlight. The caller's kMaxSpecularBrdf caps the real peak.
+    float denom = max( NdotH * NdotH * ( a2 - 1.0 ) + 1.0, 1e-7 );
+    return a2 / ( PBR_PI * denom * denom );
 }
 float  PBR_GeometrySchlickGGX( float NdotX, float roughness )
 {

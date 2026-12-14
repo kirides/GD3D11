@@ -217,7 +217,7 @@ void D3D12GraphicsEngine::RenderSimpleSSAO() {
         float Radius, Bias, Intensity; int NumSamples;
         float InvResX, InvResY, _padX, _padY;
     } cb = {
-        projM._11, projM._22, projM._33, projM._43,
+        projM._11, projM._22, projM._33, projM._34,
         sao.Radius, sao.Bias, sao.Intensity, sao.NumSamples,
         1.0f / m_AoResourceSize.x, 1.0f / m_AoResourceSize.y, 0.0f, 0.0f
     };
@@ -245,7 +245,7 @@ void D3D12GraphicsEngine::RenderSimpleSSAO() {
 
     // --- Blur pass 1 (horizontal): m_AOMask -> m_AOBlurTemp ---
     {
-        BlurCB blurCb = { 1.0f / m_AoResourceSize.x, 1.0f / m_AoResourceSize.y, 1.0f, 0.0f, projM._33, projM._43, sao.BlurSharpness, 0.0f };
+        BlurCB blurCb = { 1.0f / m_AoResourceSize.x, 1.0f / m_AoResourceSize.y, 1.0f, 0.0f, projM._33, projM._34, sao.BlurSharpness, 0.0f };
         m_CmdList->SetComputeRoot32BitConstants( 0, 8, &blurCb, 0 );
         m_CmdList->SetComputeRootDescriptorTable( 1, GetSrvGpuHandle( m_AOBlurHPairSlot ) );   // t0=AOMask, t1=depth
         m_CmdList->SetComputeRootDescriptorTable( 2, GetSrvGpuHandle( m_AOBlurTempUavSlot ) );
@@ -260,7 +260,7 @@ void D3D12GraphicsEngine::RenderSimpleSSAO() {
 
     // --- Blur pass 2 (vertical): m_AOBlurTemp -> m_AOMask (final) ---
     {
-        BlurCB blurCb = { 1.0f / m_AoResourceSize.x, 1.0f / m_AoResourceSize.y, 0.0f, 1.0f, projM._33, projM._43, sao.BlurSharpness, 0.0f };
+        BlurCB blurCb = { 1.0f / m_AoResourceSize.x, 1.0f / m_AoResourceSize.y, 0.0f, 1.0f, projM._33, projM._34, sao.BlurSharpness, 0.0f };
         m_CmdList->SetComputeRoot32BitConstants( 0, 8, &blurCb, 0 );
         m_CmdList->SetComputeRootDescriptorTable( 1, GetSrvGpuHandle( m_AOBlurVPairSlot ) );   // t0=AOBlurTemp, t1=depth
         m_CmdList->SetComputeRootDescriptorTable( 2, GetSrvGpuHandle( m_AOMaskUavSlot ) );

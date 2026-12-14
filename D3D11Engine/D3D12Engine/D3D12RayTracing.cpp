@@ -1645,7 +1645,7 @@ struct D3D12RayTracing::Impl {
         cb.PixelAngle = 2.0f / ( std::max( std::abs( in.Projection._22 ), 1e-4f ) * h );
         // The cluster Z basis BindFrameLights gives the lit passes, or the mask indexes other lights
         cb.ProjA = in.Projection._33;
-        cb.ProjB = in.Projection._43;
+        cb.ProjB = in.Projection._34;
         cb.NearZ = in.NearZ;
         cb.FarZ = in.FarZ;
         cb.RawIndex = filter ? RawMaskUav : 0;

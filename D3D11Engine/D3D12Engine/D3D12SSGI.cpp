@@ -114,7 +114,7 @@ void D3D12GraphicsEngine::UploadSsgiConstants() {
     cb.HalfResY = static_cast<float>( m_SsgiSize.y );
     const XMFLOAT4X4& projM = Engine::GAPI->GetProjectionMatrix();
     cb.ProjA = projM._33;
-    cb.ProjB = projM._43;
+    cb.ProjB = projM._34;
     cb.Saturation = Engine::GAPI->GetRendererState().RendererSettings.GiLook.Saturation;
     cb.FogGlow = Engine::GAPI->GetRendererState().RendererSettings.GiLook.FogGlow;
     memcpy( m_ShadowCBMapped[m_FrameIndex] + kSsgiCbOffset, &cb, sizeof( cb ) );
@@ -148,7 +148,7 @@ void D3D12GraphicsEngine::RenderSSGI() {
         rc.HalfW = static_cast<UINT>( m_SsgiSize.x );
         rc.HalfH = static_cast<UINT>( m_SsgiSize.y );
         rc.ProjA = projM._33;
-        rc.ProjB = projM._43;
+        rc.ProjB = projM._34;
         rc.Radius = std::max( 0.5f, settings.Radius ) * 100.0f;
         rc.Thickness = 50.0f;
         rc.RayCount = quality.Rays;
