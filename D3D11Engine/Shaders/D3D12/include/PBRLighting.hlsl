@@ -595,7 +595,9 @@ float3x3 CotangentFrame( float3 N, float3 dp1, float3 dp2, float2 duv1, float2 d
     float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
     float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
     T = -T;
-    float invmax = rsqrt( max( dot( T, T ), dot( B, B ) ) );
+    // Collapsed UVs (duv1 = duv2 = 0) give T = B = 0, and rsqrt(0) * 0 is NaN; the floor turns that into the frame
+    // (0, 0, N), so the sampled normal degrades to N instead of poisoning every lighting term.
+    float invmax = rsqrt( max( max( dot( T, T ), dot( B, B ) ), 1e-30 ) );
     return float3x3( T * invmax, B * invmax, N );
 }
 // strength scales the unpacked XY before Z is reconstructed — 1.0 is a full-strength normalmap; a lower value

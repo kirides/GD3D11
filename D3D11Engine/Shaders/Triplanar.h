@@ -21,7 +21,9 @@ float3x3 cotangent_frame( float3 N, float3 p, float2 uv )
 	//B *= -1;
  
     // construct a scale-invariant frame 
-    float invmax = rsqrt( max( dot(T,T), dot(B,B) ) );
+    // Collapsed UVs (duv1 = duv2 = 0) give T = B = 0, and rsqrt(0) * 0 is NaN; the floor turns that into the frame
+    // (0, 0, N), so the sampled normal degrades to N instead of poisoning every lighting term.
+    float invmax = rsqrt( max( max( dot(T,T), dot(B,B) ), 1e-30f ) );
     return float3x3( T * invmax, B * invmax, N );
 }
 
