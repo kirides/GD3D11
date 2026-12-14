@@ -67,9 +67,10 @@ namespace {
                 auto jitter = engine.GetPfxRenderer()->GetTAAEffect()->GetJitterOffsetUnscaled();
                 const auto inputSize = engine.GetResolution();
 
-                float fovY, fovX;
+                // zCCamera::GetFOV returns ( horizontal, vertical ); FFX wants the vertical angle.
+                float fovX, fovY;
                 auto cam = ((zCCamera*)oCGame::GetGame()->_zCSession_camera);
-                cam->GetFOV( fovY, fovX );
+                cam->GetFOV( fovX, fovY );
 
                 // With ENABLE_DEPTH_INVERTED | ENABLE_DEPTH_INFINITE flags,
                 // FSR expects inverted metrics: cameraNear=FLT_MAX (infinity),

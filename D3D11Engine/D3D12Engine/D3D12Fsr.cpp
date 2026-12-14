@@ -761,7 +761,8 @@ void D3D12GraphicsEngine::RenderFsrUpscale() {
         float fovA = 90.0f, fovB = 90.0f;
         zCCamera* cam = zCCamera::GetCamera();
         if ( cam ) cam->GetFOV( fovA, fovB );
-        const float fovY = XMConvertToRadians( fovA );
+        // zCCamera::GetFOV returns ( horizontal, vertical ); FFX wants the vertical angle.
+        const float fovY = XMConvertToRadians( fovB );
         const float cameraFar = std::max( cam ? cam->GetNearPlane() : 0.01f, 0.075f );   // FFX wants >= 0.075
 
         // Exposure stays null (AUTO_EXPOSURE) and so does transparency-and-composition (nothing writes one).
