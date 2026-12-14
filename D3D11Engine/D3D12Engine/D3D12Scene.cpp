@@ -1717,7 +1717,7 @@ void D3D12GraphicsEngine::BindFrameLights( UINT srvParam, UINT countParam, UINT 
 	// ProjA/ProjB/NearZ/FarZ feed PBRLighting.hlsl's ComputeZSlice; must match DispatchLightCulling's CullCB exactly.
 	const XMFLOAT4X4& projM = Engine::GAPI->GetProjectionMatrix();
 	cb.ProjA = projM._33;
-	cb.ProjB = projM._43;
+	cb.ProjB = projM._34;
 	cb.NearZ = Engine::GAPI->GetNearPlane();
 	cb.FarZ = GetClusterFarZ();
 	m_CmdList->SetGraphicsRootConstantBufferView( countParam, AllocLightCb( cb ) );
