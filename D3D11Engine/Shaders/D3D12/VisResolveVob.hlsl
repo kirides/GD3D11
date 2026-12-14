@@ -84,7 +84,7 @@ ResolvedVobVertex ResolveVobVertex( GD_HEAP_BAB_T vb, uint vertexIndex, bool att
     {
         const float3 local = VobWindDisplaceEx( f.pos, inst.wind, inst.world, WindGlobalTime, false, w );
         r.wpos = mul( inst.world, float4( local, 1.0 ) );
-        r.wpos += MaterialWaveOffset( r.wpos, MatDiffuseIndex, false );
+        r.wpos += ObjectWaveOffset( r.wpos, MatDiffuseIndex, false );
         r.wnrm = mul( (float3x3)inst.world, VobWindNormal( f.pos, f.nrm, inst.wind, inst.world, WindGlobalTime, w ) );
     }
     r.uv = f.uv;

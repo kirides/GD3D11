@@ -142,7 +142,7 @@ VS_OUT VSMain( VS_ENTRY_IN e )
     float3 localPos = ApplyVobWind( i.pos, i.iwind, i.iworld, WindGlobalTime );
 
     float3 worldPos = mul( i.iworld, float4( localPos, 1.0 ) );
-    worldPos += MaterialWaveOffset( worldPos, MatDiffuseIndex, false );   // same in VSDepth
+    worldPos += ObjectWaveOffset( worldPos, MatDiffuseIndex, false );   // same in VSDepth
     o.clip = mul( float4( worldPos, 1.0 ), ViewProj );
     o.uv  = i.uv;
     o.col = i.icolor;
@@ -225,7 +225,7 @@ VS_DEPTH_OUT VSDepth( VS_DEPTH_ENTRY_IN e )
     VOB_CMD_VS_STORE( o );
     float3 localPos = ApplyVobWind( i.pos, i.iwind, i.iworld, WindGlobalTime );
     float3 worldPos = mul( i.iworld, float4( localPos, 1.0 ) );
-    worldPos += MaterialWaveOffset( worldPos, MatDiffuseIndex, false );
+    worldPos += ObjectWaveOffset( worldPos, MatDiffuseIndex, false );
     o.clip = mul( float4( worldPos, 1.0 ), ViewProj );
     o.uv = i.uv;
     return o;
@@ -497,7 +497,7 @@ VS_GBUF_OUT VSDepthGBuf( VS_GBUF_ENTRY_IN e )
     VOB_CMD_VS_STORE( o );
     float3 localPos = ApplyVobWind( i.pos, i.iwind, i.iworld, WindGlobalTime );
     float3 worldPos = mul( i.iworld, float4( localPos, 1.0 ) );
-    worldPos += MaterialWaveOffset( worldPos, MatDiffuseIndex, false );
+    worldPos += ObjectWaveOffset( worldPos, MatDiffuseIndex, false );
     o.clip = mul( float4( worldPos, 1.0 ), ViewProj );
     o.uv   = i.uv;
     o.wnrm = mul( (float3x3)i.iworld, ApplyVobWindNormal( i.pos, i.nrm, i.iwind, i.iworld, WindGlobalTime ) );
@@ -513,7 +513,7 @@ VS_GBUF_OUT VSDepthGBuf( VS_GBUF_ENTRY_IN e )
     // player position is tracked), which under-reports motion only very close to the player.
     float3 prevLocalPos = ApplyVobWind( i.pos, i.iwind, i.iworld, WindPrevGlobalTime );
     float3 prevWorldPos = mul( i.iprev, float4( prevLocalPos, 1.0 ) );
-    prevWorldPos += MaterialWaveOffset( prevWorldPos, MatDiffuseIndex, true );
+    prevWorldPos += ObjectWaveOffset( prevWorldPos, MatDiffuseIndex, true );
     o.prevClip = mul( float4( prevWorldPos, 1.0 ), PrevViewProj );
 #endif
     o.inst = i.iid;

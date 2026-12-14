@@ -187,7 +187,10 @@ bool MaterialFx::FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot,
         }
     }
     // The clock only ticks while something waves, so a still table isn't re-uploaded every frame
-    if ( anyWave ) GetWaveTimes( table[0].WaveTimeMs, table[0].Wave[0] );
+    if ( anyWave ) {
+        GetWaveTimes( table[0].WaveTimeMs, table[0].Wave[0] );
+        table[0].Wave[1] = Engine::GAPI->GetRendererState().RendererSettings.ObjectMaterialWaves ? 1.0f : 0.0f;
+    }
     if ( count == g_UploadedCount && memcmp( table, g_Uploaded.data(), count * sizeof( Entry ) ) == 0 ) return false;
     memcpy( g_Uploaded.data(), table, count * sizeof( Entry ) );
     g_UploadedCount = count;

@@ -2540,7 +2540,8 @@ void D3D11GraphicsEngine::BindMaterialFx( zCMaterial* mat, bool objectFx ) {
     float2 offset;
     if ( MaterialFx::GetOffset( mat, offset ) ) cb.TexAniOffset = XMFLOAT2( offset.x, offset.y );
     float4 wave;
-    if ( MaterialFx::GetWave( mat, wave ) ) {
+    // ZenGin only waves world polygons; objects follow ObjectMaterialWaves
+    if ( ( !objectFx || Engine::GAPI->GetRendererState().RendererSettings.ObjectMaterialWaves ) && MaterialFx::GetWave( mat, wave ) ) {
         cb.Wave = wave;
         MaterialFx::GetWaveTimes( cb.WaveTimeMs, cb.WavePrevTimeMs );
     } else if ( m_WaveSourceSRV && MaterialFx::IsWaveBorder( mat )

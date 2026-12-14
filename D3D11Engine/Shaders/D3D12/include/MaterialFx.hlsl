@@ -19,7 +19,8 @@ struct MaterialFxEntry
     uint   EnvCubeSlot;   // entry 0: the reflection cube, 0xFFFFFFFF = env mapping off
     float  EnvGlobal;     // entry 0: sky-fog luma * user strength
     float  WaveTimeMs;    // entry 0: this frame's wave clock
-    float4 Wave;          // { amplitude (0 = none), grid, time scale, wall }; entry 0: .x = last frame's clock
+    float4 Wave;          // { amplitude (0 = none), grid, time scale, wall }; entry 0: .x = last frame's clock,
+                          // .y = 1 when static VOBs wave too (ObjectMaterialWaves)
 };
 
 /** The SRV heap slot of a packed diffuse index. */
@@ -141,6 +142,22 @@ float3 WorldTessWaveOffset( float3 positionWorld, uint3 cornerSrc, float3 bary, 
             + bary.z * MaterialSlotWaveOffset( positionWorld, cornerSrc.z, previous );
     }
     return MaterialWaveOffset( positionWorld, packedDiffuse, previous );
+}
+
+/** MaterialWaveOffset for a static VOB vertex. ZenGin only waves world polygons, so objects stay still unless
+    ObjectMaterialWaves is on. */
+float3 ObjectWaveOffset( float3 positionWorld, uint packedDiffuse, bool previous )
+{
+    float3 offset = float3( 0.0, 0.0, 0.0 );
+    const uint slot = packedDiffuse >> kMaterialFxSlotShift;
+    [branch]
+    if ( slot != 0 )
+    {
+        StructuredBuffer<MaterialFxEntry> table = GD_HEAP( kMaterialFxTableSlot );
+        [branch]
+        if ( table[0].Wave.y > 0.5 ) offset = MaterialWaveOffset( positionWorld, packedDiffuse, previous );
+    }
+    return offset;
 }
 
 /** `uv` shifted by the material's scroll offset this frame. */

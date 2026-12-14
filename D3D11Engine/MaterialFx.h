@@ -26,7 +26,7 @@ namespace MaterialFx {
         uint32_t EnvCubeSlot;   // entry 0: the reflection cube, 0xFFFFFFFF = env mapping off
         float EnvGlobal;        // entry 0: sky-fog luma * EnvMappingStrength
         float WaveTimeMs;       // entry 0: this frame's wave clock
-        float Wave[4];          // see GetWave; entry 0: [0] = the previous frame's wave clock
+        float Wave[4];          // see GetWave; entry 0: [0] = the previous frame's wave clock, [1] = 1 when objects wave too
     };
     static_assert( sizeof( Entry ) == 48, "must match MaterialFx.hlsl" );
 

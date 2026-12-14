@@ -505,6 +505,7 @@ void ImGuiEditorView::RenderVobSettingsDialog() {
             ImGui::Text("%s: %s", "Wave Mode", builder.c_str());
             ImGui::Text("%s: %f", "Wave Speed", mat->GetWaveSpeed());
             ImGui::Text("%s: %f", "Wave Max Amplitude", mat->GetWaveMaxAmplitude());
+            ImGui::Text("%s: %f", "Wave Grid Size", mat->GetWaveGridSize());
             const auto col = zColor( mat->GetColor() );
             ImGui::Text("%s: r(%d), g(%d), b(%d), a(%d)", "Color", col.bgra.r, col.bgra.g, col.bgra.b, col.bgra.alpha );
             ImGui::SeparatorText("Flags");

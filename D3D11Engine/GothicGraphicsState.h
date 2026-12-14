@@ -1069,6 +1069,7 @@ struct GothicRendererSettings {
         RunInSpacerNet = false;
         BinkVideoRunning = false;
         WaterWaves = WATER_WAVES_ORIGINAL;
+        ObjectMaterialWaves = false;
         WaterSimulation = WATER_SIM_OFF;
         WaterTessellation = false;
         WaterTessellationMaxFactor = 64;
@@ -1604,6 +1605,7 @@ struct GothicRendererSettings {
     bool RunInSpacerNet;
     bool BinkVideoRunning;
     E_WaterWaves WaterWaves;
+    bool ObjectMaterialWaves;            // waveMode on static VOB meshes too; ZenGin only waves world polygons
     E_WaterSimulation WaterSimulation;   // FFT ocean on MT_Ocean; overrides WaterWaves there. Quality change reallocates.
     bool WaterTessellation;              // D3D12/Vulkan: distance-adaptive tessellation of water in the DX11 wave mode; presplit needs a world reload
     int WaterTessellationMaxFactor;      // hull-shader cap, 4..64
