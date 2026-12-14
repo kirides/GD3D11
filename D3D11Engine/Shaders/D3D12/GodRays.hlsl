@@ -24,6 +24,13 @@ cbuffer GodRayMaskCB : register( b0 )
     uint GRM_Pad;
 };
 
+// Non-finite -> 0, finite clamped to [0, 4096], as the bloom prefilter: the 64-tap march would otherwise smear one
+// Inf/NaN sky texel into a streak along its whole ray. Exponent-bit test, so no compiler can drop it.
+float SanitizeGodRayChannel( float v )
+{
+    return ( ( asuint( v ) & 0x7F800000u ) == 0x7F800000u ) ? 0.0f : clamp( v, 0.0f, 4096.0f );
+}
+
 [numthreads(8, 8, 1)]
 void CSMask( uint3 DTid : SV_DispatchThreadID )
 {
@@ -45,7 +52,7 @@ void CSMask( uint3 DTid : SV_DispatchThreadID )
     // Reversed-Z: depth == 0 means nothing was rasterized there, i.e. the sky — that's the only light source
     // the rays may originate from. Same threshold D3D11's CS_PFX_GodRayMask uses.
     if ( depth < 0.00001f )
-        outputTex[DTid.xy] = color;
+        outputTex[DTid.xy] = float4( SanitizeGodRayChannel( color.r ), SanitizeGodRayChannel( color.g ), SanitizeGodRayChannel( color.b ), SanitizeGodRayChannel( color.a ) );
     else
         outputTex[DTid.xy] = float4( 0, 0, 0, 0 );
 }
