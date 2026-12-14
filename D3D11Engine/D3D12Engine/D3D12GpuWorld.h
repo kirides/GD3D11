@@ -111,6 +111,8 @@ private:
         const MeshKey* Key = nullptr;
         MaterialGpu Gpu = {};
         uint32_t LastTouch = 0;
+        uint32_t BoxFirst = 0, BoxCount = 0;   // -> m_MaterialBoxes: where the material is drawn
+        float LoadKey = 0.0f;    // TextureLoadPriority key while queued and not ready
         bool Ready = false;      // the texture is cached in (or there is none)
         bool Animated = false;   // GetAniTexture moves on over time
         bool Queued = false;
@@ -135,6 +137,8 @@ private:
     std::vector<Material> m_Materials;
     std::vector<uint32_t> m_DirtyMaterials;
     std::vector<uint32_t> m_Queue;
+    std::vector<uint32_t> m_QueueKeep;
+    std::vector<std::pair<DirectX::XMFLOAT3, DirectX::XMFLOAT3>> m_MaterialBoxes;   // mesh bounds, grouped by material
     uint32_t m_RefreshCursor = 0;
     uint32_t m_HeightEpoch = 0;   // D3D12GraphicsEngine::m_HeightPartitionEpoch the materials were last resolved against
     size_t m_MeshCount = 0, m_ClusterCount = 0, m_SectionCount = 0;

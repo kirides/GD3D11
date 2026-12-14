@@ -939,6 +939,9 @@
     <ClInclude Include="TextureStreamer.h">
       <Filter>Engine</Filter>
     </ClInclude>
+    <ClInclude Include="TextureLoadPriority.h">
+      <Filter>Engine</Filter>
+    </ClInclude>
     <ClInclude Include="TextureHeaders.h">
       <Filter>Engine</Filter>
     </ClInclude>
@@ -1368,6 +1371,9 @@
       <Filter>Engine\D3D12</Filter>
     </ClCompile>
     <ClCompile Include="TextureStreamer.cpp">
+      <Filter>Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="TextureLoadPriority.cpp">
       <Filter>Engine</Filter>
     </ClCompile>
     <ClCompile Include="TextureHeaders.cpp">

@@ -175,6 +175,7 @@ private:
         uint32_t SlotBase = 0, SlotCount = 0;
         uint32_t TemplateBase = 0, TemplateCapacity = 0, TemplateUsed = 0;
         uint32_t LastSeen = 0, LastTouch = 0;
+        float    LoadKey = 0.0f;   // TextureLoadPriority key while queued and not ready
         uint16_t WaitFrames = 0;
         uint8_t  State = 0;        // kVisual*
         bool     Queued = false;   // in m_BuildQueue
@@ -260,6 +261,7 @@ void MoveVisualToCpu( uint32_t v );
     std::vector<uint32_t> m_DirtySlots;
     std::vector<uint32_t> m_DirtyVisuals;
     std::vector<uint32_t> m_BuildQueue;
+    std::vector<uint32_t> m_BuildQueueKeep;
     std::vector<uint32_t> m_CasterRefresh;
     size_t m_CasterRefreshCursor = 0;
     std::vector<uint32_t> m_MorphSlots;   // slots whose visual is a morph mesh

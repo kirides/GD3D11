@@ -20,6 +20,7 @@
 #include "../WorldConverter.h"
 #include "../SharedVisualRegistry.h"
 #include "../PointLightSlotSelector.h"
+#include "../TextureLoadPriority.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -955,16 +956,43 @@ void D3D12GpuScene::ProcessFeedback() {
         }
     }
 
-    // Unbuilt visuals first; touches of ready ones can wait a frame.
-    std::stable_partition( m_BuildQueue.begin(), m_BuildQueue.end(),
-        [this]( uint32_t v ) { return m_Visuals[v].State != kVisualReady; } );
-    const size_t n = std::min<size_t>( m_BuildQueue.size(), kBuildsPerFrame );
-    for ( size_t i = 0; i < n; ++i ) {
-        const uint32_t v = m_BuildQueue[i];
-        m_Visuals[v].Queued = false;
-        BuildTemplates( v, true );
+    // Unbuilt visuals first; touches of ready ones can wait a frame. Among the unbuilt the nearest instance
+    // first, and only as many as TextureLoadPriority lets this frame load (shared with the GPU world's queue).
+    const bool nearFirst = Engine::GAPI->GetRendererState().RendererSettings.TextureLoadNearFirst;
+    constexpr float kNoLiveSlot = 3.4e38f;
+    for ( uint32_t v : m_BuildQueue ) {
+        Visual& vis = m_Visuals[v];
+        float key = kNoLiveSlot;
+        for ( uint32_t slot = vis.SlotBase; slot < vis.SlotBase + vis.SlotCount && slot < m_SlotSphere.size(); ++slot ) {
+            if ( m_SlotState[slot] == kSlotGone ) continue;
+            const XMFLOAT4& sp = m_SlotSphere[slot];
+            key = std::min( key, TextureLoadPriority::KeyForSphere( XMFLOAT3( sp.x, sp.y, sp.z ), sp.w ) );
+        }
+        vis.LoadKey = key < kNoLiveSlot ? key : TextureLoadPriority::kNeutralKey;
     }
-    m_BuildQueue.erase( m_BuildQueue.begin(), m_BuildQueue.begin() + n );
+    if ( nearFirst ) std::ranges::stable_sort( m_BuildQueue, {}, [this]( uint32_t v ) {
+        return std::pair( m_Visuals[v].State == kVisualReady, m_Visuals[v].LoadKey ); } );
+    else std::stable_partition( m_BuildQueue.begin(), m_BuildQueue.end(), [this]( uint32_t v ) { return m_Visuals[v].State != kVisualReady; } );
+    m_BuildQueueKeep.clear();
+    size_t done = 0;
+    for ( uint32_t v : m_BuildQueue ) {
+        Visual& vis = m_Visuals[v];
+        const bool ready = vis.State == kVisualReady;
+        if ( done >= kBuildsPerFrame || ( !ready && !TextureLoadPriority::MayLoad( vis.LoadKey ) ) ) {
+            if ( !ready ) TextureLoadPriority::Defer( vis.LoadKey );
+            m_BuildQueueKeep.push_back( v );
+            continue;
+        }
+        ++done;
+        vis.Queued = false;
+        const float key = vis.LoadKey;
+        TextureLoadPriority::Scope origin( key );   // TextureStreamer orders its jobs by it
+        if ( ready ) { BuildTemplates( v, true ); continue; }
+        const auto t0 = std::chrono::steady_clock::now();
+        BuildTemplates( v, true );
+        TextureLoadPriority::Charge( key, std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count() );
+    }
+    m_BuildQueue.swap( m_BuildQueueKeep );
 }
 
 

@@ -956,6 +956,8 @@ struct GothicRendererSettings {
         TextureStreamingThreads = 3;
         TextureStreamingBudgetMB = 1536;
         TextureStreamingTiles = true;
+        TextureLoadNearFirst = true;
+        TextureLoadBudgetMs = 6.0f;
         UseGpuUploadConstants = false;
         UseGpuUploadVertices = false;
         UseGpuUploadDrawArgs = false;
@@ -1343,6 +1345,10 @@ struct GothicRendererSettings {
     int TextureStreamingThreads;
     int TextureStreamingBudgetMB;
     bool TextureStreamingTiles;   // full chains >= 1024 as tiled textures (D3D12 tier 2+)
+    /** D3D12/Vulkan: textures nearest to the camera load first (TextureLoadPriority). */
+    bool TextureLoadNearFirst;
+    /** D3D12/Vulkan: synchronous texture loading a frame may do before the rest waits for the next frame (0 = no cap). */
+    float TextureLoadBudgetMs;
     // Same switch for the other per-frame ring classes (see GpuRing in D3D12GraphicsEngine.h): root constant
     // buffers, the UI/FX/line vertex streams, and the ExecuteIndirect argument rings (D3D12 only). Read at startup.
     bool UseGpuUploadConstants;

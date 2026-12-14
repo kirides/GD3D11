@@ -38,6 +38,7 @@
 #include "D3D11GraphicsEngine.h"
 #include "D3D11_Helpers.h"
 #include "TextureStreamer.h"
+#include "TextureLoadPriority.h"
 
 namespace ImGui {
     void TextUnformatted( const wchar_t* text ) {
@@ -1911,6 +1912,15 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
                 st.WithFeedback, st.TrimmedTotal );
             ImGui::Text( "tiled: %u textures, %llu grown in place", st.Tiled, st.GrownTotal );
             ImGui::Unindent();
+        }
+        ImGui::Checkbox( "Load nearest textures first", &settings.TextureLoadNearFirst );
+        ImGui::SetItemTooltip( "D3D12/Vulkan: when many textures are missing at once (after a teleport or loading a game),\n"
+            "the ones on the nearest objects load first. Applies to ZENGIN loading and to texture streaming." );
+        ImGui::SliderFloat( "Texture loading per frame (ms)", &settings.TextureLoadBudgetMs, 0.0f, 50.0f, "%.1f" );
+        ImGui::SetItemTooltip( "D3D12/Vulkan: how long a frame may spend loading new world and VOB textures; the rest waits\n"
+            "for the next frames (they draw untextured until then). 0 = no limit. Ignored on save/load screens." );
+        if ( const TextureLoadPriority::Stats tl = TextureLoadPriority::GetStats(); tl.LoadedTotal ) {
+            ImGui::Text( "texture loads %llu, %u waiting, %.2f ms average", tl.LoadedTotal, tl.DeferredFrame, tl.AvgLoadMs );
         }
         ImGui::Checkbox( "Vertex pulling (world mesh)", &settings.VertexPulling );
         ImGui::SetItemTooltip( "D3D12/Vulkan: read the world mesh vertices in the vertex shader instead of through the\n"

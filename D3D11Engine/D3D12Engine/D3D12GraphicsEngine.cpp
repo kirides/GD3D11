@@ -40,6 +40,7 @@ using Microsoft::WRL::ComPtr;
 #include "D3D12MipFeedback.h"
 #include "D3D12GpuTimers.h"
 #include "../TextureStreamer.h"
+#include "../TextureLoadPriority.h"
 #include "../RHI/GpuDebug.h"
 #include "D3D12MeshArena.h"
 #include "D3D12RayTracing.h"
@@ -2586,6 +2587,7 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     Engine::GAPI->SetFrameProcessedTexturesReady();
     Engine::GAPI->LeaveResourceCriticalSection();
     TextureStreamer::OnBeginFrame();
+    TextureLoadPriority::BeginFrame();
 
     HRESULT hr = m_CmdAllocators[m_FrameIndex]->Reset();
     if ( FAILED( hr ) ) {

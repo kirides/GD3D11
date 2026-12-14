@@ -15,6 +15,7 @@
 #include "../MaterialFx.h"
 #include "../zCTexture.h"
 #include "../zTypes.h"
+#include "../TextureLoadPriority.h"
 
 using Microsoft::WRL::ComPtr;
 using namespace DirectX;
@@ -151,6 +152,7 @@ void D3D12GpuWorld::Reset() {
     m_Materials.clear();
     m_DirtyMaterials.clear();
     m_Queue.clear();
+    m_MaterialBoxes.clear();
     m_RefreshCursor = 0;
     m_MeshCount = m_ClusterCount = m_SectionCount = 0;
     m_Capacity = 0;
@@ -226,6 +228,7 @@ bool D3D12GpuWorld::Build( Rhi::CmdList& cmd ) {
     std::vector<ConeGpu> cones;
     std::map<std::pair<zCMaterial*, MaterialInfo*>, uint32_t> materialIndex;
     std::vector<MeshCluster> sorted;
+    std::vector<std::pair<uint32_t, std::pair<XMFLOAT3, XMFLOAT3>>> materialBoxes;   // for nearest-first loading
     for ( auto& [x, row] : worldSections ) {
         for ( auto& [y, section] : row ) {
             const uint32_t sectionIndex = static_cast<uint32_t>( sections.size() );
@@ -260,6 +263,7 @@ bool D3D12GpuWorld::Build( Rhi::CmdList& cmd ) {
                         mn.size() < 256 ? std::string( mn ) : std::string( "?" ), reinterpret_cast<uintptr_t>( key.Texture ),
                         mesh->BaseIndexLocation, mesh->Indices.size(), flags, box.Min.x, box.Min.y, box.Min.z, box.Max.x, box.Max.y, box.Max.z );
                 }
+                materialBoxes.push_back( { it->second, { box.Min, box.Max } } );
                 MeshGpu mg = {};
                 mg.ClusterFirst = static_cast<uint32_t>( clusters.size() );
                 mg.MaterialIndex = it->second;
@@ -295,6 +299,16 @@ bool D3D12GpuWorld::Build( Rhi::CmdList& cmd ) {
     m_SectionCount = sections.size();
     // A run covers at least one cluster, so neither list can hold more commands than there are clusters.
     m_Capacity = static_cast<UINT>( clusters.size() );
+
+    std::ranges::stable_sort( materialBoxes, {}, &decltype( materialBoxes )::value_type::first );
+    m_MaterialBoxes.clear();
+    m_MaterialBoxes.reserve( materialBoxes.size() );
+    for ( const auto& [mi, box] : materialBoxes ) {
+        Material& m = m_Materials[mi];
+        if ( m.BoxCount == 0 ) m.BoxFirst = static_cast<uint32_t>( m_MaterialBoxes.size() );
+        ++m.BoxCount;
+        m_MaterialBoxes.push_back( box );
+    }
 
     std::vector<MaterialGpu> materials( m_Materials.size() );
     for ( uint32_t i = 0; i < m_Materials.size(); ++i ) {
@@ -440,14 +454,40 @@ void D3D12GpuWorld::ProcessFeedback() {
             m_Queue.push_back( i );
         }
     }
-    // Unresolved first: they draw with the fallback slots until then.
-    std::stable_partition( m_Queue.begin(), m_Queue.end(), [this]( uint32_t i ) { return !m_Materials[i].Ready; } );
-    const size_t n = std::min<size_t>( m_Queue.size(), kResolvesPerFrame );
-    for ( size_t q = 0; q < n; ++q ) {
-        m_Materials[m_Queue[q]].Queued = false;
-        Resolve( m_Queue[q], true );
+    // Unresolved first: they draw with the fallback slots until then. Among them the nearest first, and only as
+    // many loads as TextureLoadPriority lets this frame have (shared with the GPU scene's queue).
+    const bool nearFirst = Engine::GAPI->GetRendererState().RendererSettings.TextureLoadNearFirst;
+    constexpr float kNoBox = 3.4e38f;
+    for ( uint32_t i : m_Queue ) {
+        Material& m = m_Materials[i];
+        float key = TextureLoadPriority::kNeutralKey;
+        if ( m.BoxCount ) {
+            key = kNoBox;
+            for ( uint32_t b = m.BoxFirst; b < m.BoxFirst + m.BoxCount; ++b )
+                key = std::min( key, TextureLoadPriority::KeyForBox( m_MaterialBoxes[b].first, m_MaterialBoxes[b].second ) );
+        }
+        m.LoadKey = key;
     }
-    m_Queue.erase( m_Queue.begin(), m_Queue.begin() + n );
+    if ( nearFirst ) std::ranges::stable_sort( m_Queue, {}, [this]( uint32_t i ) { return std::pair( m_Materials[i].Ready, m_Materials[i].LoadKey ); } );
+    else std::stable_partition( m_Queue.begin(), m_Queue.end(), [this]( uint32_t i ) { return !m_Materials[i].Ready; } );
+    m_QueueKeep.clear();
+    size_t done = 0;
+    for ( uint32_t i : m_Queue ) {
+        Material& m = m_Materials[i];
+        if ( done >= kResolvesPerFrame || ( !m.Ready && !TextureLoadPriority::MayLoad( m.LoadKey ) ) ) {
+            if ( !m.Ready ) TextureLoadPriority::Defer( m.LoadKey );
+            m_QueueKeep.push_back( i );
+            continue;
+        }
+        ++done;
+        m.Queued = false;
+        TextureLoadPriority::Scope origin( m.LoadKey );   // TextureStreamer orders its jobs by it
+        if ( m.Ready ) { Resolve( i, true ); continue; }
+        const auto t0 = std::chrono::steady_clock::now();
+        Resolve( i, true );
+        TextureLoadPriority::Charge( m.LoadKey, std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count() );
+    }
+    m_Queue.swap( m_QueueKeep );
 
     // What only a cascade sees is never cached in here; pick it up once something else has.
     const uint32_t count = static_cast<uint32_t>( m_Materials.size() );
