@@ -90,7 +90,9 @@ PS_OUTPUT PSMain( PS_INPUT Input )
 	float3 atmoColor = ApplyAtmosphericScatteringSky(Input.vWorldPosition) * 2.0f;
 	
 	float4 clouds = TX_Texture0.Sample(SS_Linear, 0.5f + Input.vWorldPosition.xz / 200000.0f + frac(AC_Time * 0.001f));
-	float4 night = TX_Texture1.Sample(SS_Linear, 0.5f + Input.vWorldPosition.xz / 200000.0f + frac(AC_Time * 0.0001f));
+	// Stars sit at infinity: map them by direction (dome position relative to its centre, AC_SpherePosition), not by
+	// world xz. The dome moves with the camera, so world xz made the starfield slide ~7 degrees per 100 m walked.
+	float4 night = TX_Texture1.Sample(SS_Linear, 0.5f + (Input.vWorldPosition.xz - AC_SpherePosition.xz) / 200000.0f + frac(AC_Time * 0.0001f));
 	//float cloudsAlpha = TX_Texture0.SampleLevel(SS_Linear, Input.vWorldPosition.xz / 700000.0f + frac(AC_Time * 0.001f), 5).a;
 	//atmoColor = lerp(atmoColor, clouds.r * lerp(atmoColor, 1.0f, 0.5f), cloudsAlpha / 2);
 	

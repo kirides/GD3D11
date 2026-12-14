@@ -97,7 +97,9 @@ float3 ApplySkyLayers( float3 atmoColor, float3 worldPos )
     if ( NightIndex != 0xFFFFFFFF )
     {
         Texture2D<float4> nightTex = GD_HEAP( NightIndex );
-        night = SrgbToLinear( nightTex.Sample( smpSky, 0.5f + worldPos.xz / 200000.0f + frac( AC_Time * 0.0001f ) ).rgb );
+        // Stars sit at infinity: map them by direction (dome position relative to its centre, AC_SpherePosition), not by
+        // world xz. The dome moves with the camera, so world xz made the starfield slide ~7 degrees per 100 m walked.
+        night = SrgbToLinear( nightTex.Sample( smpSky, 0.5f + ( worldPos.xz - AC_SpherePosition.xz ) / 200000.0f + frac( AC_Time * 0.0001f ) ).rgb );
     }
 
     // Overcast: grey veil over the clear sky (daytime only), clouds greyer, darker and more opaque
