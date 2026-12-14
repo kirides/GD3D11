@@ -89,7 +89,9 @@ void CSMain( uint3 DTid : SV_DispatchThreadID )
     float3 viewPos = ViewPosFromDepth( uv, rawDepth );
     float3 viewNormal = ReconstructViewNormal( viewPos, uv );
 
-    float projScale = float( outSize.y ) / ( 2.0 * ProjScale.y );
+    // Pixels per world unit at view depth 1: H * P22 / 2. ProjScale.y is P22 here; D3D11's CS_PFX_SAO divides by its
+    // 1/P22 constant, and dividing by P22 (as this port did) made the kernel 1/P22^2 (~3-4x) too small.
+    float projScale = float( outSize.y ) * ProjScale.y * 0.5;
     float screenRadius = max( Radius * projScale / abs( viewPos.z ), 3.0 );
 
     float rotAngle = InterleavedGradientNoise( float2( DTid.xy ) ) * 6.28318530718;
