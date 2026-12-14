@@ -114,7 +114,9 @@ float3 PLS_ComputePointLightLighting(
 {
     // N.H can be positive while N.L <= 0 (light behind the surface), so the highlight is gated by the lit side;
     // without it faces turned away from a torch still showed its highlight. The sun path gates by `sun` the same way.
-    float3 specBare = pow( spec, specPower ) * specIntensity * lightColor * falloff * ( ndl > 0.0f ? 1.0f : 0.0f );
+    // spec > 0 also keeps pow(0, 0) (= NaN on the GPU, exp2(-inf * 0)) out: spec power 0 is real (grass, FX maps) and
+    // static lights scale spec to 0, and the NaN zeroed the whole light after the callers' saturate().
+    float3 specBare = ( spec > 0.0f && ndl > 0.0f ? pow( spec, specPower ) : 0.0f ) * specIntensity * lightColor * falloff;
     float3 specColored = lerp( specBare, specBare * diffuseColor, specMod );
 
     float3 color = saturate( falloff * ndl * lightColor );

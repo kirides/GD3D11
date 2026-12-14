@@ -232,7 +232,9 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
     // so it doesn't produce deep shadows on ground/objects that are lit strongly by the sun.
     float ssao = TX_AO.Sample(SS_Linear, uv).r;
 
-    spec = pow(spec, specPower) * specIntensity * SQ_SunSpecularEnabled;
+    // pow(0, 0) is exp2(-inf * 0) = NaN on the GPU: grass and FX-mapped surfaces write spec power 0, and N.H <= 0
+    // gives spec 0. A zero lobe is zero; the unsaturated moon term below would otherwise carry the NaN into HDR.
+    spec = (spec > 0.0f ? pow(spec, specPower) : 0.0f) * specIntensity * SQ_SunSpecularEnabled;
     float3 specBare = spec * lightColor.rgb * sun;
     float3 specColored = saturate(lerp(specBare, specBare * diffuse.rgb, specMod));
 	

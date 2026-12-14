@@ -253,7 +253,8 @@ float3 FP_ComputeSunLighting(
     float sunStrength = dot( lightColor.rgb, float3( 0.333f, 0.333f, 0.333f ) );
     float sun = saturate( dot( normalize( SQ_LightDirectionVS ), normal ) * shadow );
 
-    spec = pow( spec, specPower ) * specIntensity * SQ_SunSpecularEnabled;
+    // pow(0, 0) is NaN on the GPU (exp2(-inf * 0)); spec power 0 is real (grass, FX maps), so a zero lobe stays zero.
+    spec = ( spec > 0.0f ? pow( spec, specPower ) : 0.0f ) * specIntensity * SQ_SunSpecularEnabled;
     float3 specBare = spec * lightColor.rgb * sun;
     float3 specColored = saturate( lerp( specBare, specBare * diffuseColor, specMod ) );
 
