@@ -315,6 +315,11 @@ namespace {
     /** Queue lock held: removes and returns the most urgent job of `q` - textures requested lately first, then
         the nearest, then (full chains) the one drawn largest. Re-keyed on every pick, so camera moves count. */
     Job TakeNext( std::vector<Job>& q ) {
+        if ( !Settings().TextureLoadNearFirst ) {   // first come, first served
+            Job job = std::move( q.front() );
+            q.erase( q.begin() );
+            return job;
+        }
         const uint32_t frame = s_FrameShared.load( std::memory_order_relaxed );
         size_t best = 0;
         bool bestStale = true;
