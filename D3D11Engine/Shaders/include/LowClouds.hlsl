@@ -532,8 +532,11 @@ float4 CompositeLowClouds( float2 uv, float targetDepth, float2 pixel )
         alpha *= 1.0f - veil * lerp( 0.08f, 0.22f, nightBlend );
     }
 
-    float sunMask = ( 1.0f - smoothstep( 0.018f, 0.060f, length( uv - LC_SunScreen.xy ) ) ) * saturate( LC_SunScreen.z );
-    float moonMask = ( 1.0f - smoothstep( 0.018f, 0.060f, length( uv - LC_MoonScreen.xy ) ) ) * saturate( LC_MoonScreen.z );
+    // Distances in screen-height units: uv.x spans width / height = P22 / P11 = InvProj.x / InvProj.y times as much, so
+    // the plain uv distance made the keep-out an ellipse about 1.8x wider than tall at 16:9.
+    float2 aspect = float2( LC_InvProj.x / LC_InvProj.y, 1.0f );
+    float sunMask = ( 1.0f - smoothstep( 0.018f, 0.060f, length( ( uv - LC_SunScreen.xy ) * aspect ) ) ) * saturate( LC_SunScreen.z );
+    float moonMask = ( 1.0f - smoothstep( 0.018f, 0.060f, length( ( uv - LC_MoonScreen.xy ) * aspect ) ) ) * saturate( LC_MoonScreen.z );
     float effectiveAlpha = min( alpha, lerp( 1.0f, 0.88f, max( sunMask, moonMask ) ) );
     float colorScale = saturate( clouds.a ) > 0.00001f ? effectiveAlpha / saturate( clouds.a ) : 0.0f;
 
