@@ -183,7 +183,10 @@ void CSTemporal( uint3 tid : SV_DispatchThreadID )
         if ( InsideUV( puv ) )
         {
             // Bilinear over the history texels whose depth matches, so edges don't drag light across
-            float2 texel = puv * float2( HalfW, HalfH ) - 0.5;
+            // Half texel i holds full pixel 2i (FullPixelOf), centred at uv (2i + 0.5) / FullW, so the inverse is
+            // (uv * FullW - 0.5) / 2. puv * HalfW - 0.5 is i - 0.25 for a still camera: every frame pulled 25% from the
+            // up-left neighbour, which the 0.9 history weight compounded into a few pixels of drift and blur.
+            float2 texel = ( puv * float2( FullW, FullH ) - 0.5 ) * 0.5;
             int2 base = int2( floor( texel ) );
             float2 f = frac( texel );
             float3 accum = 0.0;
