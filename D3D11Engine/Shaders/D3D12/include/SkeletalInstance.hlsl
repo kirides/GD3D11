@@ -64,8 +64,11 @@ void SkinVertex( float4 pos[4], float3 normal, uint4 bones, float4 weights, uint
     {
         const float3x4 bone = SkelMatrix( boneRow + bones[b] * 4 );
         skinnedPos    += weights[b] * mul( bone, float4( pos[b].xyz, 1.0 ) );
-        skinnedNormal += weights[b] * mul( (float3x3)bone, normal );
     }
+    // The softskin normal list is stored in the local space of the vertex's FIRST bone only (checked against the bind-pose
+    // wedge normals of all 135 G2 softskins). Rotating it by bones 1..3 applies other bones' rotations (they differ by
+    // 90-125 degrees in bind pose), so the weighted blend was >25 degrees off on ~16% of multi-bone vertices.
+    skinnedNormal = mul( (float3x3)SkelMatrix( boneRow + bones.x * 4 ), normal );
 }
 
 // Model space -> world; Fatness inflates along the skinned normal (D3D11's PI_ModelFatness).

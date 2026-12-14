@@ -92,8 +92,11 @@ void ApplySkinningCurrent(
 
 		float4x4 boneTransform = BT_CURR( boneIndex );
 		skinnedPos += weight * mul(float4(vPosition[i].xyz, 1.0f), boneTransform).xyz;
-		skinnedNormal += weight * mul(vNormal, (float3x3)boneTransform);
     }
+	// The softskin normal list is stored in the local space of the vertex's FIRST bone only (checked against the bind-pose
+	// wedge normals of all 135 G2 softskins). Rotating it by bones 1..3 applies other bones' rotations (they differ by
+	// 90-125 degrees in bind pose), so the weighted blend was >25 degrees off on ~16% of multi-bone vertices.
+	skinnedNormal = mul(vNormal, (float3x3)BT_CURR( boneIndices.x ));
 }
 
 void ApplySkinningPrevious(
@@ -115,8 +118,9 @@ void ApplySkinningPrevious(
 
 		float4x4 boneTransform = BT_PREV( boneIndex );
 		skinnedPos += weight * mul(float4(vPosition[i].xyz, 1.0f), boneTransform).xyz;
-		skinnedNormal += weight * mul(vNormal, (float3x3)boneTransform);
 	}
+	// The normal is in the first bone's space only (see ApplySkinningCurrent).
+	skinnedNormal = mul(vNormal, (float3x3)BT_PREV( boneIndices.x ));
 }
 
 //--------------------------------------------------------------------------------------

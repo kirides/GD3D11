@@ -77,10 +77,8 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	position += Input.Weights.w * mul(float4(Input.vPosition[3].xyz, 1), BT_CURR(Input.BoneIndices.w)).xyz;
 	
 	float3 normal = float3(0, 0, 0);
-	normal += Input.Weights.x * mul(Input.vNormal, (float3x3)BT_CURR(Input.BoneIndices.x));
-	normal += Input.Weights.y * mul(Input.vNormal, (float3x3)BT_CURR(Input.BoneIndices.y));
-	normal += Input.Weights.z * mul(Input.vNormal, (float3x3)BT_CURR(Input.BoneIndices.z));
-	normal += Input.Weights.w * mul(Input.vNormal, (float3x3)BT_CURR(Input.BoneIndices.w));
+	// The softskin normal is stored in the first bone's local space only; the other bones' rotations do not apply.
+	normal = mul(Input.vNormal, (float3x3)BT_CURR(Input.BoneIndices.x));
 	
 	Output.vPosition = float4(position, 1);
 	Output.vTexcoord2 = Input.vTex1;

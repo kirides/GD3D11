@@ -83,8 +83,9 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 
 		float4x4 boneTransform = BT_CURR( boneIndex );
 		position += weight * mul(float4(Input.vPosition[i].xyz, 1.0f), boneTransform).xyz;
-		normal += weight * mul(Input.vNormal, (float3x3)boneTransform);
 	}
+	// The softskin normal is stored in the first bone's local space only; the other bones' rotations do not apply.
+	normal = mul(Input.vNormal, (float3x3)BT_CURR(Input.BoneIndices.x));
 
 	float3 positionWorld = mul(float4(position + cbInstance.PI_ModelFatness * normal, 1), cbInstance.M_World).xyz;
 	matrix view = PCR_View[PCR_Face];
