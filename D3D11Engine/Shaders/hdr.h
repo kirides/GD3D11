@@ -105,8 +105,9 @@ float3 ACESFilmTonemap(float3 vColor, Texture2D lumTex, SamplerState samplerStat
 
 	float3 curr = ACESFilmTonemapOperator(fLumScaled*vColor);	
 	
-	float3 whiteScale = ACESFilmTonemapOperator(HDR_LumWhite);
-	float3 color = curr*whiteScale;
+	// White point maps to 1: divide by op(W) like Uncharted2 (multiplying darkened the image as LumWhite went down).
+	float3 whiteScale = 1.0f / max(ACESFilmTonemapOperator(HDR_LumWhite), 1e-4f);
+	float3 color = saturate(curr*whiteScale);
 
 	float3 retColor = color;//pow(color,1/2.2f);
 	return retColor;
@@ -199,8 +200,9 @@ float3 ACESFittedTonemap(float3 vColor, Texture2D lumTex, SamplerState samplerSt
 
 	float3 curr = ACESFittedTonemapOperator(vColor);	
 	
-	float3 whiteScale = ACESFittedTonemapOperator(HDR_LumWhite);
-	float3 color = curr*whiteScale;
+	// White point maps to 1: divide by op(W). Multiplying capped the output at op(W) (0.978 at LumWhite 11.2).
+	float3 whiteScale = 1.0f / max(ACESFittedTonemapOperator(HDR_LumWhite), 1e-4f);
+	float3 color = saturate(curr*whiteScale);
 
 	float3 retColor = color;//pow(color,1/2.2f);
 	return retColor;

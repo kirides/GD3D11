@@ -83,8 +83,10 @@ float3 ACESFilmOperator( float3 x )
 float3 ToneMap_ACESFilm( float3 x )
 {
     float3 curr = ACESFilmOperator( x );
-    float3 whiteScale = ACESFilmOperator( LumWhite );
-    return curr * whiteScale;
+    // White point maps to 1: divide by op(W) like Uncharted2 / PQ. Multiplying darkened the whole image as
+    // LumWhite went down (op saturates to 1 for W >= ~7.24, so the default white point is unchanged).
+    float3 whiteScale = 1.0 / max( ACESFilmOperator( LumWhite ), 1e-4 );
+    return saturate( curr * whiteScale );
 }
 
 // Marked "broken with gray color" in D3D11's own source (Shaders/hdr.h) — ported as-is for parity/completeness.
@@ -128,8 +130,10 @@ float3 ACESFittedOperator( float3 color )
 float3 ToneMap_ACESFitted( float3 x )
 {
     float3 curr = ACESFittedOperator( x );
-    float3 whiteScale = ACESFittedOperator( LumWhite );
-    return curr * whiteScale;
+    // White point maps to 1: divide by op(W). Multiplying capped the output at op(W) (0.978 at LumWhite 11.2), so
+    // the image never reached pure white.
+    float3 whiteScale = 1.0 / max( ACESFittedOperator( LumWhite ), 1e-4 );
+    return saturate( curr * whiteScale );
 }
 
 // AgX (Troy Sobotka's display transform, polynomial contrast fit as in three.js): Rec.2020 inset, log2 encode over
