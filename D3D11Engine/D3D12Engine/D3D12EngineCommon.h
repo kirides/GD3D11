@@ -4,6 +4,7 @@
 // in the original monolith; they are promoted here so the split TUs share ONE definition each.
 // This header is D3D12-backend-private — do not include it outside D3D12Engine/.
 #include <array>
+#include <cmath>
 #include <atomic>
 #include <cstdint>
 #include <unordered_map>
@@ -401,4 +402,20 @@ inline D3D12_RESOURCE_BARRIER TransitionBarrier( ID3D12Resource* res, D3D12_RESO
     b.Transition.StateAfter = after;
     b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     return b;
+}
+
+// ZenGin light colour (0xAARRGGBB, authored for a gamma-space renderer) -> linear RGB for the PBR light buffers.
+// The hue goes through the sRGB curve, like SunColor / FogColor / albedo in the shaders; the colour is then
+// scaled so its Rec.709 luminance equals that of the raw c/255 value. So the light keeps the brightness it had
+// when c/255 was used directly as linear (nothing to retune), and only the chromaticity becomes correct: a torch
+// at (255,153,77) was (1,.6,.3) "linear", which renders far whiter than authored; now (1.49,.47,.11), same luminance.
+inline DirectX::XMFLOAT3 GothicLightColorToLinear( uint32_t argb, float factor ) {
+    const float g[3] = { ( ( argb >> 16 ) & 0xFF ) / 255.0f, ( ( argb >> 8 ) & 0xFF ) / 255.0f, ( argb & 0xFF ) / 255.0f };
+    float l[3];
+    for ( int i = 0; i < 3; ++i )
+        l[i] = g[i] <= 0.04045f ? g[i] / 12.92f : std::pow( ( g[i] + 0.055f ) / 1.055f, 2.4f );
+    const float lumGamma = 0.2126f * g[0] + 0.7152f * g[1] + 0.0722f * g[2];
+    const float lumLinear = 0.2126f * l[0] + 0.7152f * l[1] + 0.0722f * l[2];
+    const float k = lumLinear > 1e-6f ? factor * lumGamma / lumLinear : factor;
+    return DirectX::XMFLOAT3( l[0] * k, l[1] * k, l[2] * k );
 }

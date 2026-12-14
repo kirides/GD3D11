@@ -1566,16 +1566,14 @@ void D3D12GraphicsEngine::BuildFrameLightBuffer() {
 		// Must stay exactly once per frame per light: DoAnimation advances colorAniActFrame by the frame time.
 		vob->DoAnimation();
 
-		const DWORD c = vob->GetLightColor();   // 0xAARRGGBB
-		const float r = ((c >> 16) & 0xFF) / 255.0f;
-		const float g = ((c >> 8) & 0xFF) / 255.0f;
-		const float b = (c & 0xFF) / 255.0f;
+		// sRGB-decoded hue at the raw colour's luminance (GothicLightColorToLinear): c/255 used as linear was too white
+		const XMFLOAT3 lc = GothicLightColorToLinear( vob->GetLightColor(), lightFactor );   // 0xAARRGGBB
 		const XMFLOAT3& pw = cand.pos;
 
 		GPULight& L = dst[count];
 		XMStoreFloat3( &L.PositionView, XMVector3TransformCoord( XMLoadFloat3( &pw ), view ) );
 		L.Range = cand.range;
-		L.Color = XMFLOAT4( r * lightFactor, g * lightFactor, b * lightFactor,
+		L.Color = XMFLOAT4( lc.x, lc.y, lc.z,
 			lightSettings.PointLightSpecularScale( cand.isStatic ) );
 		L.PositionWorld = pw;
 		L.ShadowCubeIndex = 0;   // 0 = unshadowed; SelectShadowedLights fills in the real HI-LO pair below

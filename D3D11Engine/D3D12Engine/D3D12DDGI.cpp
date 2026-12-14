@@ -221,10 +221,8 @@ UINT D3D12GraphicsEngine::GatherDdgiLights( const XMFLOAT3& center, float halfDi
         const float reach = halfDiagonal + range;
         if ( distSq > reach * reach ) continue;
         // Colour as last animated: visible lights ran DoAnimation this frame, the rest keep their last frame
-        const DWORD col = info->Vob->GetLightColor();
-        constexpr float lightFactor = 1.2f;   // as BuildFrameLightBuffer
-        const XMFLOAT3 color( ( ( col >> 16 ) & 0xFF ) / 255.0f * lightFactor, ( ( col >> 8 ) & 0xFF ) / 255.0f * lightFactor,
-            ( col & 0xFF ) / 255.0f * lightFactor );
+        constexpr float lightFactor = 1.2f;   // as BuildFrameLightBuffer, and the same linear conversion
+        const XMFLOAT3 color = GothicLightColorToLinear( info->Vob->GetLightColor(), lightFactor );
         s_picks.push_back( { reinterpret_cast<uintptr_t>( info->Vob ), pos, color, range, distSq, !isStatic || info->IsPFXVobLight } );
     }
     if ( Engine::GAPI->GetRendererState().RendererSettings.GiLook.EffectLights ) {
