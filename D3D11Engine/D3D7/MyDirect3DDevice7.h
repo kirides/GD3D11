@@ -10,6 +10,7 @@
 #include "../ShaderIDs.h"
 #include "../UIRenderer2D.h"
 #include "../WorldConverter.h"
+#include "../GdxSettings.h"
 
 #define GOTHIC_FVF_XYZ_DIF_T1 (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1)
 #define GOTHIC_FVF_XYZ_DIF_T1_SIZE ((3 + 1 + 2) * 4)
@@ -507,6 +508,7 @@ public:
 		ui.SetClipRect( 0, 0, 0, 0 );   // unclipped, like the full-frame viewport both engines set in OnBeginFrame
 		ui.SetBeforeFirstRecord( []( void* device ) { static_cast<MyDirect3DDevice7*>( device )->FlushFF2DBatch(); }, this );
 
+		GdxSettings::ApplyPendingChanges();   // settings API writes queued since the last frame
 		Engine::GraphicsEngine->OnBeginFrame();
 		return S_OK;
 	}

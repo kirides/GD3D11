@@ -72,3 +72,47 @@ namespace std
         }
     };
 }
+
+/** StringID whose hash ignores ASCII case: every key hashes as if it were uppercase. */
+class CIStringID {
+public:
+    consteval CIStringID( std::string_view str ) : m_hash( SID( str ) ) {}
+
+    template <size_t N>
+    consteval CIStringID( const char( &str )[N] ) : m_hash( SID( std::string_view( str, N - 1 ) ) ) {}
+
+    static constexpr CIStringID make( std::string_view str ) {
+        CIStringID id;
+        id.m_hash = SID( str );
+        return id;
+    }
+
+    constexpr operator uint32_t() const { return m_hash; }
+    constexpr bool operator==( const CIStringID& other ) const { return m_hash == other.m_hash; }
+
+private:
+    constexpr CIStringID() = default;
+    uint32_t m_hash = 0;
+
+    static constexpr char Upper( char c ) { return ( c >= 'a' && c <= 'z' ) ? static_cast<char>( c - ( 'a' - 'A' ) ) : c; }
+
+    // FNV-1a over the uppercased bytes, same constants as StringID.
+    static constexpr uint32_t SID( std::string_view str ) {
+        uint32_t hash = 2166136261u;
+        for ( char c : str ) {
+            hash ^= static_cast<uint32_t>( static_cast<unsigned char>( Upper( c ) ) );
+            hash *= 16777619u;
+        }
+        return hash;
+    }
+};
+
+namespace std
+{
+    template<> struct hash<CIStringID>
+    {
+        constexpr std::size_t operator()( CIStringID const& p ) const noexcept {
+            return p;
+        }
+    };
+}
