@@ -2,6 +2,8 @@
 #include "VulkanDevice.h"
 #include "../D3D12Engine/D3D12ShaderBackend.h"
 #include "../RHI/GpuDebug.h"
+#include "../Engine.h"
+#include "../GothicAPI.h"
 
 #include <dxgi1_6.h>
 #include <algorithm>
@@ -276,12 +278,15 @@ namespace {
         // own D3D device, which in the 32-bit game also maps the driver's shader cache into our address space
         // (AMD's driver does the same inside vkCreateSwapchainKHR: 640 MiB of DxcCache files on KDESK). The loader
         // reads VK_LOADER_LAYERS_DISABLE at instance creation (loader 1.3.234+).
-        if ( CommandLineHas( "-VKNONVPRESENT", "-vknonvpresent" ) ) {
+        const bool noNvPresent = CommandLineHas( "-VKNONVPRESENT", "-vknonvpresent" )
+            || ( Engine::GAPI && Engine::GAPI->GetRendererState().RendererSettings.VulkanNoNvPresentLayer );
+        if ( noNvPresent ) {
             char current[1024] = {};
             const DWORD n = GetEnvironmentVariableA( "VK_LOADER_LAYERS_DISABLE", current, sizeof( current ) );
             std::string value = n && n < sizeof( current ) ? std::string( current ) + ",VK_LAYER_NV_present" : "VK_LAYER_NV_present";
             SetEnvironmentVariableA( "VK_LOADER_LAYERS_DISABLE", value.c_str() );
-            Logging::Inf( "Vulkan: -VKNONVPRESENT: VK_LAYER_NV_present disabled (VK_LOADER_LAYERS_DISABLE={}).", value );
+            Logging::Inf( "Vulkan: native present (-VKNONVPRESENT or [Debug] VulkanNoNvPresentLayer): VK_LAYER_NV_present disabled "
+                "(VK_LOADER_LAYERS_DISABLE={}).", value );
         }
 
         const VkResult r = vkCreateInstance( &ci, nullptr, &out.Instance );

@@ -210,6 +210,7 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_BOOL( UseGpuUploadConstants );
     GDX_BOOL( UseGpuUploadVertices );
     GDX_BOOL( UseGpuUploadDrawArgs );
+    GDX_BOOL( VulkanNoNvPresentLayer );
     GDX_BOOL( UseUmaDirectBufferWrites );
     GDX_BOOL( VertexPulling );
     GDX_INT( ShadowCascadePCFLimit ).Range( 1, MAX_CSM_CASCADES ).ReloadD3D11( LS );

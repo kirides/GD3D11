@@ -1887,6 +1887,15 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
         ImGui::SetItemTooltip( "D3D12 only: same, for the CPU-built ExecuteIndirect argument rings.\n"
             "Ignored on Vulkan, which reads them back on the CPU for replayed draws. Takes effect after a restart." );
         ImGui::Unindent();
+        // NVIDIA only: the layer and its address-space cost exist only with NVIDIA's Vulkan driver.
+        if ( Engine::GraphicsEngine->GetDeviceCapabilities().VendorId == 0x10DE ) {
+            ImGui::Checkbox( "Vulkan: native present (no DXGI layer)", &settings.VulkanNoNvPresentLayer );
+            ImGui::SetItemTooltip( "Vulkan on NVIDIA: keeps the driver's \"layered on DXGI\" present layer (VK_LAYER_NV_present)\n"
+                "out of the game. That layer presents through its own Direct3D device, which in this 32-bit game\n"
+                "also maps the driver's shader cache and can run the game out of memory at high resolutions.\n"
+                "Try it if Vulkan crashes; windowed frame pacing may differ. Same as -VKNONVPRESENT.\n"
+                "Takes effect after a restart." );
+        }
         ImGui::Checkbox( "Direct static buffer writes (iGPU)", &settings.UseUmaDirectBufferWrites );
         ImGui::SetItemTooltip( "D3D12/Vulkan, integrated GPUs only: static mesh buffers are written in place in\n"
             "CPU-visible GPU memory instead of through a staging buffer and a copy-queue upload.\n"

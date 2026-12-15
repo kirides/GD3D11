@@ -961,6 +961,7 @@ struct GothicRendererSettings {
         UseGpuUploadConstants = false;
         UseGpuUploadVertices = false;
         UseGpuUploadDrawArgs = false;
+        VulkanNoNvPresentLayer = false;
         UseUmaDirectBufferWrites = false;
         VertexPulling = true;
         EnableVSync = true;
@@ -1355,6 +1356,9 @@ struct GothicRendererSettings {
     bool UseGpuUploadConstants;
     bool UseGpuUploadVertices;
     bool UseGpuUploadDrawArgs;
+    // Vulkan on NVIDIA: keep the implicit VK_LAYER_NV_present ("present method: layered on DXGI") out of the
+    // process. It presents through its own D3D device, which costs 32-bit address space. Read at startup.
+    bool VulkanNoNvPresentLayer;
     // D3D12/Vulkan, integrated GPUs only: static vertex/index buffers (D3D12VertexBuffer's static path and the
     // skeletal/attachment mesh arenas) live in CPU-writable GPU memory (GPU_UPLOAD) and are filled with a memcpy,
     // skipping the staging buffer and the copy-queue round trip. Off by default until measured on an iGPU. Read at startup.

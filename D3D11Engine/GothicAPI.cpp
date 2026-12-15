@@ -7000,6 +7000,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Debug", "GpuUploadConstants", to_string_locale_independent( s.UseGpuUploadConstants ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "GpuUploadVertices", to_string_locale_independent( s.UseGpuUploadVertices ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "GpuUploadDrawArgs", to_string_locale_independent( s.UseGpuUploadDrawArgs ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Debug", "VulkanNoNvPresentLayer", to_string_locale_independent( s.VulkanNoNvPresentLayer ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "UmaDirectBufferWrites", to_string_locale_independent( s.UseUmaDirectBufferWrites ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "VertexPulling", to_string_locale_independent( s.VertexPulling ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "UseShadowAtlas", to_string_locale_independent( s.DebugSettings.FeatureSet.UseShadowAtlas ? TRUE : FALSE ).c_str(), ini.c_str() );
@@ -7378,6 +7379,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.UseGpuUploadConstants = GetPrivateProfileBoolA( "Debug", "GpuUploadConstants", ds.UseGpuUploadConstants, ini );
         s.UseGpuUploadVertices = GetPrivateProfileBoolA( "Debug", "GpuUploadVertices", ds.UseGpuUploadVertices, ini );
         s.UseGpuUploadDrawArgs = GetPrivateProfileBoolA( "Debug", "GpuUploadDrawArgs", ds.UseGpuUploadDrawArgs, ini );
+        s.VulkanNoNvPresentLayer = GetPrivateProfileBoolA( "Debug", "VulkanNoNvPresentLayer", ds.VulkanNoNvPresentLayer, ini );
         s.UseUmaDirectBufferWrites = GetPrivateProfileBoolA( "Debug", "UmaDirectBufferWrites", ds.UseUmaDirectBufferWrites, ini );
         s.VertexPulling = GetPrivateProfileBoolA( "Debug", "VertexPulling", ds.VertexPulling, ini );
         s.DebugSettings.FeatureSet.UseShadowAtlas = GetPrivateProfileBoolA( "Debug", "UseShadowAtlas", ds.DebugSettings.FeatureSet.UseShadowAtlas, ini );
