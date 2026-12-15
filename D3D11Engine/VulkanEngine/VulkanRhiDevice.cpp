@@ -63,6 +63,10 @@ namespace VulkanRhi {
         VkImage image = m_OwnsImage ? m_Image : VK_NULL_HANDLE;
         VmaAllocation allocation = m_Allocation;
         const uint32_t id = m_BufferId;
+        // This object is freed when the destructor returns, but the destroy below waits for the GPU. Clear the
+        // address slot now: until then it pointed at freed memory, and a root VA, vertex or index buffer location
+        // still naming this buffer resolved to whatever reused that memory (a garbage VkBuffer in a descriptor).
+        if ( id ) device->ForgetBuffer( id );
         const uint32_t mapCount = m_MapCount.load() + ( m_HostPointer.load() ? 1u : 0u );
         g_LiveBytes[m_LiveSlot].fetch_sub( m_LiveBytes, std::memory_order_relaxed );
         device->DeferDestroy( [device, views = std::move( views ), buffer, image, allocation, id, mapCount]() {
@@ -739,7 +743,8 @@ namespace VulkanRhi {
         for ( uint32_t id = 1; id < m_NextBufferId && ( id >> kPageBits ) < kPageCount; ++id ) {
             ResourceImpl** entries = m_BufferPages[id >> kPageBits].load( std::memory_order_acquire );
             if ( !entries ) continue;
-            const ResourceImpl* r = entries[id & ( ( 1u << kPageBits ) - 1 )];
+            const ResourceImpl* r = reinterpret_cast<const std::atomic<ResourceImpl*>*>( &entries[id & ( ( 1u << kPageBits ) - 1 )] )
+                ->load( std::memory_order_acquire );
             if ( !r || !r->m_DeviceAddress ) continue;
             if ( r->m_DeviceAddress < hi && r->m_DeviceAddress + r->m_Size > lo )
                 Logging::Err( "  live RHI buffer #{} '{}' at [0x{:X}, 0x{:X}), heap type {}", id,
@@ -1025,10 +1030,16 @@ namespace VulkanRhi {
         return id;
     }
 
-    void DeviceImpl::UnregisterBuffer( uint32_t id ) {
+    void DeviceImpl::ForgetBuffer( uint32_t id ) {
         std::lock_guard<std::mutex> lock( m_BufferIdMutex );
         ResourceImpl** entries = m_BufferPages[id >> kPageBits].load( std::memory_order_acquire );
-        if ( entries ) entries[id & ( ( 1u << kPageBits ) - 1 )] = nullptr;
+        if ( entries )
+            reinterpret_cast<std::atomic<ResourceImpl*>*>( &entries[id & ( ( 1u << kPageBits ) - 1 )] )->store( nullptr, std::memory_order_release );
+    }
+
+    void DeviceImpl::UnregisterBuffer( uint32_t id ) {
+        ForgetBuffer( id );
+        std::lock_guard<std::mutex> lock( m_BufferIdMutex );
         m_FreeBufferIds.push_back( id );
     }
 

@@ -655,6 +655,9 @@ namespace VulkanRhi {
 
         /** Opaque GPU addresses: (buffer id << 32) | offset. Lookups are lock-free. */
         uint32_t RegisterBuffer( ResourceImpl* resource );
+        /** The resource is being deleted: from now on its addresses resolve to nothing. The id stays taken. */
+        void ForgetBuffer( uint32_t id );
+        /** The deferred destroy ran: the id may be handed to a new buffer. */
         void UnregisterBuffer( uint32_t id );
         ResourceImpl* ResolveAddress( D3D12_GPU_VIRTUAL_ADDRESS va, VkDeviceSize& outOffset ) const;
 
