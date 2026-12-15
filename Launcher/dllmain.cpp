@@ -111,6 +111,28 @@ struct ddraw_dll {
     FARPROC imgui_table_set_column_index;
     FARPROC imgui_get_content_region_avail_x;
     FARPROC imgui_table_setup_column;
+    FARPROC GDX_Settings_ApplyPreset;
+    FARPROC GDX_Settings_GetType;
+    FARPROC GDX_Settings_GetDword;
+    FARPROC GDX_Settings_GetFloat;
+    FARPROC GDX_Settings_GetStringLength;
+    FARPROC GDX_Settings_GetStringInto;
+    FARPROC GDX_Settings_SetDword;
+    FARPROC GDX_Settings_SetFloat;
+    FARPROC GDX_Settings_SetString;
+    FARPROC GDX_Settings_GetKeyIndex;
+    FARPROC GDX_Settings_GetKeyCount;
+    FARPROC GDX_Settings_GetKeyNameIndexed;
+    FARPROC GDX_Settings_GetTypeIndexed;
+    FARPROC GDX_Settings_GetDwordIndexed;
+    FARPROC GDX_Settings_GetFloatIndexed;
+    FARPROC GDX_Settings_GetStringLengthIndexed;
+    FARPROC GDX_Settings_GetStringIntoIndexed;
+    FARPROC GDX_Settings_SetDwordIndexed;
+    FARPROC GDX_Settings_SetFloatIndexed;
+    FARPROC GDX_Settings_SetStringIndexed;
+    FARPROC GDX_Settings_RegisterFrameCallback;
+    FARPROC GDX_Settings_UnregisterFrameCallback;
 } ddraw;
 
 __declspec(naked) void FakeAcquireDDThreadLock() { _asm { jmp[ddraw.AcquireDDThreadLock] } }
@@ -203,6 +225,29 @@ __declspec(naked) void Fakeimgui_table_next_column() { _asm { jmp[ddraw.imgui_ta
 __declspec(naked) void Fakeimgui_table_next_row() { _asm { jmp[ddraw.imgui_table_next_row] } }
 __declspec(naked) void Fakeimgui_table_set_column_index() { _asm { jmp[ddraw.imgui_table_set_column_index] } }
 __declspec(naked) void Fakeimgui_table_setup_column() { _asm { jmp[ddraw.imgui_table_setup_column] } }
+
+__declspec(naked) void FakeGDX_Settings_ApplyPreset() { _asm { jmp[ddraw.GDX_Settings_ApplyPreset] } }
+__declspec(naked) void FakeGDX_Settings_GetType() { _asm { jmp[ddraw.GDX_Settings_GetType] } }
+__declspec(naked) void FakeGDX_Settings_GetDword() { _asm { jmp[ddraw.GDX_Settings_GetDword] } }
+__declspec(naked) void FakeGDX_Settings_GetFloat() { _asm { jmp[ddraw.GDX_Settings_GetFloat] } }
+__declspec(naked) void FakeGDX_Settings_GetStringLength() { _asm { jmp[ddraw.GDX_Settings_GetStringLength] } }
+__declspec(naked) void FakeGDX_Settings_GetStringInto() { _asm { jmp[ddraw.GDX_Settings_GetStringInto] } }
+__declspec(naked) void FakeGDX_Settings_SetDword() { _asm { jmp[ddraw.GDX_Settings_SetDword] } }
+__declspec(naked) void FakeGDX_Settings_SetFloat() { _asm { jmp[ddraw.GDX_Settings_SetFloat] } }
+__declspec(naked) void FakeGDX_Settings_SetString() { _asm { jmp[ddraw.GDX_Settings_SetString] } }
+__declspec(naked) void FakeGDX_Settings_GetKeyIndex() { _asm { jmp[ddraw.GDX_Settings_GetKeyIndex] } }
+__declspec(naked) void FakeGDX_Settings_GetKeyCount() { _asm { jmp[ddraw.GDX_Settings_GetKeyCount] } }
+__declspec(naked) void FakeGDX_Settings_GetKeyNameIndexed() { _asm { jmp[ddraw.GDX_Settings_GetKeyNameIndexed] } }
+__declspec(naked) void FakeGDX_Settings_GetTypeIndexed() { _asm { jmp[ddraw.GDX_Settings_GetTypeIndexed] } }
+__declspec(naked) void FakeGDX_Settings_GetDwordIndexed() { _asm { jmp[ddraw.GDX_Settings_GetDwordIndexed] } }
+__declspec(naked) void FakeGDX_Settings_GetFloatIndexed() { _asm { jmp[ddraw.GDX_Settings_GetFloatIndexed] } }
+__declspec(naked) void FakeGDX_Settings_GetStringLengthIndexed() { _asm { jmp[ddraw.GDX_Settings_GetStringLengthIndexed] } }
+__declspec(naked) void FakeGDX_Settings_GetStringIntoIndexed() { _asm { jmp[ddraw.GDX_Settings_GetStringIntoIndexed] } }
+__declspec(naked) void FakeGDX_Settings_SetDwordIndexed() { _asm { jmp[ddraw.GDX_Settings_SetDwordIndexed] } }
+__declspec(naked) void FakeGDX_Settings_SetFloatIndexed() { _asm { jmp[ddraw.GDX_Settings_SetFloatIndexed] } }
+__declspec(naked) void FakeGDX_Settings_SetStringIndexed() { _asm { jmp[ddraw.GDX_Settings_SetStringIndexed] } }
+__declspec(naked) void FakeGDX_Settings_RegisterFrameCallback() { _asm { jmp[ddraw.GDX_Settings_RegisterFrameCallback] } }
+__declspec(naked) void FakeGDX_Settings_UnregisterFrameCallback() { _asm { jmp[ddraw.GDX_Settings_UnregisterFrameCallback] } }
 
 
 
@@ -478,6 +523,29 @@ BOOL APIENTRY DllMain( HINSTANCE hInst, DWORD reason, LPVOID ) {
         ddraw.imgui_table_set_column_index = GetProcAddress( ddraw.dll, "imgui_table_set_column_index" );
         ddraw.imgui_get_content_region_avail_x = GetProcAddress( ddraw.dll, "imgui_get_content_region_avail_x" );
         ddraw.imgui_table_setup_column = GetProcAddress( ddraw.dll, "imgui_table_setup_column" );
+
+        ddraw.GDX_Settings_ApplyPreset = GetProcAddress( ddraw.dll, "GDX_Settings_ApplyPreset" );
+        ddraw.GDX_Settings_GetType = GetProcAddress( ddraw.dll, "GDX_Settings_GetType" );
+        ddraw.GDX_Settings_GetDword = GetProcAddress( ddraw.dll, "GDX_Settings_GetDword" );
+        ddraw.GDX_Settings_GetFloat = GetProcAddress( ddraw.dll, "GDX_Settings_GetFloat" );
+        ddraw.GDX_Settings_GetStringLength = GetProcAddress( ddraw.dll, "GDX_Settings_GetStringLength" );
+        ddraw.GDX_Settings_GetStringInto = GetProcAddress( ddraw.dll, "GDX_Settings_GetStringInto" );
+        ddraw.GDX_Settings_SetDword = GetProcAddress( ddraw.dll, "GDX_Settings_SetDword" );
+        ddraw.GDX_Settings_SetFloat = GetProcAddress( ddraw.dll, "GDX_Settings_SetFloat" );
+        ddraw.GDX_Settings_SetString = GetProcAddress( ddraw.dll, "GDX_Settings_SetString" );
+        ddraw.GDX_Settings_GetKeyIndex = GetProcAddress( ddraw.dll, "GDX_Settings_GetKeyIndex" );
+        ddraw.GDX_Settings_GetKeyCount = GetProcAddress( ddraw.dll, "GDX_Settings_GetKeyCount" );
+        ddraw.GDX_Settings_GetKeyNameIndexed = GetProcAddress( ddraw.dll, "GDX_Settings_GetKeyNameIndexed" );
+        ddraw.GDX_Settings_GetTypeIndexed = GetProcAddress( ddraw.dll, "GDX_Settings_GetTypeIndexed" );
+        ddraw.GDX_Settings_GetDwordIndexed = GetProcAddress( ddraw.dll, "GDX_Settings_GetDwordIndexed" );
+        ddraw.GDX_Settings_GetFloatIndexed = GetProcAddress( ddraw.dll, "GDX_Settings_GetFloatIndexed" );
+        ddraw.GDX_Settings_GetStringLengthIndexed = GetProcAddress( ddraw.dll, "GDX_Settings_GetStringLengthIndexed" );
+        ddraw.GDX_Settings_GetStringIntoIndexed = GetProcAddress( ddraw.dll, "GDX_Settings_GetStringIntoIndexed" );
+        ddraw.GDX_Settings_SetDwordIndexed = GetProcAddress( ddraw.dll, "GDX_Settings_SetDwordIndexed" );
+        ddraw.GDX_Settings_SetFloatIndexed = GetProcAddress( ddraw.dll, "GDX_Settings_SetFloatIndexed" );
+        ddraw.GDX_Settings_SetStringIndexed = GetProcAddress( ddraw.dll, "GDX_Settings_SetStringIndexed" );
+        ddraw.GDX_Settings_RegisterFrameCallback = GetProcAddress( ddraw.dll, "GDX_Settings_RegisterFrameCallback" );
+        ddraw.GDX_Settings_UnregisterFrameCallback = GetProcAddress( ddraw.dll, "GDX_Settings_UnregisterFrameCallback" );
         
     } else if ( reason == DLL_PROCESS_DETACH ) {
         if ( ddraw.dll ) {

@@ -388,9 +388,9 @@ struct GothicMemoryLocations {
         static const unsigned int GetParameter_Float = 0x007A0770;
         static const unsigned int GetParameter_String = 0x007A07B0;
         static const unsigned int SetReturn_Int = 0x007A0960;
-        static const unsigned int SetReturn_Float = 0x007A09D0;
+        static const unsigned int SetReturn_Float = 0x007A0980;
         static const unsigned int SetReturn_Instance = 0x007A09A0;
-        static const unsigned int SetReturn_String = 0x007A0980;
+        static const unsigned int SetReturn_String = 0x007A09D0;
     };
     
     struct zCMorphMesh {

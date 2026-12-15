@@ -65,7 +65,7 @@ public:
     void SetReturn( zSTRING& value ) {
 #ifndef zCParserSupported
 #else
-        reinterpret_cast<void( __thiscall* )(zCParser*, zSTRING)>(GothicMemoryLocations::zCParser::SetReturn_String)(this, value);
+        reinterpret_cast<void( __thiscall* )(zCParser*, zSTRING*)>(GothicMemoryLocations::zCParser::SetReturn_String)(this, &value);
 #endif
     }
 

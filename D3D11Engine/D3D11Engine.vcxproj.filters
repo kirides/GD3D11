@@ -951,6 +951,9 @@
     <ClInclude Include="AdditionalTextures.h">
       <Filter>Engine</Filter>
     </ClInclude>
+    <ClInclude Include="GdxSettings.h">
+      <Filter>Engine</Filter>
+    </ClInclude>
     <ClInclude Include="D3D12Engine\D3D12Device.h">
       <Filter>Engine\D3D12</Filter>
     </ClInclude>
@@ -1377,6 +1380,9 @@
       <Filter>Engine</Filter>
     </ClCompile>
     <ClCompile Include="TextureHeaders.cpp">
+      <Filter>Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="GdxSettings.cpp">
       <Filter>Engine</Filter>
     </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12Device.cpp">

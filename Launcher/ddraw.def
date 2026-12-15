@@ -96,3 +96,27 @@ EXPORTS
 	GDX_GetVersionString			= FakeGDX_GetVersionString
 	GDX_GetRendererSettings			= FakeGDX_GetRendererSettings
 	GDX_SaveRendererSettings		= FakeGDX_SaveRendererSettings
+
+	; Settings API (GdxSettings.h)
+	GDX_Settings_ApplyPreset               = FakeGDX_Settings_ApplyPreset
+	GDX_Settings_GetType                   = FakeGDX_Settings_GetType
+	GDX_Settings_GetDword                  = FakeGDX_Settings_GetDword
+	GDX_Settings_GetFloat                  = FakeGDX_Settings_GetFloat
+	GDX_Settings_GetStringLength           = FakeGDX_Settings_GetStringLength
+	GDX_Settings_GetStringInto             = FakeGDX_Settings_GetStringInto
+	GDX_Settings_SetDword                  = FakeGDX_Settings_SetDword
+	GDX_Settings_SetFloat                  = FakeGDX_Settings_SetFloat
+	GDX_Settings_SetString                 = FakeGDX_Settings_SetString
+	GDX_Settings_GetKeyIndex               = FakeGDX_Settings_GetKeyIndex
+	GDX_Settings_GetKeyCount               = FakeGDX_Settings_GetKeyCount
+	GDX_Settings_GetKeyNameIndexed         = FakeGDX_Settings_GetKeyNameIndexed
+	GDX_Settings_GetTypeIndexed            = FakeGDX_Settings_GetTypeIndexed
+	GDX_Settings_GetDwordIndexed           = FakeGDX_Settings_GetDwordIndexed
+	GDX_Settings_GetFloatIndexed           = FakeGDX_Settings_GetFloatIndexed
+	GDX_Settings_GetStringLengthIndexed    = FakeGDX_Settings_GetStringLengthIndexed
+	GDX_Settings_GetStringIntoIndexed      = FakeGDX_Settings_GetStringIntoIndexed
+	GDX_Settings_SetDwordIndexed           = FakeGDX_Settings_SetDwordIndexed
+	GDX_Settings_SetFloatIndexed           = FakeGDX_Settings_SetFloatIndexed
+	GDX_Settings_SetStringIndexed          = FakeGDX_Settings_SetStringIndexed
+	GDX_Settings_RegisterFrameCallback     = FakeGDX_Settings_RegisterFrameCallback
+	GDX_Settings_UnregisterFrameCallback   = FakeGDX_Settings_UnregisterFrameCallback

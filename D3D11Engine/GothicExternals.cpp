@@ -4,6 +4,7 @@
 #include <imgui.h>
 #include "zCParser.h"
 #include "zSTRING.h"
+#include "GdxSettings.h"
 
 /**
  * ImGui C-API Wrapper Implementation für Daedalus-Scripting
@@ -680,6 +681,7 @@ static int GDX_ImGui_TableSetupColumn() {
 }
 
 void DefineExternals(zCParser* parser) {
+    GdxSettings::DefineExternals( parser );
 
     // Window Management
     parser->DefineExternal( zSTRING( "GDX_ImGui_SetNextWindowPos" ), GDX_ImGui_SetNextWindowPos, zPAR_TYPE_VOID, zPAR_TYPE_INT, zPAR_TYPE_INT, zPAR_TYPE_INT, zPAR_TYPE_FLOAT, zPAR_TYPE_FLOAT, zPAR_TYPE_VOID );
