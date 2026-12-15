@@ -1184,6 +1184,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="D3D12Engine\D3D12GpuScene.h" />
     <ClInclude Include="D3D12Engine\D3D12GpuWorld.h" />
     <ClInclude Include="MaterialFx.h" />
+    <ClInclude Include="AddressSpace.h" />
     <ClInclude Include="CrashDump.h" />
     <ClInclude Include="RHI\ShaderNames.h" />
     <ClInclude Include="RHI\GpuDebug.h" />

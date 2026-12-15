@@ -562,6 +562,13 @@ private:
         and WaitOnFrameFence giving up) so a lost device is never silently swallowed. */
     [[noreturn]] void HandleDeviceRemoved( HRESULT removedReason, const char* context );
 
+    /** One log line with the free and largest free 32-bit address space (see AddressSpace.h). */
+    void LogAddressSpace( const char* stage, bool hostMemory = true );
+    /** Every 30 presents: logs when free address space reached a new low, 128 MiB below the last line. */
+    void PollAddressSpace();
+    uint64_t m_AddressSpaceLowWater = UINT64_MAX;
+    uint32_t m_AddressSpacePollFrame = 0;
+
     void InitGpuScopeMarkers();
 
     bool m_SaveScreenshotNextFrame = false;   // set by the numpad hotkey, served at the end of the frame

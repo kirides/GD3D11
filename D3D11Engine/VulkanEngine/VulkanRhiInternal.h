@@ -733,6 +733,11 @@ namespace VulkanRhi {
         void WriteHeapSlot( DescriptorHeapImpl* heap, uint32_t index, const Descriptor& descriptor );
         void LogDeviceFault() const;
         void LogBufferOwners( uint64_t address, uint64_t precision ) const;
+    public:
+        /** Host-visible memory (counts against the 32-bit address space): VMA blocks vs allocations per heap, and the
+            live UPLOAD / READBACK / GPU_UPLOAD buffers grouped by name, largest first. */
+        void LogHostMemory( const char* stage );
+    private:
         void CreateScopeMarkers();
         void LogScopeMarkers() const;
         void ReleaseHeldGarbageLocked();   // caller holds m_GarbageMutex

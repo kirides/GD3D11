@@ -21,6 +21,7 @@
 #include "../GMeshSimple.h"
 #include "../Toolbox.h"
 #include "../AutomationInput.h"
+#include "../AddressSpace.h"
 #include <wincodec.h>
 
 #include "D3D12TracyDebug.h"
@@ -231,6 +232,7 @@ XRESULT D3D12GraphicsEngine::Init() {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to initialize the copy queue." );
         return XR_FAILED;
     }
+    LogAddressSpace( "init: after the copy queue", false );
     if ( !CreateSrvHeap() ) {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to create SRV heap." );
         return XR_FAILED;
@@ -278,6 +280,7 @@ XRESULT D3D12GraphicsEngine::Init() {
     // is waited for, one nobody started yet is compiled by the pass that needs it.
     m_ShaderBackend.StartPrecompile( "startup", false,
         D3D12ShaderBackend::SettingsKey( Engine::GAPI->GetRendererState().RendererSettings ) );
+    LogAddressSpace( "init: after descriptor heaps, texture pool and transient arena", false );
     if ( !m_Pipelines.Init( m_Rhi.Get(), &m_ShaderBackend ) ) {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to init the pipeline-state module." );
         return XR_FAILED;
@@ -329,6 +332,7 @@ XRESULT D3D12GraphicsEngine::Init() {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to create the white fallback texture." );
         return XR_FAILED;
     }
+    LogAddressSpace( "init: after the UI pipelines", false );
     LoadDistortionTexture();   // non-fatal: wet ground just skips the no-normalmap fallback if this is missing
     if ( !InitScene() ) {
         if ( m_Api == Rhi::Backend::D3D12 ) return XR_FAILED;
@@ -339,6 +343,7 @@ XRESULT D3D12GraphicsEngine::Init() {
     }
     D3D12ShaderBackend::LogAndResetCacheStats( "startup" );
     D3D12ShaderBackend::SaveManifest();
+    LogAddressSpace( "init: after the scene (pipelines, arenas, GPU world/scene)", true );
     Logging::Inf( "D3D12GraphicsEngine initialized (device + 2D + world + VOB + skeletal + water + particle + decal + HDR tonemap pipelines up). Swapchain is created once the game window is set." );
     return XR_SUCCESS;
 }
@@ -2331,6 +2336,7 @@ bool D3D12GraphicsEngine::CreateSwapChain( INT2 size ) {
         return false;
     }
     m_BackBufferIndex = m_SwapChain->GetCurrentBackBufferIndex();
+    LogAddressSpace( "swapchain: after the native swapchain", false );
 
     // Cap the swapchain's own render-ahead queue to N queued frames (kBackBufferCount - 1: kBackBufferCount
     // itself counts the 1 frame currently in flight too), matching the single wait we do per loop iteration
@@ -2344,8 +2350,10 @@ bool D3D12GraphicsEngine::CreateSwapChain( INT2 size ) {
     }
 
     if ( !CreateFrameResources() ) return false;
+    LogAddressSpace( "swapchain: after the command allocators and lists", false );
     if ( !AcquireBackBufferRTVs() ) return false;
     if ( !CreateRenderResolutionTargets( m_Resolution ) ) return false;   // NOT `size` — see below
+    LogAddressSpace( "swapchain: after the render-resolution targets", false );
     ApplySwapChainColorSpace();      // HDR10 colour space + mastering metadata (no-op unless HDR output is active)
     if ( !CreateHdrDisplayTarget( size ) ) {
         // The FP16 composite target is where every display-space PSO renders once HDR is active, so losing it
@@ -2356,6 +2364,7 @@ bool D3D12GraphicsEngine::CreateSwapChain( INT2 size ) {
         return false;
     }
     CreateDisplayResolutionTargets( size );   // post-tonemap passes, native size
+    LogAddressSpace( "swapchain: after the display targets", false );
 
     m_SwapChainReady = true;
 
@@ -2997,12 +3006,43 @@ static void PrintGpuScopeMarkers() {
 }
 
 
+void D3D12GraphicsEngine::LogAddressSpace( const char* stage, bool hostMemory ) {
+    const AddressSpace::Usage u = AddressSpace::Query();
+    Logging::Inf( "Address space {}: {} MiB free, largest free block {} MiB (of {} MiB).", stage,
+        AddressSpace::Mib( u.FreeBytes ), AddressSpace::Mib( u.LargestFree ), AddressSpace::Mib( u.TotalBytes ) );
+    m_AddressSpaceLowWater = std::min( m_AddressSpaceLowWater, u.FreeBytes );
+    if ( hostMemory && m_Api == Rhi::Backend::Vulkan ) VulkanRhi::LogHostMemory( m_Rhi.Get(), stage );
+}
+
+
+void D3D12GraphicsEngine::PollAddressSpace() {
+    // A 32-bit process that runs out of address space inside the graphics driver often dies without an error
+    // (a lost device, or the process just ends). A line each time the free space reaches a new low, 128 MiB
+    // further down, shows in any player's log how close the session came and when.
+    constexpr uint64_t kStep = 128ull << 20;
+    constexpr uint64_t kLowWarning = 384ull << 20;
+    if ( ++m_AddressSpacePollFrame % 30 != 0 ) return;
+    const uint64_t freeBytes = AddressSpace::FreeBytesCheap();
+    if ( !freeBytes || freeBytes + kStep > m_AddressSpaceLowWater ) return;
+    const AddressSpace::Usage u = AddressSpace::Query();
+    m_AddressSpaceLowWater = u.FreeBytes;
+    if ( u.FreeBytes < kLowWarning )
+        Logging::Wrn( "Address space low: {} MiB free, largest free block {} MiB. The game may crash; lower the resolution, "
+            "render scale or texture quality.", AddressSpace::Mib( u.FreeBytes ), AddressSpace::Mib( u.LargestFree ) );
+    else
+        Logging::Inf( "Address space new low: {} MiB free, largest free block {} MiB.", AddressSpace::Mib( u.FreeBytes ),
+            AddressSpace::Mib( u.LargestFree ) );
+    if ( m_Api == Rhi::Backend::Vulkan ) VulkanRhi::LogHostMemory( m_Rhi.Get(), "at the new low" );
+}
+
+
 void D3D12GraphicsEngine::HandleDeviceRemoved( HRESULT removedReason, const char* context ) {
     // Best-effort: the device may itself be in a state where this queries nothing, but DiagnoseErrors
     // handles that (logs and returns) rather than crashing here on top of the original failure.
     if ( m_Api == Rhi::Backend::D3D12 ) DiagnoseErrors( D3D12Rhi::NativeDevice( m_Rhi.Get() ) );
 
     const bool vulkan = m_Api == Rhi::Backend::Vulkan;
+    LogAddressSpace( "at device removal" );
     auto msg = std::format( "{} device removed at {} (reason: 0x{:08X}). See Log.txt for GPU breadcrumbs.",
         vulkan ? "Vulkan" : "D3D12", context, static_cast<uint32_t>( removedReason ) );
     Logging::Wrn( "{}", msg.c_str() );
@@ -3125,6 +3165,7 @@ XRESULT D3D12GraphicsEngine::Present() {
 
     // The first presented frame shows the (until now hidden) window.
     OnOutputPresented();
+    PollAddressSpace();
 
     MoveToNextFrame( frameFenceValue, submittedOrdinal );
     return XR_SUCCESS;
@@ -3982,6 +4023,8 @@ XRESULT D3D12GraphicsEngine::OnResize( INT2 newSize ) {
     ResizeOutputWindow( newSize );
 
     if ( !m_SwapChainReady ) {
+        // Splits Gothic's own startup (scripts, VDFS, menu) from the swapchain and screen targets below.
+        LogAddressSpace( "before the swapchain", false );
         if ( !CreateSwapChain( newSize ) ) {
             Logging::Err( "D3D12GraphicsEngine::OnResize: swapchain creation failed." );
             return XR_FAILED;
@@ -4002,6 +4045,7 @@ XRESULT D3D12GraphicsEngine::OnResize( INT2 newSize ) {
     if ( Engine::ImGuiHandle && Engine::ImGuiHandle->Initiated ) {
         Engine::ImGuiHandle->OnResize( newSize );
     }
+    LogAddressSpace( std::format( "after the {}x{} swapchain and screen targets", newSize.x, newSize.y ).c_str() );
     return XR_SUCCESS;
 }
 

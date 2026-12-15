@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <psapi.h>
+#include <unordered_map>
 
 namespace VulkanRhi {
 
@@ -707,6 +708,10 @@ namespace VulkanRhi {
             }
         } else {
             VkUtil::Failed( result, what );
+            // In the 32-bit game, host memory runs out as address space; say how much was left (a few lines at most).
+            static std::atomic<int> s_logged{ 0 };
+            if ( ( result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY ) && s_logged.fetch_add( 1 ) < 4 )
+                VkUtil::LogAddressSpace( "at the allocation failure" );
         }
         return true;
     }
@@ -751,6 +756,60 @@ namespace VulkanRhi {
                     m_Vk.GetObjectName( VkUtil::HandleToU64( r->m_Buffer ) ), r->m_DeviceAddress, r->m_DeviceAddress + r->m_Size,
                     static_cast<int>( r->m_HeapType ) );
         }
+    }
+
+    void DeviceImpl::LogHostMemory( const char* stage ) {
+        auto mib = []( uint64_t v ) { return static_cast<double>( v ) / ( 1024.0 * 1024.0 ); };
+        VkPhysicalDeviceMemoryProperties props = {};
+        vkGetPhysicalDeviceMemoryProperties( m_Vk.GetPhysicalDevice(), &props );
+        VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
+        vmaGetHeapBudgets( m_Allocator, budgets );
+        // Heaps with a host-visible memory type: their blocks can be mapped, and on Windows they hold process address space.
+        std::string heaps;
+        for ( uint32_t h = 0; h < props.memoryHeapCount; ++h ) {
+            bool hostVisible = false;
+            for ( uint32_t t = 0; t < props.memoryTypeCount; ++t )
+                hostVisible |= props.memoryTypes[t].heapIndex == h && ( props.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT );
+            if ( !hostVisible ) continue;
+            const bool device = ( props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ) != 0;
+            heaps += std::format( "{}{} heap {}: {:.1f} MiB in {} blocks, {:.1f} MiB allocated", heaps.empty() ? "" : "; ",
+                device ? "device-local" : "system", h, mib( budgets[h].statistics.blockBytes ), budgets[h].statistics.blockCount,
+                mib( budgets[h].statistics.allocationBytes ) );
+        }
+
+        // Live CPU-visible buffers, grouped by name with trailing frame/slot digits dropped ("VobInstanceRing0..2").
+        struct Group { uint64_t Bytes = 0; uint32_t Count = 0; };
+        std::unordered_map<std::string, Group> groups;
+        uint64_t total = 0;
+        {
+            // Held while reading: a ResourceImpl being deleted blocks in ForgetBuffer until this is done.
+            std::lock_guard<std::mutex> lock( m_BufferIdMutex );
+            for ( uint32_t id = 1; id < m_NextBufferId && ( id >> kPageBits ) < kPageCount; ++id ) {
+                ResourceImpl** entries = m_BufferPages[id >> kPageBits].load( std::memory_order_acquire );
+                if ( !entries ) continue;
+                const ResourceImpl* r = entries[id & ( ( 1u << kPageBits ) - 1 )];
+                if ( !r || r->m_HeapType == D3D12_HEAP_TYPE_DEFAULT ) continue;
+                std::string name = m_Vk.GetObjectName( VkUtil::HandleToU64( r->m_Buffer ) );
+                if ( name.rfind( "VB:", 0 ) == 0 ) name = "VB:* (dynamic vertex buffers)";
+                while ( !name.empty() && name.back() >= '0' && name.back() <= '9' ) name.pop_back();
+                // Names are only kept with VK_EXT_device_address_binding_report; else group by size.
+                if ( name.empty() ) name = std::format( "(unnamed, {} KiB)", r->m_Size / 1024 );
+                const char* heap = r->m_HeapType == D3D12_HEAP_TYPE_UPLOAD ? "UPLOAD"
+                    : r->m_HeapType == D3D12_HEAP_TYPE_READBACK ? "READBACK" : "GPU_UPLOAD";
+                Group& g = groups[std::format( "{} {}", heap, name )];
+                g.Bytes += r->m_Size;
+                ++g.Count;
+                total += r->m_Size;
+            }
+        }
+        std::vector<std::pair<std::string, Group>> sorted( groups.begin(), groups.end() );
+        std::sort( sorted.begin(), sorted.end(), []( const auto& a, const auto& b ) { return a.second.Bytes > b.second.Bytes; } );
+        std::string top;
+        constexpr size_t kShown = 12;
+        for ( size_t i = 0; i < sorted.size() && i < kShown; ++i )
+            top += std::format( "{}{} x{} {:.1f} MiB", i ? ", " : "", sorted[i].first, sorted[i].second.Count, mib( sorted[i].second.Bytes ) );
+        if ( sorted.size() > kShown ) top += std::format( ", {} more groups", sorted.size() - kShown );
+        Logging::Inf( "Vulkan host memory {}: {} | live CPU-visible buffers {:.1f} MiB: {}", stage, heaps, mib( total ), top );
     }
 
     // ---- Scope breadcrumbs ----------------------------------------------------------------------
@@ -2061,6 +2120,9 @@ namespace VulkanRhi {
     }
     int VkFormatOf( DXGI_FORMAT format ) { return static_cast<int>( ToVkFormat( format ) ); }
     std::mutex& QueueMutex( Rhi::Device* device ) { return static_cast<DeviceImpl*>( device )->Base().GetGraphicsQueueMutex(); }
+    void LogHostMemory( Rhi::Device* device, const char* stage ) {
+        if ( device ) static_cast<DeviceImpl*>( device )->LogHostMemory( stage );
+    }
 
     bool SampledImageOf( Rhi::Device* device, D3D12_GPU_DESCRIPTOR_HANDLE srv, ComPtr<Rhi::Resource>& outResource, uint64_t& outView,
         int& outLayout ) {

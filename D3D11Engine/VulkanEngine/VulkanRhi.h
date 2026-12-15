@@ -39,6 +39,8 @@ namespace VulkanRhi {
         them, at the end of the list's work. Not read on the host: a host vkGetQueryPoolResults + vkResetQueryPool
         cost 0.6 ms of main-thread time per frame on AMD (-GPUTIMERS, cpu1 profile). */
     void CopyTimestamps( Rhi::CommandList* list, uint64_t pool, uint32_t first, uint32_t count, Rhi::Resource* dst, uint64_t dstOffset );
+    /** Logs host-visible memory: VMA blocks vs allocations per heap and the largest UPLOAD/READBACK/GPU_UPLOAD users. */
+    void LogHostMemory( Rhi::Device* device, const char* stage );
     /** Queue lock for code that submits on its own (imgui_impl_vulkan's texture uploads). */
     std::mutex& QueueMutex( Rhi::Device* device );
     /** The image behind a shader-visible SRV, its VkImageView and the VkImageLayout to sample it in (imgui_impl_vulkan). */

@@ -4,6 +4,7 @@
 #include "Detours/detours.h"
 #include "Engine.h"
 #include "Logging.h"
+#include "AddressSpace.h"
 
 #include <dbghelp.h>
 
@@ -110,6 +111,10 @@ namespace CrashDump {
             Logging::Err( "CRASH: exception {:08x} at {} (thread {}); {}: {}", record.ExceptionCode,
                 Where( record.ExceptionAddress ), crash.ThreadId, written ? "dump written to" : "no dump written to",
                 std::filesystem::path( path ).string() );
+            // A 32-bit game that ran out of address space often crashes somewhere unrelated: say how much was left.
+            const AddressSpace::Usage space = AddressSpace::Query();
+            Logging::Err( "CRASH: address space {} MiB free, largest free block {} MiB (of {} MiB).",
+                AddressSpace::Mib( space.FreeBytes ), AddressSpace::Mib( space.LargestFree ), AddressSpace::Mib( space.TotalBytes ) );
             Logging::Flush();
             return 0;
         }

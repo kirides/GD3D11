@@ -3,6 +3,7 @@
 #include "../pch.h"
 #define VOLK_IMPLEMENTATION
 #include "VulkanCommon.h"
+#include "../AddressSpace.h"
 
 namespace VkUtil {
     const char* ResultToString( VkResult result ) {
@@ -45,9 +46,8 @@ namespace VkUtil {
     }
 
     void LogAddressSpace( const char* stage ) {
-        MEMORYSTATUSEX status = { sizeof( status ) };
-        if ( !GlobalMemoryStatusEx( &status ) ) return;
-        Logging::Inf( "Vulkan: address space {}: {} MiB free of {} MiB.", stage,
-            status.ullAvailVirtual / ( 1024ull * 1024ull ), status.ullTotalVirtual / ( 1024ull * 1024ull ) );
+        const AddressSpace::Usage u = AddressSpace::Query();
+        Logging::Inf( "Vulkan: address space {}: {} MiB free, largest free block {} MiB (of {} MiB).", stage,
+            AddressSpace::Mib( u.FreeBytes ), AddressSpace::Mib( u.LargestFree ), AddressSpace::Mib( u.TotalBytes ) );
     }
 }

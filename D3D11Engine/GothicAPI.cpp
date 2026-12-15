@@ -4,6 +4,7 @@
 #include <sstream>
 #include "pch.h"
 #include "GothicAPI.h"
+#include "AddressSpace.h"
 #include "GothicAPIState.h"
 #include "FloatingVobs.h"
 #include "OceanSpectrum.h"
@@ -1703,6 +1704,10 @@ void GothicAPI::OnWorldLoaded() {
     // World load is done - drop the mesh-optimize in-memory cache back to disk-only so it doesn't
     // keep growing across the rest of the session (see MeshOptimizeCache.h).
     MeshOptimizeCache::SetMemoryCache( false );
+
+    const AddressSpace::Usage space = AddressSpace::Query();
+    Logging::Inf( "Address space after the world load: {} MiB free, largest free block {} MiB (of {} MiB).",
+        AddressSpace::Mib( space.FreeBytes ), AddressSpace::Mib( space.LargestFree ), AddressSpace::Mib( space.TotalBytes ) );
 }
 
 void GothicAPI::BakeStaticLightFarField() {

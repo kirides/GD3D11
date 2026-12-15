@@ -870,6 +870,9 @@
     <ClInclude Include="MaterialFx.h">
       <Filter>Engine</Filter>
     </ClInclude>
+    <ClInclude Include="AddressSpace.h">
+      <Filter>Engine</Filter>
+    </ClInclude>
     <ClInclude Include="CrashDump.h">
       <Filter>Engine</Filter>
     </ClInclude>
