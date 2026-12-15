@@ -29,6 +29,7 @@ struct WorldTessCP
     float4 col : COLOR;
     float4 farField : FARFIELD;
     nointerpolation uint mat : MATINDEX;   // MatDiffuseIndex copied by the VS (HS/DS can't read b6)
+    nointerpolation uint waveSrc : WAVESRC;   // WorldWaveBorderSource: the waving material moving this corner, 0 = its own
 };
 
 struct WorldTessPatch

@@ -182,9 +182,9 @@ VisVerts WorldVerts( Buf1 args, Buf2 ib, uint index, uint prim )
 #define VIS_WORLD_VERT( k ) \
     { \
         const FetchedVertex f = LoadFull( vb, VF_PACKED36, tri[k] );   /* world space already; only waves move it */ \
-        const float3 wave = MaterialWaveOffset( f.pos, mat, false ); \
+        const float3 wave = WorldWaveOffset( f.pos, tri[k], mat, false ); \
         t.pos[k] = f.pos + wave; \
-        t.move[k] = MaterialWaveOffset( f.pos, mat, true ) - wave; \
+        t.move[k] = WorldWaveOffset( f.pos, tri[k], mat, true ) - wave; \
         t.nrm[k] = f.nrm; \
     }
     VIS_WORLD_VERT( 0 )
@@ -222,10 +222,10 @@ VisVerts VobVerts( Buf1 args, uint index, uint2 v )
         const float3 prevLocal = VobWindDisplace( f.pos, inst.wind, inst.world, WindPrevGlobalTime, w ); \
         const float3 world = mul( inst.world, float4( local, 1.0 ) ); \
         const float3 prevWorld = mul( inst.prevWorld, float4( prevLocal, 1.0 ) ); \
-        const float3 wave = MaterialWaveOffset( world, mat, false ); \
+        const float3 wave = ObjectWaveOffset( world, mat, false ); \
         t.pos[k] = world + wave; \
         t.move[k] = mul( inst.prevWorld - inst.world, float4( prevLocal, 1.0 ) ) + mul( r, prevLocal - local ) \
-            + MaterialWaveOffset( prevWorld, mat, true ) - wave; \
+            + ObjectWaveOffset( prevWorld, mat, true ) - wave; \
         t.nrm[k] = mul( r, VobWindNormal( f.pos, f.nrm, inst.wind, inst.world, WindGlobalTime, w ) ); \
     }
     VIS_VOB_VERT( 0 )

@@ -21,3 +21,39 @@ float3 MaterialWaveOffset( float3 positionWorld, bool previous )
 		offset = ZenGinMaterialWaveOffset( positionWorld, MaterialWave, previous ? MaterialWavePrevTimeMs : MaterialWaveTimeMs );
 	return offset;
 }
+
+// World mesh (VS_ExPacked): a non-waving material whose vertices are shared with a waving one has MaterialWave.x = -1;
+// those vertices move with the waving material like ZenGin's shared zCVertex. t22 = the waving material's MaterialFx
+// slot per wrapped world vertex, two 16-bit slots per element; t23 = the MaterialFx table (MaterialFx::Entry, 48 B).
+// D3D11GraphicsEngine::UpdateWorldWaveSources binds both while a world has such borders.
+struct MaterialFxTableEntry
+{
+	float4 Scroll_Env_Detail;
+	float4 Slots_Global_Time;
+	float4 Wave;
+};
+StructuredBuffer<uint> WorldWaveSources : register( t22 );
+StructuredBuffer<MaterialFxTableEntry> MaterialFxTable : register( t23 );
+
+float3 WorldWaveOffset( float3 positionWorld, uint vertexId, bool previous )
+{
+	float3 offset = float3( 0.0f, 0.0f, 0.0f );
+	[branch] if ( MaterialWave.x < 0.0f )
+	{
+		uint count, stride;
+		WorldWaveSources.GetDimensions( count, stride );
+		const uint i = vertexId >> 1;
+		const uint src = i < count ? ( WorldWaveSources[i] >> ( ( vertexId & 1u ) * 16u ) ) & 0xFFFFu : 0u;
+		[branch] if ( src != 0 )
+		{
+			const float4 wave = MaterialFxTable[src].Wave;
+			[branch] if ( wave.x > 0.0f )
+				offset = ZenGinMaterialWaveOffset( positionWorld, wave, previous ? MaterialWavePrevTimeMs : MaterialWaveTimeMs );
+		}
+	}
+	else
+	{
+		offset = MaterialWaveOffset( positionWorld, previous );
+	}
+	return offset;
+}

@@ -744,6 +744,10 @@ void RenderEffectsTab( GothicRendererSettings& settings, ShaderCategory& shaders
         "Other materials with a wave mode always move with Gothic's own waves unless this is Off.", [&] {
         if ( !IsD3D12() ) shadersToReload |= ShaderCategory::Water;
     } );
+    ImGui::BeginDisabled( settings.WaterWaves == GothicRendererSettings::WATER_WAVES_OFF );
+    CheckRow( "Waving Objects", &settings.ObjectMaterialWaves,
+        "Also moves objects (static VOBs) whose material has a wave mode. Gothic itself only waves the level mesh, so a flag texture on a table or chest moves as a whole.", "ObjectMaterialWaves" );
+    ImGui::EndDisabled();
 
 #if defined( BUILD_GOTHIC_2_6_fix ) && !defined( PUBLIC_RELEASE )
     if ( IsD3D12() && settings.WaterWaves == GothicRendererSettings::WATER_WAVES_D3D11 ) {

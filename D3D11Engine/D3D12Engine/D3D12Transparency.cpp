@@ -284,7 +284,7 @@ void D3D12GraphicsEngine::DrawWorldTransparencyDepthOnly() {
             if ( !entry.Material || !entry.Mesh || entry.Mesh->Indices.empty() ) continue;
             if ( !entry.Material->GetAniTexture() ) continue;
             // A waving surface's VS needs its MaterialFx slot to lay the same depth its color pass drew
-            if ( MaterialFx::HasWaves( entry.Material ) ) {
+            if ( MaterialFx::HasVertexMotion( entry.Material ) ) {
                 const uint32_t waveMat6[4] = { 0xFFFFFFFFu, 0u, MaterialFx::PackDiffuseIndex( m_BlackTexture->GetSrvSlot(), entry.Material ), 0u };
                 m_CmdList->SetGraphicsRoot32BitConstants( 2, 4, waveMat6, 0 );
                 waveBound = true;
@@ -453,6 +453,11 @@ void D3D12GraphicsEngine::DrawVobAlphaRun( std::span<const TransparentItem> item
 
 /** Fills the queue from this backend's per-kind lists and sorts it. World meshes and alpha VOB batches were
     collected during the command build; the rest is gathered here. Payloads are plain indices. */
+std::vector<zCVob*>& D3D12GraphicsEngine::FrameDecals() {
+    static std::vector<zCVob*> decals;   // static to get around reallocations; emptied at the end of every frame's collection
+    return decals;
+}
+
 void D3D12GraphicsEngine::CollectTransparencyQueue() {
     TransparencyQueue& queue = Engine::GAPI->GetTransparencyQueue();
     queue.BeginFrame();
@@ -495,7 +500,7 @@ void D3D12GraphicsEngine::CollectTransparencyQueue() {
             ownDecals.clear();
             Engine::GAPI->GetVisibleDecalList( ownDecals );
         }
-        const std::vector<zCVob*>& decals = m_FrameDecalsReady ? m_FrameDecals : ownDecals;
+        const std::vector<zCVob*>& decals = m_FrameDecalsReady ? FrameDecals() : ownDecals;
         for ( zCVob* decal : decals ) {
             float distanceSq;
             XMStoreFloat( &distanceSq, XMVector3LengthSq( decal->GetPositionWorldXM() - camPos ) );
@@ -537,6 +542,7 @@ void D3D12GraphicsEngine::CollectTransparencyQueue() {
 #endif
 
     m_FrameDecalsReady = false;   // next frame collects again
+    FrameDecals().clear();        // no zCVob pointer from this frame is kept past it
 
     // categoryMajor reproduces the old per-category pass order without a second set of emitters
     queue.Sort( !renderSettings.SortedTransparency );
