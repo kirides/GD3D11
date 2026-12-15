@@ -15,6 +15,7 @@
 #include "InstructionSet.h"
 #include "D3D11GraphicsEngine.h"
 #include "CrashDump.h"
+#include "AddressSpace.h"
 #include "AutomationInput.h"
 
 #include <shlwapi.h>
@@ -470,6 +471,14 @@ void InitializeEngine() {
 
     EnableCrashingOnCrashes();
     CrashDump::Install();
+
+    // 32-bit address space: new threads reserve 2 MiB of stack instead of Gothic2.exe's 8 MiB (see AddressSpace.h).
+    // 2 MiB, not the Windows default of 1: shader compilers (DXC, the driver's LLVM) recurse deeply on our compile threads.
+    // -GNOSTACKTRIM keeps the exe's value, for A/B or if a third-party thread ever needs the deeper stack.
+    if ( !strstr( GetCommandLineA(), "-GNOSTACKTRIM" ) ) {
+        if ( const SIZE_T previous = AddressSpace::SetDefaultThreadStackReserve( 2u << 20 ) )
+            Logging::Inf( "Thread stacks: default reserve lowered from {} KiB to 2048 KiB (-GNOSTACKTRIM keeps it).", previous / 1024 );
+    }
 
     // -GAUTOMATION only (nothing otherwise): no window activation, -GLOADSAVE redirect
     AutomationInput::InstallEarly();

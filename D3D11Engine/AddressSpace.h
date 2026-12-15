@@ -44,4 +44,27 @@ namespace AddressSpace {
     }
 
     inline unsigned Mib( uint64_t bytes ) { return static_cast<unsigned>( bytes >> 20 ); }
+
+    /** Threads created without an explicit stack size reserve the exe's SizeOfStackReserve, which Windows reads
+        from the in-memory PE header at every thread creation. Gothic2.exe asks for 8 MiB, so each of the ~60
+        threads (ours, the driver's, Bink, VDFS, BASS, Union plugins...) held 8 MiB of address space for a few KiB
+        of committed stack: 464 MiB in a 4K Vulkan session. Lowers the default for threads created from now on;
+        the main thread keeps its stack. Returns the previous reserve, 0 if nothing was changed. */
+    inline SIZE_T SetDefaultThreadStackReserve( SIZE_T reserve ) {
+        auto* base = reinterpret_cast<uint8_t*>( GetModuleHandleW( nullptr ) );
+        if ( !base ) return 0;
+        auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>( base );
+        if ( dos->e_magic != IMAGE_DOS_SIGNATURE ) return 0;
+        auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>( base + dos->e_lfanew );
+        if ( nt->Signature != IMAGE_NT_SIGNATURE ) return 0;
+        auto& opt = nt->OptionalHeader;
+        const SIZE_T previous = opt.SizeOfStackReserve;
+        if ( previous <= reserve ) return 0;
+        DWORD oldProtect = 0;
+        if ( !VirtualProtect( &opt.SizeOfStackReserve, sizeof( opt.SizeOfStackReserve ), PAGE_READWRITE, &oldProtect ) ) return 0;
+        opt.SizeOfStackReserve = reserve;
+        if ( opt.SizeOfStackCommit > reserve ) opt.SizeOfStackCommit = reserve;
+        VirtualProtect( &opt.SizeOfStackReserve, sizeof( opt.SizeOfStackReserve ), oldProtect, &oldProtect );
+        return previous;
+    }
 }
