@@ -20,6 +20,7 @@
 #include "oCNPC.h"
 #include "zCCamera.h"
 #include "zCWorld.h"
+#include "zCSkyController_Outdoor.h"
 #include "zSTRING.h"
 #include "zCParser.h"
 
@@ -613,6 +614,33 @@ namespace AutomationInput {
                 return "ERR no script calls on this build";
 #endif
             }
+#if defined( BUILD_GOTHIC_2_6_fix )
+            if ( cmd == "zstartsnow" ) {
+                // What the marvin console command "zStartSnow [STRENGTH]" does (Gothic2.exe 0x00636B7F): snow
+                // weather on the outdoor sky controller (vtable +0x88 = SetWeatherType), then 0x005EB230 (s, 0.1)
+                // sets the rain/snow window to [now - s * 0.1, now + (1 - s) * 0.1] days. ProcessRainFX ramps the
+                // effect weight up over the first 20 % of that window and down over the last 20 %, so STRENGTH is
+                // really the start position: 0 (the console default) fades in, 0.2..0.8 starts at full strength,
+                // 1 means the window has already ended (no snow).
+                zCWorld* world = oCGame::GetGame() ? oCGame::GetGame()->_zCSession_world : nullptr;
+                zCSkyController_Outdoor* sky = world ? world->GetSkyControllerOutdoor() : nullptr;
+                if ( !sky ) return "ERR no outdoor sky controller";
+                const float strength = arg.empty() ? 0.0f : static_cast<float>( atof( arg.c_str() ) );
+                void** vtbl = *reinterpret_cast<void***>( sky );
+                reinterpret_cast<void( __thiscall* )( zCSkyController_Outdoor*, int )>( vtbl[0x88 / 4] )( sky, zTWEATHER_SNOW );
+                reinterpret_cast<void( __thiscall* )( zCSkyController_Outdoor*, float, float )>( 0x005EB230 )( sky, strength, 0.1f );
+                return std::format( "OK snow {:.2f}", strength );
+            }
+            if ( cmd == "weather" ) {
+                zCWorld* world = oCGame::GetGame() ? oCGame::GetGame()->_zCSession_world : nullptr;
+                zCSkyController_Outdoor* sky = world ? world->GetSkyControllerOutdoor() : nullptr;
+                if ( !sky ) return "ERR no outdoor sky controller";
+                const float cover = Engine::GAPI->GetSnowCover();
+                return std::format( "OK type={} fx={:.3f} master={:.4f} cover={:.3f} snowfall={:.3f} rainfall={:.3f}",
+                    static_cast<int>( sky->GetWeatherType() ), sky->GetRainFXWeight(), sky->GetMasterTime(), cover,
+                    Engine::GAPI->GetSnowFall(), Engine::GAPI->GetRainFall() );
+            }
+#endif
             if ( cmd == "pos" ) {
                 const XMFLOAT3 p = player->GetPositionWorld();
                 return std::format( "OK {:.1f} {:.1f} {:.1f}", p.x, p.y, p.z );
