@@ -471,7 +471,8 @@ namespace {
         ComPtr<IDxcBlobUtf8> errorBuffer;
         if ( SUCCEEDED( compileResult->GetOutput( DXC_OUT_ERRORS, IID_PPV_ARGS( errorBuffer.GetAddressOf() ), nullptr ) ) ) {
             if ( errorBuffer && errorBuffer->GetStringLength() > 0 ) {
-                Logging::Wrn( "{}: DXC Shader Compilation warning/error:\n{}", ilName, errorBuffer->GetStringPointer() );
+                Logging::Wrn( "{}: DXC Shader Compilation warning/error ({} {} {}):\n{}", ilName, pSourceName ? pSourceName : "ShaderSource",
+                    pEntrypoint ? pEntrypoint : "main", pTarget ? pTarget : "", errorBuffer->GetStringPointer() );
             }
         }
 
