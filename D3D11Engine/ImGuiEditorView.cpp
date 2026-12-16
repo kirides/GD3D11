@@ -99,7 +99,7 @@ ImGuiEditorView::ImGuiEditorView() {
     SelectedTexSpecIntens = 1.0f;
     SelectedTexSpecPower = 90.0f;
     SelectedMeshTessAmount = 1.0f;
-    SelectedMeshRoundness = 1.0f;
+    SelectedMeshRoundness = 0.0f;
     SelectedMeshDisplacement = 1.0f;
     SelectedTessMesh = UINT_MAX;
     SelectedTessSectionX = SelectedTessSectionY = 0;
@@ -421,7 +421,7 @@ void ImGuiEditorView::RenderWorldTessellationGroup() {
     }
     if (ImGui::Button("Reset mesh")) {
         overrides.ResetMesh(SelectedTessMesh);
-        SelectedMeshRoundness = 1.0f;
+        SelectedMeshRoundness = 0.0f;
         SelectedMeshTessAmount = 1.0f;
         SelectedMeshDisplacement = 1.0f;
     }

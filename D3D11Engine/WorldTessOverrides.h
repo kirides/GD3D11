@@ -15,12 +15,12 @@ constexpr uint32_t kWorldTessStreamStride = 20;
 
 /** Per world mesh (one section x one material) tessellation overrides. Defaults reproduce the global behaviour. */
 struct WorldTessParams {
-    float Roundness = 1.0f;     // 0..1, scales the PN smoothing
+    float Roundness = 0.0f;     // 0..1, scales the PN smoothing
     float Factor = 1.0f;        // 0..2, scales the edge factor (0 = never subdivided)
     float Displacement = 1.0f;  // 0..4, scales the height-map amplitude (0 = flat)
     float Reserved = 0.0f;
 
-    bool IsDefault() const { return Roundness == 1.0f && Factor == 1.0f && Displacement == 1.0f && Reserved == 0.0f; }
+    bool IsDefault() const { return Roundness == 0.0f && Factor == 1.0f && Displacement == 1.0f && Reserved == 0.0f; }
 };
 static_assert( sizeof( WorldTessParams ) == 16 );
 
