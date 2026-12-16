@@ -6946,6 +6946,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "General", "AntiAliasing", to_string_locale_independent( (int)s.AntiAliasingMode ).c_str(), ini.c_str() );
 
     WritePrivateProfileStringA( "SMAA", "SharpenFactor", to_string_locale_independent( s.SharpenFactor ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "SMAA", "Quality", to_string_locale_independent( (int)s.SmaaQuality ).c_str(), ini.c_str() );
 
     WritePrivateProfileStringA( "HBAO", "Enabled", to_string_locale_independent( s.HbaoSettings.Enabled ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "HBAO", "Bias", to_string_locale_independent( s.HbaoSettings.Bias ).c_str(), ini.c_str() );
@@ -7307,6 +7308,11 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         }
 
         s.SharpenFactor = GetPrivateProfileFloatA( "SMAA", "SharpenFactor", 0.30f, ini );
+        // 0 low .. 3 ultra (D3D12/Vulkan only); anything else falls back to the default
+        {
+            const int q = GetPrivateProfileIntA( "SMAA", "Quality", (int)ds.SmaaQuality, ini.c_str() );
+            s.SmaaQuality = ( q >= 0 && q <= 3 ) ? (GothicRendererSettings::E_SmaaQuality)q : ds.SmaaQuality;
+        }
         s.AntiAliasingMode = (GothicRendererSettings::E_AntiAliasingMode)GetPrivateProfileIntA( "General", "AntiAliasing", (int)ds.AntiAliasingMode, ini.c_str() );
 
         const HBAOSettings& defaultHBAOSettings = ds.HbaoSettings;

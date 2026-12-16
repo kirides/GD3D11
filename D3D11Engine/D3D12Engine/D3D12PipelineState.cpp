@@ -3594,7 +3594,7 @@ bool D3D12PipelineState::CreateSmaa() {
     Smaa.RootSig = rs.RootSig();
 
     if ( !m_Shaders->CompileFromFile( "SMAA.hlsl", "EdgeDetectionVS", Shadermodel_VS, Smaa.EdgeVsBlob.ReleaseAndGetAddressOf() )
-        || !m_Shaders->CompileFromFile( "SMAA.hlsl", "LumaEdgeDetectionPS", Shadermodel_PS, Smaa.EdgePsBlob.ReleaseAndGetAddressOf() )
+        || !m_Shaders->CompileFromFile( "SMAA.hlsl", "ColorEdgeDetectionPS", Shadermodel_PS, Smaa.EdgePsBlob.ReleaseAndGetAddressOf() )
         || !m_Shaders->CompileFromFile( "SMAA.hlsl", "BlendingWeightCalculationVS", Shadermodel_VS, Smaa.BlendVsBlob.ReleaseAndGetAddressOf() )
         || !m_Shaders->CompileFromFile( "SMAA.hlsl", "BlendingWeightCalculationPS", Shadermodel_PS, Smaa.BlendPsBlob.ReleaseAndGetAddressOf() )
         || !m_Shaders->CompileFromFile( "SMAA.hlsl", "NeighborhoodBlendingVS", Shadermodel_VS, Smaa.NeighborVsBlob.ReleaseAndGetAddressOf() )
@@ -3603,7 +3603,7 @@ bool D3D12PipelineState::CreateSmaa() {
 
     rs.ValidateShaders( {
         { Smaa.EdgeVsBlob.Get(),     "SMAA.hlsl:EdgeDetectionVS",             D3D12_SHADER_VISIBILITY_VERTEX },
-        { Smaa.EdgePsBlob.Get(),     "SMAA.hlsl:LumaEdgeDetectionPS",         D3D12_SHADER_VISIBILITY_PIXEL  },
+        { Smaa.EdgePsBlob.Get(),     "SMAA.hlsl:ColorEdgeDetectionPS",        D3D12_SHADER_VISIBILITY_PIXEL  },
         { Smaa.BlendVsBlob.Get(),    "SMAA.hlsl:BlendingWeightCalculationVS", D3D12_SHADER_VISIBILITY_VERTEX },
         { Smaa.BlendPsBlob.Get(),    "SMAA.hlsl:BlendingWeightCalculationPS", D3D12_SHADER_VISIBILITY_PIXEL  },
         { Smaa.NeighborVsBlob.Get(), "SMAA.hlsl:NeighborhoodBlendingVS",      D3D12_SHADER_VISIBILITY_VERTEX },

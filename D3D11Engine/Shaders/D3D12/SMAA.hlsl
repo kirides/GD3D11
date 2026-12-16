@@ -7,13 +7,29 @@
 // needs only root constants + two static samplers — no per-pass descriptor-table juggling.
 //
 // 3 passes (mirrors D3D11PFX_SMAA / D3D11SMAA::Render exactly):
-//   1. Edge detection      color        -> edges
+//   1. Edge detection      color        -> edges (colour edges: catches hue-only edges luma misses)
 //   2. Blend-weight calc    edges+area+search -> blend weights
 //   3. Neighborhood blend   color+blend  -> final AA'd image
 // ---------------------------------------------------
 
-// 1. Configuration (matches the D3D11 wrapper: SMAA_PRESET_HIGH, custom shading-language macros).
+// 1. Configuration. SMAA_QUALITY (0 low, 1 medium, 2 high, 3 ultra) is the renderer's SmaaQuality
+// setting, passed by D3D12ShaderBackend::AppendGlobalMacros to this file only. Default ULTRA
+// (threshold 0.05, 32 orthogonal / 16 diagonal search steps, corner rounding 25) instead of the
+// D3D11 wrapper's HIGH: the longer searches and lower threshold cost little at the resolutions we
+// run SMAA at and resolve long near-horizontal edges (roof lines, fences) that HIGH leaves
+// stair-stepped.
+#ifndef SMAA_QUALITY
+#define SMAA_QUALITY 3
+#endif
+#if SMAA_QUALITY == 0
+#define SMAA_PRESET_LOW
+#elif SMAA_QUALITY == 1
+#define SMAA_PRESET_MEDIUM
+#elif SMAA_QUALITY == 2
 #define SMAA_PRESET_HIGH
+#else
+#define SMAA_PRESET_ULTRA
+#endif
 #define SMAA_CUSTOM_SL
 
 // ---------------------------------------------------
@@ -106,9 +122,11 @@ VS_NeighborOut NeighborhoodBlendingVS(uint id : SV_VertexID) {
 // ---------------------------------------------------
 // 6. Pixel shaders (bindless texture fetch from the shader-visible heap).
 // ---------------------------------------------------
-float4 LumaEdgeDetectionPS(VS_EdgeOut input) : SV_TARGET {
+// Colour edge detection: max per-channel delta instead of luma, so edges between colours of equal
+// luma (foliage against sky, coloured cloth) are detected too.
+float4 ColorEdgeDetectionPS(VS_EdgeOut input) : SV_TARGET {
     Texture2D colorTex = GD_HEAP( ColorTexIndex );
-    return float4(SMAALumaEdgeDetectionPS(input.Tex, input.Offsets, colorTex), 0, 0);
+    return float4(SMAAColorEdgeDetectionPS(input.Tex, input.Offsets, colorTex), 0, 0);
 }
 
 float4 BlendingWeightCalculationPS(VS_BlendOut input) : SV_TARGET {

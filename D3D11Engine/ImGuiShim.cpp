@@ -2976,6 +2976,22 @@ void RenderAdvancedColumn4( GothicRendererSettings& settings, GothicAPI* gapi ) 
                 } ) ) {
                 ImGui::EndCombo();
             }
+            if ( Engine::GraphicsEngine->GetBackendAPI() != EGraphicsEngineBackend::D3D11 ) {
+                // Compiled into the SMAA shaders: the D3D12 engine sees the shader settings key change and reloads
+                // (only SMAA.hlsl takes the macro, every other shader comes back from the cache).
+                constexpr ListItem<GothicRendererSettings::E_SmaaQuality> smaaQuality[] = {
+                    {"Low", GothicRendererSettings::E_SmaaQuality::SMAA_QUALITY_LOW, "Threshold 0.15, 4 search steps, no diagonal/corner detection"},
+                    {"Medium", GothicRendererSettings::E_SmaaQuality::SMAA_QUALITY_MEDIUM, "Threshold 0.1, 8 search steps, no diagonal/corner detection"},
+                    {"High", GothicRendererSettings::E_SmaaQuality::SMAA_QUALITY_HIGH, "Threshold 0.1, 16 search steps, 8 diagonal, corner rounding"},
+                    {"Ultra", GothicRendererSettings::E_SmaaQuality::SMAA_QUALITY_ULTRA, "Threshold 0.05, 32 search steps, 16 diagonal, corner rounding"},
+                };
+                ImGui::BeginDisabled( settings.AntiAliasingMode != GothicRendererSettings::E_AntiAliasingMode::AA_SMAA );
+                if ( ImComboBox( "SMAA Quality", smaaQuality, &settings.SmaaQuality ) ) {
+                    ImGui::EndCombo();
+                }
+                ImGui::EndDisabled();
+                ImGui::SetItemTooltip( "SMAA preset (colour edge detection). Changing this recompiles the SMAA shaders." );
+            }
             ImGui::PopID();
         }
 

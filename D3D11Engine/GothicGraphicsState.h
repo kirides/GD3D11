@@ -647,6 +647,14 @@ struct GothicRendererSettings {
         _AA_NUM_MODES
     };
 
+    // D3D12/Vulkan SMAA quality: selects SMAA_PRESET_* in Shaders/D3D12/SMAA.hlsl (D3D11 keeps its own HIGH).
+    enum E_SmaaQuality {
+        SMAA_QUALITY_LOW = 0,
+        SMAA_QUALITY_MEDIUM = 1,
+        SMAA_QUALITY_HIGH = 2,
+        SMAA_QUALITY_ULTRA = 3,
+    };
+
     enum E_SharpeningMode {
         SHARPEN_NONE = 0,
         SHARPEN_SIMPLE = 1,
@@ -902,6 +910,7 @@ struct GothicRendererSettings {
         EnableEditorPanel = false;
 #endif
         AntiAliasingMode = E_AntiAliasingMode::AA_SMAA;
+        SmaaQuality = E_SmaaQuality::SMAA_QUALITY_ULTRA;
 
         TesselationFactor = 20.0f;
         TesselationRange = 8.0f;
@@ -1654,6 +1663,7 @@ struct GothicRendererSettings {
     // Read when a vob is added (FloatingVobs.cpp).
     char FloatingPlantIdentifiers[128];
     E_AntiAliasingMode AntiAliasingMode;
+    E_SmaaQuality SmaaQuality;
     E_SharpeningMode SharpeningMode;
     E_GraphicsPreset GraphicsPreset;
     // Which preset's shadow values are in effect. The graphics presets set it along the way; the

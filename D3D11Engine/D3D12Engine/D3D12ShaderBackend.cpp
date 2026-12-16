@@ -559,6 +559,9 @@ namespace {
     std::atomic<uint32_t> g_CompiledSettingsKey{ ~0u };
 
     constexpr uint32_t kKeyTuning = 1u << 0, kKeyRtShadows = 1u << 1, kKeyOpaqueSsr = 1u << 2, kKeyWetness = 1u << 3;
+    // Bits 8..9: the SMAA preset (SmaaQuality 0..3), stored inverted so the default (ULTRA = 3) is 0 and the key of
+    // the default settings stays what it was before the preset became a setting.
+    constexpr uint32_t kKeySmaaShift = 8, kKeySmaaMask = 3u << kKeySmaaShift;
 
     std::atomic<bool> g_WetSeen{ false };   // see ObserveWeather
 
@@ -566,6 +569,12 @@ namespace {
     // reload is going to use) and must not claim it as "the key the live shaders were compiled with".
     thread_local bool t_Precompiling = false;
     thread_local uint32_t t_PrecompileKey = 0;
+
+    // Only SMAA.hlsl takes SMAA_QUALITY, so changing the preset recompiles that one file.
+    bool IsSmaaShaderFile( const std::string& fileName ) {
+        const size_t slash = fileName.find_last_of( "/\\" );
+        return _stricmp( fileName.c_str() + ( slash == std::string::npos ? 0 : slash + 1 ), "SMAA.hlsl" ) == 0;
+    }
 
     // The passes that write smooth gradients into the scene colour (sky, fog, clouds, the TAA scene copy) and
     // dither them when it is R11G11B10 (include/SceneColorDither.hlsl). Only these take the macro, so switching
@@ -598,8 +607,9 @@ void D3D12ShaderBackend::ObserveWeather( const GothicRendererSettings& s ) {
 }
 
 uint32_t D3D12ShaderBackend::SettingsKey( const GothicRendererSettings& s ) {
+    const uint32_t smaa = 3u - static_cast<uint32_t>( std::clamp<int>( static_cast<int>( s.SmaaQuality ), 0, 3 ) );
+    uint32_t key = smaa << kKeySmaaShift;
     // Feature bits only matter while the tuning is on: the desktop permutation never reads them.
-    uint32_t key = 0;
     if ( !s.DebugSettings.FeatureSet.IntegratedGpuTuning ) return key;
     key |= kKeyTuning;
     if ( s.RayTracedSunShadows != GothicRendererSettings::RT_SHADOWS_OFF || s.RayTracedPointShadows != GothicRendererSettings::RT_SHADOWS_OFF )
@@ -622,9 +632,17 @@ void D3D12ShaderBackend::AppendGlobalMacros( std::vector<D3D_SHADER_MACRO>& list
     list.push_back( { "NORMAL_MAP_RESTORE_Z", s.CompressedNormalsSupport ? "1" : "0" } );
     list.push_back( { "NORMAL_MAP_MODE", sNums[std::clamp<int>( s.AllowNormalmaps, 1, 2 )] } );
     if ( g_SceneColor11 && UsesSceneColorDither( fileName ) ) list.push_back( { "SCENE_COLOR_R11G11B10", "1" } );
+    if ( IsSmaaShaderFile( fileName ) ) {
+        // From the key, like the tuning macros: a precompile builds the preset the pending reload is going to use.
+        const uint32_t key = t_Precompiling ? t_PrecompileKey : SettingsKey( s );
+        if ( !t_Precompiling ) g_CompiledSettingsKey = key;
+        static const char* const sQuality[] = { "0", "1", "2", "3" };
+        list.push_back( { "SMAA_QUALITY", sQuality[3u - ( ( key & kKeySmaaMask ) >> kKeySmaaShift )] } );
+        return;
+    }
     // Integrated GPUs: the lit shaders pick the cheaper permutations (PBRLighting.hlsl).
     if ( !IsLitShaderFile( fileName ) || !target || target[0] != 'p' ) return;   // ps_*
-    // The tuning bit of the key is exactly IntegratedGpuTuning (SettingsKey returns 0 without it).
+    // The tuning bit of the key is exactly IntegratedGpuTuning (SettingsKey sets no feature bits without it).
     const uint32_t key = t_Precompiling ? t_PrecompileKey : SettingsKey( s );
     if ( !t_Precompiling ) g_CompiledSettingsKey = key;
     list.push_back( { "IGPU_TUNING", ( key & kKeyTuning ) ? "1" : "0" } );
