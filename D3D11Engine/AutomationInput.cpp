@@ -361,18 +361,35 @@ namespace AutomationInput {
             const XMFLOAT3 cam = Engine::GAPI->GetCameraPosition();
             XMFLOAT3 hw( FLT_MAX, FLT_MAX, FLT_MAX ), hv = hw, hs = hw;
             MeshInfo* mesh = nullptr;
-            const bool world = Engine::GAPI->TraceWorldMesh( cam, dir, hw, nullptr, nullptr, &mesh );
+            std::string worldTex;
+            const bool world = Engine::GAPI->TraceWorldMesh( cam, dir, hw, &worldTex, nullptr, &mesh );
             VobInfo* vob = Engine::GAPI->TraceStaticMeshVobsBB( cam, dir, hv );
             SkeletalVobInfo* skel = Engine::GAPI->TraceSkeletalMeshVobsBB( cam, dir, hs );
             auto dist = [&]( const XMFLOAT3& p ) { return XMVectorGetX( XMVector3Length( XMLoadFloat3( &p ) - XMLoadFloat3( &cam ) ) ); };
             const float dw = world ? dist( hw ) : FLT_MAX, dv = vob ? dist( hv ) : FLT_MAX, ds = skel ? dist( hs ) : FLT_MAX;
             std::string ray = "none";
-            if ( world && dw <= dv && dw <= ds ) ray = std::format( "world:{:08X}", reinterpret_cast<uintptr_t>( mesh ) );
-            else if ( skel && ds <= dv ) ray = "skel:" + DescribeVob( skel->Vob );
-            else if ( vob ) ray = "vob:" + DescribeVob( vob->Vob );
+            // tex = the ray hit's material texture(s): the world triangle's, or every material of the VOB's visual
+            std::string tex = "-";
+            if ( world && dw <= dv && dw <= ds ) {
+                ray = std::format( "world:{:08X}", reinterpret_cast<uintptr_t>( mesh ) );
+                if ( !worldTex.empty() ) tex = worldTex;
+            } else if ( skel && ds <= dv ) ray = "skel:" + DescribeVob( skel->Vob );
+            else if ( vob ) {
+                ray = "vob:" + DescribeVob( vob->Vob );
+                if ( vob->VisualInfo ) {
+                    tex.clear();
+                    for ( const auto& m : vob->VisualInfo->Meshes ) {
+                        zCTexture* t = m.first ? m.first->GetTextureSingle() : nullptr;
+                        if ( !t ) continue;
+                        if ( !tex.empty() ) tex += ',';
+                        tex += t->GetNameWithoutExt();
+                    }
+                    if ( tex.empty() ) tex = "-";
+                }
+            }
 
-            return std::format( "OK at {} {} valid {} vis={} ray={} pos {:.0f} {:.0f} {:.0f}", hit.X, hit.Y, hit.Valid ? 1 : 0,
-                vis, ray, hit.Position.x, hit.Position.y, hit.Position.z );
+            return std::format( "OK at {} {} valid {} vis={} ray={} tex={} pos {:.0f} {:.0f} {:.0f}", hit.X, hit.Y, hit.Valid ? 1 : 0,
+                vis, ray, tex, hit.Position.x, hit.Position.y, hit.Position.z );
         }
 
         /** Replaces the spaces inside values ("k=a b c" -> "k=a_b_c") of a " k=v" line. */
