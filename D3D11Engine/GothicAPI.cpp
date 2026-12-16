@@ -4606,23 +4606,26 @@ XMVECTOR GothicAPI::UnprojectCursorXM() {
 
 /** Returns the current cameraposition */
 XMFLOAT3 GothicAPI::GetCameraPosition() {
-    if ( !oCGame::GetGame()->_zCSession_camVob )
+    // No game object before zCEngine::Init has created one (the renderer opens frames during Vid_SetMode)
+    oCGame* game = oCGame::GetGame();
+    if ( !game || !game->_zCSession_camVob )
         return XMFLOAT3( 0, 0, 0 );
 
     if ( CameraReplacementPtr )
         return CameraReplacementPtr->PositionReplacement;
 
-    return oCGame::GetGame()->_zCSession_camVob->GetPositionWorld();
+    return game->_zCSession_camVob->GetPositionWorld();
 }
 /** Returns the current cameraposition */
 XMVECTOR GothicAPI::GetCameraPositionXM() {
-    if ( !oCGame::GetGame()->_zCSession_camVob )
+    oCGame* game = oCGame::GetGame();
+    if ( !game || !game->_zCSession_camVob )
         return g_XMZero;
 
     if ( CameraReplacementPtr )
         return XMLoadFloat3( &CameraReplacementPtr->PositionReplacement );
 
-    return oCGame::GetGame()->_zCSession_camVob->GetPositionWorldXM();
+    return game->_zCSession_camVob->GetPositionWorldXM();
 }
 
 zTCam_ClipType GothicAPI::GetCameraBBox3DInFrustum( const zTBBox3D& box, int clipFlags ) {
