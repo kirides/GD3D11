@@ -53,10 +53,28 @@ static const float tv[4] = { 1.0, 1.0, 0.0, 0.0 };
 static const float vr[4] = { -1.0,  1.0, -1.0, 1.0 };
 static const float vu[4] = { -1.0, -1.0,  1.0, 1.0 };
 
+// Billboard axes must never come out of normalize( 0 ): that is NaN, and a NaN corner drops (or smears) the whole
+// quad. It happens for VELO/VELO3D particles that don't move (the Light spell's MFX_LIGHT_* rays, velavg 0.001),
+// for velocity along the view ray, and for the default orientation seen straight from above or below.
+float3 ParticleSafeNormalize(float3 v, float3 fallback)
+{
+    float lenSq = dot(v, v);
+    return lenSq > 1.0e-16f ? v * rsqrt(lenSq) : fallback;
+}
+
+// Unit vector perpendicular to n, cross(n, preferred) when that exists.
+float3 ParticlePerpendicular(float3 n, float3 preferred)
+{
+    float3 c = cross(n, preferred);
+    if (dot(c, c) > 1.0e-12f)
+        return normalize(c);
+    float3 alt = cross(n, abs(n.x) < 0.9f ? float3(1.0f, 0.0f, 0.0f) : float3(0.0f, 0.0f, 1.0f));
+    return normalize(alt);
+}
+
 VS_OUTPUT VSMain( VS_INPUT Input )
 {
-    float3 planeNormal = Input.vPosition - CameraPosition;
-    planeNormal = normalize(-planeNormal);
+    float3 planeNormal = ParticleSafeNormalize(CameraPosition - Input.vPosition, float3(0.0f, 0.0f, 1.0f));
     
     float3 position = Input.vPosition;
     float3 upVector;
@@ -72,17 +90,17 @@ VS_OUTPUT VSMain( VS_INPUT Input )
     }
     else if (visOrientation == 3)
     {
-        float3 velYPos = normalize(Input.vVelocity);
-        float3 velXPos = normalize(cross(planeNormal, velYPos));
+        float3 velYPos = ParticleSafeNormalize(Input.vVelocity, float3(0.0f, 1.0f, 0.0f));
+        float3 velXPos = ParticlePerpendicular(planeNormal, velYPos);
 
         rightVector = velXPos * Input.vSize.x * sizeScale;
         upVector = velYPos * Input.vSize.y * sizeScale;
     }
     else if (visOrientation == 1)
     {
-        float3 velYPos = normalize(Input.vVelocity);
-        float3 velXPos = normalize(cross(planeNormal, velYPos));
-        velYPos = normalize(cross(planeNormal, velXPos));
+        float3 velYPos = ParticleSafeNormalize(Input.vVelocity, float3(0.0f, 1.0f, 0.0f));
+        float3 velXPos = ParticlePerpendicular(planeNormal, velYPos);
+        velYPos = normalize(cross(planeNormal, velXPos)); // velXPos is unit and perpendicular to planeNormal
 
         rightVector = velXPos * Input.vSize.x * sizeScale;
         upVector = velYPos * Input.vSize.y * sizeScale;
@@ -90,7 +108,7 @@ VS_OUTPUT VSMain( VS_INPUT Input )
     else
     {
         upVector = float3(0.0f, 1.0f, 0.0f);
-        rightVector = normalize(cross(planeNormal, upVector));
+        rightVector = ParticlePerpendicular(planeNormal, upVector);
         upVector = normalize(cross(planeNormal, rightVector));
         
         rightVector = rightVector * Input.vSize.x * sizeScale;
