@@ -2,6 +2,7 @@
 // it onto the linear HDR scene. The layer is stored in gamma space, like D3D11, and linearized on the way out.
 
 #include "include/AtmosphericScattering.hlsl"   // the Atmosphere cbuffer (b1)
+#include "include/SceneColorDither.hlsl"         // R11G11B10 scene colour: soft cloud edges band without it
 
 // Generate: Idx0 = scene depth SRV, Idx1 = cloud UAV, Idx2 = footprint depth UAV, Idx3 = sky cloud UAV; noise SRV in LC_NoiseIndex
 // Composite: Idx0 = cloud SRV, Idx1 = footprint depth SRV, Idx2 = sky cloud SRV, Idx3 = scene depth SRV
@@ -76,5 +77,5 @@ float4 PSComposite( VS_OUT i ) : SV_TARGET
     Texture2D<float> sceneDepth = GD_HEAP( Idx3 );
     float4 clouds = CompositeLowClouds( i.uv, sceneDepth.Load( int3( int2( i.pos.xy ), 0 ) ), i.pos.xy );
     float3 color = pow( max( clouds.rgb / max( clouds.a, 0.00001f ), 0.0f ), 2.2f );
-    return float4( color * clouds.a, clouds.a );
+    return float4( DitherSceneColorBlend( color * clouds.a, color, uint2( i.pos.xy ) ), clouds.a );
 }

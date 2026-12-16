@@ -103,6 +103,7 @@ typedef uint16_t2  ui16_t2;
 // what makes reconstructing the expected previous depth possible without a third velocity channel.
 #define MOTIONCB_REGISTER b0
 #include "include/MotionVectors.hlsl"
+#include "include/SceneColorDither.hlsl"   // the R11G11B10 scene copy below
 
 cbuffer TaaCB : register( b1 )
 {
@@ -672,7 +673,9 @@ void CSMain( uint3 inDispatchIdx : SV_DispatchThreadID, uint3 inGroupID : SV_Gro
     [branch] if ( SceneOutIndex != 0xFFFFFFFFu )
     {
         RWTexture2D<float4> sceneOut = GD_HEAP( SceneOutIndex );
-        sceneOut[ inDispatchIdx.xy ] = float4( max( float3( finalColour.xyz ), 0.0f ), 1.0f );
+        // Dithered: this copy requantises the whole resolved frame to 6/6/5 mantissa bits, which would band the
+        // smooth gradients TAA just averaged out of the noisy input.
+        sceneOut[ inDispatchIdx.xy ] = float4( DitherSceneColor( max( float3( finalColour.xyz ), 0.0f ), inDispatchIdx.xy ), 1.0f );
     }
 }
 

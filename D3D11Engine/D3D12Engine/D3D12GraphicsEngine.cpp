@@ -274,22 +274,9 @@ XRESULT D3D12GraphicsEngine::Init() {
         // Non-fatal for the same reason: no pass constructs a D3D12RenderGraph yet (see D3D12RenderGraph.h).
         Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the render-graph aliasing arena." );
     }
-    m_ShaderBackend.SetTarget( caps.Shaders );
-    // Compile everything a previous run used on all cores (a no-op until a run has recorded the manifest).
-    // The workers run ahead of / next to the serial pipeline creation below: a shader that is still being compiled
-    // is waited for, one nobody started yet is compiled by the pass that needs it.
-    m_ShaderBackend.StartPrecompile( "startup", false,
-        D3D12ShaderBackend::SettingsKey( Engine::GAPI->GetRendererState().RendererSettings ) );
-    LogAddressSpace( "init: after descriptor heaps, texture pool and transient arena", false );
-    if ( !m_Pipelines.Init( m_Rhi.Get(), &m_ShaderBackend ) ) {
-        Logging::Err( "D3D12GraphicsEngine::Init: failed to init the pipeline-state module." );
-        return XR_FAILED;
-    }
-    // The G-buffer prepass PSOs bake the visibility buffer in (or not); changing it needs a restart.
-    m_Pipelines.VisBuffer = Engine::GAPI->GetRendererState().RendererSettings.VisibilityBuffer;
-    m_Pipelines.NormalFormat = Engine::GAPI->GetRendererState().RendererSettings.AccurateNormals
-        ? kGBufferNormalFormat : kGBufferNormalFormatCompact;
-    // Must run BEFORE any Create*() too: every scene PSO bakes kSceneColorFormat into RTVFormats[0].
+    // Must run BEFORE any Create*() too: every scene PSO bakes kSceneColorFormat into RTVFormats[0]. And before the
+    // precompile below: the passes that write smooth gradients into the scene colour dither for R11G11B10
+    // (SCENE_COLOR_R11G11B10, include/SceneColorDither.hlsl), so the format is part of their shader macros.
     // R11G11B10 drops alpha (TAA keeps its own RGBA16F history for that); it is also an optional typed-UAV format.
     {
         auto& rs = Engine::GAPI->GetRendererState().RendererSettings;
@@ -306,6 +293,22 @@ XRESULT D3D12GraphicsEngine::Init() {
             }
         }
     }
+    D3D12ShaderBackend::SetSceneColorR11G11B10( kSceneColorFormat == DXGI_FORMAT_R11G11B10_FLOAT );
+    m_ShaderBackend.SetTarget( caps.Shaders );
+    // Compile everything a previous run used on all cores (a no-op until a run has recorded the manifest).
+    // The workers run ahead of / next to the serial pipeline creation below: a shader that is still being compiled
+    // is waited for, one nobody started yet is compiled by the pass that needs it.
+    m_ShaderBackend.StartPrecompile( "startup", false,
+        D3D12ShaderBackend::SettingsKey( Engine::GAPI->GetRendererState().RendererSettings ) );
+    LogAddressSpace( "init: after descriptor heaps, texture pool and transient arena", false );
+    if ( !m_Pipelines.Init( m_Rhi.Get(), &m_ShaderBackend ) ) {
+        Logging::Err( "D3D12GraphicsEngine::Init: failed to init the pipeline-state module." );
+        return XR_FAILED;
+    }
+    // The G-buffer prepass PSOs bake the visibility buffer in (or not); changing it needs a restart.
+    m_Pipelines.VisBuffer = Engine::GAPI->GetRendererState().RendererSettings.VisibilityBuffer;
+    m_Pipelines.NormalFormat = Engine::GAPI->GetRendererState().RendererSettings.AccurateNormals
+        ? kGBufferNormalFormat : kGBufferNormalFormatCompact;
 
     // Must run BEFORE any Create*(): it decides m_Pipelines.DisplayFormat, which every display-space PSO
     // (2D/UI, video, preview, lines, tonemap, SMAA's final pass, sharpen) bakes into its RTV format. That is

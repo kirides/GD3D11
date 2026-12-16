@@ -142,6 +142,7 @@ namespace {
     // GD_SHADER_ID -> "File.hlsl:Entry", for the heap-check reports.
     bool g_HeapCheck = false;
     bool g_MipFeedback = false;
+    bool g_SceneColor11 = false;   // scene colour is R11G11B10_FLOAT: the gradient passes dither (SetSceneColorR11G11B10)
     bool g_Native16Bit = true;   // DXIL only; false on Polaris-class GPUs
     bool g_PushLayouts = true;   // SPIR-V only: Rhi::Caps::PushLayouts
     std::mutex g_ShaderIdMutex;
@@ -566,6 +567,17 @@ namespace {
     thread_local bool t_Precompiling = false;
     thread_local uint32_t t_PrecompileKey = 0;
 
+    // The passes that write smooth gradients into the scene colour (sky, fog, clouds, the TAA scene copy) and
+    // dither them when it is R11G11B10 (include/SceneColorDither.hlsl). Only these take the macro, so switching
+    // CompressBackBuffer recompiles these few files instead of every shader.
+    bool UsesSceneColorDither( const std::string& fileName ) {
+        const size_t slash = fileName.find_last_of( "/\\" );
+        const char* base = fileName.c_str() + ( slash == std::string::npos ? 0 : slash + 1 );
+        for ( const char* f : { "Sky.hlsl", "HeightFog.hlsl", "LowClouds.hlsl", "TAAResolve.hlsl" } )
+            if ( _stricmp( base, f ) == 0 ) return true;
+        return false;
+    }
+
     // The pixel shaders that include include/PBRLighting.hlsl; only they read the tuning macros.
     bool IsLitShaderFile( const std::string& fileName ) {
         const size_t slash = fileName.find_last_of( "/\\" );
@@ -609,6 +621,7 @@ void D3D12ShaderBackend::AppendGlobalMacros( std::vector<D3D_SHADER_MACRO>& list
     static const char* const sNums[] = { "0", "1", "2" };
     list.push_back( { "NORMAL_MAP_RESTORE_Z", s.CompressedNormalsSupport ? "1" : "0" } );
     list.push_back( { "NORMAL_MAP_MODE", sNums[std::clamp<int>( s.AllowNormalmaps, 1, 2 )] } );
+    if ( g_SceneColor11 && UsesSceneColorDither( fileName ) ) list.push_back( { "SCENE_COLOR_R11G11B10", "1" } );
     // Integrated GPUs: the lit shaders pick the cheaper permutations (PBRLighting.hlsl).
     if ( !IsLitShaderFile( fileName ) || !target || target[0] != 'p' ) return;   // ps_*
     // The tuning bit of the key is exactly IntegratedGpuTuning (SettingsKey returns 0 without it).
@@ -916,6 +929,10 @@ void D3D12ShaderBackend::SetHeapCheck( bool enabled ) {
 
 void D3D12ShaderBackend::SetMipFeedback( bool enabled ) {
     g_MipFeedback = enabled;
+}
+
+void D3D12ShaderBackend::SetSceneColorR11G11B10( bool enabled ) {
+    g_SceneColor11 = enabled;
 }
 
 bool D3D12ShaderBackend::IsHeapCheckEnabled() {

@@ -22,6 +22,7 @@
 //--------------------------------------------------------------------------------------
 
 #include "include/AtmosphericScattering.hlsl"   // declares the Atmosphere cbuffer at b1
+#include "include/SceneColorDither.hlsl"         // R11G11B10 scene colour: the sky gradient bands without it
 
 cbuffer SkyViewProjCB : register( b0 ) { float4x4 ViewProj; };
 cbuffer SkyWorldCB    : register( b2 ) { float4x4 World; };
@@ -152,12 +153,12 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
     atmoColor = ApplySkyLayers( atmoColor, i.worldPos );
 	atmoColor *= AC_SkyHorizonFade( GetAtmosphere(), i.worldPos );
 
-    return float4( ApplyMoon( atmoColor, i.clip.xy ), 1.0f );
+    return float4( DitherSceneColor( ApplyMoon( atmoColor, i.clip.xy ), uint2( i.clip.xy ) ), 1.0f );
 }
 
 // Camera above AC_OuterRadius. D3D11's PS_AtmosphereOuter draws the bare scattering with no cloud/star
 // layers and no *2.0f — kept identical.
 float4 PSMainOuter( VS_OUT i ) : SV_TARGET
 {
-    return float4( ApplyAtmosphericScatteringOuter( GetAtmosphere(), i.worldPos ), 1.0f );
+    return float4( DitherSceneColor( ApplyAtmosphericScatteringOuter( GetAtmosphere(), i.worldPos ), uint2( i.clip.xy ) ), 1.0f );
 }

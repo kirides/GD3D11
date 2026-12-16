@@ -19,6 +19,7 @@
 #define SHADOWCB_REGISTER b3                       // only its DDGI block: fog lit by the probes
 #include "include/ShadowCB.hlsl"
 #include "include/DDGISample.hlsl"
+#include "include/SceneColorDither.hlsl"             // R11G11B10 scene colour: fog gradients band without it
 
 //--------------------------------------------------------------------------------------
 // Constant buffers
@@ -258,6 +259,7 @@ float4 PSComposite( VS_OUT i ) : SV_TARGET
 {
     float3 rgb = 0.0f;
     float  alpha = 0.0f;
+    float3 ditherRef = 0.0f;   // what the blended result tends to: the fog colour plus the light added on top
 
     // Composition order matches D3D11: HeightFog (alpha blend) -> GodRays (additive). Both flags are uniform
     // across the draw, so these branches cost nothing.
@@ -267,8 +269,10 @@ float4 PSComposite( VS_OUT i ) : SV_TARGET
         float4 fog = ComputeHeightFog( i.uv, glaze );
         rgb = fog.rgb * fog.a;   // premultiplied — see the file header
         alpha = fog.a;
+        ditherRef = fog.rgb;
         // Golden glaze: light, so the scene behind is not dimmed; a floor of haze lets it show over near ground too
         rgb += glaze * 0.8;
+        ditherRef += glaze * 0.8;
         // Fog Glow: the haze picks up the probes' local light (torches, spells, bounce). Added light, so the
         // scene behind is not dimmed; a thin floor of haze keeps it visible where Gothic's fog is near zero.
         [branch] if ( DdgiIrradianceIndex != 0u && GiFogGlow > 0.0 )
@@ -277,15 +281,19 @@ float4 PSComposite( VS_OUT i ) : SV_TARGET
             float3 vpos = VSPositionFromDepth( depthTex.SampleLevel( SS_PointClamp, i.uv, 0 ).r, i.uv );
             float3 wpos = mul( float4( vpos, 1 ), HF_InvView ).xyz;
             float haze = max( fog.a, 0.06 );
-            rgb += DdgiFogLight( DdgiVolumeFromCB(), HF_CameraPosition, wpos, DdgiFlatAmbient(), SS_LinearClamp ) * ( DdgiIntensity * GiFogGlow * haze );
+            const float3 glow = DdgiFogLight( DdgiVolumeFromCB(), HF_CameraPosition, wpos, DdgiFlatAmbient(), SS_LinearClamp ) * ( DdgiIntensity * GiFogGlow * haze );
+            rgb += glow;
+            ditherRef += glow;
         }
     }
 
     if ( HFC_Flags & FOGFLAG_GODRAYS )
     {
         Texture2D godRayTex = GD_HEAP( HFC_GodRaysIndex );
-        rgb += godRayTex.SampleLevel( SS_LinearClamp, i.uv, 0 ).rgb;
+        const float3 rays = godRayTex.SampleLevel( SS_LinearClamp, i.uv, 0 ).rgb;
+        rgb += rays;
+        ditherRef += rays;
     }
 
-    return float4( rgb, alpha );
+    return float4( DitherSceneColorBlend( rgb, ditherRef, uint2( i.pos.xy ) ), alpha );
 }
