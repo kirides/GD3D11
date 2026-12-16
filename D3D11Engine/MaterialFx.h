@@ -27,8 +27,24 @@ namespace MaterialFx {
         float EnvGlobal;        // entry 0: sky-fog luma * EnvMappingStrength
         float WaveTimeMs;       // entry 0: this frame's wave clock
         float Wave[4];          // see GetWave; entry 0: [0] = the previous frame's wave clock, [1] = 1 when objects wave too
+        // Blend layer (MaterialLayers: system\GD3D11\Materials\<material name>.json), all 0 without one
+        uint32_t LayerDiffuse;  // the blend texture's SRV slot, 0 = no layer
+        uint32_t LayerMask;     // the mask's SRV slot, 0xFFFFFFFF = the blend texture's alpha is the mask
+        uint32_t LayerNormal;   // the blend texture's normal map, 0xFFFFFFFF = none (flat)
+        uint32_t LayerOrm;      // the blend texture's ORM slot, packed like MatOrmIndex (format in the top bits)
+        float LayerUvScale;     // layer uv = material uv * this
+        float LayerMaskUvScale; // mask uv = material uv * this
+        float LayerContrast;    // mask weight sharpened around 0.5 (1 = as painted)
+        uint32_t LayerMaskChannel;   // 0..3 = r, g, b, a of the mask
     };
-    static_assert( sizeof( Entry ) == 48, "must match MaterialFx.hlsl" );
+    static_assert( sizeof( Entry ) == 80, "must match MaterialFx.hlsl and Shaders/MaterialFx.h" );
+
+    /** What resolveTexture gives FillTable: bindless slots of a texture and of its replacement maps. */
+    struct TextureSlots {
+        uint32_t Diffuse = UINT32_MAX;   // UINT32_MAX = not resident yet
+        uint32_t Normal = UINT32_MAX;    // UINT32_MAX = no normal map
+        uint32_t Orm = UINT32_MAX;       // packed like MatOrmIndex; the default ORM when the texture has none
+    };
 
     /** This frame's UV offset; false (offset untouched) when the material doesn't scroll. */
     bool GetOffset( zCMaterial* mat, float2& offset );
@@ -73,9 +89,9 @@ namespace MaterialFx {
     /** `diffuseSlot` with the material's table slot packed in; unchanged when it has no stage. Thread-safe. */
     uint32_t PackDiffuseIndex( uint32_t diffuseSlot, zCMaterial* mat );
 
-    /** Refreshes the first `count` entries; resolveTexture gives a detail texture's bindless slot (UINT32_MAX = not
-        resident). Returns whether they differ from the previous call. Main thread. */
-    bool FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot, const std::function<uint32_t( zCTexture* )>& resolveTexture );
+    /** Refreshes the first `count` entries; resolveTexture gives the bindless slots of a detail or layer texture
+        (Diffuse UINT32_MAX = not resident). Returns whether they differ from the previous call. Main thread. */
+    bool FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot, const std::function<TextureSlots( zCTexture* )>& resolveTexture );
 
     void OnMaterialDeleted( zCMaterial* mat );
 }

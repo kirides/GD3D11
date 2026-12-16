@@ -3762,6 +3762,19 @@ namespace {
     }
 }
 
+MaterialFx::TextureSlots D3D12GraphicsEngine::ResolveMaterialFxTexture( zCTexture* tex ) const {
+    MaterialFx::TextureSlots slots;
+    ResidentTexture r;
+    if ( !ResolveResidentTexture( tex, true, r ) ) return slots;
+    D3D12Texture* d = D3D12Texture::From( r.Diffuse );
+    if ( !d || !d->HasSRV() || d->GetSrvSlot() > MaterialFx::kDiffuseSlotMask ) return slots;
+    slots.Diffuse = d->GetSrvSlot();
+    if ( r.Normal ) { D3D12Texture* n = D3D12Texture::From( r.Normal ); if ( n->HasSRV() ) slots.Normal = n->GetSrvSlot(); }
+    slots.Orm = GetDefaultOrmSrvSlot();
+    if ( r.Fx ) { D3D12Texture* f = D3D12Texture::From( r.Fx ); if ( f->HasSRV() ) slots.Orm = EncodeOrmSlot( f->GetSrvSlot(), static_cast<EAdditionalMaterial>( r.FxMaterial ) ); }
+    return slots;
+}
+
 UINT D3D12GraphicsEngine::DefaultOrmSlotFor( const MaterialInfo* info ) const {
     if ( info && info->buffer.Roughness >= 0.0f ) {
         const auto& t = m_DefaultOrmTextures[DefaultRoughness::StepFor( info->buffer.Roughness )];

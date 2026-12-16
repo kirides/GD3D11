@@ -24,13 +24,15 @@ float3 MaterialWaveOffset( float3 positionWorld, bool previous )
 
 // World mesh (VS_ExPacked): a non-waving material whose vertices are shared with a waving one has MaterialWave.x = -1;
 // those vertices move with the waving material like ZenGin's shared zCVertex. t22 = the waving material's MaterialFx
-// slot per wrapped world vertex, two 16-bit slots per element; t23 = the MaterialFx table (MaterialFx::Entry, 48 B).
+// slot per wrapped world vertex, two 16-bit slots per element; t23 = the MaterialFx table (MaterialFx::Entry, 80 B).
 // D3D11GraphicsEngine::UpdateWorldWaveSources binds both while a world has such borders.
 struct MaterialFxTableEntry
 {
 	float4 Scroll_Env_Detail;
 	float4 Slots_Global_Time;
 	float4 Wave;
+	uint4  Layer;         // D3D12 blend layer, unused here
+	float4 LayerParams;   // D3D12 blend layer, unused here
 };
 StructuredBuffer<uint> WorldWaveSources : register( t22 );
 StructuredBuffer<MaterialFxTableEntry> MaterialFxTable : register( t23 );

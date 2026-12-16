@@ -68,6 +68,7 @@ SamplerState smpAoClamp : register(s1);
 // Wet-ground / scene-wetness (rain) — see World.hlsl.
 #include "include/Wetness.hlsl"
 #include "include/MaterialFetch.hlsl"   // VIS_MATERIAL_LOOP: the resolves fetch a material's textures in one loop
+#include "include/MaterialLayer.hlsl"   // layered materials (Materials\<name>.json): blend layer by mask
 
 // Shared by VSMain and VSDepth so the depth prepass writes EXACTLY the bit-for-bit same swayed position as the
 // color pass — any divergence here would make the reversed-Z GREATER_EQUAL depth test discard swaying geometry
@@ -327,10 +328,12 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
 #if VIS_MATERIAL_LOOP
     N = BendFoliageNormalTexel( N, BacklitClassOf( MatOrmIndex ), mt.diffuseAvg );
     float3 orm = DecodeOrm( MatOrmIndex, mt.orm );
+    ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm );
     float3 albedo = SrgbToLinear( ApplyDetailTexel( t.rgb, fx, mt.detail ) );
 #else
     N = BendFoliageNormal( N, BacklitClassOf( MatOrmIndex ), difTex, smp );
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );
+    ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm );
     float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, g, fx, smp ) );
 #endif
     albedo = DelightDiffuse( albedo );
@@ -408,6 +411,7 @@ float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
         N = PerturbNormal( N, g, nrmTex, i.uv, smp );
     }
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );
+    ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm );
     float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, g, fx, smp ) );
     albedo = DelightDiffuse( albedo );
     float shadow = ComputeSunShadowTraced( i.wpos, geomN, i.col.g );

@@ -80,6 +80,7 @@ float4 DecodeTangent( float4 packed )
 // the additive wet sheen. Needs the ShadowCB wetness tail above plus `smp`/`shadowCmp`.
 #include "include/Wetness.hlsl"
 #include "include/MaterialFetch.hlsl"   // VIS_MATERIAL_LOOP: the resolves fetch a material's textures in one loop
+#include "include/MaterialLayer.hlsl"   // layered materials (Materials\<name>.json): blend layer by mask
 #include "include/WorldTessCB.hlsl"
 #include "include/MaterialMaps.hlsl"
 #include "include/HeightShading.hlsl"
@@ -280,6 +281,7 @@ float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest, bool feedback = true )
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );   // AO/Roughness/Metallic, decoded per the material's FxMap layout
 #endif
     if ( hc.fade > 0.0 ) orm.r *= HeightCavity( hc, i.uv );
+    ApplyMaterialLayer( LoadMaterialFx( MatDiffuseIndex ), i.uv, g, geomN, i.wtan, t.rgb, N, orm, feedback );
     float3 albedo = SrgbToLinear( t.rgb );    // linearize for PBR (all HDR-buffer values are linear now)
     albedo = DelightDiffuse( albedo );
     float vertLighting = i.col.g;             // Gothic baked vertex lighting (green channel) as the AO modulator

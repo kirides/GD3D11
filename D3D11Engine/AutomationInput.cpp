@@ -23,6 +23,8 @@
 #include "zCSkyController_Outdoor.h"
 #include "zSTRING.h"
 #include "zCParser.h"
+#include "zCMaterial.h"
+#include "MaterialLayers.h"
 
 namespace AutomationInput {
     namespace {
@@ -362,34 +364,42 @@ namespace AutomationInput {
             XMFLOAT3 hw( FLT_MAX, FLT_MAX, FLT_MAX ), hv = hw, hs = hw;
             MeshInfo* mesh = nullptr;
             std::string worldTex;
-            const bool world = Engine::GAPI->TraceWorldMesh( cam, dir, hw, &worldTex, nullptr, &mesh );
+            zCMaterial* worldMat = nullptr;
+            const bool world = Engine::GAPI->TraceWorldMesh( cam, dir, hw, &worldTex, nullptr, &mesh, &worldMat );
             VobInfo* vob = Engine::GAPI->TraceStaticMeshVobsBB( cam, dir, hv );
             SkeletalVobInfo* skel = Engine::GAPI->TraceSkeletalMeshVobsBB( cam, dir, hs );
             auto dist = [&]( const XMFLOAT3& p ) { return XMVectorGetX( XMVector3Length( XMLoadFloat3( &p ) - XMLoadFloat3( &cam ) ) ); };
             const float dw = world ? dist( hw ) : FLT_MAX, dv = vob ? dist( hv ) : FLT_MAX, ds = skel ? dist( hs ) : FLT_MAX;
             std::string ray = "none";
-            // tex = the ray hit's material texture(s): the world triangle's, or every material of the VOB's visual
-            std::string tex = "-";
+            // tex/mat = the ray hit's material texture(s) and name(s) (layered materials are keyed by the name, see
+            // MaterialLayers.h): the world triangle's, or every material of the VOB's visual; '-' = none, '?' = unnamed
+            std::string tex = "-", mats = "-";
+            auto matName = []( zCMaterial* m ) { const std::string n = MaterialLayers::FileStem( m->GetNameView() ); return n.empty() ? std::string( "?" ) : n; };
             if ( world && dw <= dv && dw <= ds ) {
                 ray = std::format( "world:{:08X}", reinterpret_cast<uintptr_t>( mesh ) );
                 if ( !worldTex.empty() ) tex = worldTex;
+                if ( worldMat ) mats = matName( worldMat );
             } else if ( skel && ds <= dv ) ray = "skel:" + DescribeVob( skel->Vob );
             else if ( vob ) {
                 ray = "vob:" + DescribeVob( vob->Vob );
                 if ( vob->VisualInfo ) {
-                    tex.clear();
+                    tex.clear(); mats.clear();
                     for ( const auto& m : vob->VisualInfo->Meshes ) {
-                        zCTexture* t = m.first ? m.first->GetTextureSingle() : nullptr;
+                        if ( !m.first ) continue;
+                        if ( !mats.empty() ) mats += ',';
+                        mats += matName( m.first );
+                        zCTexture* t = m.first->GetTextureSingle();
                         if ( !t ) continue;
                         if ( !tex.empty() ) tex += ',';
                         tex += t->GetNameWithoutExt();
                     }
                     if ( tex.empty() ) tex = "-";
+                    if ( mats.empty() ) mats = "-";
                 }
             }
 
-            return std::format( "OK at {} {} valid {} vis={} ray={} tex={} pos {:.0f} {:.0f} {:.0f}", hit.X, hit.Y, hit.Valid ? 1 : 0,
-                vis, ray, tex, hit.Position.x, hit.Position.y, hit.Position.z );
+            return std::format( "OK at {} {} valid {} vis={} ray={} tex={} mat={} pos {:.0f} {:.0f} {:.0f}", hit.X, hit.Y, hit.Valid ? 1 : 0,
+                vis, ray, tex, mats, hit.Position.x, hit.Position.y, hit.Position.z );
         }
 
         /** Replaces the spaces inside values ("k=a b c" -> "k=a_b_c") of a " k=v" line. */
@@ -598,6 +608,11 @@ namespace AutomationInput {
                 return std::format( "OK queued slot {}", slot );
             }
 #endif
+            if ( cmd == "matlayers" ) {
+                // "matlayers reload": re-reads system\GD3D11\Materials\*.json (layered materials) without a restart
+                if ( arg != "reload" ) return "ERR usage: matlayers reload";
+                return std::format( "OK {} files", MaterialLayers::Reload() );
+            }
 #ifdef AUTOMATION_HAS_BEAM
             oCNPC* player = oCGame::GetPlayer();
             if ( !player ) return "ERR no player (world not loaded)";

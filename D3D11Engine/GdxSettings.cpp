@@ -412,6 +412,7 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_BOOL( EnvMapping );
     GDX_FLOAT( EnvMappingStrength ).Range( 0.0f, 2.0f );
     GDX_BOOL( DetailTextures );
+    GDX_BOOL( MaterialLayers );
 
     // UI, display, system
     GDX_BOOL( AllowNumpadKeys );

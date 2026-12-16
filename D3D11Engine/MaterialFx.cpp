@@ -3,6 +3,7 @@
 #include "Engine.h"
 #include "GothicAPI.h"
 #include "zCMaterial.h"
+#include "MaterialLayers.h"
 #include <atomic>
 
 namespace {
@@ -23,7 +24,7 @@ namespace {
 
     bool HasStage( zCMaterial* mat ) {
         return mat->HasTexAniMap() || ( mat->GetEnvMapEnabled() && mat->GetEnvMapStrength() > 0.0f ) || mat->GetDetailTexture()
-            || MaterialFx::HasVertexMotion( mat );
+            || MaterialFx::HasVertexMotion( mat ) || MaterialLayers::Has( mat );
     }
 
     size_t g_WaveFrame = SIZE_MAX;
@@ -155,7 +156,7 @@ uint32_t MaterialFx::PackDiffuseIndex( uint32_t diffuseSlot, zCMaterial* mat ) {
     return diffuseSlot | ( AcquireSlot( mat ) << kSlotShift );
 }
 
-bool MaterialFx::FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot, const std::function<uint32_t( zCTexture* )>& resolveTexture ) {
+bool MaterialFx::FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot, const std::function<TextureSlots( zCTexture* )>& resolveTexture ) {
     std::lock_guard lock( g_Mutex );
     count = g_MaterialSlot.empty() ? 1u : g_HighestSlot + 1u;
     const float envGlobal = GetEnvGlobal();
@@ -164,6 +165,7 @@ bool MaterialFx::FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot,
     table[0].EnvGlobal = envGlobal;
     bool anyWave = false;
     const bool wavesOn = Engine::GAPI->GetRendererState().RendererSettings.WaterWaves != GothicRendererSettings::WATER_WAVES_OFF;
+    const bool layersOn = Engine::GAPI->GetRendererState().RendererSettings.MaterialLayers;
     std::lock_guard borderLock( g_BorderMutex );
     for ( uint32_t s = 1; s < count; ++s ) {
         Entry& e = table[s];
@@ -175,8 +177,26 @@ bool MaterialFx::FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot,
         e.EnvStrength = GetEnvStrength( mat );
         float scale;
         if ( zCTexture* detail = GetDetailTexture( mat, scale ) ) {
-            e.DetailSlot = resolveTexture( detail );
+            e.DetailSlot = resolveTexture( detail ).Diffuse;
             e.DetailScale = e.DetailSlot != UINT32_MAX ? scale : 0.0f;
+        }
+        MaterialLayers::Layer layer;
+        zCTexture* blend;
+        zCTexture* mask;
+        if ( layersOn && MaterialLayers::Resolve( mat, layer, blend, mask ) ) {
+            // Both maps resident (or no mask) before the layer shows; slot 0 stays "no layer"
+            const TextureSlots b = resolveTexture( blend );
+            const TextureSlots m = mask ? resolveTexture( mask ) : TextureSlots{};
+            if ( b.Diffuse != 0 && b.Diffuse <= kDiffuseSlotMask && ( !mask || m.Diffuse <= kDiffuseSlotMask ) ) {
+                e.LayerDiffuse = b.Diffuse;
+                e.LayerMask = mask ? m.Diffuse : 0xFFFFFFFFu;
+                e.LayerNormal = b.Normal;
+                e.LayerOrm = b.Orm;
+                e.LayerUvScale = layer.UvScale;
+                e.LayerMaskUvScale = layer.MaskUvScale;
+                e.LayerContrast = layer.Contrast;
+                e.LayerMaskChannel = layer.MaskChannel;
+            }
         }
         float4 wave;
         if ( GetWave( mat, wave ) ) {
@@ -198,6 +218,7 @@ bool MaterialFx::FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot,
 }
 
 void MaterialFx::OnMaterialDeleted( zCMaterial* mat ) {
+    MaterialLayers::OnMaterialDeleted( mat );
     std::lock_guard lock( g_Mutex );
     if ( auto it = g_MaterialSlot.find( mat ); it != g_MaterialSlot.end() ) {
         g_SlotMaterial[it->second] = nullptr;

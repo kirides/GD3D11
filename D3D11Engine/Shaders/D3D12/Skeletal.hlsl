@@ -67,6 +67,7 @@ SamplerState smpAoClamp : register(s1);
 // wetness pass covers every opaque G-buffer pixel), so the skinned pass applies it as well.
 #include "include/Wetness.hlsl"
 #include "include/MaterialFetch.hlsl"   // VIS_MATERIAL_LOOP: the resolves fetch a material's textures in one loop
+#include "include/MaterialLayer.hlsl"   // layered materials (Materials\<name>.json): blend layer by mask
 
 // motion vectors + octahedral normals; b9 because b5 is the shadow CB on this root signature.
 #define MOTIONCB_REGISTER b9
@@ -171,9 +172,11 @@ float4 ShadeSkeletal( VS_OUT i, SurfGrad g )
     }
 #if VIS_MATERIAL_LOOP
     float3 orm = DecodeOrm( MatOrmIndex, mt.orm );
+    ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm );
     float3 albedo = SrgbToLinear( ApplyDetailTexel( t.rgb, fx, mt.detail ) );
 #else
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );   // AO/Roughness/Metallic, decoded per the material's FxMap layout
+    ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm );
     float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, g, fx, smp ) );
 #endif
     albedo = DelightDiffuse( albedo );

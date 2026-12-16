@@ -1305,13 +1305,10 @@ void D3D12GraphicsEngine::UploadMaterialFxTable() {
 	static MaterialFx::Entry table[MaterialFx::kMaxSlots];   // main thread only
 	uint32_t count = 0;
 	const UINT envCube = m_ReflectionCubeSrvSlot != UINT_MAX ? m_ReflectionCubeSrvSlot : 0xFFFFFFFFu;
-	// Every registered material's detail texture, visible or not: streamed ones load after everything drawn.
+	// Every registered material's detail and layer textures, visible or not: streamed ones load after everything drawn.
 	const TextureLoadPriority::Scope lowest( TextureLoadPriority::kLowestKey );
-	const bool changed = MaterialFx::FillTable( table, count, envCube, []( zCTexture* tex ) -> uint32_t {
-		ResidentTexture r;
-		if ( !ResolveResidentTexture( tex, true, r ) ) return UINT32_MAX;
-		D3D12Texture* d = D3D12Texture::From( r.Diffuse );
-		return d && d->HasSRV() && d->GetSrvSlot() <= MaterialFx::kDiffuseSlotMask ? d->GetSrvSlot() : UINT32_MAX;
+	const bool changed = MaterialFx::FillTable( table, count, envCube, [this]( zCTexture* tex ) {
+		return ResolveMaterialFxTexture( tex );
 		} );
 	// Unchanged entries skip the copy and its barriers; the GPU table still holds them.
 	if ( !changed && m_MaterialFxTableWritten ) return;

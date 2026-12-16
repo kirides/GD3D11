@@ -388,6 +388,7 @@ struct GothicMemoryLocations {
     struct zCTexture {
         static const unsigned int zCTex_D3DInsertTexture = 0x00759E90;
         static const unsigned int LoadResourceData = 0x005E9020;
+        static const unsigned int Load = 0x005E73B0;   // static __cdecl zCTexture::Load( zSTRING&, int ), multi-channel
         static const unsigned int Offset_CacheState = 0x4C;
         static const unsigned int Offset_NextFrame = 0x58;
         static const unsigned int Offset_ActAniFrame = 0x70;

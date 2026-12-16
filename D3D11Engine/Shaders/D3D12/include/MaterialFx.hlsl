@@ -21,6 +21,15 @@ struct MaterialFxEntry
     float  WaveTimeMs;    // entry 0: this frame's wave clock
     float4 Wave;          // { amplitude (0 = none), grid, time scale, wall }; entry 0: .x = last frame's clock,
                           // .y = 1 when static VOBs wave too (ObjectMaterialWaves)
+    // Blend layer (MaterialLayer.hlsl; MaterialLayers.h: system\GD3D11\Materials\<material name>.json)
+    uint   LayerDiffuse;  // the blend texture's slot, 0 = no layer
+    uint   LayerMask;     // the mask's slot, 0xFFFFFFFF = the blend texture's alpha
+    uint   LayerNormal;   // the blend texture's normal map, 0xFFFFFFFF = none
+    uint   LayerOrm;      // packed like MatOrmIndex, 0xFFFFFFFF = keep the base ORM
+    float  LayerUvScale;      // layer uv = uv * this
+    float  LayerMaskUvScale;  // mask uv = uv * this
+    float  LayerContrast;     // mask weight sharpened around 0.5
+    uint   LayerMaskChannel;  // 0..3 = r, g, b, a
 };
 
 /** The SRV heap slot of a packed diffuse index. */

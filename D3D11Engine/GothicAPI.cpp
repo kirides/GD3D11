@@ -68,6 +68,7 @@
 #include "MeshManager.h"
 #include "SharedVisualRegistry.h"
 #include "MaterialFx.h"
+#include "MaterialLayers.h"
 #include "AsyncVisualExtractor.h"
 #include "ThreadPool.h"
 #include "zFILE.h"
@@ -1616,6 +1617,8 @@ void GothicAPI::OnWorldLoaded() {
     _canRain = false;
 
     LoadCustomZENResources();
+    // Layered materials: pick up files added or changed since the last world (before any material resolves)
+    MaterialLayers::Reload();
 
     Logging::Inf( "Collecting vobs..." );
 
@@ -6813,6 +6816,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "General", "EnvMapping", to_string_locale_independent( s.EnvMapping ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "EnvMappingStrength", float_to_string( s.EnvMappingStrength, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "DetailTextures", to_string_locale_independent( s.DetailTextures ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "General", "MaterialLayers", to_string_locale_independent( s.MaterialLayers ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "AllowNumpadKeys", to_string_locale_independent( s.AllowNumpadKeys ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "EnableInactiveFpsLock", to_string_locale_independent( s.EnableInactiveFpsLock ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "MultiThreadResourceManager", to_string_locale_independent( s.MTResoureceManager ? TRUE : FALSE ).c_str(), ini.c_str() );
@@ -7112,6 +7116,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.EnvMapping = GetPrivateProfileBoolA( "General", "EnvMapping", ds.EnvMapping, ini );
         s.EnvMappingStrength = std::clamp( GetPrivateProfileFloatA( "General", "EnvMappingStrength", ds.EnvMappingStrength, ini ), 0.0f, 2.0f );
         s.DetailTextures = GetPrivateProfileBoolA( "General", "DetailTextures", ds.DetailTextures, ini );
+        s.MaterialLayers = GetPrivateProfileBoolA( "General", "MaterialLayers", ds.MaterialLayers, ini );
         s.AllowNumpadKeys = GetPrivateProfileBoolA( "General", "AllowNumpadKeys", ds.AllowNumpadKeys, ini );
         s.EnableInactiveFpsLock = GetPrivateProfileBoolA( "General", "EnableInactiveFpsLock", ds.EnableInactiveFpsLock, ini );
         s.MTResoureceManager = GetPrivateProfileBoolA( "General", "MultiThreadResourceManager", ds.MTResoureceManager, ini );

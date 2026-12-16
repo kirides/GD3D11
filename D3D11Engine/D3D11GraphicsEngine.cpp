@@ -8243,7 +8243,7 @@ void D3D11GraphicsEngine::UpdateWorldWaveSources() {
     if ( m_WaveSourceSRV && m_WaveTableBuffer ) {
         // Only .Wave of the sources' entries is read; FillTable reports whether anything changed since last frame
         uint32_t count = 0;
-        if ( MaterialFx::FillTable( m_WaveTableScratch.data(), count, 0xFFFFFFFFu, []( zCTexture* ) { return UINT32_MAX; } ) && count > 0 ) {
+        if ( MaterialFx::FillTable( m_WaveTableScratch.data(), count, 0xFFFFFFFFu, []( zCTexture* ) { return MaterialFx::TextureSlots{}; } ) && count > 0 ) {
             const D3D11_BOX box = { 0, 0, 0, static_cast<UINT>( count * sizeof( MaterialFx::Entry ) ), 1, 1 };
             GetContext()->UpdateSubresource( m_WaveTableBuffer.Get(), 0, &box, m_WaveTableScratch.data(), 0, 0 );
         }

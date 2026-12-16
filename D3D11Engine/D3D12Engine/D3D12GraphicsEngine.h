@@ -18,6 +18,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../MaterialFx.h"
 #include "D3D12Texture.h"
 #include "D3D12TilePool.h"
 #include "D3D12ShaderBackend.h"
@@ -1220,6 +1221,8 @@ public:
         int FxMaterial = 0;   // EAdditionalMaterial
     };
     static bool ResolveResidentTexture( zCTexture* tex, bool request, ResidentTexture& out );
+    /** A MaterialFx detail or layer texture's bindless slots; requests it when it isn't resident. Main thread. */
+    MaterialFx::TextureSlots ResolveMaterialFxTexture( zCTexture* tex ) const;
     /** Last frame's VOB submission shape, for the ImGui stats panel. The VOB passes are the frame's
         dominant GPU cost and the three plausible causes - too many COMMANDS, too many INSTANCES, too many
         TRIANGLES - are indistinguishable from a Tracy GPU zone alone, so publish all three plus whether the
