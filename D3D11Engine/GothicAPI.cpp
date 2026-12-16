@@ -76,6 +76,7 @@
 #include "D3D11ShaderManager.h"
 #include "RenderQueue.h"
 #include "zCResourceManager.h"
+#include "WaterWakes.h"
 
 #ifndef PUBLIC_RELEASE
 #define OPT_DBG_NOINLINE __declspec(noinline)
@@ -1429,7 +1430,9 @@ void GothicAPI::ReloadPlayerVob() {
 }
 /** Resets only the vobs */
 void GothicAPI::ResetVobs() {
-    
+    // Characters of the old world: their collision objects are freed below, the ripple field starts over
+    WaterWakes::Clear();
+
     // Pending UI item previews hold raw mesh pointers into what gets deleted below.
     if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->FlushUI2D();
     if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->OnVobsReset();
@@ -6902,6 +6905,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Display", "OceanCustomTexture", float_to_string( s.OceanCustomTexture, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "WaterShoreFoam", to_string_locale_independent( (int)s.WaterShoreFoam ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "WaterShoreFoamStyle", to_string_locale_independent( (int)s.WaterShoreFoamStyle ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "WaterWakes", to_string_locale_independent( s.WaterWakes ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "OceanIdentifiers", s.OceanIdentifiers, ini.c_str() );
     WritePrivateProfileStringA( "Display", "FloatingPlantIdentifiers", s.FloatingPlantIdentifiers, ini.c_str() );
     WritePrivateProfileStringA( "Display", "OpaqueSSRQuality", to_string_locale_independent( (int)s.OpaqueSSRQuality ).c_str(), ini.c_str() );
@@ -7297,6 +7301,14 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.WaterShoreFoamStyle = static_cast<GothicRendererSettings::E_WaterShoreFoamStyle>( std::clamp<INT>(
             GetPrivateProfileIntA( "Display", "WaterShoreFoamStyle", ds.WaterShoreFoamStyle, ini.c_str() ),
             GothicRendererSettings::WATER_FOAM_STYLE_SIMPLE, GothicRendererSettings::WATER_FOAM_STYLE_COAST ) );
+        s.WaterWakes = GetPrivateProfileBoolA( "Display", "WaterWakes", ds.WaterWakes, ini );
+#ifdef PUBLIC_RELEASE
+        // Off in public builds, like world tessellation: a stale ini must not switch them on. The Ctrl+F11
+        // toggles still work until the game closes; automated test runs (-GAUTOMATION) keep the ini values.
+        if ( !AutomationInput::IsActive() ) {
+            s.WaterWakes = false;
+        }
+#endif
         if ( !s.SetOceanIdentifiers( GetPrivateProfileStringA( "Display", "OceanIdentifiers", ds.OceanIdentifiers, ini ) ) ) {
             Logging::Wrn( "[Display] OceanIdentifiers is longer than {} characters and was truncated", sizeof( s.OceanIdentifiers ) - 1 );
         }

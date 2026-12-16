@@ -897,10 +897,16 @@
     <ClInclude Include="D3D12Engine\D3D12Ocean.h">
       <Filter>Engine\Water</Filter>
     </ClInclude>
+    <ClInclude Include="D3D12Engine\D3D12WaterRipples.h">
+      <Filter>Engine\Water</Filter>
+    </ClInclude>
     <ClInclude Include="D3D11Ocean.h">
       <Filter>Engine\Water</Filter>
     </ClInclude>
     <ClInclude Include="WaterSwim.h">
+      <Filter>Engine\Water</Filter>
+    </ClInclude>
+    <ClInclude Include="WaterWakes.h">
       <Filter>Engine\Water</Filter>
     </ClInclude>
     <ClInclude Include="StaticLightFarField.h">
@@ -1331,10 +1337,16 @@
     <ClCompile Include="D3D12Engine\D3D12Ocean.cpp">
       <Filter>Engine\Water</Filter>
     </ClCompile>
+    <ClCompile Include="D3D12Engine\D3D12WaterRipples.cpp">
+      <Filter>Engine\Water</Filter>
+    </ClCompile>
     <ClCompile Include="D3D11Ocean.cpp">
       <Filter>Engine\Water</Filter>
     </ClCompile>
     <ClCompile Include="WaterSwim.cpp">
+      <Filter>Engine\Water</Filter>
+    </ClCompile>
+    <ClCompile Include="WaterWakes.cpp">
       <Filter>Engine\Water</Filter>
     </ClCompile>
     <ClCompile Include="StaticLightFarField.cpp">

@@ -2350,6 +2350,12 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
         ImGui::Checkbox( "WireframeVobs", &settings.WireframeVobs );
         // ImGui::Checkbox("Grass AlphaToCoverage", &settings.VegetationAlphaToCoverage );	
 
+        if ( Engine::GraphicsEngine->GetBackendAPI() != EGraphicsEngineBackend::D3D11 ) {
+            ImGui::SeparatorText( "Water (D3D12)##AdvancedWater" );
+            ImGui::Checkbox( "Water wakes", &settings.WaterWakes );
+            ImGui::SetItemTooltip( "Wading and swimming characters leave ripples on water and sea within ~32 m of the camera." );
+        }
+
         ImGui::SeparatorText("Rain Settings##AdvancedRainSettings");
         ImGui::DragFloat( "RainRadius", &settings.RainRadiusRange, 1.0f, 0.0f, 0.0f, "%.0f" );
         ImGui::DragFloat( "RainHeight", &settings.RainHeightRange, 1.0f, 0.0f, 0.0f, "%.0f" );

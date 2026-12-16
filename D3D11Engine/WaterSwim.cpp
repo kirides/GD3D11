@@ -6,6 +6,7 @@
 #include "ShoreField.h"
 #include "zCPolygon.h"
 #include "zCMaterial.h"
+#include "WaterWakes.h"
 
 #ifndef BUILD_SPACER
 namespace {
@@ -23,13 +24,10 @@ namespace {
     using FindFloorWaterCeilingFn = void( __fastcall* )(void* self, const XMFLOAT3* testLocation, SpatialState* state);
     FindFloorWaterCeilingFn s_Original = reinterpret_cast<FindFloorWaterCeilingFn>(GothicMemoryLocations::zCCollObjectCharacter::FindFloorWaterCeiling);
 
-    void __fastcall HookedFindFloorWaterCeiling( void* self, const XMFLOAT3* testLocation, SpatialState* state ) {
-        s_Original( self, testLocation, state );
-
+    /** On simulated sea: moves the water surface of the spatial state to the waves the player sees. */
+    void FollowOcean( const XMFLOAT3* testLocation, SpatialState* state, float depth ) {
         const OceanFFT::Surface& sea = OceanFFT::GetSurface();
-        if ( !sea.Active() || !state || !testLocation || !state->WaterPoly ) return;
-        const float depth = state->WaterY - state->FloorY;
-        if ( depth <= 0.0f ) return;   // no water here
+        if ( !sea.Active() ) return;
 
         zCMaterial* material = state->WaterPoly->GetMaterial();
         const MaterialInfo* info = material ? Engine::GAPI->GetMaterialInfoFrom( material ) : nullptr;
@@ -43,6 +41,18 @@ namespace {
         float height = sea.HeightAt( testLocation->x, testLocation->z, longWeight, detailWeight );
         if ( field ) height += field->SwellAt( testLocation->x, testLocation->z, Engine::GAPI->GetTimeSeconds(), sea.SwellPhase(), sea.SwellHeight() );
         state->WaterY = std::max( state->WaterY + height, state->FloorY + 1.0f );
+    }
+
+    void __fastcall HookedFindFloorWaterCeiling( void* self, const XMFLOAT3* testLocation, SpatialState* state ) {
+        s_Original( self, testLocation, state );
+
+        if ( !state || !testLocation || !state->WaterPoly ) return;
+        const float depth = state->WaterY - state->FloorY;
+        if ( depth <= 0.0f ) return;   // no water here
+
+        FollowOcean( testLocation, state, depth );
+        // testLocation is the character's vob position; see WaterWakes.h for which calls these are
+        WaterWakes::Record( self, *testLocation, state->WaterY, state->FloorY );
     }
 }
 #endif

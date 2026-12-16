@@ -50,6 +50,7 @@ class zCVobLight;
 class D3D12VobArena;
 class D3D12GpuScene;
 class D3D12Ocean;
+class D3D12WaterRipples;
 struct GpuSceneCasterView;
 struct GpuScenePointView;
 struct Fsr1LateTargets;   // D3D12Fsr1Late.h
@@ -89,6 +90,7 @@ class D3D12GraphicsEngine : public BaseGraphicsEngine {
     friend class D3D12ShadowMap;
     friend class D3D12PointShadows;
     friend class D3D12Ocean;
+    friend class D3D12WaterRipples;
     // Same deal: the VOB mega-buffer arena needs the allocator + the fence-deferred cleanup to swap its
     // buffers out from under frames that may still be reading them.
     friend class D3D12VobArena;
@@ -1511,6 +1513,7 @@ private:
     // the per-slot command lists, and the shared shadow CB the lit passes bind).
     D3D12ShadowMap     m_ShadowMap;
     D3D12PointShadows  m_PointShadows;
+    std::unique_ptr<D3D12WaterRipples> m_WaterRipples;   // wake ripple field (D3D12WaterRipples.h); created in the constructor
     std::unique_ptr<D3D12Ocean> m_Ocean;   // optional FFT ocean (D3D12Ocean.h); created in the constructor
 
 
@@ -2280,7 +2283,7 @@ private:
     bool m_SsrGatedThisFrame = false;      // the snapshot went through the gate: the GPU decided whether it was taken
     bool m_WaterVisibilityTested = false;  // DrawWaterVisibility ran: visible water sets the gate flag itself
     // Water draw modes, resolved once per frame (the ocean simulation runs in ResolveWaterModes).
-    bool m_WaterModesReady = false, m_WaterOceanSimulated = false, m_WaterTessWaves = false;
+    bool m_WaterModesReady = false, m_WaterOceanSimulated = false, m_WaterTessWaves = false, m_WaterRipplesReady = false;
     void ResolveWaterModes();
     void DrawWaterVisibility();   // before CaptureSsrOpaqueHistory; see Water.hlsl PSVisible
     bool SsrGateReady() const;

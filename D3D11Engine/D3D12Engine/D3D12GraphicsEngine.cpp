@@ -7,6 +7,7 @@
 #include "D3D12Fsr1Late.h"
 #include "D3D12LineRenderer.h"
 #include "D3D12Ocean.h"
+#include "D3D12WaterRipples.h"
 #include "D3D12VertexBuffer.h"
 #include "D3D12Texture.h"
 #include <d3dx12_barriers.h>
@@ -57,6 +58,7 @@ using Microsoft::WRL::ComPtr;
 #include "../MaterialFx.h"
 #include "../zCTexture.h"
 #include "../D3D7/MyDirectDrawSurface7.h"
+#include "../WaterWakes.h"
 
 namespace {
     static constexpr UINT64 kCopyBatchFlushThresholdBytes = 32ull * 1024 * 1024;
@@ -107,6 +109,8 @@ D3D12GraphicsEngine::D3D12GraphicsEngine( Rhi::Backend api ) : m_Api( api ), m_V
     m_PointShadows.Attach( *this );
     m_Ocean = std::make_unique<D3D12Ocean>();
     m_Ocean->Attach( *this );
+    m_WaterRipples = std::make_unique<D3D12WaterRipples>();
+    m_WaterRipples->Attach( *this );
 
     // Order 100: after GothicAPI's own bookkeeping (order 0), like the vob-death listener in Engine.cpp.
     using namespace EngineLifetime;
@@ -459,6 +463,9 @@ bool D3D12GraphicsEngine::InitScene() {
     }
     if ( !m_Pipelines.CreateOcean() ) {
         Logging::Wrn( "D3D12GraphicsEngine::Init: ocean simulation compute (Ocean.hlsl) unavailable; the sea keeps the vertex waves." );
+    }
+    if ( !m_Pipelines.CreateWaterRipples() ) {
+        Logging::Wrn( "D3D12GraphicsEngine::Init: water ripple compute (WaterRipples.hlsl) unavailable; no wakes on the water." );
     }
     if ( !m_Pipelines.CreateSsrGate() ) {
         Logging::Wrn( "D3D12GraphicsEngine::Init: SSR copy gate unavailable (SsrGate.hlsl); the opaque snapshot is copied every frame while SSR is on." );
@@ -2725,6 +2732,8 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     m_WaterVisibilityTested = false;
     m_WaterModesReady = false;
     m_FrameOpen = true;
+    // Wading/swimming characters since the last frame -> this frame's ripple sources (D3D12WaterRipples)
+    WaterWakes::Update( Engine::GAPI->GetPreviousFrameTimeSec(), Engine::GAPI->GetCameraPosition() );
 
     // Meshes last frame's late passes (ghosts, item previews, point cubes) met for the first time. No recorder
     // thread runs at this point, which is what the arenas' lock-free Find needs.

@@ -816,6 +816,7 @@ public:
     bool CreateRainDraw();    // rain/snow billboard draw (b0 ViewProj, b1 particle info, t0/t1 root SRVs, no IA)
     bool CreateCull();        // Hi-Z build + GPU VOB cull/compact + indirect-arg patch compute pipelines
     bool CreateWorldCull();   // GPU world-mesh cluster cull (WorldCull.hlsl); non-fatal
+    bool CreateWaterRipples();   // water wake ripple compute passes (Shaders/D3D12/WaterRipples.hlsl; b0 12 consts, bindless)
     bool CreateOcean();       // FFT ocean compute passes (Shaders/D3D12/Ocean.hlsl; b0 32 consts, everything else bindless)
     bool CreateMorphFold();   // GPU morph-mesh fold compute (b0 8 consts, t0-t2 root SRVs, u0 root UAV)
     bool CreateSkinning();    // compute skinning (b0 4 consts, t0-t3 root SRVs, u0-u1 root UAVs)
@@ -908,6 +909,7 @@ public:
     // other optional pipelines it must be built before any world is converted, and a failure here has to
     // leave the CPU deform as the path rather than silently drop the morphing.
     ComputePipeline  MorphFold;
+    struct WaterRipplePipelines { ComputePipeline Clear, Step, Slope; } WaterRipples;
     struct OceanPipelines { ComputePipeline Spectrum, Evolve, Resolve, Mip; ComputePipeline Fft[3]; /* N = 128, 256, 512 */ } Ocean;
     ComputePipeline  Skinning;      // Shaders/D3D12/SkinVertices.hlsl — poses every prepared skinned mesh once a frame
     /** Input layout of the vertices SkinVertices.hlsl writes: {pos, uv} on slot 0, plus {octahedral normal,

@@ -26,6 +26,7 @@
 #include "D3D12VertexBuffer.h"
 #include "D3D12PipelineState.h"
 #include "D3D12Ocean.h"
+#include "D3D12WaterRipples.h"
 #include "D3D12RenderGraph.h"
 #include "../Engine.h"
 #include "../GothicAPI.h"
@@ -105,9 +106,12 @@ namespace {
         float SkyEnvMip;
         float SkyCoupling;            // GSky::GetSkyCoupling
         UINT VisGateIndex;            // PSVisible: SSR copy gate UAV slot + 1, 0 = none
-        float SkyPad;
+        UINT RippleIndex;             // D3D12WaterRipples slope SRV; 0xFFFFFFFF => no wakes
+
+        XMFLOAT4 RippleMapping;       // D3D12WaterRipples::Mapping
     };
-    static_assert( sizeof( WaterCBData ) == 384, "WaterCBData must match Water.hlsl's b2 layout" );
+    static_assert( sizeof( WaterCBData ) == 400, "WaterCBData must match Water.hlsl's b2 layout" );
+    static_assert( offsetof( WaterCBData, RippleMapping ) % 16 == 0, "HLSL starts a float4 on a 16-byte row" );
 
     // Resting state of the water copies: the water PS and the sky-average compute pass both read them.
     constexpr D3D12_RESOURCE_STATES kWaterCopyReadState =
@@ -392,6 +396,8 @@ void D3D12GraphicsEngine::ResolveWaterModes() {
     }
     m_WaterOceanSimulated = m_Ocean && !g_FrameWaterSurfaces[1].empty() && m_Pipelines.Water.OceanPSO && m_Pipelines.Water.OceanDepthPrepassPSO
         && m_Ocean->Update( Engine::GAPI->GetRendererState().RendererSettings );
+    // Wakes of wading/swimming characters (D3D12WaterRipples.h): stepped only while water is drawn
+    m_WaterRipplesReady = m_WaterRipples && m_WaterRipples->Update( Engine::GAPI->GetRendererState().RendererSettings );
 
     // Tessellated wave water: only the smooth DX11 mode (Original is piecewise constant per cell), same build gate as WaveAnimation
     m_WaterTessWaves = false;
@@ -704,6 +710,11 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
         }
 
         cb.VisGateIndex = SsrGateReady() ? m_SsrGateUavSlot + 1u : 0u;   // DrawWaterVisibility's PSVisible
+        cb.RippleIndex = UINT_MAX;
+        if ( m_WaterRipplesReady && m_WaterRipples->Ready() ) {   // stepped this frame by ResolveWaterModes
+            cb.RippleIndex = m_WaterRipples->SlopeSrvSlot();
+            cb.RippleMapping = m_WaterRipples->Mapping();
+        }
         memcpy( m_WaterCBMapped[m_FrameIndex], &cb, sizeof( cb ) );
     }
 

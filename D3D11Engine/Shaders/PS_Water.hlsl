@@ -315,6 +315,7 @@ float4 PSMain( PS_INPUT Input ) : SV_TARGET
 	px.oceanFoam = 0.0f;
 	px.oceanActive = 0.0f;
 	px.restXZ = Input.vOceanXZ;
+	px.rippleSlope = float2( 0.0f, 0.0f );   // the wake ripple field is D3D12/Vulkan only
 	float2 oceanFootprint = abs( ddx( Input.vOceanXZ ) ) + abs( ddy( Input.vOceanXZ ) );
 	[branch] if ( WP_IsOcean > 0.5f && WP_OceanFFT > 0.5f )
 	{

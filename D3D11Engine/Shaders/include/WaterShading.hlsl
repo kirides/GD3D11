@@ -537,6 +537,9 @@ float3 WaterFoamColor( float3 worldPos, float3 sceneClean, float night, float su
 //--------------------------------------------------------------------------------------
 // The water pixel
 //--------------------------------------------------------------------------------------
+// Screen-space refraction offset per unit of wake slope (same order as the texture distortion's DIST_SMALL_AMOUNT)
+static const float WATER_RIPPLE_REFRACTION = 0.05f;
+
 struct WaterPixel
 {
     float2 screenUV;
@@ -549,6 +552,7 @@ struct WaterPixel
     float  oceanFoam;         // FFT ocean whitecap coverage 0..1
     float  oceanActive;       // 1 on simulated ocean water, 0 elsewhere
     float2 restXZ;            // undisplaced world xz, where the domain shader read the shore swell
+    float2 rippleSlope;       // d height / d world xz of the wake ripples (D3D12 WaterRipples.hlsl); 0 = none (D3D11)
 };
 
 struct WaterFrame
@@ -627,6 +631,9 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
     // Refraction grows with the water in front of the scene, so a swimmer just below the surface stays put
     float straightGap = max( depth - px.surfaceViewZ, 0.0f );
     float2 distUV = px.screenUV + ( distortionSmall.xy + distortionBig.xy ) * DIST_SMALL_AMOUNT * saturate( straightGap / 150.0f );
+    bool ripplesOn = any( px.rippleSlope != 0.0f );
+    [branch] if ( ripplesOn )
+        distUV += px.rippleSlope * WATER_RIPPLE_REFRACTION * saturate( straightGap / 150.0f );
     float3 diffuse = WaterDiffuse( px.texcoord + distortionSmall.xy * DIST_SMALL_AMOUNT * 0.5f );
 
     // Pulled back where the distorted texel crosses a silhouette: in front of the water, much shallower (onto a
@@ -647,6 +654,13 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
         // The simulated sea replaces the texture waves; a little of the small distortion stays as ripples on top
         wavesFres = px.oceanNormal;
         wavesSmall = normalize( px.oceanNormal + float3( wavesSmall.x, 0.0f, wavesSmall.z ) * 0.35f );
+    }
+    // Wakes tilt the surface on top of whatever waves it has, the same way the shore swell does below
+    [branch] if ( ripplesOn )
+    {
+        float3 ripple = float3( -px.rippleSlope.x, 0.0f, -px.rippleSlope.y );
+        wavesFres = normalize( wavesFres / max( wavesFres.y, 0.2f ) + ripple );
+        wavesSmall = normalize( wavesSmall / max( wavesSmall.y, 0.2f ) + ripple );
     }
 
     // Shore surf from the baked field; its swell tilts the surface before anything reflects off it

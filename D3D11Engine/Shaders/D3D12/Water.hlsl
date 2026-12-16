@@ -83,7 +83,9 @@ cbuffer WaterCB : register(b2)
     float  SkyEnvMip;            // mip the reflection fallback reads
     float  SkyCoupling;          // 0..1: the fallback cube follows the live sky instead of reflect_cube.dds
     uint   VisGateIndex;         // PSVisible: the SSR copy gate's UAV slot + 1 (Shaders/D3D12/SsrGate.hlsl), 0 = none
-    float  SkyPad;
+    uint   RippleIndex;          // wake ripple slope texture, D3D12WaterRipples.h (0xFFFFFFFF = none)
+
+    float4 RippleMapping;        // xy = map corner (world xz), z = 1 / map extent, w = slope gain
 };
 
 #define WATER_FIELDS_BATCH( F, S ) F( S, uint, IsOcean )   // per texture batch: NW_WATER_LAKE*, pushed (include/RootLayout_Passes.hlsli)
@@ -423,6 +425,18 @@ float4 WaterSkyAverage()
 
 static float2 g_WaterScreenUV;   // set first thing in PSMain
 
+// Wakes of wading and swimming characters (WaterRipples.hlsl): surface slope at a world position, faded out where a pixel
+// covers more than a couple of the field's 25 cm texels (it would only alias there)
+float2 WaterRippleSlope( float2 xz, float footprint )
+{
+    if ( RippleIndex == 0xFFFFFFFFu ) return float2( 0.0f, 0.0f );
+    float2 uv = ( xz - RippleMapping.xy ) * RippleMapping.z;
+    if ( any( uv < 0.0f ) || any( uv > 1.0f ) ) return float2( 0.0f, 0.0f );
+    Texture2D<float2> slope = GD_HEAP( RippleIndex );
+    float fade = 1.0f - smoothstep( 15.0f, 60.0f, footprint );
+    return slope.SampleLevel( smpClamp, uv, 0 ) * ( RippleMapping.w * fade );
+}
+
 float3 WaterTraceSSR( float3 worldPos, float3 dir, out float confidence, out float hitDistance )
 {
     [branch] if ( RtColorIndex != 0xFFFFFFFFu )
@@ -467,6 +481,7 @@ float4 PSMain( VS_OUT Input ) : SV_TARGET
     px.oceanFoam = 0.0f;
     px.oceanActive = 0.0f;
     px.restXZ = Input.oxz;
+    px.rippleSlope = WaterRippleSlope( Input.wpos.xz, max( fwidth( Input.wpos.x ), fwidth( Input.wpos.z ) ) );
     float2 oceanFootprint = abs( ddx( Input.oxz ) ) + abs( ddy( Input.oxz ) );
     [branch] if ( IsOcean != 0 && OceanDispIndex != 0xFFFFFFFFu )
     {

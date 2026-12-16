@@ -1116,6 +1116,11 @@ struct GothicRendererSettings {
         OceanCustomColor = float3( 0.85f, 0.975f, 1.0f );
         OceanCustomColorStrength = 0.18f;
         OceanCustomClarity = 0.0f;
+#ifdef PUBLIC_RELEASE
+        WaterWakes = false;   // public builds: off, see GothicAPI::LoadMenuSettings
+#else
+        WaterWakes = true;
+#endif
         OceanCustomTexture = 1.0f;
 #ifdef BUILD_GOTHIC_1_08k
         WaterShoreFoam = WATER_FOAM_OFF;     // Gothic 1's sea has no NW_WATER_LAKE textures
@@ -1656,6 +1661,8 @@ struct GothicRendererSettings {
     float OceanCustomTexture;         // water texture over the body; 1 = classic GD3D11 amount
     E_WaterShoreFoam WaterShoreFoam;
     E_WaterShoreFoamStyle WaterShoreFoamStyle;
+    // D3D12/Vulkan: wading and swimming characters ripple the water (WaterWakes.h, D3D12WaterRipples.h)
+    bool WaterWakes;
     // Water materials or textures that are sea: '|'-separated, case-insensitive; X* prefix, *X suffix, *X* contains,
     // X exact. Zero-filled so the per-frame memcmp stays stable. Read at world load (IsOceanWaterMaterial).
     char OceanIdentifiers[256];

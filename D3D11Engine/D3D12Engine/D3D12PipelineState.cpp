@@ -2882,6 +2882,33 @@ bool D3D12PipelineState::CreateOcean() {
     return ok;
 }
 
+bool D3D12PipelineState::CreateWaterRipples() {
+    Rhi::Device* device = m_Device;
+    if ( !device ) return false;
+    WaterRipples = {};
+    D3D12RootLayout& rs = Layout( "WaterRipples" );
+    rs.AddConstants( 0, 12, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 RippleCB (step constants + bindless indices)
+    if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )
+        return false;
+
+    auto make = [&]( ComputePipeline& pipe, const char* entry ) {
+        pipe.RootSig = rs.RootSig();
+        if ( !m_Shaders->CompileFromFile( "WaterRipples.hlsl", entry, Shadermodel_CS, pipe.CsBlob.ReleaseAndGetAddressOf() ) )
+            return false;
+        rs.ValidateShaders( { { pipe.CsBlob.Get(), "WaterRipples.hlsl", D3D12_SHADER_VISIBILITY_ALL } } );
+        Rhi::ComputePipelineStateDesc pso = {};
+        pso.pRootSignature = pipe.RootSig.Get();
+        pso.CS = { pipe.CsBlob->GetBufferPointer(), pipe.CsBlob->GetBufferSize() };
+        if ( FAILED( device->CreateComputePipelineState( &pso, pipe.PSO.ReleaseAndGetAddressOf() ) ) ) {
+            Logging::Wrn( "D3D12: CreateComputePipelineState failed (water ripples {}).", entry );
+            pipe.PSO.Reset();
+            return false;
+        }
+        return true;
+    };
+    return make( WaterRipples.Clear, "CSClear" ) && make( WaterRipples.Step, "CSStep" ) && make( WaterRipples.Slope, "CSSlope" );
+}
+
 bool D3D12PipelineState::CreateSsrGate() {
     Rhi::Device* device = m_Device;
     if ( !device ) return false;
@@ -5141,6 +5168,7 @@ bool D3D12PipelineState::ReloadAll( bool hdrEncodeActive, bool sceneEnabled, std
         // vertex buffers already exist in one usage or the other), so this only refreshes the shader.
         optional( "MorphFold", &D3D12PipelineState::CreateMorphFold );
         optional( "Ocean", &D3D12PipelineState::CreateOcean );
+        optional( "WaterRipples", &D3D12PipelineState::CreateWaterRipples );
         fatal( "Skeletal", &D3D12PipelineState::CreateSkeletal );
         fatal( "Skinning", &D3D12PipelineState::CreateSkinning );
         fatal( "PointShadow", &D3D12PipelineState::CreatePointShadow );

@@ -1193,8 +1193,10 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="D3D12Engine\D3D12TilePool.h" />
     <ClInclude Include="OceanSpectrum.h" />
     <ClInclude Include="D3D12Engine\D3D12Ocean.h" />
+    <ClInclude Include="D3D12Engine\D3D12WaterRipples.h" />
     <ClInclude Include="D3D11Ocean.h" />
     <ClInclude Include="WaterSwim.h" />
+    <ClInclude Include="WaterWakes.h" />
     <ClInclude Include="StaticLightFarField.h" />
     <ClInclude Include="D3D12Engine\D3D12GeometryStreams.h" />
     <ClInclude Include="D3D12Engine\D3D12VertexPullSelfTest.h" />
@@ -1505,6 +1507,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
       </ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12Ocean.cpp" />
+    <ClCompile Include="D3D12Engine\D3D12WaterRipples.cpp" />
     <ClCompile Include="OceanSpectrum.cpp" />
     <ClCompile Include="D3D11PFX_DepthOfField.cpp" />
     <ClCompile Include="D3D12Engine\D3D12MorphFold.cpp" />
@@ -1621,6 +1624,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D11PFX_SimpleSharpen.cpp" />
     <ClCompile Include="D3D11PFX_ASSAO.cpp" />
     <ClCompile Include="WaterSwim.cpp" />
+    <ClCompile Include="WaterWakes.cpp" />
     <ClCompile Include="D3D11NVAPI.cpp" />
     <ClCompile Include="win32ClipboardWrapper.cpp" />
     <ClCompile Include="D3D11PFX_DistanceBlur.cpp" />
