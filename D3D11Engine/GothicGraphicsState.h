@@ -1125,6 +1125,7 @@ struct GothicRendererSettings {
 #endif
         GroundSnowStrength = 1.0f;
         GroundSnowDebugCover = -1.0f;
+        WorldTessDebug = 0;
         GroundSnowDepth = 12.0f;
 #ifdef PUBLIC_RELEASE
         SnowFootprints = false;   // public builds: off, see GothicAPI::LoadMenuSettings
@@ -1681,6 +1682,10 @@ struct GothicRendererSettings {
     float GroundSnowStrength;
     // Test override, read from the ini only and never written: 0..1 forces that snow cover, negative = simulated.
     float GroundSnowDebugCover;
+    // Test override, read from the ini only and never written: 1 colours the tessellated world by how each corner may
+    // move (green free, blue crease, yellow material/UV boundary, red pinned open edge) with its base triangles outlined;
+    // 2 draws the tessellated opaque world with GREATER_EQUAL instead of depth EQUAL against the prepass.
+    int WorldTessDebug;
     // D3D12/Vulkan: how deep full snow is, in world units (cm): characters standing in it sink this far, and a footprint
     // presses down about as much (SnowTracks::ActorSink, D3D12SnowTracks::PrintDepth). 0 = flat snow, no sinking.
     float GroundSnowDepth;

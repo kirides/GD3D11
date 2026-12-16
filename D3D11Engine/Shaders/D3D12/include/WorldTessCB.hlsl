@@ -14,7 +14,8 @@ cbuffer WorldTessCB : register(b11)
     // Footprints sink into the tessellated ground (include/WorldTess.hlsl WorldTessSnowPrint); TessPrintDepth 0 = off
     uint   TessPrintIndex;  float TessPrintFill;     // footprint map SRV (include/SnowPrints.hlsl); its fill clock
     float  TessPrintDepth;  float TessPrintCover;    // world units a full print sinks; the ground snow cover
-    int2   TessPrintOrigin; float2 TessPrintPad;     // the map window's minimum world texel
+    int2   TessPrintOrigin;                          // the map window's minimum world texel
+    float  TessDebug;       float TessPad;           // [Display] WorldTessDebug: 1 = corner classes (World.hlsl DSWorld)
 };
 
 #endif

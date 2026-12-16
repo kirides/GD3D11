@@ -1231,6 +1231,7 @@ void D3D12GraphicsEngine::UploadWorldTessConstants() {
 		cb.Strength = std::clamp( s.WorldTessellationStrength, 0.0f, 1.0f );
 		cb.FadeStart = 0.75f * cb.Range;
 		cb.DispScale = cb.HeightDepth;
+		cb.Debug = static_cast<float>( s.WorldTessDebug );
 		// Footprints sink into the tessellated ground: same map and values the lit passes read (UploadWetnessConstants)
 		const float cover = s.GroundSnow ? std::clamp( Engine::GAPI->GetSnowCover() * s.GroundSnowStrength, 0.0f, 1.0f ) : 0.0f;
 		const D3D12SnowTracks::ShadeConstants prints = m_SnowTracks ? m_SnowTracks->Shading() : D3D12SnowTracks::ShadeConstants{};
@@ -5481,7 +5482,9 @@ XRESULT D3D12GraphicsEngine::DrawWorldMesh( bool /*noTextures*/ ) {
     // Tessellated (patch) twins while m_WorldTessActive, matching the prepass of this frame.
     const D3D12PipelineState::WorldPipeline& wp = m_Pipelines.World;
     Rhi::PipelineState* clipPso = WorldTessPick( PullPick( wp.PSO.Get(), wp.PSOPull.Get() ), wp.TessPSO.Get() );
-    Rhi::PipelineState* opaquePso = m_WorldPrepassDrawn && wp.OpaquePSO
+    // [Display] WorldTessDebug=2 (test only): the tessellated opaque run keeps GREATER_EQUAL instead of EQUAL
+    const bool tessNoEqual = m_WorldTessActive && Engine::GAPI->GetRendererState().RendererSettings.WorldTessDebug == 2;
+    Rhi::PipelineState* opaquePso = m_WorldPrepassDrawn && wp.OpaquePSO && !tessNoEqual
         ? WorldTessPick( PullPick( wp.OpaquePSO.Get(), wp.OpaquePSOPull.Get() ), wp.TessOpaquePSO.Get() )
         : clipPso;
     m_WorldPrepassDrawn = false;

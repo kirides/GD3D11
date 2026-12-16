@@ -275,4 +275,18 @@ float4 WorldTessInterpPom( const OutputPatch<WorldTessCP, 3> p, float3 bary )
     return float4( p[0].uvDensity * bary.x + p[1].uvDensity * bary.y + p[2].uvDensity * bary.z, border, curv );
 }
 
+// WorldTessDebug: how a corner may move. Red = boundary entry kept flat (an open edge's end: T-junction, unwelded seam,
+// border; or a flat boundary), yellow = material/UV-seam boundary, blue = crease (roundness 0), green = free.
+float3 WorldTessDebugClass( WorldTessCP c )
+{
+    if ( c.boundary != 0 ) return c.roundness <= 0.0 && c.disp <= 0.0 ? float3( 1.0, 0.08, 0.08 ) : float3( 1.0, 0.85, 0.1 );
+    return c.roundness <= 0.0 ? float3( 0.15, 0.35, 1.0 ) : float3( 0.2, 0.85, 0.3 );
+}
+
+float4 WorldTessDebugPom( const OutputPatch<WorldTessCP, 3> p, float3 bary )
+{
+    return float4( min( bary.x, min( bary.y, bary.z ) ),
+                   WorldTessDebugClass( p[0] ) * bary.x + WorldTessDebugClass( p[1] ) * bary.y + WorldTessDebugClass( p[2] ) * bary.z );
+}
+
 #endif // WORLD_TESS_HLSL

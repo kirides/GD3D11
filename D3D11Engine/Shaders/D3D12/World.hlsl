@@ -186,6 +186,7 @@ VS_OUT DSWorld( WorldTessPatch t, float3 bary : SV_DomainLocation, const OutputP
     o.fogDist = distance( wpos, CamPosWS );
     o.farField = p[0].farField * bary.x + p[1].farField * bary.y + p[2].farField * bary.z;
     o.pom = WorldTessInterpPom( p, bary );
+    [branch] if ( TessDebug > 0.5 && TessDebug < 1.5 ) o.pom = WorldTessDebugPom( p, bary );
     return o;
 }
 #endif
@@ -327,12 +328,20 @@ SurfGrad WorldQuadGrad( VS_OUT i )
     return SurfGradFromQuad( TexAniUv( i.uv, MatDiffuseIndex ), i.wpos );
 }
 
+// [Display] WorldTessDebug=1 (test only): the tessellated world in flat corner-class colours (DSWorld's WorldTessDebugPom:
+// x = distance to the base triangle's edge in barycentrics, yzw = colour), base triangles outlined in black.
+float4 WorldTessDebugColor( float4 pom )
+{
+    return float4( pom.yzw * ( pom.x < 0.015 ? 0.1 : 1.0 ), 1.0 );
+}
+
 // Mip feedback writes a UAV, which would otherwise move the depth test after the shader. The color PSOs that use
 // this run after the depth prepass with depth write OFF, so testing early changes nothing but the cost; clip()
 // still drops the color.
 [earlydepthstencil]
 float4 PSMain( VS_OUT i ) : SV_TARGET
 {
+    [branch] if ( TessDebug > 0.5 && TessDebug < 1.5 && TessActive > 0.5 ) return WorldTessDebugColor( i.pom );
     return float4( ShadeWorld( i, WorldQuadGrad( i ), true ).rgb, 1.0 );
 }
 
@@ -340,6 +349,7 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
 [earlydepthstencil]
 float4 PSMainOpaque( VS_OUT i ) : SV_TARGET
 {
+    [branch] if ( TessDebug > 0.5 && TessDebug < 1.5 && TessActive > 0.5 ) return WorldTessDebugColor( i.pom );
     return float4( ShadeWorld( i, WorldQuadGrad( i ), false ).rgb, 1.0 );
 }
 

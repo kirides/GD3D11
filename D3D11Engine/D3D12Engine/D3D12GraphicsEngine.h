@@ -2585,7 +2585,8 @@ private:
         float PrintDepth;        // 0 = no displacement
         float PrintCover;        // ground snow cover (drift noise in the DS)
         int32_t PrintOrigin[2];
-        float PrintPad2[2];
+        float Debug;             // [Display] WorldTessDebug (test only): 1 = corner classes in the lit world
+        float Pad;
     };
     static_assert( sizeof( WorldTessCBData ) == 96, "WorldTessCBData mirrors WorldTessCB" );
     static constexpr UINT kShadowCbSize = 1024;

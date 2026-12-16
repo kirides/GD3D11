@@ -7269,9 +7269,11 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.DebugSettings.TAA.DisplayNormals = GetPrivateProfileBoolA( "Debug", "DisplayNormals", false, ini );
         s.DebugSettings.TAA.DisplayVelocity = GetPrivateProfileBoolA( "Debug", "DisplayVelocity", false, ini );
 #ifdef PUBLIC_RELEASE
-        // Hidden in public builds; a stale ini must not switch it on
-        s.WaterTessellation = false;
-        s.WorldTessellation = false;
+        // Hidden in public builds; a stale ini must not switch it on. Automated test runs (-GAUTOMATION) may.
+        if ( !AutomationInput::IsActive() ) {
+            s.WaterTessellation = false;
+            s.WorldTessellation = false;
+        }
 #endif
         s.HeightMapShading = GetPrivateProfileBoolA( "Display", "HeightMapShading", ds.HeightMapShading, ini );
         s.HeightMapDepth = std::clamp( GetPrivateProfileFloatA( "Display", "HeightMapDepth", ds.HeightMapDepth, ini ), 0.0f, 50.0f );
@@ -7330,6 +7332,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
             s.ActorSnow = false;
         }
 #endif
+        s.WorldTessDebug = std::clamp( static_cast<int>( GetPrivateProfileIntA( "Display", "WorldTessDebug", ds.WorldTessDebug, ini.c_str() ) ), 0, 2 );
         if ( !s.SetOceanIdentifiers( GetPrivateProfileStringA( "Display", "OceanIdentifiers", ds.OceanIdentifiers, ini ) ) ) {
             Logging::Wrn( "[Display] OceanIdentifiers is longer than {} characters and was truncated", sizeof( s.OceanIdentifiers ) - 1 );
         }
