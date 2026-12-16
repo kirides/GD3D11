@@ -132,7 +132,7 @@ XRESULT D3D11Texture::Init( const std::string& file ) {
             0, // miscFlags
             DirectX::DDS_LOADER_DEFAULT,
             reinterpret_cast<ID3D11Resource**>(res.ReleaseAndGetAddressOf()),
-            ShaderResourceView.GetAddressOf()) );
+            ShaderResourceView.ReleaseAndGetAddressOf()) );
     } else {
         std::vector<uint8_t> fileData;
         
@@ -161,7 +161,7 @@ XRESULT D3D11Texture::Init( const std::string& file ) {
             0, // miscFlags
             DirectX::DDS_LOADER_DEFAULT,
             reinterpret_cast<ID3D11Resource**>(res.ReleaseAndGetAddressOf()),
-            ShaderResourceView.GetAddressOf() ) );
+            ShaderResourceView.ReleaseAndGetAddressOf() ) );
     }
 
 
@@ -193,7 +193,7 @@ XRESULT D3D11Texture::Init( const uint8_t* data, size_t size, const std::string&
 
     Microsoft::WRL::ComPtr<ID3D11Texture2D> res;
     LE( CreateDDSTextureFromMemory( engine->GetDevice().Get(), data, size,
-        reinterpret_cast<ID3D11Resource**>(res.ReleaseAndGetAddressOf()), ShaderResourceView.GetAddressOf() ) );
+        reinterpret_cast<ID3D11Resource**>(res.ReleaseAndGetAddressOf()), ShaderResourceView.ReleaseAndGetAddressOf() ) );
 
     if ( !ShaderResourceView.Get() || !res.Get() )
         return XR_FAILED;
