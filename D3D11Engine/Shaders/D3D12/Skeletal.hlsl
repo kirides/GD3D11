@@ -175,7 +175,7 @@ float4 ShadeSkeletal( VS_OUT i, SurfGrad g )
     float shadow = ComputeSunShadow( rtMask, i.wpos, geomN, vertLighting );
     // Scene wetness (rain) — see World.hlsl's PSMain for why this runs after the cascade lookup.
     float3 V = normalize( CamPosWS - i.wpos );
-    WetSurface wet = ApplySceneWetness( i.wpos, geomN, N, albedo, orm.g );
+    WetSurface wet = ApplySceneWeather( i.wpos, geomN, N, albedo, orm, SNOW_SURFACE_SKINNED );
     float ssao = SampleScreenSpaceAO( i.clip.xy );
     float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, vertLighting, shadow, orm.g, orm.b, orm.r, ssao, WetBaseSpecularScale( wet ) );
     rgb += albedo * ( ( 1.0 - orm.b ) * orm.r * ssao ) * SampleScreenSpaceGI( i.clip.xyz );   // screen-space GI bounce

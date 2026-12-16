@@ -1118,9 +1118,13 @@ struct GothicRendererSettings {
         OceanCustomClarity = 0.0f;
 #ifdef PUBLIC_RELEASE
         WaterWakes = false;   // public builds: off, see GothicAPI::LoadMenuSettings
+        GroundSnow = false;   // public builds: off, see GothicAPI::LoadMenuSettings
 #else
         WaterWakes = true;
+        GroundSnow = true;
 #endif
+        GroundSnowStrength = 1.0f;
+        GroundSnowDebugCover = -1.0f;
         OceanCustomTexture = 1.0f;
 #ifdef BUILD_GOTHIC_1_08k
         WaterShoreFoam = WATER_FOAM_OFF;     // Gothic 1's sea has no NW_WATER_LAKE textures
@@ -1663,6 +1667,12 @@ struct GothicRendererSettings {
     E_WaterShoreFoamStyle WaterShoreFoamStyle;
     // D3D12/Vulkan: wading and swimming characters ripple the water (WaterWakes.h, D3D12WaterRipples.h)
     bool WaterWakes;
+    // D3D12/Vulkan: snow settles on open, up-facing ground while it snows and melts after (GothicAPI::GetSnowCover,
+    // Shaders/D3D12/include/Snow.hlsl). Strength scales the cover the shaders see, 0..1.
+    bool GroundSnow;
+    float GroundSnowStrength;
+    // Test override, read from the ini only and never written: 0..1 forces that snow cover, negative = simulated.
+    float GroundSnowDebugCover;
     // Water materials or textures that are sea: '|'-separated, case-insensitive; X* prefix, *X suffix, *X* contains,
     // X exact. Zero-filled so the per-frame memcmp stays stable. Read at world load (IsOceanWaterMaterial).
     char OceanIdentifiers[256];

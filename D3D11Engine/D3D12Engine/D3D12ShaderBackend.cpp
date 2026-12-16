@@ -559,11 +559,13 @@ namespace {
     std::atomic<uint32_t> g_CompiledSettingsKey{ ~0u };
 
     constexpr uint32_t kKeyTuning = 1u << 0, kKeyRtShadows = 1u << 1, kKeyOpaqueSsr = 1u << 2, kKeyWetness = 1u << 3;
+    constexpr uint32_t kKeySnow = 1u << 4;
     // Bits 8..9: the SMAA preset (SmaaQuality 0..3), stored inverted so the default (ULTRA = 3) is 0 and the key of
     // the default settings stays what it was before the preset became a setting.
     constexpr uint32_t kKeySmaaShift = 8, kKeySmaaMask = 3u << kKeySmaaShift;
 
     std::atomic<bool> g_WetSeen{ false };   // see ObserveWeather
+    std::atomic<bool> g_SnowSeen{ false };
 
     // Set on the precompile workers: they compile the permutation of `t_PrecompileKey` (the settings a pending
     // reload is going to use) and must not claim it as "the key the live shaders were compiled with".
@@ -602,8 +604,9 @@ namespace {
 }
 
 void D3D12ShaderBackend::ObserveWeather( const GothicRendererSettings& s ) {
-    if ( g_WetSeen || !s.DebugSettings.FeatureSet.IntegratedGpuTuning ) return;
-    if ( s.RainSceneWettness > 0.0f || Engine::GAPI->GetSceneWetness() > 0.0f ) g_WetSeen = true;
+    if ( !s.DebugSettings.FeatureSet.IntegratedGpuTuning ) return;
+    if ( !g_WetSeen && ( s.RainSceneWettness > 0.0f || Engine::GAPI->GetSceneWetness() > 0.0f ) ) g_WetSeen = true;
+    if ( !g_SnowSeen && s.GroundSnow && s.GroundSnowStrength > 0.0f && Engine::GAPI->GetSnowCover() > 0.0f ) g_SnowSeen = true;
 }
 
 uint32_t D3D12ShaderBackend::SettingsKey( const GothicRendererSettings& s ) {
@@ -616,6 +619,7 @@ uint32_t D3D12ShaderBackend::SettingsKey( const GothicRendererSettings& s ) {
         key |= kKeyRtShadows;
     if ( s.OpaqueSSRQuality != GothicRendererSettings::WATER_SSR_DISABLED ) key |= kKeyOpaqueSsr;
     if ( g_WetSeen ) key |= kKeyWetness;
+    if ( g_SnowSeen && s.GroundSnow ) key |= kKeySnow;
     return key;
 }
 
@@ -653,6 +657,7 @@ void D3D12ShaderBackend::AppendGlobalMacros( std::vector<D3D_SHADER_MACRO>& list
         list.push_back( { "FEAT_RT_SHADOWS", ( key & kKeyRtShadows ) ? "1" : "0" } );
         list.push_back( { "FEAT_OPAQUE_SSR", ( key & kKeyOpaqueSsr ) ? "1" : "0" } );
         list.push_back( { "FEAT_WETNESS", ( key & kKeyWetness ) ? "1" : "0" } );
+        list.push_back( { "FEAT_SNOW", ( key & kKeySnow ) ? "1" : "0" } );
     }
 }
 

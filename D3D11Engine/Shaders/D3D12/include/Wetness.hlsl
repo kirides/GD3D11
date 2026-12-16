@@ -65,28 +65,62 @@ float SampleRainReach( float3 wpos )
     return smoothstep( 0.0, 1.0, saturate( sum / weight ) );
 }
 
-// Wet surface at one fragment. N becomes the rippled diffuse normal, albedo darkens, and roughness dips toward water,
-// which is what the sky IBL and opaque SSR reflect with. geomN = the normalized interpolated vertex normal.
-WetSurface ApplySceneWetness( float3 wpos, float3 geomN, inout float3 N, inout float3 albedo, inout float roughness )
+#include "Snow.hlsl"
+
+// Snow and wetness of one fragment, sharing one rain-map lookup. Snow goes over the wet surface, and where it lies the
+// ground is not wet (the film, puddles and sheen scale with what is left). N/albedo/orm (AO, roughness, metallic)
+// change in place: wet, N becomes the rippled diffuse normal, albedo darkens and roughness dips toward water (what the
+// sky IBL and opaque SSR reflect with). The returned WetSurface feeds ApplyWetCoat and the point lights.
+// geomN = the normalized interpolated vertex normal; snowSurface = SNOW_SURFACE_*.
+WetSurface ApplySceneWeather( float3 wpos, float3 geomN, inout float3 N, inout float3 albedo, inout float3 orm, uint snowSurface )
 {
     WetSurface wet = (WetSurface)0;
     wet.roughness = WET_FILM_ROUGHNESS;
     wet.rippleN = N;
     wet.coatN = N;
-#if !FEAT_WETNESS
-    return wet;       // compiled dry
+    if ( RainShadowIndex == 0xffffffff ) return wet;   // no rain map: neither can tell open sky from cover
+#if FEAT_WETNESS
+    const bool wetOn = SceneWetness > 0.0 && DistortionIndex != 0xffffffff;
+#else
+    const bool wetOn = false;
 #endif
-    if ( SceneWetness <= 0.0 || RainShadowIndex == 0xffffffff || DistortionIndex == 0xffffffff )
-        return wet;   // not raining / dried, or the rain map / distortion2.dds never loaded
+#if FEAT_SNOW
+    const bool snowOn = SnowCover > 0.0;
+#else
+    const bool snowOn = false;
+#endif
+    [branch]
+    if ( !wetOn && !snowOn ) return wet;
 
-    Texture2D distTex = GD_HEAP( DistortionIndex );
-    wet = EvaluateWetSurface( SampleRainReach( wpos ) * SceneWetness, N, geomN, wpos, distance( wpos, CamPosWS ),
-        distTex, smp, RainTime, RainFxWeight );
-    if ( wet.wetness <= 0.0 ) return wet;
-
-    N = wet.rippleN;
-    roughness = lerp( roughness, lerp( 0.10, 0.02, wet.puddle ), wet.wetness );
-    ApplyWetAlbedo( albedo, wet );
+    const float reach = SampleRainReach( wpos );
+    float snow = 0.0;
+#if FEAT_SNOW
+    [branch]
+    if ( snowOn ) snow = SnowAmount( wpos, geomN, reach, snowSurface );
+#endif
+#if FEAT_WETNESS
+    [branch]
+    if ( wetOn )
+    {
+        Texture2D distTex = GD_HEAP( DistortionIndex );
+        wet = EvaluateWetSurface( reach * SceneWetness * ( 1.0 - snow ), N, geomN, wpos, distance( wpos, CamPosWS ),
+            distTex, smp, RainTime, RainFxWeight );
+        [branch]
+        if ( wet.wetness > 0.0 )
+        {
+            N = wet.rippleN;
+            orm.g = lerp( orm.g, lerp( 0.10, 0.02, wet.puddle ), wet.wetness );
+            ApplyWetAlbedo( albedo, wet );
+        }
+    }
+#endif
+#if FEAT_SNOW
+    [branch]
+    if ( snow > 0.0 )
+    {
+        ApplySnowSurface( snow, geomN, N, albedo, orm );
+    }
+#endif
     return wet;
 }
 

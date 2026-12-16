@@ -2549,6 +2549,12 @@ private:
         float IrrInvSize[2];
         float DistInvSize[2];
     };
+    // Ground snow block, written by UploadWetnessConstants; mirrors the snow fields of include/ShadowCB.hlsl
+    static constexpr UINT kSnowCbOffset = kDdgiCbOffset + sizeof( DdgiCBData );
+    struct SnowCBData {
+        float Cover;      // GetSnowCover x GroundSnowStrength, 0 while GroundSnow is off (include/Snow.hlsl)
+        float Pad[3];
+    };
     // World tessellation block (b11 WorldTessCB, root CBV at 256-aligned offset); mirrors Shaders/D3D12/include/WorldTess.hlsl
     static constexpr UINT kWorldTessCbOffset = 768;
     struct WorldTessCBData {
@@ -2573,6 +2579,8 @@ private:
     static_assert( kSsgiCbOffset + sizeof( SsgiCBData ) <= kWorldTessCbOffset, "SsgiCBData ends before the tessellation block" );
     static_assert( kDdgiCbOffset == 560 && sizeof( DdgiCBData ) == 64, "DdgiCBData mirrors the DDGI block of ShadowCB.hlsl" );
     static_assert( kDdgiCbOffset + sizeof( DdgiCBData ) <= kWorldTessCbOffset, "DdgiCBData ends before the tessellation block" );
+    static_assert( kSnowCbOffset == 624 && sizeof( SnowCBData ) == 16, "SnowCBData mirrors the snow block of ShadowCB.hlsl" );
+    static_assert( kSnowCbOffset + sizeof( SnowCBData ) <= kWorldTessCbOffset, "SnowCBData ends before the tessellation block" );
     static_assert( kWorldTessCbOffset % 256 == 0 && kWorldTessCbOffset + sizeof( WorldTessCBData ) <= kShadowCbSize, "WorldTessCBData ends the shadow CB" );
     /** Every world frame once the camera is final: the camera/factor block (b11) the HS/DS and the lit world PS read. */
     void UploadWorldTessConstants();

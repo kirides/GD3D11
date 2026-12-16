@@ -1690,6 +1690,7 @@ void GothicAPI::OnWorldLoaded() {
 
     // Reset wetness
     SceneWetness = GetRainFXWeight();
+    ResetSnowCover();
 
 #ifndef PUBLIC_RELEASE
     // Enable input again, disabled it when loading started
@@ -6906,6 +6907,8 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Display", "WaterShoreFoam", to_string_locale_independent( (int)s.WaterShoreFoam ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "WaterShoreFoamStyle", to_string_locale_independent( (int)s.WaterShoreFoamStyle ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "WaterWakes", to_string_locale_independent( s.WaterWakes ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "GroundSnow", to_string_locale_independent( s.GroundSnow ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "GroundSnowStrength", float_to_string( s.GroundSnowStrength, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "OceanIdentifiers", s.OceanIdentifiers, ini.c_str() );
     WritePrivateProfileStringA( "Display", "FloatingPlantIdentifiers", s.FloatingPlantIdentifiers, ini.c_str() );
     WritePrivateProfileStringA( "Display", "OpaqueSSRQuality", to_string_locale_independent( (int)s.OpaqueSSRQuality ).c_str(), ini.c_str() );
@@ -7302,11 +7305,19 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
             GetPrivateProfileIntA( "Display", "WaterShoreFoamStyle", ds.WaterShoreFoamStyle, ini.c_str() ),
             GothicRendererSettings::WATER_FOAM_STYLE_SIMPLE, GothicRendererSettings::WATER_FOAM_STYLE_COAST ) );
         s.WaterWakes = GetPrivateProfileBoolA( "Display", "WaterWakes", ds.WaterWakes, ini );
+        s.GroundSnow = GetPrivateProfileBoolA( "Display", "GroundSnow", ds.GroundSnow, ini );
+        s.GroundSnowStrength = std::clamp( GetPrivateProfileFloatA( "Display", "GroundSnowStrength", ds.GroundSnowStrength, ini ), 0.0f, 1.0f );
+        // Test override only (never saved): 0..1 forces the cover, so snow can be looked at without snow weather
+        {
+            const float forced = GetPrivateProfileFloatA( "Display", "GroundSnowDebugCover", ds.GroundSnowDebugCover, ini );
+            s.GroundSnowDebugCover = forced >= 0.0f ? std::min( forced, 1.0f ) : -1.0f;
+        }
 #ifdef PUBLIC_RELEASE
         // Off in public builds, like world tessellation: a stale ini must not switch them on. The Ctrl+F11
         // toggles still work until the game closes; automated test runs (-GAUTOMATION) keep the ini values.
         if ( !AutomationInput::IsActive() ) {
             s.WaterWakes = false;
+            s.GroundSnow = false;
         }
 #endif
         if ( !s.SetOceanIdentifiers( GetPrivateProfileStringA( "Display", "OceanIdentifiers", ds.OceanIdentifiers, ini ) ) ) {
@@ -8092,6 +8103,82 @@ float GothicAPI::GetSceneWetness() {
     }
 
     return SceneWetness;
+}
+
+namespace {
+    // Ground snow timing, in seconds of unpaused play
+    constexpr float kSnowBuildSeconds = 150.0f;      // full-strength snowfall: bare ground to full cover
+    constexpr float kSnowHoldSeconds = 90.0f;        // after it stops: the cover stays this long ...
+    constexpr float kSnowMeltSeconds = 360.0f;       // ... then melts from full to bare over this
+    constexpr float kSnowRainMeltFactor = 4.0f;      // rain melts it this much faster, with no hold
+    constexpr float kSnowFallThreshold = 0.05f;      // snow weather weight below this counts as not snowing
+    constexpr float kSnowTimeJumpDays = 1.0f / 96.0f;   // > 15 game minutes in one frame: sleep or a time skip
+}
+
+void GothicAPI::ResetSnowCover() {
+    SnowCover = 0.0f;
+    SnowSinceStop = 0.0f;
+    SnowLastMasterTime = -1.0f;
+    SnowCoverFrame = static_cast<size_t>( -1 );
+}
+
+/** Returns the settled snow cover, 0..1. Builds while it snows, holds, then melts. */
+float GothicAPI::GetSnowCover() {
+    if ( SnowCoverFrame == FrameNumber )
+        return SnowCover;
+    SnowCoverFrame = FrameNumber;
+
+    const GothicRendererSettings& rs = RendererState.RendererSettings;
+    if ( rs.GroundSnowDebugCover >= 0.0f ) {
+        SnowLastMasterTime = -1.0f;   // the simulation restarts from the forced value when the override goes away
+        return SnowCover = rs.GroundSnowDebugCover;
+    }
+
+    zCWorld* world = oCGame::GetGame() ? oCGame::GetGame()->_zCSession_world : nullptr;
+    zCSkyController_Outdoor* sky = world ? world->GetSkyControllerOutdoor() : nullptr;
+    if ( !sky || IsIndoorWorld() ) {
+        ResetSnowCover();
+        SnowCoverFrame = FrameNumber;
+        return SnowCover;
+    }
+
+    const zTWeather weather = sky->GetWeatherType();
+    const float fx = std::clamp( sky->GetRainFXWeight() / 0.85f, 0.0f, 1.0f );   // same scale as GetRainFXWeight
+    const float snowing = weather == zTWEATHER_SNOW && fx > kSnowFallThreshold ? fx : 0.0f;
+    const float raining = weather == zTWEATHER_RAIN && fx > kSnowFallThreshold ? fx : 0.0f;
+
+    // Game time since the last frame, as a fraction of a day (MasterTime wraps at noon)
+    const float master = sky->GetMasterTime();
+    float gameDays = 0.0f;
+    const bool first = SnowLastMasterTime < 0.0f;
+    if ( !first ) {
+        gameDays = master - SnowLastMasterTime;
+        if ( gameDays < 0.0f ) gameDays += 1.0f;
+    }
+    SnowLastMasterTime = master;
+
+    if ( first || gameDays > kSnowTimeJumpDays ) {
+        // A world or savegame just came in, or the clock jumped (sleeping): no history to build or melt from, so
+        // take the state the weather implies. Snow falling now has been falling; without snowfall it has melted.
+        SnowCover = snowing > 0.0f ? std::max( SnowCover, snowing ) : 0.0f;
+        SnowSinceStop = snowing > 0.0f ? 0.0f : kSnowHoldSeconds;
+        return SnowCover;
+    }
+
+    const float dt = ( IsGamePaused() || IsInSavingLoadingState() ) ? 0.0f : std::clamp( GetFrameTimeSec(), 0.0f, 0.25f );
+    if ( snowing > 0.0f ) {
+        // Light snow still settles, only slower
+        SnowCover = std::min( 1.0f, SnowCover + dt * ( 0.3f + 0.7f * snowing ) / kSnowBuildSeconds );
+        SnowSinceStop = 0.0f;
+    } else if ( SnowCover > 0.0f ) {
+        SnowSinceStop += dt;
+        if ( raining > 0.0f )
+            SnowCover -= dt * kSnowRainMeltFactor * ( 0.5f + 0.5f * raining ) / kSnowMeltSeconds;
+        else if ( SnowSinceStop > kSnowHoldSeconds )
+            SnowCover -= dt / kSnowMeltSeconds;
+        if ( SnowCover < 1e-4f ) SnowCover = 0.0f;
+    }
+    return SnowCover;
 }
 
 /** Adds a future to the internal buffer */

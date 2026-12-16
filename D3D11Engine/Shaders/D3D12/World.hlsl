@@ -285,9 +285,9 @@ float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest, bool feedback = true )
     uint2 rtMask = LoadRtShadowMask( i.clip.xy );
     float shadow = ComputeSunShadow( rtMask, i.wpos, geomN, vertLighting );
     if ( hc.fade > 0.0 && shadow > 0.0 ) shadow *= HeightMicroShadow( hc, i.uv, SunDirWS );
-    // Scene wetness (rain), after the cascade lookup like D3D11. Perturbs N/albedo/roughness in place.
+    // Scene wetness (rain) and ground snow, after the cascade lookup like D3D11. Perturbs N/albedo/orm in place.
     float3 V = normalize( CamPosWS - i.wpos );
-    WetSurface wet = ApplySceneWetness( i.wpos, geomN, N, albedo, orm.g );
+    WetSurface wet = ApplySceneWeather( i.wpos, geomN, N, albedo, orm, SNOW_SURFACE_GROUND );
     float ssao = SampleScreenSpaceAO( i.clip.xy );
     float3 rgb;
     [branch]

@@ -516,6 +516,13 @@ void D3D12GraphicsEngine::UploadWetnessConstants() {
         sky.BacklitStrength = set.BacklitVegetation ? 0.5f : 0.0f;
     }
     memcpy( m_ShadowCBMapped[m_FrameIndex] + kWetSkyCbOffset, &sky, sizeof( sky ) );
+
+    // Ground snow: the settled cover, scaled by the user's strength. The shaders also need the rain map for it
+    // (roofs and caves stay clear) and skip snow without one, like wetness.
+    SnowCBData snow = {};
+    if ( set.GroundSnow )
+        snow.Cover = std::clamp( Engine::GAPI->GetSnowCover() * set.GroundSnowStrength, 0.0f, 1.0f );
+    memcpy( m_ShadowCBMapped[m_FrameIndex] + kSnowCbOffset, &snow, sizeof( snow ) );
 }
 
 bool D3D12GraphicsEngine::CreateRainShadowResources() {

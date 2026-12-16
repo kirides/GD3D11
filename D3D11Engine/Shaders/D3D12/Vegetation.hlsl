@@ -52,6 +52,7 @@ SamplerState smpAoClamp : register(s1);
 // World.hlsl/Vob.hlsl/Skeletal.hlsl. PerturbNormal/CotangentFrame go unused since grass has no normal map.
 #define SKY_VISIBILITY_LITE 1   // grass overdraw: 9 sky-visibility taps instead of 25
 #include "include/PBRLighting.hlsl"
+#include "include/Snow.hlsl"   // ApplyGrassSnow only; grass takes no wetness
 
 // Same push-away-from-the-player falloff as D3D11's VS_GrassInstanced.hlsl.
 static const float grassHeroAffectRange = 45.0f;
@@ -167,6 +168,7 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
 
     float3 albedo = SrgbToLinear( color.rgb );
     albedo = DelightDiffuse( albedo );
+    ApplyGrassSnow( i.wpos, albedo );
     // Bias off the GEOMETRIC normal, not the shading one: ComputeSunShadow's normal offset is slope-scaled by
     // sqrt(1 - dot(N,SunDir)^2), and feeding it the up-bent normal under a high sun drove that to ~0 — the
     // blades then self-shadowed into a uniform black mask (no shadow shape, just "fully occluded"), stepping

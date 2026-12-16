@@ -1091,6 +1091,12 @@ public:
     /** Returns the wetness of the scene. Lasts longer than RainFXWeight. Always 0 while it snows. */
     float GetSceneWetness();
 
+    /** Settled ground snow, 0..1: builds over minutes while Gothic's weather is snow, holds a while after it
+        stops, then melts (faster in rain). 0 in indoor worlds. GroundSnowDebugCover overrides it. Per frame. */
+    float GetSnowCover();
+    /** Forgets the snow cover (world change); the next GetSnowCover starts from the current weather. */
+    void ResetSnowCover();
+
     /** Saves the users settings from the menu */
     XRESULT SaveMenuSettings( const std::string& file );
 
@@ -1356,6 +1362,12 @@ private:
 
     /** GetFrameNumber() value SceneWetness was last computed for - caches the per-frame result. */
     size_t SceneWetnessFrame = static_cast<size_t>( -1 );
+
+    /** Ground snow state, see GetSnowCover */
+    float SnowCover = 0.0f;
+    float SnowSinceStop = 0.0f;           // seconds since the snowfall stopped
+    float SnowLastMasterTime = -1.0f;     // sky MasterTime of the last update, < 0 = no history
+    size_t SnowCoverFrame = static_cast<size_t>( -1 );
 
     /** Internal list of futures, so they can run until they are finished */
     std::vector<std::future<void>> FutureList;

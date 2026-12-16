@@ -65,7 +65,8 @@ public:
     static uint32_t CompiledSettingsKey();
     // Main thread, once per frame before SettingsKey: notes the first time the scene is wet (rain, or the manual
     // wetness override). The lit shaders are compiled without the wetness code until then and keep it afterwards
-    // (one reload per session at most).
+    // (one reload per session at most). Likewise for ground snow (FEAT_SNOW) the first time snow settles; that one
+    // also leaves the shaders again while GroundSnow is switched off.
     static void ObserveWeather( const struct GothicRendererSettings& s );
 
     // -GPUHEAPCHECK: compiles GD_HEAP() as a checked access (Shaders/D3D12/include/HeapCheck.hlsl). Set before

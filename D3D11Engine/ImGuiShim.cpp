@@ -2354,6 +2354,16 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
             ImGui::SeparatorText( "Water (D3D12)##AdvancedWater" );
             ImGui::Checkbox( "Water wakes", &settings.WaterWakes );
             ImGui::SetItemTooltip( "Wading and swimming characters leave ripples on water and sea within ~32 m of the camera." );
+
+            ImGui::SeparatorText( "Snow (D3D12)##AdvancedSnow" );
+            ImGui::Checkbox( "Ground snow", &settings.GroundSnow );
+            ImGui::SetItemTooltip( "While Gothic's weather is snow, snow settles on open, upward-facing ground over a few minutes\n"
+                "(not under roofs, in caves or below tree canopies) and melts some minutes after it stops, faster in rain.\n"
+                "Test: GroundSnowDebugCover=0..1 under [Display] in the ini forces a cover." );
+            ImGui::BeginDisabled( !settings.GroundSnow );
+            ImGui::SliderFloat( "Snow strength", &settings.GroundSnowStrength, 0.0f, 1.0f, "%.2f" );
+            ImGui::SetItemTooltip( "Scales the settled snow cover. Current cover: %.2f", Engine::GAPI->GetSnowCover() );
+            ImGui::EndDisabled();
         }
 
         ImGui::SeparatorText("Rain Settings##AdvancedRainSettings");
