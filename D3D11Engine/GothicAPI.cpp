@@ -2385,6 +2385,17 @@ void GothicAPI::CalcFlashMeshes() {
     }
 }
 
+/** Squared distance from p to the box, replicated; 0 inside. An unset (inverted) box counts as infinitely far. */
+static XMVECTOR XM_CALLCONV BBoxDistanceSq( const zTBBox3D& box, FXMVECTOR p ) {
+    const XMVECTOR bmin = XMLoadFloat3( &box.Min );
+    const XMVECTOR bmax = XMLoadFloat3( &box.Max );
+    if ( !XMVector3LessOrEqual( bmin, bmax ) ) {   // also catches NaN
+        return XMVectorReplicate( FLT_MAX );
+    }
+    const XMVECTOR d = XMVectorMax( XMVectorMax( bmin - p, p - bmax ), XMVectorZero() );
+    return XMVector3LengthSq( d );
+}
+
 /** Returns a list of visible particle-effects */
 void GothicAPI::GetVisibleParticleEffectsList( std::vector<zCVob*>& pfxList ) {
     ZoneScopedN( "GothicAPI::GetVisibleParticleEffectsList" );
@@ -2406,13 +2417,18 @@ void GothicAPI::GetVisibleParticleEffectsList( std::vector<zCVob*>& pfxList ) {
                 DropDeadEffectRef( ParticleEffectVobs, pfxIdx--, "ParticleEffectVobs" );
                 continue;
             }
-            if ( XMVector3Greater( XMVector3LengthSq( it->GetPositionWorldXM() - camPos ), vVfxRangeSq ) ) {
+            // Range test against the emitter's volume, not just its pivot: a large snow, leaf or ground-fog
+            // emitter can cover the camera while its pivot is far outside VisualFXDrawRadius. The pivot still
+            // counts, for emitters whose box hasn't grown around their particles yet.
+            const zTBBox3D pfxBox = it->GetBBox();
+            if ( XMVector3Greater( XMVector3LengthSq( it->GetPositionWorldXM() - camPos ), vVfxRangeSq )
+                && XMVector3Greater( BBoxDistanceSq( pfxBox, camPos ), vVfxRangeSq ) ) {
                 // too far? It's ok for particles to not update and restart.
                 continue;
             }
 
             INT clipFlags = EGothicCullFlags::CullSides;
-            if ( sceneCam->BBox3DInFrustum( it->GetBBox(), clipFlags ) == ZTCAM_CLIPTYPE_OUT ) {
+            if ( sceneCam->BBox3DInFrustum( pfxBox, clipFlags ) == ZTCAM_CLIPTYPE_OUT ) {
                 if ( auto vis = it->GetVisual() ) {
                     // Do update particle state, even if not in frustum, so that if player turns back to it, it doesn't restart.
                     auto particleFx = reinterpret_cast<zCParticleFX*>(vis);
