@@ -2012,6 +2012,7 @@ bool D3D12PipelineState::CreateParticle() {
     Particle.PullRootParam = rs.AddSRV( 1, D3D12_SHADER_VISIBILITY_VERTEX );
     rs.AddPerDrawConstants( GdLayout_Particle::PULL, D3D12_SHADER_VISIBILITY_VERTEX );
     rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );  // s0
+    rs.AddStaticSampler( D3D12RootLayout::SamplerComparison( 1, D3D12_SHADER_VISIBILITY_PIXEL ) );  // s1: rain map (sky exposure)
 
     if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
                           | D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )

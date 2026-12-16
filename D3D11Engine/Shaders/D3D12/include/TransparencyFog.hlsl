@@ -14,12 +14,46 @@
 #define TF_MODE_ADD      2   // black: additive light is only attenuated
 #define TF_MODE_MODULATE 3   // white: a multiply fades to a no-op
 
+// Layout shared with D3D12Fog.cpp's TransparencyFrameCB (static_assert there).
 struct TransparencyFrameData {
     uint OpaqueSceneIndex;   // this frame's opaque scene copy, 0xFFFFFFFF = unavailable
     uint HeightfogIndex;     // CBV of HeightfogData
     uint AtmosphereIndex;    // CBV of AtmosphereData
     uint FogActive;          // the height-fog pass ran this frame
+    // Weather for alpha-blended particles (Particle.hlsl). Filled every frame, unlike the atmosphere block,
+    // which only the fog pass refreshes.
+    float4x4 RainViewProj;   // rain/sky occlusion map camera, as Wetness.hlsl
+    uint RainMapIndex;       // its SRV, 0xFFFFFFFF = no map this frame (everything counts as open sky)
+    float RainFx;            // GetRainFXWeight: rain or snow falling now
+    float Overcast;          // GSky overcast (AC_Weather.x)
+    float SunHeight;         // AC_LightPos.y
+    float3 WeatherTint;      // GSky weather tint (AC_Weather.yzw), multiplies a grey
+    uint WeatherActive;      // outdoor world with a sky; 0 = leave particles alone
 };
+
+struct TransparencyWeather {
+    float4x4 RainViewProj;
+    uint RainMapIndex;
+    float RainFx;
+    float Overcast;
+    float SunHeight;
+    float3 WeatherTint;
+    uint WeatherActive;
+};
+
+TransparencyWeather LoadTransparencyWeather( uint index )
+{
+    ConstantBuffer<TransparencyFrameData> cb = GD_HEAP( index );
+    TransparencyWeather w;
+    w.RainViewProj = cb.RainViewProj;
+    w.RainMapIndex = cb.RainMapIndex;
+    w.RainFx = cb.RainFx;
+    w.Overcast = cb.Overcast;
+    w.SunHeight = cb.SunHeight;
+    w.WeatherTint = cb.WeatherTint;
+    w.WeatherActive = cb.WeatherActive;
+    return w;
+}
 
 // Mirrors HeightFog.hlsl's PFXBuffer (ConstantBufferStructs.h HeightfogConstantBuffer).
 struct HeightfogData {

@@ -35,6 +35,22 @@ namespace {
     constexpr UINT kFogFlagHeightFog = 1u;
     constexpr UINT kFogFlagGodRays = 2u;
 
+    // TransparencyFrameData in Shaders/D3D12/include/TransparencyFog.hlsl, field for field.
+    struct TransparencyFrameCB {
+        uint32_t OpaqueSceneIndex;
+        uint32_t HeightfogIndex;
+        uint32_t AtmosphereIndex;
+        uint32_t FogActive;
+        XMFLOAT4X4 RainViewProj;
+        uint32_t RainMapIndex;
+        float RainFx;
+        float Overcast;
+        float SunHeight;
+        XMFLOAT3 WeatherTint;
+        uint32_t WeatherActive;
+    };
+    static_assert( sizeof( TransparencyFrameCB ) == 112, "TransparencyFrameCB must match the HLSL TransparencyFrameData" );
+
     // The depth buffer is still bound as the DSV from the geometry passes — dropped (color target only)
     // before transitioning it to a shader-resource state. Combined NON_PIXEL|PIXEL because the god-ray mask
     // reads it from a COMPUTE shader and the composition from a PIXEL shader, in the same frame. File-scope
@@ -184,14 +200,30 @@ void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot ) {
     m_TransparencyFrameIndex = UINT_MAX;
     if ( !m_TransparencyFrameCbvReady || !m_FogCBMapped[m_FrameIndex] ) return;
 
+    static_assert( kTransparencyFrameCbOffset + sizeof( TransparencyFrameCB ) <= 3 * 256u, "transparency frame block overflow" );
+    TransparencyFrameCB data = {};
     // The gamma-space add measures against what is actually behind: the fogged copy when fog ran.
-    const uint32_t data[4] = {
-        backdropSlot != UINT_MAX ? backdropSlot : GetOpaqueSceneSrvIndex(),
-        m_FogHeightfogCbvSlot[m_FrameIndex],
-        m_FogAtmosphereCbvSlot[m_FrameIndex],
-        m_TransparencyFogActive ? 1u : 0u,
-    };
-    memcpy( m_FogCBMapped[m_FrameIndex] + kTransparencyFrameCbOffset, data, sizeof( data ) );
+    data.OpaqueSceneIndex = backdropSlot != UINT_MAX ? backdropSlot : GetOpaqueSceneSrvIndex();
+    data.HeightfogIndex = m_FogHeightfogCbvSlot[m_FrameIndex];
+    data.AtmosphereIndex = m_FogAtmosphereCbvSlot[m_FrameIndex];
+    data.FogActive = m_TransparencyFogActive ? 1u : 0u;
+
+    // Particle weather (Particle.hlsl ApplyParticleWeather). Taken from GSky directly rather than from the
+    // atmosphere block, which only the fog pass refreshes. The rain map is the one the lit passes' wetness reads
+    // (same validity test as UploadWetnessConstants); it doubles as the sky-occlusion map while dry.
+    data.RainViewProj = m_RainShadowViewProj;
+    const bool haveRainMap = m_RainShadowResourcesReady && m_RainShadowViewProjValid && m_RainShadowSrvSlot != UINT_MAX;
+    data.RainMapIndex = haveRainMap ? m_RainShadowSrvSlot : 0xFFFFFFFFu;
+    data.RainFx = Engine::GAPI->GetRainFXWeight();
+    GSky* sky = Engine::GAPI->GetSky();
+    if ( sky && !Engine::GAPI->IsIndoorWorld() ) {
+        const AtmosphereConstantBuffer& atmo = sky->GetAtmosphereCB();
+        data.Overcast = atmo.AC_Weather.x;
+        data.SunHeight = atmo.AC_LightPos.y;
+        data.WeatherTint = XMFLOAT3( atmo.AC_Weather.y, atmo.AC_Weather.z, atmo.AC_Weather.w );
+        data.WeatherActive = 1u;
+    }
+    memcpy( m_FogCBMapped[m_FrameIndex] + kTransparencyFrameCbOffset, &data, sizeof( data ) );
     m_TransparencyFrameIndex = m_TransparencyFrameCbvSlot[m_FrameIndex];
 }
 
