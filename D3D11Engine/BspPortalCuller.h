@@ -178,12 +178,13 @@ private:
     zCBspBase* FindLeaf( const DirectX::XMFLOAT3& position ) const;
 
     /** The room the camera stands in, or SECTOR_OUTDOOR - reproducing what zCBspTree::Render does to
-        pick its start sector: cast a ray straight down (portals included) and look at the nearest poly
-        below that carries the sector flag. See FindSectorBelow for why nothing cheaper works. */
+        pick its start sector: cast a ray straight down (portals included), take the nearest poly hit
+        and use its sector only if that poly carries the sector flag. See FindSectorBelow for why
+        nothing cheaper works. */
     uint16_t FindSectorBelow( const DirectX::XMFLOAT3& position ) const;
 
-    /** Recursive half of FindSectorBelow: nearest sector-flagged poly under `position`. */
-    void TraceSectorPolyDown( zCBspBase* node, const DirectX::XMFLOAT3& position,
+    /** Recursive half of FindSectorBelow: nearest up-facing, collidable poly under `position`. */
+    void TraceFloorPolyDown( zCBspBase* node, const DirectX::XMFLOAT3& position,
         float& bestY, zCPolygon*& bestPoly ) const;
 
     /** Marks every sector no chain of portals can reach from the outdoor as AlwaysActive. */

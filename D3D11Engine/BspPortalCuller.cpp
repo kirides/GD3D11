@@ -236,9 +236,12 @@ zCBspBase* BspPortalCuller::FindLeaf( const XMFLOAT3& position ) const {
     return (node && node->IsLeaf()) ? node : nullptr;
 }
 
-/** Nearest sector-flagged polygon straight below `position`. Every node is tested, not just leafs -
-    zCBspBase::PolyList is on the base and inner nodes carry polys too. */
-void BspPortalCuller::TraceSectorPolyDown( zCBspBase* node, const XMFLOAT3& position,
+/** Nearest polygon straight below `position` that zCBspTree::Render's start-sector ray would hit:
+    zCBspTree::TraceRay with zTRACERAY_STAT_POLY | zTRACERAY_STAT_PORTALS hits any static poly,
+    portals included, but one-sided (the ray must enter through the front, so only up-facing polys)
+    and never a noCollDet material. Every node is tested, not just leafs - zCBspBase::PolyList is on
+    the base and inner nodes carry polys too. */
+void BspPortalCuller::TraceFloorPolyDown( zCBspBase* node, const XMFLOAT3& position,
     float& bestY, zCPolygon*& bestPoly ) const {
     if ( !node )
         return;
@@ -254,16 +257,20 @@ void BspPortalCuller::TraceSectorPolyDown( zCBspBase* node, const XMFLOAT3& posi
         zCPolygon* poly = node->PolyList[i];
         if ( !poly ) continue;
 
-        // zCBspTree::Render's GetSectorFlag test. Portals stay in - a doorway underfoot must resolve.
-        if ( !poly->GetPolyFlags()->SectorPoly ) continue;
+        // Any poly, not only sector-flagged ones: the engine takes the nearest hit and only then asks
+        // GetSectorFlag (FindSectorBelow), so an outdoor floor above a room - a roof, a bridge, an upper
+        // terrace - hides the room's floor further down. Portals stay in - a doorway underfoot must resolve.
+        zCMaterial* mat = poly->GetMaterial();
+        if ( mat && mat->GetFlags().noCollDet ) continue;
 
         const uint8_t numVerts = poly->GetNumPolyVertices();
         zCVertex** verts = poly->getVertices();
         if ( numVerts < 3 || !verts ) continue;
 
-        // A near-vertical poly is a wall, never the floor under the camera - and would divide by ~0.
+        // Backface culling like CheckRayPolyIntersection: a downward ray only enters up-facing polys.
+        // Also keeps walls (and the divide by Normal.y) out.
         const zTPlane& plane = poly->GetPolyPlane();
-        if ( std::fabs( plane.Normal.y ) < 1e-4f ) continue;
+        if ( plane.Normal.y < 1e-4f ) continue;
 
         // Point-in-polygon in XZ (crossing test), then the plane's height at that XZ.
         bool inside = false;
@@ -288,8 +295,8 @@ void BspPortalCuller::TraceSectorPolyDown( zCBspBase* node, const XMFLOAT3& posi
 
     if ( node->IsNode() ) {
         zCBspNode* n = static_cast<zCBspNode*>(node);
-        TraceSectorPolyDown( n->Front, position, bestY, bestPoly );
-        TraceSectorPolyDown( n->Back, position, bestY, bestPoly );
+        TraceFloorPolyDown( n->Front, position, bestY, bestPoly );
+        TraceFloorPolyDown( n->Back, position, bestY, bestPoly );
     }
 }
 
@@ -298,11 +305,13 @@ void BspPortalCuller::TraceSectorPolyDown( zCBspBase* node, const XMFLOAT3& posi
     camera vob), while BspInfo::SectorIds names a room from open sand because outdoor leafs straddle
     walls - as do sector bounds, being a union of those leafs' AABBs. */
 uint16_t BspPortalCuller::FindSectorBelow( const XMFLOAT3& position ) const {
-    float bestY = -FLT_MAX;
+    // zCBspTree::Render traces 50000 units (500 m) down.
+    float bestY = position.y - 50000.0f;
     zCPolygon* hitPoly = nullptr;
-    TraceSectorPolyDown( BspRoot, position, bestY, hitPoly );
+    TraceFloorPolyDown( BspRoot, position, bestY, hitPoly );
 
-    if ( !hitPoly )
+    // The nearest floor decides; a floor without the sector flag is outdoor ground.
+    if ( !hitPoly || !hitPoly->GetPolyFlags()->SectorPoly )
         return SECTOR_OUTDOOR;
 
     zCMaterial* mat = hitPoly->GetMaterial();
