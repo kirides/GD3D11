@@ -8,6 +8,8 @@
 #include "D3D12LineRenderer.h"
 #include "D3D12VertexBuffer.h"
 #include "D3D12Texture.h"
+#include "D3D12SnowTracks.h"
+#include "../SnowTracks.h"
 #include "../Engine.h"
 #include "../GothicAPI.h"
 #include "../WorldObjects.h"
@@ -184,7 +186,7 @@ namespace {
         float               Fatness;       // row 9
         uint32_t            BoneRow;       // first row of the current pose
         uint32_t            PrevBoneRow;   // first row of the previous pose
-        uint32_t            Pad;
+        uint32_t            ActorWeather;  // snow | wetness << 16 as halves (SnowTracks::ActorWeather); ~0 = not simulated
     };
     static_assert( sizeof( SkeletalInstanceGPU ) == 160 && offsetof( SkeletalInstanceGPU, ModelColor ) == 128,
         "SkeletalInstanceGPU must match the row layout in include/SkeletalInstance.hlsl" );
@@ -1229,7 +1231,19 @@ void D3D12GraphicsEngine::UploadWorldTessConstants() {
 		cb.Strength = std::clamp( s.WorldTessellationStrength, 0.0f, 1.0f );
 		cb.FadeStart = 0.75f * cb.Range;
 		cb.DispScale = cb.HeightDepth;
+		// Footprints sink into the tessellated ground: same map and values the lit passes read (UploadWetnessConstants)
+		const float cover = s.GroundSnow ? std::clamp( Engine::GAPI->GetSnowCover() * s.GroundSnowStrength, 0.0f, 1.0f ) : 0.0f;
+		const D3D12SnowTracks::ShadeConstants prints = m_SnowTracks ? m_SnowTracks->Shading() : D3D12SnowTracks::ShadeConstants{};
+		if ( cover > 0.0f && prints.index != 0xFFFFFFFFu ) {
+			cb.PrintIndex = prints.index;
+			cb.PrintFill = prints.fill;
+			cb.PrintDepth = D3D12SnowTracks::PrintDepth( cover, s.GroundSnowDepth );
+			cb.PrintCover = cover;
+			cb.PrintOrigin[0] = prints.originTexel[0];
+			cb.PrintOrigin[1] = prints.originTexel[1];
+		}
 	}
+	if ( cb.PrintDepth <= 0.0f ) cb.PrintIndex = 0xFFFFFFFFu;
 	memcpy( mapped + kWorldTessCbOffset, &cb, sizeof( cb ) );
 }
 
@@ -2472,6 +2486,7 @@ void D3D12GraphicsEngine::DrawGhostRun( std::span<const TransparentItem> items )
 			inst.Fatness = model->GetModelFatness();
 			inst.BoneRow = boneOff / kSkeletalRowBytes;
 			inst.PrevBoneRow = inst.BoneRow;
+			inst.ActorWeather = SnowTracks::kNoActorWeather;   // PSGhost is unlit
 			const UINT instRow = instOff / kSkeletalRowBytes;
 
 			uint8_t* ringBase = m_SkeletalCBBufferPtr[frame];
@@ -3273,6 +3288,9 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		TracyD3D12ZoneCGX( m_CmdList.Get(), "Draw decals (opaque)" );
 		DrawDecalList( frameDecals, true );
 	}
+	// Footprints and actor probes (D3D12SnowTracks.h): after every opaque pass that reads the footprint map, so the
+	// whole next frame (prepass, tessellation, lit, resolves) sees the same map; after the rain map of this frame.
+	if ( m_SnowTracks ) m_SnowTracks->Record( Engine::GAPI->GetRendererState().RendererSettings );
 	// Only the opaque passes above shade the surface the shadow mask was traced for
 	m_RtShadowMaskSlot = UINT_MAX;
 	// Opaque scene done: hand it to the GPU while the CPU records water, fog and transparency.
@@ -6127,7 +6145,9 @@ void D3D12GraphicsEngine::PrepareFrameSkeletals( std::vector<SkeletalVobInfo*>& 
             if ( numBones == 0 ) continue;
             if ( numBones > kSkeletalMaxBones ) numBones = kSkeletalMaxBones;
 
-            const XMMATRIX xmWorld = vi->Vob->GetWorldMatrixXM() * XMMatrixScalingFromVector( model->GetModelScaleXM() );
+            // Sunk into deep ground snow (SnowTracks::ActorSink): the body and its attachments together, in every pass
+            const XMMATRIX xmWorld = SnowTracks::SinkWorld( vi->Vob->GetWorldMatrixXM() * XMMatrixScalingFromVector( model->GetModelScaleXM() ),
+                SnowTracks::ActorSink( vi->VobHandle ) );
 
             // Once per vob per frame (one polygon lookup); it is what darkens skeletal meshes indoors (vertLighting).
             const float4 groundLight = SkeletalGroundLight( vi->Vob );
@@ -6161,7 +6181,12 @@ void D3D12GraphicsEngine::PrepareFrameSkeletals( std::vector<SkeletalVobInfo*>& 
                 const UINT boneSize = numBones * static_cast<UINT>( sizeof( XMFLOAT4X4 ) );
                 const UINT instOff = AlignCB( m_SkeletalCBBufferOffset );
                 const UINT boneOff = AlignCB( instOff + instSize );
-                if ( boneOff + boneSize * 2 > m_SkeletalCBBufferCapacity ) {
+                // Rest pose (the snow on characters sticks to the body, not to the animated pose: SkinVertices.hlsl
+                // decides it from the rest-pose normal and height). Each node's model-space rest matrix is the
+                // chain of the proto nodes' default transforms, in GetBoneTransforms' order of multiplication.
+                const bool restPose = vi->VobHandle && Engine::GAPI->GetRendererState().RendererSettings.GroundSnow;
+                const UINT restSize = restPose ? boneSize : 0u;
+                if ( boneOff + boneSize * 2 + restSize > m_SkeletalCBBufferCapacity ) {
                     if ( !m_SkeletalCBOverflowLogged ) {
                         Logging::Wrn( "D3D12: skeletal CB ring overflow ({} bytes/frame). Some skeletal meshes dropped this frame.",
                                   m_SkeletalCBBufferCapacity );
@@ -6182,12 +6207,36 @@ void D3D12GraphicsEngine::PrepareFrameSkeletals( std::vector<SkeletalVobInfo*>& 
                 inst.Fatness = model->GetModelFatness();
                 inst.BoneRow = boneOff / kSkeletalRowBytes;
                 inst.PrevBoneRow = ( boneOff + boneSize ) / kSkeletalRowBytes;
+                inst.ActorWeather = SnowTracks::ActorWeather( vi->VobHandle );
 
                 uint8_t* ringBase = m_SkeletalCBBufferPtr[frame];
                 memcpy( ringBase + instOff, &inst, instSize );
                 memcpy( ringBase + boneOff, boneCache.data(), boneSize );
                 memcpy( ringBase + boneOff + boneSize, prevBones.data(), boneSize );
-                m_SkeletalCBBufferOffset = boneOff + boneSize * 2;
+                if ( restPose ) {
+                    zCArray<zCModelNodeInst*>* restNodes = model->GetNodeList();
+                    static std::vector<XMFLOAT4X4> restCache;
+                    restCache.resize( numBones );
+                    float minY = FLT_MAX, maxY = -FLT_MAX;
+                    for ( UINT n = 0; n < numBones; ++n ) {
+                        XMMATRIX m = XMMatrixIdentity();
+                        int depth = 0;
+                        for ( const zCModelNodeInst* c = restNodes->Array[n]; c && depth < 64; c = c->ParentNode, ++depth )
+                            if ( c->ProtoNode ) m = XMMatrixMultiply( XMLoadFloat4x4( &c->ProtoNode->Transform ), m );
+                        XMStoreFloat4x4( &restCache[n], m );
+                        minY = std::min( minY, restCache[n]._24 );   // translation in the last column (ZenGin)
+                        maxY = std::max( maxY, restCache[n]._24 );
+                    }
+                    memcpy( ringBase + boneOff + boneSize * 2, restCache.data(), boneSize );
+                    // World's fourth row is (0,0,0,1) and never read: it carries the rest palette's first row and the
+                    // rest pose's node height range (include/SkeletalInstance.hlsl RestBoneRow; 0 = none)
+                    const uint32_t restRow = ( boneOff + boneSize * 2 ) / kSkeletalRowBytes;
+                    memcpy( &inst.World._41, &restRow, sizeof( restRow ) );
+                    inst.World._42 = minY;
+                    inst.World._43 = std::max( maxY, minY + 1.0f );
+                    memcpy( ringBase + instOff, &inst, instSize );
+                }
+                m_SkeletalCBBufferOffset = boneOff + boneSize * 2 + restSize;
 
                 // Into the skinned-mesh arena on first sight; drawn from there once the next flush landed it.
                 // Before ReserveSkinned, which records each mesh's slot.

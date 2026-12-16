@@ -8,6 +8,7 @@
 #include "D3D12LineRenderer.h"
 #include "D3D12Ocean.h"
 #include "D3D12WaterRipples.h"
+#include "D3D12SnowTracks.h"
 #include "D3D12VertexBuffer.h"
 #include "D3D12Texture.h"
 #include <d3dx12_barriers.h>
@@ -59,6 +60,7 @@ using Microsoft::WRL::ComPtr;
 #include "../zCTexture.h"
 #include "../D3D7/MyDirectDrawSurface7.h"
 #include "../WaterWakes.h"
+#include "../SnowTracks.h"
 
 namespace {
     static constexpr UINT64 kCopyBatchFlushThresholdBytes = 32ull * 1024 * 1024;
@@ -111,6 +113,8 @@ D3D12GraphicsEngine::D3D12GraphicsEngine( Rhi::Backend api ) : m_Api( api ), m_V
     m_Ocean->Attach( *this );
     m_WaterRipples = std::make_unique<D3D12WaterRipples>();
     m_WaterRipples->Attach( *this );
+    m_SnowTracks = std::make_unique<D3D12SnowTracks>();
+    m_SnowTracks->Attach( *this );
 
     // Order 100: after GothicAPI's own bookkeeping (order 0), like the vob-death listener in Engine.cpp.
     using namespace EngineLifetime;
@@ -466,6 +470,9 @@ bool D3D12GraphicsEngine::InitScene() {
     }
     if ( !m_Pipelines.CreateWaterRipples() ) {
         Logging::Wrn( "D3D12GraphicsEngine::Init: water ripple compute (WaterRipples.hlsl) unavailable; no wakes on the water." );
+    }
+    if ( !m_Pipelines.CreateSnowTracks() ) {
+        Logging::Wrn( "D3D12GraphicsEngine::Init: snow track compute (SnowTracks.hlsl) unavailable; no footprints, characters take the snow dusting." );
     }
     if ( !m_Pipelines.CreateSsrGate() ) {
         Logging::Wrn( "D3D12GraphicsEngine::Init: SSR copy gate unavailable (SsrGate.hlsl); the opaque snapshot is copied every frame while SSR is on." );
@@ -2734,6 +2741,8 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     m_FrameOpen = true;
     // Wading/swimming characters since the last frame -> this frame's ripple sources (D3D12WaterRipples)
     WaterWakes::Update( Engine::GAPI->GetPreviousFrameTimeSec(), Engine::GAPI->GetCameraPosition() );
+    // Footprints and actor snow/wetness (SnowTracks.h): before the skeletal instance records take the actor values
+    SnowTracks::Update();
 
     // Meshes last frame's late passes (ghosts, item previews, point cubes) met for the first time. No recorder
     // thread runs at this point, which is what the arenas' lock-free Find needs.

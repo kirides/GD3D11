@@ -77,6 +77,7 @@
 #include "RenderQueue.h"
 #include "zCResourceManager.h"
 #include "WaterWakes.h"
+#include "SnowTracks.h"
 
 #ifndef PUBLIC_RELEASE
 #define OPT_DBG_NOINLINE __declspec(noinline)
@@ -1432,6 +1433,7 @@ void GothicAPI::ReloadPlayerVob() {
 void GothicAPI::ResetVobs() {
     // Characters of the old world: their collision objects are freed below, the ripple field starts over
     WaterWakes::Clear();
+    SnowTracks::Clear();   // characters and prints of the old world
 
     // Pending UI item previews hold raw mesh pointers into what gets deleted below.
     if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->FlushUI2D();
@@ -6909,6 +6911,9 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Display", "WaterWakes", to_string_locale_independent( s.WaterWakes ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "GroundSnow", to_string_locale_independent( s.GroundSnow ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "GroundSnowStrength", float_to_string( s.GroundSnowStrength, 2 ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "GroundSnowDepth", float_to_string( s.GroundSnowDepth, 1 ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "SnowFootprints", to_string_locale_independent( s.SnowFootprints ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "ActorSnow", to_string_locale_independent( s.ActorSnow ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "OceanIdentifiers", s.OceanIdentifiers, ini.c_str() );
     WritePrivateProfileStringA( "Display", "FloatingPlantIdentifiers", s.FloatingPlantIdentifiers, ini.c_str() );
     WritePrivateProfileStringA( "Display", "OpaqueSSRQuality", to_string_locale_independent( (int)s.OpaqueSSRQuality ).c_str(), ini.c_str() );
@@ -7307,6 +7312,9 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.WaterWakes = GetPrivateProfileBoolA( "Display", "WaterWakes", ds.WaterWakes, ini );
         s.GroundSnow = GetPrivateProfileBoolA( "Display", "GroundSnow", ds.GroundSnow, ini );
         s.GroundSnowStrength = std::clamp( GetPrivateProfileFloatA( "Display", "GroundSnowStrength", ds.GroundSnowStrength, ini ), 0.0f, 1.0f );
+        s.GroundSnowDepth = std::clamp( GetPrivateProfileFloatA( "Display", "GroundSnowDepth", ds.GroundSnowDepth, ini ), 0.0f, 30.0f );
+        s.SnowFootprints = GetPrivateProfileBoolA( "Display", "SnowFootprints", ds.SnowFootprints, ini );
+        s.ActorSnow = GetPrivateProfileBoolA( "Display", "ActorSnow", ds.ActorSnow, ini );
         // Test override only (never saved): 0..1 forces the cover, so snow can be looked at without snow weather
         {
             const float forced = GetPrivateProfileFloatA( "Display", "GroundSnowDebugCover", ds.GroundSnowDebugCover, ini );
@@ -7318,6 +7326,8 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         if ( !AutomationInput::IsActive() ) {
             s.WaterWakes = false;
             s.GroundSnow = false;
+            s.SnowFootprints = false;
+            s.ActorSnow = false;
         }
 #endif
         if ( !s.SetOceanIdentifiers( GetPrivateProfileStringA( "Display", "OceanIdentifiers", ds.OceanIdentifiers, ini ) ) ) {
@@ -8116,10 +8126,13 @@ namespace {
 }
 
 void GothicAPI::ResetSnowCover() {
+    if ( SnowLastMasterTime >= 0.0f || SnowCover > 0.0f ) ++SnowEpoch;   // not every frame of an indoor world
     SnowCover = 0.0f;
     SnowSinceStop = 0.0f;
     SnowLastMasterTime = -1.0f;
     SnowCoverFrame = static_cast<size_t>( -1 );
+    SnowFall = 0.0f;
+    RainFall = 0.0f;
 }
 
 /** Returns the settled snow cover, 0..1. Builds while it snows, holds, then melts. */
@@ -8129,6 +8142,8 @@ float GothicAPI::GetSnowCover() {
     SnowCoverFrame = FrameNumber;
 
     const GothicRendererSettings& rs = RendererState.RendererSettings;
+    SnowFall = 0.0f;
+    RainFall = 0.0f;
     if ( rs.GroundSnowDebugCover >= 0.0f ) {
         SnowLastMasterTime = -1.0f;   // the simulation restarts from the forced value when the override goes away
         return SnowCover = rs.GroundSnowDebugCover;
@@ -8146,6 +8161,8 @@ float GothicAPI::GetSnowCover() {
     const float fx = std::clamp( sky->GetRainFXWeight() / 0.85f, 0.0f, 1.0f );   // same scale as GetRainFXWeight
     const float snowing = weather == zTWEATHER_SNOW && fx > kSnowFallThreshold ? fx : 0.0f;
     const float raining = weather == zTWEATHER_RAIN && fx > kSnowFallThreshold ? fx : 0.0f;
+    SnowFall = snowing;
+    RainFall = raining;
 
     // Game time since the last frame, as a fraction of a day (MasterTime wraps at noon)
     const float master = sky->GetMasterTime();
@@ -8158,6 +8175,7 @@ float GothicAPI::GetSnowCover() {
     SnowLastMasterTime = master;
 
     if ( first || gameDays > kSnowTimeJumpDays ) {
+        ++SnowEpoch;
         // A world or savegame just came in, or the clock jumped (sleeping): no history to build or melt from, so
         // take the state the weather implies. Snow falling now has been falling; without snowfall it has melted.
         SnowCover = snowing > 0.0f ? std::max( SnowCover, snowing ) : 0.0f;

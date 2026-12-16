@@ -13,7 +13,7 @@
 //   [512, 528) UploadFarFieldConstants       — FarFieldCBData (kFarFieldCbOffset = 512)
 //   [528, 560) UploadSsgiConstants           — SsgiCBData     (kSsgiCbOffset     = 528)
 //   [560, 624) UploadDdgiConstants           — DdgiCBData     (kDdgiCbOffset     = 560)
-//   [624, 640) UploadWetnessConstants        — SnowCBData     (kSnowCbOffset     = 624)
+//   [624, 656) UploadWetnessConstants        — SnowCBData     (kSnowCbOffset     = 624)
 // Vegetation.hlsl applies no wetness/SSR and reads no ShadowMap.hlsl helpers for those fields, but must
 // still declare them so its copy of this same 512-byte resource keeps the sky-IBL tail at the right
 // offset — three (four, with Decal) disjoint writers into one layout.
@@ -77,7 +77,9 @@ cbuffer ShadowCB : register(SHADOWCB_REGISTER)
     float    DdgiSpacing;        float DdgiIntensity;   float DdgiMaxDarkening; float DdgiSaturation;
     float2   DdgiIrrInvSize;     float2 DdgiDistInvSize;
     // --- Ground snow (kSnowCbOffset = 624), UploadWetnessConstants. SnowCover 0 = no snow (include/Snow.hlsl).
-    float    SnowCover;          float3 SnowPad;
+    // The footprint map (D3D12SnowTracks, include/SnowPrints.hlsl): SnowPrintIndex ~0 = none.
+    float    SnowCover;          uint  SnowPrintIndex;  float SnowPrintFill;   float SnowPrintDepth;
+    int2     SnowPrintOrigin;    float2 SnowPad;
 };
 
 #endif // D3D12_SHADOWCB_HLSL

@@ -54,13 +54,16 @@ float4 PSResolveSkel( VS_RESOLVE_OUT input ) : SV_Target
     const GD_HEAP_BAB_T posUv = GD_HEAP_BAB( PosUvSlot );
     const GD_HEAP_BAB_T nrmPrev = GD_HEAP_BAB( NrmPrevSlot );
     float3 wpos[3], wnrm[3];
+    float snowMask[3];
     float2 uv[3];
     float3 hc[3];   // clip x, y, w
     float clipZ[3];
     [unroll] for ( uint k = 0; k < 3; ++k )
     {
         LoadPosUv( posUv, VF_POSED, tri[k], wpos[k], uv[k] );
-        wnrm[k] = DecodeOctNormalMV( LoadPosedOct( nrmPrev, tri[k] ) );
+        const float2 oct = LoadPosedOct( nrmPrev, tri[k] );
+        wnrm[k] = DecodeOctNormalMV( oct );
+        snowMask[k] = SkinSnowMaskDecode( oct );
         const float4 clip = mul( float4( wpos[k], 1.0 ), ViewProj );
         hc[k] = clip.xyw;
         clipZ[k] = clip.z;
@@ -73,9 +76,12 @@ float4 PSResolveSkel( VS_RESOLVE_OUT input ) : SV_Target
     const float clipW = dot( b, float3( hc[0].z, hc[1].z, hc[2].z ) );
     i.clip = float4( input.pos.xy, dot( b, float3( clipZ[0], clipZ[1], clipZ[2] ) ) / clipW, clipW );
     i.uv = VisBary3( b, float3( uv[0], 0 ), float3( uv[1], 0 ), float3( uv[2], 0 ) ).xy;
-    i.col = LoadSkelInstanceAt( row ).ModelColor;   // per-vob ground light + focus sentinel
+    const SkeletalInstance inst = LoadSkelInstanceAt( row );
+    i.col = inst.ModelColor;   // per-vob ground light + focus sentinel
+    i.actor = inst.ActorWeather;
     i.wpos = VisBary3( b, wpos[0], wpos[1], wpos[2] );
     i.wnrm = VisBary3( b, wnrm[0], wnrm[1], wnrm[2] );
+    i.snowMask = dot( b, float3( snowMask[0], snowMask[1], snowMask[2] ) );
     i.fogDist = dot( b, float3( distance( wpos[0], CamPosWS ), distance( wpos[1], CamPosWS ), distance( wpos[2], CamPosWS ) ) );
 
     // The scroll ShadeSkeletal adds is a constant: the gradients of the raw uv are those of the scrolled one.

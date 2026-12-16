@@ -40,6 +40,7 @@
 #include "../zCCamera.h"
 #include "../WorldObjects.h"
 #include "../zCModel.h"
+#include "../SnowTracks.h"
 
 using Microsoft::WRL::ComPtr;
 #include "D3D12EngineCommon.h"
@@ -417,7 +418,9 @@ void D3D12GraphicsEngine::StoreVobPreviousTransforms() {
         if ( !skelVob || !skelVob->Vob ) continue;
         zCModel* model = static_cast<zCModel*>( skelVob->Vob->GetVisual() );
         if ( !model ) continue;
-        const XMMATRIX world = skelVob->Vob->GetWorldMatrixXM() * XMMatrixScalingFromVector( model->GetModelScaleXM() );
+        // With this frame's snow sink, as PrepareFrameSkeletals drew it (SnowTracks::ActorSink is constant within a frame)
+        const XMMATRIX world = SnowTracks::SinkWorld( skelVob->Vob->GetWorldMatrixXM() * XMMatrixScalingFromVector( model->GetModelScaleXM() ),
+            SnowTracks::ActorSink( skelVob->VobHandle ) );
         XMStoreFloat4x4( &skelVob->PrevWorldMatrix, world );
         transforms.clear();
         model->GetBoneTransforms( &transforms );

@@ -6,6 +6,7 @@
 // resources do.
 #include "../pch.h"
 #include "D3D12GraphicsEngine.h"
+#include "D3D12SnowTracks.h"
 #include "../Engine.h"
 #include "../GothicAPI.h"
 #include "../WorldObjects.h"
@@ -522,6 +523,13 @@ void D3D12GraphicsEngine::UploadWetnessConstants() {
     SnowCBData snow = {};
     if ( set.GroundSnow )
         snow.Cover = std::clamp( Engine::GAPI->GetSnowCover() * set.GroundSnowStrength, 0.0f, 1.0f );
+    // Footprints: the map as the last D3D12SnowTracks::Record left it (index ~0 while there is none)
+    const D3D12SnowTracks::ShadeConstants prints = m_SnowTracks ? m_SnowTracks->Shading() : D3D12SnowTracks::ShadeConstants{};
+    snow.PrintIndex = snow.Cover > 0.0f ? prints.index : 0xFFFFFFFFu;
+    snow.PrintFill = prints.fill;
+    snow.PrintDepth = D3D12SnowTracks::PrintDepth( snow.Cover, set.GroundSnowDepth );
+    snow.PrintOrigin[0] = prints.originTexel[0];
+    snow.PrintOrigin[1] = prints.originTexel[1];
     memcpy( m_ShadowCBMapped[m_FrameIndex] + kSnowCbOffset, &snow, sizeof( snow ) );
 }
 

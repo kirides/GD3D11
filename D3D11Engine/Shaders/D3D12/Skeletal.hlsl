@@ -71,6 +71,7 @@ SamplerState smpAoClamp : register(s1);
 // motion vectors + octahedral normals; b9 because b5 is the shadow CB on this root signature.
 #define MOTIONCB_REGISTER b9
 #include "include/MotionVectors.hlsl"
+#include "include/SkinSnowMask.hlsl"
 
 // Every pass but the ghost one draws vertices SkinVertices.hlsl already posed in world space: stream 0 holds what a
 // depth/shadow pass needs, stream 1 the normal and the previous-frame position.
@@ -86,7 +87,10 @@ struct VS_POSED_IN
     float2 nrm     : NORMAL;      // octahedral, R16G16_SNORM
     float3 prevPos : TEXCOORD1;
 };
-struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; float3 wpos : TEXCOORD3; float3 wnrm : TEXCOORD4; };
+// actor: the character's own snow/wetness (SkeletalInstance.ActorWeather), constant over the draw. snowMask: where snow
+// can sit, decided from the rest pose (include/SkinSnowMask.hlsl), so it sticks to the body and never to a swinging limb.
+struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; float3 wpos : TEXCOORD3; float3 wnrm : TEXCOORD4;
+                nointerpolation uint actor : TEXCOORD5; float snowMask : TEXCOORD6; };
 
 // VERTEX_PULL: the posed-stream VS entry points take only SV_VertexID and read the streams SkinVertices.hlsl wrote
 // (include/SkinnedVertexPull.hlsl); the body below each entry is shared with the input-assembler variant.
@@ -127,9 +131,12 @@ VS_OUT VSMain( VS_POSED_ENTRY_IN e )
     VS_OUT o;
     o.clip = mul( float4( i.pos, 1.0 ), ViewProj );
     o.uv  = i.uv;
-    o.col = LoadSkelInstance().ModelColor;   // per-vob ground light + focus sentinel
+    const SkeletalInstance inst = LoadSkelInstance();
+    o.col = inst.ModelColor;   // per-vob ground light + focus sentinel
+    o.actor = inst.ActorWeather;
     o.wpos = i.pos;
     o.wnrm = DecodeOctNormalMV( i.nrm );
+    o.snowMask = SkinSnowMaskDecode( i.nrm );
     o.fogDist = distance( i.pos, CamPosWS );
     return o;
 }
@@ -175,7 +182,14 @@ float4 ShadeSkeletal( VS_OUT i, SurfGrad g )
     float shadow = ComputeSunShadow( rtMask, i.wpos, geomN, vertLighting );
     // Scene wetness (rain) — see World.hlsl's PSMain for why this runs after the cascade lookup.
     float3 V = normalize( CamPosWS - i.wpos );
-    WetSurface wet = ApplySceneWeather( i.wpos, geomN, N, albedo, orm, SNOW_SURFACE_SKINNED );
+    // Scene wetness/snow: the character's own (built up over time, SnowTracks) or, without it, the per-frame dusting
+    WetSurface wet;
+    g_SkinSnowMask = i.snowMask;
+    [branch]
+    if ( i.actor != SKEL_NO_ACTOR_WEATHER )
+        wet = ApplyActorWeather( i.wpos, geomN, N, albedo, orm, i.actor );
+    else
+        wet = ApplySceneWeather( i.wpos, geomN, N, albedo, orm, SNOW_SURFACE_SKINNED );
     float ssao = SampleScreenSpaceAO( i.clip.xy );
     float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, vertLighting, shadow, orm.g, orm.b, orm.r, ssao, WetBaseSpecularScale( wet ) );
     rgb += albedo * ( ( 1.0 - orm.b ) * orm.r * ssao ) * SampleScreenSpaceGI( i.clip.xyz );   // screen-space GI bounce

@@ -1096,6 +1096,13 @@ public:
     float GetSnowCover();
     /** Forgets the snow cover (world change); the next GetSnowCover starts from the current weather. */
     void ResetSnowCover();
+    /** What falls right now, as GetSnowCover saw it this frame: snow and rain strength, 0..1 each (0 while the
+        cover is forced by GroundSnowDebugCover or the world is indoor). Call after GetSnowCover. */
+    float GetSnowFall() const { return SnowFall; }
+    float GetRainFall() const { return RainFall; }
+    /** Bumped whenever the snow cover lost its history: a world change, the first frame, a time jump (sleep).
+        Per-actor weather starts over from the weather state when it changes. */
+    uint32_t GetSnowEpoch() const { return SnowEpoch; }
 
     /** Saves the users settings from the menu */
     XRESULT SaveMenuSettings( const std::string& file );
@@ -1368,6 +1375,9 @@ private:
     float SnowSinceStop = 0.0f;           // seconds since the snowfall stopped
     float SnowLastMasterTime = -1.0f;     // sky MasterTime of the last update, < 0 = no history
     size_t SnowCoverFrame = static_cast<size_t>( -1 );
+    float SnowFall = 0.0f;                // this frame's snowfall / rainfall strength, see GetSnowFall
+    float RainFall = 0.0f;
+    uint32_t SnowEpoch = 0;
 
     /** Internal list of futures, so they can run until they are finished */
     std::vector<std::future<void>> FutureList;

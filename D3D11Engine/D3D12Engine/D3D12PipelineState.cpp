@@ -2909,6 +2909,34 @@ bool D3D12PipelineState::CreateWaterRipples() {
     return make( WaterRipples.Clear, "CSClear" ) && make( WaterRipples.Step, "CSStep" ) && make( WaterRipples.Slope, "CSSlope" );
 }
 
+bool D3D12PipelineState::CreateSnowTracks() {
+    Rhi::Device* device = m_Device;
+    if ( !device ) return false;
+    SnowTracks = {};
+    D3D12RootLayout& rs = Layout( "SnowTracks" );
+    rs.AddConstants( 0, 30, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 SnowTracksCB (rects, counts, rain camera, bindless indices)
+    if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )
+        return false;
+
+    auto make = [&]( ComputePipeline& pipe, const char* entry ) {
+        pipe.RootSig = rs.RootSig();
+        if ( !m_Shaders->CompileFromFile( "SnowTracks.hlsl", entry, Shadermodel_CS, pipe.CsBlob.ReleaseAndGetAddressOf() ) )
+            return false;
+        rs.ValidateShaders( { { pipe.CsBlob.Get(), "SnowTracks.hlsl", D3D12_SHADER_VISIBILITY_ALL } } );
+        Rhi::ComputePipelineStateDesc pso = {};
+        pso.pRootSignature = pipe.RootSig.Get();
+        pso.CS = { pipe.CsBlob->GetBufferPointer(), pipe.CsBlob->GetBufferSize() };
+        if ( FAILED( device->CreateComputePipelineState( &pso, pipe.PSO.ReleaseAndGetAddressOf() ) ) ) {
+            Logging::Wrn( "D3D12: CreateComputePipelineState failed (snow tracks {}).", entry );
+            pipe.PSO.Reset();
+            return false;
+        }
+        return true;
+    };
+    return make( SnowTracks.ClearRect, "CSClearRect" ) && make( SnowTracks.Rebase, "CSRebase" )
+        && make( SnowTracks.Stamp, "CSStamp" ) && make( SnowTracks.Probe, "CSProbe" );
+}
+
 bool D3D12PipelineState::CreateSsrGate() {
     Rhi::Device* device = m_Device;
     if ( !device ) return false;
@@ -5169,6 +5197,7 @@ bool D3D12PipelineState::ReloadAll( bool hdrEncodeActive, bool sceneEnabled, std
         optional( "MorphFold", &D3D12PipelineState::CreateMorphFold );
         optional( "Ocean", &D3D12PipelineState::CreateOcean );
         optional( "WaterRipples", &D3D12PipelineState::CreateWaterRipples );
+        optional( "SnowTracks", &D3D12PipelineState::CreateSnowTracks );
         fatal( "Skeletal", &D3D12PipelineState::CreateSkeletal );
         fatal( "Skinning", &D3D12PipelineState::CreateSkinning );
         fatal( "PointShadow", &D3D12PipelineState::CreatePointShadow );

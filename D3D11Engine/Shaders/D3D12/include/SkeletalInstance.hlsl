@@ -5,8 +5,10 @@
 // draw's instance record, so a skeletal ExecuteIndirect command is root constants + a draw and nothing else.
 //
 // Record layout (SkeletalInstanceGPU in D3D12Scene.cpp): rows 0-3 World, 4-7 PrevWorld, 8 ModelColor,
-// 9 { Fatness, BoneRow, PrevBoneRow, - }. A bone is 4 rows at BoneRow + 4 * index. Matrices are applied as
-// mul(M, v) with row k = stored row k; the fourth row is never needed, since only .xyz of the result is used.
+// 9 { Fatness, BoneRow, PrevBoneRow, ActorWeather }. A bone is 4 rows at BoneRow + 4 * index. Matrices are applied as
+// mul(M, v) with row k = stored row k; the fourth row is never needed, since only .xyz of the result is used, so World's
+// fourth row (3) carries { RestBoneRow, rest-pose node height min, max, - }: the rest-pose palette (0 = none) that the
+// snow on characters is decided with (SkinVertices.hlsl SkinSnowMask).
 #ifndef SKELDATA_REGISTER
 #define SKELDATA_REGISTER t3
 #endif
@@ -31,7 +33,11 @@ struct SkeletalInstance
     float    Fatness;
     uint     BoneRow;
     uint     PrevBoneRow;   // == BoneRow's pose copy when the vob has no history
+    uint     ActorWeather;  // snow | wetness << 16 as halves (SnowTracks::ActorWeather), SKEL_NO_ACTOR_WEATHER = none
+    uint     RestBoneRow;   // rest-pose palette, 0 = none
+    float2   RestHeight;    // model-space y range of the rest pose's nodes (feet .. head)
 };
+#define SKEL_NO_ACTOR_WEATHER 0xffffffffu
 
 float3x4 SkelMatrix( uint row )
 {
@@ -48,6 +54,10 @@ SkeletalInstance LoadSkelInstanceAt( uint r )
     s.Fatness     = misc.x;
     s.BoneRow     = asuint( misc.y );
     s.PrevBoneRow = asuint( misc.z );
+    s.ActorWeather = asuint( misc.w );
+    const float4 rest = SkelData[r + 3];
+    s.RestBoneRow = asuint( rest.x );
+    s.RestHeight  = rest.yz;
     return s;
 }
 

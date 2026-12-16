@@ -1,0 +1,111 @@
+#pragma once
+#include <cstdint>
+#include <vector>
+#include "EngineLifetime.h"
+#include <DirectXMath.h>
+
+/** Footprints in the ground snow and the snow/rain that characters carry, for the D3D12/Vulkan renderer
+    (D3D12Engine/D3D12SnowTracks.cpp draws both, Shaders/D3D12/include/Snow.hlsl shades them).
+
+    Footprints. Every character within kTrackRange of the camera is followed through its foot nodes: the model's
+    nodes named "...FOOT" with an L/R side ("BIP01 L FOOT"), and for four-legged bodies (bounding box longer than
+    tall) the "...HAND" nodes as front feet. A node's world position is the vob's world matrix x model scale x the
+    node chain (ZenGin's zCModel::GetTrafoNodeToModel / CalcNodeListBBoxWorld order). The floor under a foot is the
+    plane of the vob's ground poly (zCVob::groundPoly: the static-world polygon straight below the vob, recomputed
+    by zCVob::CalcGroundPoly whenever the vob moves; never a water poly). A foot touches down when its height above
+    that floor drops to the lowest height it has had lately (+ a small margin) while it barely moves; that is one
+    stamp, oriented along the body's heading. Its shape, size and depth come from a print profile picked by the
+    model's name (HUMANS -> boot, ORC -> big bare foot, WOLF -> paw, SNAPPER -> three-toed claw, TROLL -> huge
+    round sole, ...; see PrintProfileFor): length from the bounding box height times the profile's factor, width
+    capped by the body's width. Unknown models fall back to a boot (two legs) or a paw (four). The foot must lift (or slide
+    half a foot length) before it can stamp again. No stamps while the cover is under kMinCover, on water, off the
+    ground poly's plane by more than a quarter body height (on a bridge or a vob), or after a teleport.
+
+    The prints fill in while snow falls and fade while the cover melts: FillClock() advances with the snowfall
+    (and with every bit of cover that melts), and a print is gone once the clock moved one unit past its stamp,
+    shallow parts first (the GPU stores clock + depth - 1 per texel, see D3D12SnowTracks.h).
+
+    Actor weather. Characters within kActorRange keep a snow and a wetness value 0..1: snow builds while they stand
+    in falling snow (exposure to the sky from the rain map, read back from the GPU for a few probe points over the
+    character's head, 2-3 frames late), holds a while and then melts, slower under a roof; rain melts it fast and
+    wets them, melting snow wets them a little, both dry slowly. The skeletal instance record carries the pair
+    (ActorWeather) to the lit skinned shaders.
+
+    Nothing keeps an engine pointer across frames: characters are keyed by their EngineLifetime vob handle, read
+    from the live SkeletalVobInfo each frame, and forgotten when they are not seen. Main thread only. */
+namespace SnowTracks {
+    /** The print a foot leaves (Shaders/D3D12/SnowTracks.hlsl StPrintShape draws each). */
+    enum class PrintShape : uint32_t {
+        Boot = 0,      // humans: sole and heel
+        BareFoot = 1,  // orcs, goblins, zombies: broad sole, heel and toes
+        Paw = 2,       // wolves, shadowbeasts, rats, lurkers: a main pad and four toe pads
+        Claw = 3,      // scavengers, snappers, demons, dragons: three long toes and a spur
+        Hoof = 4,      // sheep, boars: two cloven halves
+        Round = 5,     // trolls, golems: a huge round sole with blunt toes
+        Bones = 6,     // skeletons: a narrow bony foot
+    };
+
+    struct Stamp {
+        float x, z;          // centre of the print, world units
+        float floorY;        // floor height under it
+        float dirX, dirZ;    // heading, unit length (toe direction)
+        float length, width; // world units
+        float side;          // -1 left, +1 right (mirrors the sole)
+        PrintShape shape = PrintShape::Boot;
+        float depth = 1.0f;  // 0..1 of the full print depth: how hard the creature presses (its weight)
+    };
+
+    struct Probe {
+        uint64_t key;        // the character (ActorKey)
+        float x, y, z;       // top centre of the character's bounding box
+        float radius;        // half the smaller horizontal extent: four more samples at this distance
+    };
+
+    /** Once per frame, before the skeletal instance records are written (frame open). */
+    void Update();
+
+    /** This frame's new stamps (nearest to the camera first, at most kMaxStamps). */
+    const std::vector<Stamp>& Stamps();
+    /** Monotonic fill clock in "print lifetimes"; see the header comment. */
+    double FillClock();
+    /** Bumped when every print must go (another world, vobs reset). */
+    uint32_t Generation();
+    /** True while footprints are wanted: setting on and some cover lies. */
+    bool FootprintsActive();
+
+    /** This frame's exposure probes, nearest first, at most kMaxProbes. */
+    const std::vector<Probe>& Probes();
+    /** The GPU's answer for a probe of an earlier frame: 0 = covered, 1 = open sky. */
+    void ReportExposure( uint64_t key, float exposure );
+
+    /** Packed (snow, wetness) as two halves (snow in the low 16 bits) for the skeletal instance record, or
+        kNoActorWeather when the character is not simulated (the shader then uses the per-frame dusting). */
+    uint32_t ActorWeather( const EngineLifetime::Handle& vob );
+    constexpr uint32_t kNoActorWeather = 0xFFFFFFFFu;
+
+    /** How far this character sinks into the ground snow this frame, world units >= 0 (0 when not tracked). It
+        stands in the snow where the ground shader puts snow (cover x sky exposure x slope x drift noise, the
+        same function as include/SnowNoise.hlsl), times GroundSnowDepth, and only while a foot is on the floor;
+        it eases in and out over a few tenths of a second. Constant within a frame (set by Update). */
+    float ActorSink( const EngineLifetime::Handle& vob );
+
+    /** A skeletal world matrix (ZenGin layout: translation in the last column) moved down by `sink`. Every
+        consumer of a character's world matrix that must agree on depth uses it: the instance record (all passes),
+        its attachments and the previous-frame copy for motion vectors. */
+    inline DirectX::XMMATRIX SinkWorld( DirectX::XMMATRIX m, float sink ) {
+        if ( sink != 0.0f ) m.r[1] = DirectX::XMVectorAdd( m.r[1], DirectX::XMVectorSet( 0.0f, 0.0f, 0.0f, -sink ) );
+        return m;
+    }
+
+    /** World change / vobs reset: forgets every character and every print. */
+    void Clear();
+
+    inline uint64_t ActorKey( const EngineLifetime::Handle& h ) { return ( static_cast<uint64_t>( h.Gen ) << 32 ) | h.Index; }
+
+    constexpr float kTrackRange = 2500.0f;   // characters this close to the camera (xz) leave prints
+    constexpr float kActorRange = 4000.0f;   // ... and gather snow
+    constexpr size_t kMaxStamps = 64;
+    constexpr size_t kMaxProbes = 64;
+    constexpr float kMinCover = 0.02f;
+    constexpr float kDeepPrintScale = 1.0f / 12.0f;   // cover x GroundSnowDepth at which prints reach their widest
+}

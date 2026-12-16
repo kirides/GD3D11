@@ -6,6 +6,8 @@
 
 #include "WorldTessCB.hlsl"
 #include "WorldTessStream.hlsl"
+#include "SnowPrints.hlsl"
+#include "SnowNoise.hlsl"
 
 SamplerState TessHeightSmp : register( s4 );         // World root sig static sampler, linear wrap, visible to the DS
 
@@ -190,6 +192,43 @@ float3 WorldTessDisplacement( const OutputPatch<WorldTessCP, 3> p, float3 rest, 
                                   min( p[0].factorScale, min( p[1].factorScale, p[2].factorScale ) ) );
 }
 
+// Footprints pressed into the tessellated ground: how far a point moves up (the rim, > 0) or down (the trough, < 0),
+// world units, along SnowPrintHeight's profile. A function of the position
+// alone (no barycentrics, no interpolated normal), so the corners and edges two patches share move identically. Follows
+// the snow of include/Snow.hlsl: the cover and its drift noise; slopes are in the print itself (stamped shallower).
+float WorldTessPrintTexel( Texture2D<uint> map, int2 t, float y )
+{
+    const uint texel = map.Load( int3( uint2( t ) & SNOW_PRINT_MASK, 0 ) );
+    const float tol = 1.0 - smoothstep( SNOW_PRINT_Y_TOL * 0.5, SNOW_PRINT_Y_TOL, abs( y - SnowPrintFloorY( texel ) ) );
+    return saturate( SnowPrintValue( texel ) - TessPrintFill + 1.0 ) * tol;
+}
+
+#ifndef FEAT_SNOW
+#define FEAT_SNOW 1
+#endif
+
+float WorldTessSnowPrint( float3 pos )
+{
+#if FEAT_SNOW
+    if ( TessPrintDepth <= 0.0 || TessPrintIndex == 0xFFFFFFFFu ) return 0.0;
+    const float2 t = pos.xz / SNOW_PRINT_TEXEL - 0.5;
+    const float2 cell = floor( t );
+    const int2 i0 = int2( cell );
+    if ( any( i0 < TessPrintOrigin ) || any( i0 + 1 >= TessPrintOrigin + SNOW_PRINT_N ) ) return 0.0;
+    const float2 f = t - cell;
+    const Texture2D<uint> map = GD_HEAP( TessPrintIndex );
+    const float d00 = WorldTessPrintTexel( map, i0, pos.y );
+    const float d10 = WorldTessPrintTexel( map, i0 + int2( 1, 0 ), pos.y );
+    const float d01 = WorldTessPrintTexel( map, i0 + int2( 0, 1 ), pos.y );
+    const float d11 = WorldTessPrintTexel( map, i0 + int2( 1, 1 ), pos.y );
+    const float depth = lerp( lerp( d00, d10, f.x ), lerp( d01, d11, f.x ), f.y );
+    if ( depth <= 0.0 ) return 0.0;
+    return SnowPrintHeight( depth ) * SnowFromBase( TessPrintCover, SnowPatchNoiseFrom( pos, TessCamPos ) ) * TessPrintDepth;
+#else
+    return 0.0;
+#endif
+}
+
 // Cubic edge curve a -> b (s = weight of a), evaluated from the canonical endpoint so neighbours get identical bits
 precise float3 WorldTessEdgeCurve( float3 a, float3 ba, float3 bb, float3 b, float s )
 {
@@ -213,6 +252,7 @@ precise float3 WorldTessPosition( const OutputPatch<WorldTessCP, 3> p, WorldTess
               + t.b102 * ( u * w * w ) + t.b201 * ( u * u * w ) ) * 3.0
             + t.b111 * ( 6.0 * u * v * w );
     pos += WorldTessDisplacement( p, pos, bary );
+    pos.y += WorldTessSnowPrint( pos );
     return pos;
 }
 

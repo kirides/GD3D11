@@ -1125,6 +1125,14 @@ struct GothicRendererSettings {
 #endif
         GroundSnowStrength = 1.0f;
         GroundSnowDebugCover = -1.0f;
+        GroundSnowDepth = 12.0f;
+#ifdef PUBLIC_RELEASE
+        SnowFootprints = false;   // public builds: off, see GothicAPI::LoadMenuSettings
+        ActorSnow = false;   // public builds: off, see GothicAPI::LoadMenuSettings
+#else
+        SnowFootprints = true;
+        ActorSnow = true;
+#endif
         OceanCustomTexture = 1.0f;
 #ifdef BUILD_GOTHIC_1_08k
         WaterShoreFoam = WATER_FOAM_OFF;     // Gothic 1's sea has no NW_WATER_LAKE textures
@@ -1673,6 +1681,15 @@ struct GothicRendererSettings {
     float GroundSnowStrength;
     // Test override, read from the ini only and never written: 0..1 forces that snow cover, negative = simulated.
     float GroundSnowDebugCover;
+    // D3D12/Vulkan: how deep full snow is, in world units (cm): characters standing in it sink this far, and a footprint
+    // presses down about as much (SnowTracks::ActorSink, D3D12SnowTracks::PrintDepth). 0 = flat snow, no sinking.
+    float GroundSnowDepth;
+    // D3D12/Vulkan: characters leave footprints in the ground snow that fill in while it snows (SnowTracks.h,
+    // D3D12SnowTracks.h). Needs GroundSnow.
+    bool SnowFootprints;
+    // D3D12/Vulkan: characters gather snow while they stand in the snowfall and get wet in the rain, keep it a while
+    // under a roof and lose it slowly (SnowTracks.h). Off: the per-frame dusting from the rain map, as before.
+    bool ActorSnow;
     // Water materials or textures that are sea: '|'-separated, case-insensitive; X* prefix, *X suffix, *X* contains,
     // X exact. Zero-filled so the per-frame memcmp stays stable. Read at world load (IsOceanWaterMaterial).
     char OceanIdentifiers[256];

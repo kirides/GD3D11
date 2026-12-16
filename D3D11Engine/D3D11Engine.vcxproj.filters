@@ -909,6 +909,12 @@
     <ClInclude Include="WaterWakes.h">
       <Filter>Engine\Water</Filter>
     </ClInclude>
+    <ClInclude Include="SnowTracks.h">
+      <Filter>Engine\Water</Filter>
+    </ClInclude>
+    <ClInclude Include="D3D12Engine\D3D12SnowTracks.h">
+      <Filter>Engine\Water</Filter>
+    </ClInclude>
     <ClInclude Include="StaticLightFarField.h">
       <Filter>Engine\GAPI</Filter>
     </ClInclude>
@@ -1347,6 +1353,12 @@
       <Filter>Engine\Water</Filter>
     </ClCompile>
     <ClCompile Include="WaterWakes.cpp">
+      <Filter>Engine\Water</Filter>
+    </ClCompile>
+    <ClCompile Include="SnowTracks.cpp">
+      <Filter>Engine\Water</Filter>
+    </ClCompile>
+    <ClCompile Include="D3D12Engine\D3D12SnowTracks.cpp">
       <Filter>Engine\Water</Filter>
     </ClCompile>
     <ClCompile Include="StaticLightFarField.cpp">

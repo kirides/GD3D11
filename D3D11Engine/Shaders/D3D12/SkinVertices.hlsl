@@ -3,13 +3,16 @@
 // like static geometry (the skeletal arena's index buffer, BaseVertexLocation = the job's DstBase).
 //
 //   OutPosUv   (20 B): float3 world position, float2 uv                  — all a depth/shadow pass fetches
-//   OutNrmPrev (16 B): R16G16_SNORM octahedral world normal, float3 previous-frame world position
+//   OutNrmPrev (16 B): R16G16_SNORM octahedral world normal, float3 previous-frame world position. The lowest bit
+//                      of each normal half carries the vertex's snow mask (2 bits, SkinSnowMask; 1/32767 of normal)
 //
 // One job per (vob, sub-mesh); thread groups are mapped to jobs through GroupJobs, so one dispatch covers the frame.
 #include "include/SkeletalInstance.hlsl"
 #define MOTIONCB_REGISTER b1
 #include "include/MotionVectors.hlsl"   // EncodeOctNormal
 #include "include/VertexFetch.hlsl"     // LoadSkel76, PackSnorm2x16
+#include "include/SnowNoise.hlsl"       // SnowValueNoise
+#include "include/SkinSnowMask.hlsl"
 
 cbuffer SkinCB : register( b0 )
 {
@@ -70,9 +73,25 @@ void CSSkin( uint3 gid : SV_GroupID, uint gi : SV_GroupIndex )
         prevPos = SkelToWorld( inst.PrevWorld, prevSkinned, prevNormal, inst.Fatness );
     }
 
+    // Where snow can sit on this vertex, from the rest pose (bind pose), so it stays on the body whatever the animation
+    // does: upward faces of the upper body (head, shoulders, the tops of the arms), never the legs. Model space, so the
+    // patch noise moves with the character.
+    uint snowBits = 0u;
+    [branch]
+    if ( inst.RestBoneRow != 0u )
+    {
+        float3 restPos, restNormal;
+        SkinVertex( pos, normal, bones, weights, inst.RestBoneRow, restPos, restNormal );
+        const float h = ( restPos.y - inst.RestHeight.x ) / max( inst.RestHeight.y - inst.RestHeight.x, 1.0 );
+        const float up = smoothstep( 0.35, 0.85, normalize( restNormal ).y );
+        const float upper = smoothstep( 0.55, 0.72, h );
+        const float noise = SnowValueNoise( restPos.xz * ( 1.0 / 9.0 ) + restPos.y * ( 1.0 / 13.0 ) );
+        snowBits = (uint)round( saturate( up * upper * lerp( 0.55, 1.0, noise ) ) * 3.0 );
+    }
+
     const uint dst = job.DstBase + v;
     OutPosUv.Store3( dst * 20, asuint( worldPos ) );
     OutPosUv.Store2( dst * 20 + 12, asuint( uv ) );
-    OutNrmPrev.Store( dst * 16, PackSnorm2x16( EncodeOctNormal( worldNormal ) ) );   // L1-normalizes itself
+    OutNrmPrev.Store( dst * 16, SkinSnowMaskEncode( PackSnorm2x16( EncodeOctNormal( worldNormal ) ), snowBits ) );   // L1-normalizes itself
     OutNrmPrev.Store3( dst * 16 + 4, asuint( prevPos ) );
 }

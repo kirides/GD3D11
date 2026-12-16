@@ -51,6 +51,7 @@ class D3D12VobArena;
 class D3D12GpuScene;
 class D3D12Ocean;
 class D3D12WaterRipples;
+class D3D12SnowTracks;
 struct GpuSceneCasterView;
 struct GpuScenePointView;
 struct Fsr1LateTargets;   // D3D12Fsr1Late.h
@@ -91,6 +92,7 @@ class D3D12GraphicsEngine : public BaseGraphicsEngine {
     friend class D3D12PointShadows;
     friend class D3D12Ocean;
     friend class D3D12WaterRipples;
+    friend class D3D12SnowTracks;
     // Same deal: the VOB mega-buffer arena needs the allocator + the fence-deferred cleanup to swap its
     // buffers out from under frames that may still be reading them.
     friend class D3D12VobArena;
@@ -1514,6 +1516,7 @@ private:
     D3D12ShadowMap     m_ShadowMap;
     D3D12PointShadows  m_PointShadows;
     std::unique_ptr<D3D12WaterRipples> m_WaterRipples;   // wake ripple field (D3D12WaterRipples.h); created in the constructor
+    std::unique_ptr<D3D12SnowTracks> m_SnowTracks;       // footprint map + actor probes (D3D12SnowTracks.h); created in the constructor
     std::unique_ptr<D3D12Ocean> m_Ocean;   // optional FFT ocean (D3D12Ocean.h); created in the constructor
 
 
@@ -2553,7 +2556,11 @@ private:
     static constexpr UINT kSnowCbOffset = kDdgiCbOffset + sizeof( DdgiCBData );
     struct SnowCBData {
         float Cover;      // GetSnowCover x GroundSnowStrength, 0 while GroundSnow is off (include/Snow.hlsl)
-        float Pad[3];
+        uint32_t PrintIndex;   // footprint map SRV (D3D12SnowTracks), ~0 = none
+        float PrintFill;       // the map's fill clock (see include/SnowPrints.hlsl)
+        float PrintDepth;      // world units a full print sinks at this cover
+        int32_t PrintOrigin[2];   // the map window's minimum world texel
+        float Pad[2];
     };
     // World tessellation block (b11 WorldTessCB, root CBV at 256-aligned offset); mirrors Shaders/D3D12/include/WorldTess.hlsl
     static constexpr UINT kWorldTessCbOffset = 768;
@@ -2572,14 +2579,21 @@ private:
         float PomSteps;          // HeightMapPomSteps
         float PomFlags;          // float of a bitmask: bit0 = HeightMapPom && HeightMapShading, bit1 = HeightMapSilhouettes
         float TessActive;        // 1 while the world is tessellated
+        // Footprints pressed into the tessellated ground (the DS has no ShadowCB); same values as SnowCBData's
+        uint32_t PrintIndex;
+        float PrintFill;
+        float PrintDepth;        // 0 = no displacement
+        float PrintCover;        // ground snow cover (drift noise in the DS)
+        int32_t PrintOrigin[2];
+        float PrintPad2[2];
     };
-    static_assert( sizeof( WorldTessCBData ) == 64, "WorldTessCBData mirrors WorldTessCB" );
+    static_assert( sizeof( WorldTessCBData ) == 96, "WorldTessCBData mirrors WorldTessCB" );
     static constexpr UINT kShadowCbSize = 1024;
     static_assert( kFarFieldCbOffset + sizeof( FarFieldCBData ) <= kWorldTessCbOffset, "FarFieldCBData ends before the tessellation block" );
     static_assert( kSsgiCbOffset + sizeof( SsgiCBData ) <= kWorldTessCbOffset, "SsgiCBData ends before the tessellation block" );
     static_assert( kDdgiCbOffset == 560 && sizeof( DdgiCBData ) == 64, "DdgiCBData mirrors the DDGI block of ShadowCB.hlsl" );
     static_assert( kDdgiCbOffset + sizeof( DdgiCBData ) <= kWorldTessCbOffset, "DdgiCBData ends before the tessellation block" );
-    static_assert( kSnowCbOffset == 624 && sizeof( SnowCBData ) == 16, "SnowCBData mirrors the snow block of ShadowCB.hlsl" );
+    static_assert( kSnowCbOffset == 624 && sizeof( SnowCBData ) == 32, "SnowCBData mirrors the snow block of ShadowCB.hlsl" );
     static_assert( kSnowCbOffset + sizeof( SnowCBData ) <= kWorldTessCbOffset, "SnowCBData ends before the tessellation block" );
     static_assert( kWorldTessCbOffset % 256 == 0 && kWorldTessCbOffset + sizeof( WorldTessCBData ) <= kShadowCbSize, "WorldTessCBData ends the shadow CB" );
     /** Every world frame once the camera is final: the camera/factor block (b11) the HS/DS and the lit world PS read. */

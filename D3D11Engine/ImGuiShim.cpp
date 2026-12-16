@@ -2363,7 +2363,16 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
             ImGui::BeginDisabled( !settings.GroundSnow );
             ImGui::SliderFloat( "Snow strength", &settings.GroundSnowStrength, 0.0f, 1.0f, "%.2f" );
             ImGui::SetItemTooltip( "Scales the settled snow cover. Current cover: %.2f", Engine::GAPI->GetSnowCover() );
+            ImGui::SliderFloat( "Snow depth", &settings.GroundSnowDepth, 0.0f, 30.0f, "%.0f cm" );
+            ImGui::SetItemTooltip( "How deep full snow is: characters standing in it sink this far and footprints press about as deep.\n"
+                "0 = flat snow. Ini: GroundSnowDepth." );
+            ImGui::Checkbox( "Footprints", &settings.SnowFootprints );
+            ImGui::SetItemTooltip( "Characters within ~25 m leave footprints in the settled snow (not under roofs).\n"
+                "Prints fill in again while it snows and fade as the snow melts. Ini: SnowFootprints." );
             ImGui::EndDisabled();
+            ImGui::Checkbox( "Snow on characters", &settings.ActorSnow );
+            ImGui::SetItemTooltip( "Characters within ~40 m gather snow while outdoors in snowfall, keep it a while under roofs\n"
+                "and slowly melt and dry; rain washes snow off and wets them. Off: the old per-frame dusting. Ini: ActorSnow." );
         }
 
         ImGui::SeparatorText("Rain Settings##AdvancedRainSettings");
