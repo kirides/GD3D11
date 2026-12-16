@@ -20,6 +20,7 @@
 #include "../D3D7/MyDirectDrawSurface7.h"
 #include "../oCGame.h"
 #include "../zCCamera.h"
+#include "../RHI/GpuDebug.h"
 
 #include <D3D12MemAlloc.h>
 #include <mutex>
@@ -576,6 +577,15 @@ struct D3D12RayTracing::Impl {
         WorldBlas.Wrapped = wm;
         WorldBlas.VertexBuffer = vb->GetResource();
         WorldBlas.Failed = true;   // until the build below is recorded
+
+        // Every world geometry names the whole shared vertex buffer (indices are absolute). RenderDoc shadows each
+        // geometry's vertex range separately at build time, so ~2000 geometries x the whole buffer is tens of GB; its
+        // allocation fails and RenderDoc dereferences the null result inside BuildRaytracingAccelerationStructure.
+        static const bool s_CaptureTool = GetModuleHandleA( "renderdoc.dll" ) != nullptr || GpuDebug::CaptureFriendly();
+        if ( s_CaptureTool ) {
+            Logging::Wrn( "D3D12: capture tool attached; the ray tracing world BLAS is not built, ray tracing is off." );
+            return false;
+        }
 
         // One geometry per drawn material range; water and blended surfaces don't reflect themselves.
         GeomDescs.clear();
