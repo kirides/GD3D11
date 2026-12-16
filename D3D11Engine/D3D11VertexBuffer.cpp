@@ -193,7 +193,7 @@ XRESULT D3D11VertexBuffer::Init( void* initData, unsigned int sizeInBytes, EBind
         uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
         uavDesc.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
         uavDesc.Buffer.FirstElement = 0;
-        uavDesc.Buffer.NumElements = sizeInBytes / structuredByteSize;
+        uavDesc.Buffer.NumElements = sizeInBytes / sizeof( uint32_t );   // RAW views count 32-bit elements, not structs
 
         engine->GetDevice()->CreateUnorderedAccessView( VertexBuffer.Get(), &uavDesc, UnorderedAccessView.ReleaseAndGetAddressOf() );
         SetDebugName( UnorderedAccessView.Get(), fileName + "_UAV" );
