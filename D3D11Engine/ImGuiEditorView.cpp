@@ -1477,6 +1477,16 @@ void ImGuiEditorView::OnMeshInfoDestroyed(const MeshInfo* mesh) {
     }
 }
 
+// GothicAPI::ResetVobs deletes every VobInfo/SkeletalVobInfo without a per-vob removal notification, so the
+// selection and traced pointers would dangle: the next OnVobRemovedFromWorld (DisposeWorld on a savegame load)
+// read ->Vob through freed memory.
+void ImGuiEditorView::OnVobsReset() {
+    TracedVobInfo = nullptr;
+    TracedSkeletalVobInfo = nullptr;
+    Selection.Reset();
+    ShowVobSettingsDialog = false;
+}
+
 XRESULT ImGuiEditorView::OnVobRemovedFromWorld(zCVob* vob) {
     if (TracedSkeletalVobInfo && TracedSkeletalVobInfo->Vob == vob) {
         TracedSkeletalVobInfo = nullptr;

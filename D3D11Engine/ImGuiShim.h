@@ -73,6 +73,8 @@ public:
     void ToggleEditor();
     bool GetIsEditorVisible();
     void OnVobRemovedFromWorld( zCVob* vob );
+    /** Every vob wrapper is about to be deleted at once (GothicAPI::ResetVobs). */
+    void OnVobsReset();
     /** The editor's selection must not outlive what it names (pointer compare only). */
     void OnMaterialDeleted( zCMaterial* mat );
     void OnMeshInfoDestroyed( const MeshInfo* mesh );

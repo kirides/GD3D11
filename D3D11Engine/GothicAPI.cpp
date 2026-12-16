@@ -1433,6 +1433,7 @@ void GothicAPI::ResetVobs() {
     // Pending UI item previews hold raw mesh pointers into what gets deleted below.
     if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->FlushUI2D();
     if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->OnVobsReset();
+    if ( Engine::ImGuiHandle ) Engine::ImGuiHandle->OnVobsReset();   // the editor selection names VobInfos deleted below
 
     // complete what ever is currently working, and clear everything else.
     Engine::WorkerThreadPool->clearAndFlush();

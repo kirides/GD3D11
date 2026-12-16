@@ -96,6 +96,7 @@ public:
 
     /** Called when a vob was removed from the world */
     XRESULT OnVobRemovedFromWorld(zCVob* vob);
+    void OnVobsReset();
 
     /** A selected material or mesh is being freed: drop the selection (pointer compare only). */
     void OnMaterialDeleted(const zCMaterial* mat);
