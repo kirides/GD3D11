@@ -139,10 +139,13 @@ bool WorldTessBefore( float3 a, float3 b )
 
 // Height at (uv) along the welded normal. The LOD depends only on the rest position and per-position mesh data (UV density,
 // factor scale), so every patch sharing an edge or corner picks the same mip; it matches the HS segment target.
+// `slot` varies per lane (corners and boundary edges use the canonical mesh's height map, the interior the patch's own,
+// and a wave holds several patches): without NonUniformResourceIndex a wave samples one lane's map, so the two patches
+// sharing an edge displaced it differently and the seam tore open.
 float3 WorldTessHeightOffset( uint slot, float3 rest, float2 uv, float3 n, float d, float uvDensity, float fs )
 {
     if ( d <= 0.0 || slot == 0xFFFFFFFFu ) return 0.0;
-    const Texture2D<float4> tex = GD_HEAP( slot );
+    const Texture2D<float4> tex = GD_HEAP_NONUNIFORM( slot );
     uint tw, th;
     tex.GetDimensions( tw, th );
     const float texelsPerUnit = uvDensity * max( tw, th );

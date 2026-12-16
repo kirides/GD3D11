@@ -156,7 +156,7 @@ WorldTessCP VSWorldTess( uint vid : SV_VertexID )
     o.texelDensity = 0.0;   // per position like canonSlot/uvDensity, so the HS edge factors agree
     [branch] if ( o.disp > 0.0 )
     {
-        const Texture2D<float4> ht = GD_HEAP( o.canonSlot );
+        const Texture2D<float4> ht = GD_HEAP_NONUNIFORM( o.canonSlot );   // per vertex: boundary corners use the canonical mesh's map
         uint tw, th;
         ht.GetDimensions( tw, th );
         o.texelDensity = o.uvDensity * max( tw, th );
