@@ -35,6 +35,7 @@ void BspPortalCuller::Clear() {
     CurrentStamp = 0;
     WarnedBudget = false;
     OutdoorVisible = true;
+    OutdoorHiddenFrames = 0;
     LastStats = Stats{};
 }
 
@@ -566,8 +567,20 @@ void BspPortalCuller::Solve( FXMMATRIX worldToClip, const XMFLOAT3& cameraPositi
     LastStats.OutdoorSeenFromSector = SECTOR_OUTDOOR;
     LastStats.EnclosureWalkSectors = 0;
     LastStats.CameraRoomOpensOutdoor = false;
-    OutdoorVisible = ambiguous || cameraEnclosedIn == SECTOR_OUTDOOR
+    // Showing the outdoor takes effect at once, hiding it only after kOutdoorHideFrames enclosed frames
+    // in a row: in a doorway the answer can flip for single frames, and each flip would skip the sun
+    // cascades for that frame and pop the shadows.
+    const bool outdoorVisibleNow = ambiguous || cameraEnclosedIn == SECTOR_OUTDOOR
         || ComputeOutdoorVisible( cameraEnclosedIn );
+    if ( outdoorVisibleNow ) {
+        OutdoorHiddenFrames = 0;
+        OutdoorVisible = true;
+    } else if ( OutdoorHiddenFrames < kOutdoorHideFrames ) {
+        ++OutdoorHiddenFrames;
+        OutdoorVisible = OutdoorHiddenFrames < kOutdoorHideFrames;
+    } else {
+        OutdoorVisible = false;
+    }
 
     int active = 0;
     for ( uint32_t s : Stamps ) {

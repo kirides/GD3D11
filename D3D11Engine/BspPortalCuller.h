@@ -222,6 +222,9 @@ private:
     /** Result of the last Solve(). Starts true so a world that never solves is never treated as
         enclosed. */
     bool OutdoorVisible = true;
+    /** Consecutive Solve()s that found the outdoor hidden; OutdoorVisible goes false at kOutdoorHideFrames. */
+    static constexpr uint8_t kOutdoorHideFrames = 3;
+    uint8_t OutdoorHiddenFrames = 0;
     float NearSectorRadius = 2500.0f; // ~25m
     Stats LastStats;
 };
