@@ -34,12 +34,12 @@ SamplerState smpLinearClamp : register( s1 );
 #undef RT_SCENE_HEAP_BASE
 #undef RT_SCENE_SAMPLER
 #include "include/DDGISample.hlsl"
+#include "include/RtHitLights.hlsl"
 
 static const float kDdgiPi = 3.14159265;
 static const uint  kDdgiMaxRays = 128u;
 static const uint  kDdgiTraceMask = 0x03u;     // world + static VOBs: NPCs would flicker through the probes
 static const float kDdgiMissDistance = 10000.0;
-static const float kDdgiLightNearClip = 15.0;  // as RtShadows.hlsl: the lamp around a light must not block it
 static const uint  kDdgiMaxShadowedLights = 12u;  // per hit; the rest in reach are skipped, the list is priority ordered
 
 float3 SrgbToLinear( float3 c ) { return select( c <= 0.04045, c / 12.92, pow( ( c + 0.055 ) / 1.055, 2.4 ) ); }
@@ -175,23 +175,18 @@ float4 TraceProbeRay( float3 origin, float3 dir, float coneSpread )
     [branch] if ( NdotL > 0.0 && SunIntensity > 0.0 )
         light += SrgbToLinear( SunColor ) * ( SunIntensity * NdotL * worldAO * Visibility( shadowOrigin, SunDirWS, 60000.0, true ) );
 
-    // Falloff as PBRLighting's ApplyTiledLight; each light in reach costs a shadow ray
+    // Each light in reach costs a shadow ray
     uint traced = 0u;
     [loop]
     for ( uint i = 0; i < LightCount && traced < kDdgiMaxShadowedLights; ++i )
     {
         GPULight L = Lights[i];
-        float3 toLight = L.PositionWorld - wpos;
-        float dist = length( toLight );
-        if ( dist >= L.Range || dist < 1.0 ) continue;
-        float3 l = toLight / dist;
-        float nl = saturate( dot( N, l ) );
-        if ( nl <= 0.0 ) continue;
-        float nd = saturate( 1.0 - dist / L.Range );
-        float falloff = nd * ( nd * 0.2 + 0.8 );
-        float vis = Visibility( shadowOrigin, l, max( dist - kDdgiLightNearClip, 1.0 ), false );
+        float3 l;
+        float dist;
+        float w = RtLightWeight( L, wpos, N, l, dist );
+        if ( w <= 0.0 ) continue;
         ++traced;
-        light += L.Color.rgb * ( falloff * nl * vis );
+        light += L.Color.rgb * ( w * TraceVisibility( RtLightShadowRay( shadowOrigin, l, dist ), kRtLightTraceMask, false, 8.0 ) );
     }
 
     float3 radiance = albedo * ( 1.0 / kDdgiPi ) * light;

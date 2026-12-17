@@ -826,6 +826,8 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
         in.Time = Engine::GAPI->GetTimeSeconds();
         in.Quality = rtQuality;
         in.ScreenSpace = Engine::GAPI->GetRendererState().RendererSettings.WaterRayTracingScreenSpace;
+        in.LightsSlot = m_RtLightSrv[m_FrameIndex];
+        in.LightCount = in.LightsSlot != UINT_MAX ? m_RtLightCount : 0u;
         UINT colorSlot = UINT_MAX, distanceSlot = UINT_MAX;
         if ( m_RayTracing->TraceWater( in, colorSlot, distanceSlot ) ) {
             WaterCBData* patch = reinterpret_cast<WaterCBData*>( m_WaterCBMapped[m_FrameIndex] );
