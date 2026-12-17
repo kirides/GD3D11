@@ -52,8 +52,11 @@
 // the 256 push-constant bytes without overlapping.
 struct GdPushSlot { unsigned Reg, Dwords, Offset; };
 #define GD_CPP_SLOT_( reg, dwords, offset, stages ) { reg, dwords, offset }
-#define GD_CPP_SLOT( prefix, slot ) static constexpr GdPushSlot slot = GD_CPP_SLOT_ GD_SLOT( prefix, slot );
-#define GD_CPP_ENTRY( prefix, slot ) GD_CPP_SLOT_ GD_SLOT( prefix, slot ),
+// GD_CPP_APPLY: a conforming preprocessor (clang, MSVC /Zc:preprocessor) only invokes GD_CPP_SLOT_ when its argument
+// list is already expanded where the name is rescanned; "GD_CPP_SLOT_ GD_SLOT( ... )" worked only with MSVC's old one.
+#define GD_CPP_APPLY( m, args ) m args
+#define GD_CPP_SLOT( prefix, slot ) static constexpr GdPushSlot slot = GD_CPP_APPLY( GD_CPP_SLOT_, GD_SLOT( prefix, slot ) );
+#define GD_CPP_ENTRY( prefix, slot ) GD_CPP_APPLY( GD_CPP_SLOT_, GD_SLOT( prefix, slot ) ),
 constexpr bool GdPushSlotsFit( const GdPushSlot* s, unsigned n ) {
     for ( unsigned i = 0; i < n; ++i ) {
         if ( s[i].Offset == GD_UBO ) continue;
