@@ -237,6 +237,12 @@ XRESULT D3D12GraphicsEngine::Init() {
     Engine::GAPI->GetRendererState().RendererSettings.ApplyDeviceCapabilities( m_DeviceCapabilities );
     Logging::Inf( "Device is {}integrated; integrated-GPU shader tuning {}.", m_DeviceCapabilities.IntegratedGpu ? "" : "not ",
         Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.IntegratedGpuTuning ? "on" : "off" );
+    // One-time integrated-GPU defaults (ShadowMapSize 512, fog zone volumes off) for values still at the shipping
+    // default; -GPUNOIGPUDEFAULTS skips them (A/B baseline). Saved with the ini the next time settings are saved.
+    if ( !GpuDebug::CommandLineHas( "-GPUNOIGPUDEFAULTS" ) ) {
+        const std::string changed = Engine::GAPI->GetRendererState().RendererSettings.ApplyIntegratedGpuDefaults();
+        if ( !changed.empty() ) Logging::Inf( "Integrated GPU: first-run defaults applied ({}).", changed );
+    }
     m_UmaDirectBufferWrites = caps.Integrated && caps.GpuUploadHeap
         && Engine::GAPI->GetRendererState().RendererSettings.UseUmaDirectBufferWrites;
     {

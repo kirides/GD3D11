@@ -240,6 +240,30 @@ void GothicRendererSettings::ResetToDeviceDefaults()
         ApplyDx12Defaults();
     }
     ApplyLiveDeviceState( *this );
+    if ( Engine::IsModernBackend() ) {
+        ApplyIntegratedGpuDefaults();
+    }
+}
+
+std::string GothicRendererSettings::ApplyIntegratedGpuDefaults()
+{
+    // A 680M at 1080p (Khorinis, native resolution): the 2048 shadow map costs ~0.3 ms more than 512 in the cascade
+    // passes and the fog zone volumes 0.6-0.8 ms in their composite. Only values still at the shipping default move,
+    // and only once: [Debug] IntegratedGpuDefaults=1 is saved with the ini, so anything set afterwards is kept.
+    if ( !DebugSettings.FeatureSet.IntegratedGpuTuning || IntegratedGpuDefaultsApplied ) return {};
+    GothicRendererSettings shipped{};
+    shipped.SetDefault();
+    std::string changed;
+    if ( ShadowMapSize == shipped.ShadowMapSize ) {
+        ShadowMapSize = 512;
+        changed += "ShadowMapSize 512";
+    }
+    if ( EnableFogZoneVolumes == shipped.EnableFogZoneVolumes && EnableFogZoneVolumes ) {
+        EnableFogZoneVolumes = false;
+        changed += changed.empty() ? "fog zone volumes off" : ", fog zone volumes off";
+    }
+    IntegratedGpuDefaultsApplied = true;
+    return changed;
 }
 
 void GothicRendererSettings::ResetDebugSettingsToDeviceDefaults()

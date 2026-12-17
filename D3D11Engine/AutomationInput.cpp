@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <format>
 #include <vector>
+#include <sstream>
 #include "GothicMemoryLocations.h"
 #include "Engine.h"
 #include "GothicAPI.h"
@@ -619,6 +620,27 @@ namespace AutomationInput {
                 return SetFeatureOverride( Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.HalfResFogOverride, cmd, arg );
             if ( cmd == "reducedsmaa" )   // SMAA capped at the MEDIUM preset ([Debug] ReducedSmaaOverride)
                 return SetFeatureOverride( Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.ReducedSmaaOverride, cmd, arg );
+            if ( cmd == "igpufixes" ) {
+                // One step that sets every integrated-GPU switch, so an A/B toggle list never inherits the previous
+                // step's state: "igpufixes fog=on smaa=off rows=default" (each on|off|default; missing ones unchanged).
+                auto& fs = Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet;
+                std::istringstream in( arg );
+                std::string tok;
+                while ( in >> tok ) {
+                    const size_t eq = tok.find( '=' );
+                    const std::string key = tok.substr( 0, eq ), val = eq == std::string::npos ? "" : tok.substr( eq + 1 );
+                    std::string r;
+                    if ( key == "fog" ) r = SetFeatureOverride( fs.HalfResFogOverride, key, val );
+                    else if ( key == "smaa" ) r = SetFeatureOverride( fs.ReducedSmaaOverride, key, val );
+                    else if ( key == "rows" ) {
+                        const int v = val == "on" ? 1 : val == "off" ? 0 : val == "default" ? -1 : -2;
+                        r = v == -2 ? "ERR rows on|off|default" : "OK";
+                        if ( v != -2 ) GpuDebug::SsrCopyRowsOverride().store( v );
+                    } else r = "ERR unknown " + key + " (fog, smaa, rows)";
+                    if ( r != "OK" ) return r;
+                }
+                return "OK";
+            }
             if ( cmd == "freecam" || cmd == "campos" || cmd == "lookat" || cmd == "camget" ) return ExecuteCamera( cmd, arg );
             if ( cmd == "pick" ) return ExecutePick( arg );
             if ( cmd == "state" ) return StateText();

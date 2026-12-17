@@ -7085,6 +7085,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Debug", "UseScreenSpaceShadowMask", to_string_locale_independent( s.DebugSettings.FeatureSet.UseScreenSpaceShadowMask ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "GenerateAONormalsFromDepth", to_string_locale_independent( s.DebugSettings.FeatureSet.GenerateAONormalsFromDepth ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "ForceFeatureLevel10", to_string_locale_independent( s.DebugSettings.FeatureSet.ForceFeatureLevel10 ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Debug", "IntegratedGpuDefaults", to_string_locale_independent( s.IntegratedGpuDefaultsApplied ? TRUE : FALSE ).c_str(), ini.c_str() );
     // Capability-driven: only the player's override is persisted (-1 auto, 0 off, 1 on). The effective
     // value is whatever the device reported at init - see GothicRendererSettings::ApplyDeviceCapabilities.
     WritePrivateProfileStringA( "Debug", "EnableDriverExtensionsOverride", to_string_locale_independent( static_cast<int>( s.DebugSettings.FeatureSet.EnableDriverExtensionsOverride ) ).c_str(), ini.c_str() );
@@ -7503,6 +7504,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.DebugSettings.FeatureSet.UseScreenSpaceShadowMask = GetPrivateProfileBoolA( "Debug", "UseScreenSpaceShadowMask", ds.DebugSettings.FeatureSet.UseScreenSpaceShadowMask, ini );
         s.DebugSettings.FeatureSet.GenerateAONormalsFromDepth = GetPrivateProfileBoolA( "Debug", "GenerateAONormalsFromDepth", ds.DebugSettings.FeatureSet.GenerateAONormalsFromDepth, ini );
         s.DebugSettings.FeatureSet.ForceFeatureLevel10 = GetPrivateProfileBoolA( "Debug", "ForceFeatureLevel10", ds.DebugSettings.FeatureSet.ForceFeatureLevel10, ini );
+        s.IntegratedGpuDefaultsApplied = GetPrivateProfileBoolA( "Debug", "IntegratedGpuDefaults", ds.IntegratedGpuDefaultsApplied, ini );
         auto readFeatureOverride = [&ini]( const char* key, GothicRendererSettings::E_FeatureOverride nDefault ) {
             const int value = GetPrivateProfileSignedIntA( "Debug", key, static_cast<int>( nDefault ), ini );
             if ( value < 0 ) return GothicRendererSettings::FEATURE_AUTO;
