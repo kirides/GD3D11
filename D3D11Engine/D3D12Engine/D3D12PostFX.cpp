@@ -33,6 +33,7 @@
 #include "D3D12RenderQueue.h"
 #include "D3D12RenderGraph.h"
 #include "InstancingUtils.h"
+#include "../RHI/GpuDebug.h"
 #include <memory>
 
 // CAS constant setup (ffxCasSetup) for RenderSharpen — the same CPU-side call D3D11PFX_CAS::Apply makes.
@@ -377,14 +378,19 @@ void D3D12GraphicsEngine::RenderLuminanceAdapt() {
 	m_CmdList->OMSetRenderTargets( 0, nullptr, FALSE, nullptr );
 
 	// --- Level 1: reduce scene color -> per-group partial sums ---
+	// The 4x4-block variant meters each 2x2 quad with one bilinear tap (its exact mean): 1/16 of the groups, same
+	// average. -GPUNOLUMBLOCK4 / automation `igpufixes lum=off` = one load per pixel.
+	const bool block4 = m_Pipelines.LumReduceBlock4.PSO && GpuDebug::LumReduceBlock4();
+	const UINT groupsX = block4 ? ( static_cast<UINT>( m_Resolution.x ) + 63 ) / 64 : m_LumGroupsX;
+	const UINT groupsY = block4 ? ( static_cast<UINT>( m_Resolution.y ) + 63 ) / 64 : m_LumGroupsY;
 	struct LumReduceCB { UINT Width, Height, NumGroupsX, _pad; };
-	LumReduceCB reduceCb = { static_cast<UINT>(m_Resolution.x), static_cast<UINT>(m_Resolution.y), m_LumGroupsX, 0 };
-	m_CmdList->SetPipelineState( m_Pipelines.LumReduce.PSO.Get() );
+	LumReduceCB reduceCb = { static_cast<UINT>(m_Resolution.x), static_cast<UINT>(m_Resolution.y), groupsX, 0 };
+	m_CmdList->SetPipelineState( block4 ? m_Pipelines.LumReduceBlock4.PSO.Get() : m_Pipelines.LumReduce.PSO.Get() );
 	m_CmdList->SetComputeRootSignature( m_Pipelines.LumReduce.RootSig.Get() );
 	m_CmdList->SetComputeRoot32BitConstants( 0, 4, &reduceCb, 0 );
 	m_CmdList->SetComputeRootDescriptorTable( 1, GetSrvGpuHandle( m_SceneColorSrvSlot ) );
 	m_CmdList->SetComputeRootUnorderedAccessView( 2, m_LumPartialBuffer->GetGPUVirtualAddress() );
-	m_CmdList->Dispatch( m_LumGroupsX, m_LumGroupsY, 1 );
+	m_CmdList->Dispatch( groupsX, groupsY, 1 );
 
 	// The scene color stays readable: FSR or the tonemap resolve reads it next. PartialSums: UAV write (above) ->
 	// SRV read (below) needs a real state transition, not just a UAV barrier.
@@ -392,7 +398,7 @@ void D3D12GraphicsEngine::RenderLuminanceAdapt() {
 
 	// --- Level 2: reduce partial sums -> one temporally-adapted luminance value ---
 	struct LumAdaptCB { UINT NumPartials; float DeltaTime; UINT FirstFrame; float Tau; };
-	LumAdaptCB adaptCb = { m_LumGroupsX * m_LumGroupsY, Engine::GAPI->GetDeltaTime(), m_LumAdaptInitialized ? 0u : 1u,
+	LumAdaptCB adaptCb = { groupsX * groupsY, Engine::GAPI->GetDeltaTime(), m_LumAdaptInitialized ? 0u : 1u,
 		std::max( Engine::GAPI->GetRendererState().RendererSettings.AutoExposureSpeed, 0.0f ) };
 	m_CmdList->SetPipelineState( m_Pipelines.LumAdapt.PSO.Get() );
 	m_CmdList->SetComputeRootSignature( m_Pipelines.LumAdapt.RootSig.Get() );

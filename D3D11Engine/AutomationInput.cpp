@@ -644,7 +644,11 @@ namespace AutomationInput {
                         const int v = val == "on" ? 1 : val == "off" ? 0 : val == "default" ? -1 : -2;
                         r = v == -2 ? "ERR skyvis on|off|default" : "OK";
                         if ( v != -2 ) GpuDebug::FogSkyVisOnceOverride().store( v );
-                    } else r = "ERR unknown " + key + " (fog, smaa, rows, fogedge, skyvis)";
+                    } else if ( key == "lum" ) {   // auto-exposure reduce from 4x4 blocks (on) or per pixel (off)
+                        const int v = val == "on" ? 1 : val == "off" ? 0 : val == "default" ? -1 : -2;
+                        r = v == -2 ? "ERR lum on|off|default" : "OK";
+                        if ( v != -2 ) GpuDebug::LumReduceBlock4Override().store( v );
+                    } else r = "ERR unknown " + key + " (fog, smaa, rows, fogedge, skyvis, lum)";
                     if ( r != "OK" ) return r;
                 }
                 return "OK";

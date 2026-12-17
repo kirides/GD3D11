@@ -2927,6 +2927,7 @@ bool D3D12PipelineState::CreateLumAdapt() {
     // RangeStatic: engine-owned scene-colour slot (see Tonemap), scene already final at this point.
     reduceRs.AddTable( D3D12RootLayout::SRVRange( 0, 1, 0, D3D12RootLayout::RangeStatic ), D3D12_SHADER_VISIBILITY_ALL );   // 1: t0 SceneHDR
     reduceRs.AddUAV( 0, D3D12_SHADER_VISIBILITY_ALL );            // 2: u0 PartialSums
+    reduceRs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 0, D3D12_SHADER_VISIBILITY_ALL ) );   // s0: 4x4-block variant
     if ( !reduceRs.Build( device ) )
         return false;
     LumReduce.RootSig = reduceRs.RootSig();
@@ -2941,6 +2942,19 @@ bool D3D12PipelineState::CreateLumAdapt() {
         if ( FAILED( device->CreateComputePipelineState( &pso, LumReduce.PSO.ReleaseAndGetAddressOf() ) ) ) {
             Logging::Wrn( "D3D12: CreateComputePipelineState failed (lum-reduce)." );
             return false;
+        }
+    }
+    // 4x4 pixels per thread from four bilinear taps; optional, the per-pixel reduce stays the fallback.
+    LumReduceBlock4.PSO.Reset();
+    {
+        static const D3D_SHADER_MACRO block4[] = { { "LUM_REDUCE_BLOCK4", "1" }, { nullptr, nullptr } };
+        if ( m_Shaders->CompileFromFile( "CS_LumReduce.hlsl", "CSMain", Shadermodel_CS, LumReduceBlock4.CsBlob.ReleaseAndGetAddressOf(), block4 ) ) {
+            reduceRs.ValidateShaders( { { LumReduceBlock4.CsBlob.Get(), "CS_LumReduce.hlsl:CSMain(BLOCK4)", D3D12_SHADER_VISIBILITY_ALL } } );
+            Rhi::ComputePipelineStateDesc pso = {};
+            pso.pRootSignature = LumReduce.RootSig.Get();
+            pso.CS = { LumReduceBlock4.CsBlob->GetBufferPointer(), LumReduceBlock4.CsBlob->GetBufferSize() };
+            if ( FAILED( device->CreateComputePipelineState( &pso, LumReduceBlock4.PSO.ReleaseAndGetAddressOf() ) ) )
+                LumReduceBlock4.PSO.Reset();
         }
     }
 

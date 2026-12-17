@@ -18,10 +18,52 @@ static const float3 LUM_CONVERT = float3( 0.333, 0.333, 0.333 );
 groupshared float gs_sum[256];
 groupshared float gs_count[256];
 
+// Metered luminance of one colour; Inf/NaN as black, finite values capped (see CSMain).
+float MeterLum( float3 color )
+{
+    float lum = dot( color, LUM_CONVERT );
+    return ( ( asuint( lum ) & 0x7F800000u ) == 0x7F800000u ) ? MIN_LUM : clamp( lum, MIN_LUM, 65504.0 );
+}
+
+#if LUM_REDUCE_BLOCK4
+// Each thread meters a 4x4 block with four bilinear taps, one at the shared corner of each 2x2 quad: the tap is that
+// quad's exact mean and the metering is linear, so the average is the same (only the per-pixel clamp now applies per
+// quad). Quads cut by the right/bottom edge load their pixels one by one.
+SamplerState SS_LinearClamp : register( s0 );
+#endif
+
 [numthreads(16, 16, 1)]
 void CSMain( uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID )
 {
     uint ti = gtid.y * 16 + gtid.x;
+#if LUM_REDUCE_BLOCK4
+    float sum = 0.0, count = 0.0;
+    const float2 invSize = 1.0 / float2( Width, Height );
+    [unroll]
+    for ( uint q = 0; q < 4; ++q )
+    {
+        const uint2 p = dtid.xy * 4 + uint2( q & 1u, q >> 1 ) * 2;
+        [branch] if ( p.x + 1 < Width && p.y + 1 < Height )
+        {
+            sum += MeterLum( SceneHDR.SampleLevel( SS_LinearClamp, ( float2( p ) + 1.0 ) * invSize, 0 ).rgb ) * 4.0;
+            count += 4.0;
+        }
+        else
+        {
+            for ( uint k = 0; k < 4; ++k )
+            {
+                const uint2 s = p + uint2( k & 1u, k >> 1 );
+                if ( s.x < Width && s.y < Height )
+                {
+                    sum += MeterLum( SceneHDR.Load( int3( s, 0 ) ).rgb );
+                    count += 1.0;
+                }
+            }
+        }
+    }
+    gs_sum[ti] = sum;
+    gs_count[ti] = count;
+#else
     if ( dtid.x < Width && dtid.y < Height )
     {
         float3 color = SceneHDR.Load( int3( dtid.xy, 0 ) ).rgb;
@@ -39,6 +81,7 @@ void CSMain( uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, ui
         gs_sum[ti] = 0.0;
         gs_count[ti] = 0.0;
     }
+#endif
     GroupMemoryBarrierWithGroupSync();
 
     [unroll]

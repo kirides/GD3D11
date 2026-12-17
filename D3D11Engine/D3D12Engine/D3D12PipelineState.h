@@ -910,6 +910,7 @@ public:
     ComputePipeline  RtSceneTail;
     ComputePipeline  LightCull;
     ComputePipeline  LumReduce;   // dynamic exposure, level 1: scene color -> per-group partial luminance sums
+    ComputePipeline  LumReduceBlock4;   // the same, 4x4 pixels per thread (LUM_REDUCE_BLOCK4); LumReduce's root sig
     ComputePipeline  LumAdapt;    // dynamic exposure, level 2: reduce partials + temporal-adapt -> Tonemap's exposure
     GraphicsPipeline Preview;
     GraphicsPipeline PreviewSkeletal;   // skinned inventory-item preview (Preview.hlsl:VSSkeletal)
