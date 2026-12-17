@@ -6,8 +6,38 @@
 #include "TransparencyFog.hlsl"
 
 #define TREFL_MAX_DISTANCE  30000.0   // world units a ray may travel, as the water march
-#define TREFL_THICKNESS     350.0     // largest depth gap that still counts as a hit
+#define TREFL_THICKNESS     350.0     // largest depth gap that still counts as a hit, far away
 #define TREFL_MAX_RADIANCE  4096.0
+
+// The look (tuned for dark fantasy ice, not physics): blurred with distance from the surface, frosted toward a dim
+// sky haze, tinted by the ice texture, and never fully gone even looking straight down.
+#define TREFL_BLUR          0.08      // disc radius in uv for a hit as far behind the surface as in front of it
+#define TREFL_BLUR_MIN      0.004     // even contact reflections are soft
+#define TREFL_BUMP          4.0       // world units of relief the ice texture's luminance gives the surface
+#define TREFL_SKY_MIP       2.0       // the blurred sky
+#define TREFL_HAZE_DISTANCE 2500.0    // world units of reflected path for ~63% frost haze
+#define TREFL_HAZE_MAX      0.75
+#define TREFL_ICE_TINT      0.65      // how much the ice texture colours the reflection
+#define TREFL_COLD_TINT     float3( 0.80, 0.90, 1.0 )
+#define TREFL_DARKEN        0.75
+#define TREFL_MIN_WEIGHT    0.10
+#define TREFL_MAX_WEIGHT    0.85
+
+float TReflBlurRadius( float travelled, float originZ )
+{
+    return TREFL_BLUR_MIN + TREFL_BLUR * travelled / max( originZ + travelled, 1.0 );
+}
+
+// Bumps N by a height field through screen derivatives (no tangents needed). Call outside divergent branches.
+float3 TReflBumpNormal( float3 N, float3 wpos, float height )
+{
+    const float3 dpdx = ddx( wpos ), dpdy = ddy( wpos );
+    const float3 r1 = cross( dpdy, N ), r2 = cross( N, dpdx );
+    const float det = dot( dpdx, r1 );
+    const float3 grad = sign( det ) * ( ddx( height ) * r1 + ddy( height ) * r2 );
+    const float3 bumped = abs( det ) * N - grad;
+    return dot( bumped, bumped ) > 1e-12 ? normalize( bumped ) : N;
+}
 
 struct TransparentReflectionFrame {
     float4x4 ViewProj;
@@ -90,8 +120,7 @@ float3 TReflBlurredScene( TransparentReflectionFrame f, uint sceneIndex, float2 
 }
 
 // Scene color where the reflected ray meets the backdrop, blurred by distance; confidence 0 on a miss.
-float3 TraceTransparentReflection( TransparentReflectionFrame f, uint sceneIndex, float3 wpos, float3 dir, float blurRadius,
-    float2 pixel, out float confidence, out float hitDistance )
+float3 TraceTransparentReflection( TransparentReflectionFrame f, uint sceneIndex, float3 wpos, float3 dir, float2 pixel, out float confidence, out float hitDistance )
 {
     confidence = 0.0;
     hitDistance = TREFL_MAX_DISTANCE;
@@ -114,7 +143,9 @@ float3 TraceTransparentReflection( TransparentReflectionFrame f, uint sceneIndex
 
         const float sceneZ = TReflSceneZ( f, uv );
         // A crossing behind a surface no nearer than the last sample; much nearer ones are occluders the ray passes behind
-        if ( curZ - sceneZ >= 0.0 && sceneZ >= prevZ - TREFL_THICKNESS )
+        // Thin near the camera: a ray passing behind a creature must not smear it downward
+        const float thickness = clamp( curZ * 0.02, 40.0, TREFL_THICKNESS );
+        if ( curZ - sceneZ >= 0.0 && sceneZ >= prevZ - thickness )
         {
             float3 lo = prevPos, hi = curPos;
             float loZ = prevZ;
@@ -129,35 +160,22 @@ float3 TraceTransparentReflection( TransparentReflectionFrame f, uint sceneIndex
                 if ( !TReflProject( f, mid, midUV, midZ ) ) break;
                 const float midSceneZ = TReflSceneZ( f, midUV );
                 const float midGap = midZ - midSceneZ;
-                if ( midGap >= 0.0 && midSceneZ >= loZ - TREFL_THICKNESS ) { hi = mid; hitUV = midUV; hitGap = midGap; }
+                if ( midGap >= 0.0 && midSceneZ >= loZ - thickness ) { hi = mid; hitUV = midUV; hitGap = midGap; }
                 else { lo = mid; loZ = midZ; }
             }
-            if ( hitGap >= TREFL_THICKNESS ) return 0.0;   // passed behind a thin object into empty space
+            if ( hitGap >= thickness ) return 0.0;   // passed behind a thin object into empty space
 
             // Fade toward the screen borders, where the backdrop runs out, and at the end of the ray
             const float2 edge = smoothstep( 0.0, 0.03, hitUV ) * smoothstep( 0.0, 0.03, 1.0 - hitUV );
             confidence = edge.x * edge.y * saturate( 1.0 - travelled / TREFL_MAX_DISTANCE );
             hitDistance = travelled;
-            return TReflBlurredScene( f, sceneIndex, hitUV, blurRadius * travelled / max( originZ + travelled, 1.0 ), pixel );
+            return TReflBlurredScene( f, sceneIndex, hitUV, TReflBlurRadius( travelled, originZ ), pixel );
         }
         prevPos = curPos;
         prevZ = curZ;
     }
     return 0.0;
 }
-
-// The look (tuned for dark fantasy ice, not physics): blurred with distance from the surface, frosted toward a dim
-// sky haze, tinted by the ice texture, and never fully gone even looking straight down.
-#define TREFL_BLUR          0.035     // disc radius in uv for a hit as far behind the surface as in front of it
-#define TREFL_SKY_MIP       3.0       // the blurred sky
-#define TREFL_HAZE_DISTANCE 2500.0    // world units of reflected path for ~63% frost haze
-#define TREFL_HAZE_MAX      0.75
-#define TREFL_ICE_TINT      0.65      // how much the ice texture colours the reflection
-#define TREFL_COLD_TINT     float3( 0.80, 0.90, 1.0 )
-#define TREFL_DARKEN        0.75
-#define TREFL_MIN_WEIGHT    0.10
-#define TREFL_RT_ROUGHNESS  0.06      // radius of the ray-traced reflection cone
-#define TREFL_MAX_WEIGHT    0.85
 
 float3 TReflSky( TransparentReflectionFrame f, float3 dir, float mip, uint legacyCube, SamplerState smpWrap )
 {
@@ -195,7 +213,7 @@ float3 TReflShadeRtHit( TransparentReflectionFrame f, uint sceneIndex, float3 or
     if ( TReflProject( f, wpos, uv, hitZ ) && all( uv > 0.002 ) && all( uv < 0.998 ) )
     {
         if ( abs( TReflSceneZ( f, uv ) - hitZ ) < max( 30.0, hitZ * 0.015 ) )
-            return TReflBlurredScene( f, sceneIndex, uv, TREFL_BLUR * t / max( viewDistance + t, 1.0 ), pixel );
+            return TReflBlurredScene( f, sceneIndex, uv, TReflBlurRadius( t, viewDistance ), pixel );
     }
 
     Tri tri = FetchTri( instanceId, instanceIndex, geometry, primitive );
@@ -247,7 +265,7 @@ float3 TraceTransparentReflectionRt( TransparentReflectionFrame f, uint sceneInd
     ray.TMin = 1.0;
     ray.TMax = TREFL_MAX_DISTANCE;
     RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline( Scene, RAY_FLAG_NONE, 0xFF, ray );
+    q.TraceRayInline( RtsScene(), RAY_FLAG_NONE, 0xFF, ray );   // RtScene.hlsl's Scene macro ends with the include
     while ( q.Proceed() )
     {
         if ( q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE ) continue;
@@ -284,14 +302,8 @@ float4 TransparentReflection( uint frameIndex, float3 wpos, float3 N, float3 ice
 #if RT_TRANSPARENT_REFLECT
     [branch] if ( f.RtScene != 0u && f.DepthIndex != 0xFFFFFFFFu && tf.OpaqueSceneIndex != 0xFFFFFFFFu )
     {
-        // A small per-pixel cone: the frosted blur for hits the backdrop can't blur (TAA smooths the grain)
-        const float a = 6.2831853 * frac( 52.9829189 * frac( dot( pixel, float2( 0.06711056, 0.00583715 ) ) ) );
-        const float r = TREFL_RT_ROUGHNESS * sqrt( frac( dot( pixel, float2( 0.7548777, 0.5698403 ) ) ) );
-        const float3 T = normalize( abs( R.y ) < 0.99 ? cross( R, float3( 0.0, 1.0, 0.0 ) ) : cross( R, float3( 1.0, 0.0, 0.0 ) ) );
-        float3 rough = normalize( R + ( T * cos( a ) + cross( R, T ) * sin( a ) ) * r );
-        if ( dot( rough, N ) < 0.02 ) rough = R;
         float confidence;
-        const float3 hit = TraceTransparentReflectionRt( f, tf.OpaqueSceneIndex, wpos, N, rough, length( f.CameraPos - wpos ), pixel,
+        const float3 hit = TraceTransparentReflectionRt( f, tf.OpaqueSceneIndex, wpos, N, R, length( f.CameraPos - wpos ), pixel,
             confidence, hitDistance );
         rgb = lerp( sky, hit, confidence );
         hitDistance = lerp( TREFL_MAX_DISTANCE, hitDistance, confidence );
@@ -301,13 +313,14 @@ float4 TransparentReflection( uint frameIndex, float3 wpos, float3 N, float3 ice
     [branch] if ( !traced && f.Steps > 0 && f.DepthIndex != 0xFFFFFFFFu && tf.OpaqueSceneIndex != 0xFFFFFFFFu )
     {
         float confidence;
-        const float3 hit = TraceTransparentReflection( f, tf.OpaqueSceneIndex, wpos, R, TREFL_BLUR, pixel, confidence, hitDistance );
+        const float3 hit = TraceTransparentReflection( f, tf.OpaqueSceneIndex, wpos, R, pixel, confidence, hitDistance );
         rgb = lerp( sky, hit, confidence );
         hitDistance = lerp( TREFL_MAX_DISTANCE, hitDistance, confidence );
     }
 
     // Frost: the longer the reflected path, the more it drowns in a pale, very blurred sky haze
-    const float3 haze = TReflSky( f, float3( R.x, max( R.y, 0.35 ), R.z ), f.SkyMip + TREFL_SKY_MIP + 2.0, legacyCube, smpWrap );
+    float3 haze = TReflSky( f, float3( R.x, max( R.y, 0.35 ), R.z ), f.SkyMip + TREFL_SKY_MIP + 1.0, legacyCube, smpWrap );
+    haze = lerp( dot( haze, float3( 0.2126, 0.7152, 0.0722 ) ), haze, 0.4 ) * TREFL_COLD_TINT;
     rgb = lerp( rgb, haze, TREFL_HAZE_MAX * ( 1.0 - exp( -hitDistance / TREFL_HAZE_DISTANCE ) ) );
 
     // Seen through the ice: its own colour (normalized, so dark texels don't black it out) and a cold cast
