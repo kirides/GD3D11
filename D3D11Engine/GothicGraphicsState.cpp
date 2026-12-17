@@ -215,6 +215,8 @@ void GothicRendererSettings::ApplyDeviceCapabilities( const GraphicsDeviceCapabi
     fs.UseLayeredRendering = resolve( fs.UseLayeredRenderingOverride, caps.LayeredRendering );
     fs.UseTransientAliasing = resolve( fs.UseTransientAliasingOverride, caps.TransientAliasing );
     fs.IntegratedGpuTuning = resolve( fs.IntegratedGpuTuningOverride, caps.IntegratedGpu );
+    // Integrated-GPU follow-ups: Auto follows the tuning above, not the device directly.
+    fs.HalfResFog = resolve( fs.HalfResFogOverride, fs.IntegratedGpuTuning );
 }
 
 // ResetDebugSettings() zeroes the capability bools and the FL10 cascade Lambda/Bias; restore both.

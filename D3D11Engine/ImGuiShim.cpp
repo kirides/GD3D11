@@ -2687,6 +2687,12 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
                             "D3D12/Vulkan: cheaper shader permutations for GPUs that share system memory (fewer\nsky-visibility and shadow taps, unused features and dry-weather wetness compiled out)\nand a compressed R11G11B10 scene colour (not with TAA). Auto is on for integrated GPUs.\nReloads shaders, once more the first time the scene gets wet; the scene colour format\napplies after a restart.",
                             ShaderCategory::All );
 
+                        FeatureOverrideRow( "Half-Res Fog", settings,
+                            settings.DebugSettings.FeatureSet.HalfResFogOverride,
+                            settings.DebugSettings.FeatureSet.HalfResFog,
+                            settings.DebugSettings.FeatureSet.IntegratedGpuTuning,
+                            "D3D12/Vulkan: evaluate the height fog once per 2x2 pixels and blend it in with a\ndepth-aware upsample; edge pixels no neighbour matches compute their own fog.\nAuto follows Integrated GPU Tuning (\"Device reports\" below means the tuning)." );
+
                         ImGui::Checkbox( "Visibility Buffer", &settings.VisibilityBuffer );
                         ImGui::SetItemTooltip( "D3D12/Vulkan: the depth prepass also writes each pixel's draw and triangle. The editor\npicks objects with it, and normals and motion vectors come from it.\nRequires restart." );
                         ImGui::BeginDisabled( !settings.VisibilityBuffer );

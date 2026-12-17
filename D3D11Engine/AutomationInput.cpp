@@ -521,6 +521,18 @@ namespace AutomationInput {
             Engine::GAPI->UpdateTextureMaxSize();
             return "OK";
         }
+
+        /** In-launch A/B of an integrated-GPU feature override ([Debug] *Override): on = Force On, off = Force Off,
+            default = Auto. Not saved; re-resolved against the device like the advanced settings combo does. */
+        std::string SetFeatureOverride( GothicRendererSettings::E_FeatureOverride& value, const std::string& cmd, const std::string& arg ) {
+            if ( arg == "on" ) value = GothicRendererSettings::FEATURE_FORCE_ON;
+            else if ( arg == "off" ) value = GothicRendererSettings::FEATURE_FORCE_OFF;
+            else if ( arg == "default" ) value = GothicRendererSettings::FEATURE_AUTO;
+            else return "ERR " + cmd + " on|off|default";
+            if ( Engine::GraphicsEngine )
+                Engine::GAPI->GetRendererState().RendererSettings.ApplyDeviceCapabilities( Engine::GraphicsEngine->GetDeviceCapabilities() );
+            return "OK";
+        }
 #endif
 
         /** -RENDERDOCLOAD: RenderDoc's 32-bit capture DLL loaded before the graphics device exists, so captures
@@ -597,6 +609,8 @@ namespace AutomationInput {
                 Engine::GraphicsEngine->ReloadShaders();
                 return "OK";
             }
+            if ( cmd == "halffog" )   // half-resolution height fog ([Debug] HalfResFogOverride)
+                return SetFeatureOverride( Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.HalfResFogOverride, cmd, arg );
             if ( cmd == "freecam" || cmd == "campos" || cmd == "lookat" || cmd == "camget" ) return ExecuteCamera( cmd, arg );
             if ( cmd == "pick" ) return ExecutePick( arg );
             if ( cmd == "state" ) return StateText();

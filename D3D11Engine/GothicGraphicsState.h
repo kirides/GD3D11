@@ -1251,6 +1251,8 @@ struct GothicRendererSettings {
         DebugSettings.FeatureSet.UseTransientAliasingOverride = FEATURE_AUTO;
         DebugSettings.FeatureSet.IntegratedGpuTuningOverride = FEATURE_AUTO;
         DebugSettings.FeatureSet.IntegratedGpuTuning = false;
+        DebugSettings.FeatureSet.HalfResFogOverride = FEATURE_AUTO;
+        DebugSettings.FeatureSet.HalfResFog = false;
         DebugSettings.FeatureSet.EnableDriverExtensions = true;
         DebugSettings.FeatureSet.UseWorldSectionBVH = true;
         DebugSettings.FeatureSet.UseScreenSpaceShadowMask = false;
@@ -1831,8 +1833,12 @@ struct GothicRendererSettings {
             // Shader permutations tuned for GPUs that share system memory (cheaper shadow/sky-visibility
             // sampling, fewer registers). Feeds the IGPU_TUNING shader macro; changing it recompiles shaders.
             bool IntegratedGpuTuning;
+            // D3D12/Vulkan: height fog evaluated at half resolution with a depth-aware upsample (HeightFog.hlsl).
+            // Auto follows IntegratedGpuTuning.
+            bool HalfResFog;
 
             E_FeatureOverride IntegratedGpuTuningOverride;
+            E_FeatureOverride HalfResFogOverride;
             E_FeatureOverride EnableDriverExtensionsOverride;
             E_FeatureOverride UseMDIOverride;
             E_FeatureOverride UseLayeredRenderingOverride;

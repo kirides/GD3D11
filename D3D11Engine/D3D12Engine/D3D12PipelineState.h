@@ -608,6 +608,12 @@ public:
         Microsoft::WRL::ComPtr<ID3DBlob>            CompositeVsBlob;
         Microsoft::WRL::ComPtr<ID3DBlob>            CompositePsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> CompositePSO;    // fog (alpha) + rays (additive) -> scene color
+        // Half-resolution fog ([Debug] HalfResFogOverride): PSFogHalf -> RGBA16F half target (no blend), then
+        // PSUpsample blends it like CompositePSO. Same root signature as the composite.
+        Microsoft::WRL::ComPtr<ID3DBlob>            HalfPsBlob;
+        Microsoft::WRL::ComPtr<ID3DBlob>            UpsamplePsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> HalfPSO;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> UpsamplePSO;
     };
 
     // Low clouds (Shaders/D3D12/LowClouds.hlsl): half-res compute march + fullscreen premultiplied composite.

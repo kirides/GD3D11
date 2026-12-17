@@ -4784,6 +4784,9 @@ bool D3D12PipelineState::CreateFog() {
         || !m_Shaders->CompileFromFile( "HeightFog.hlsl", "VSFullscreen", Shadermodel_VS, Fog.CompositeVsBlob.ReleaseAndGetAddressOf() )
         || !m_Shaders->CompileFromFile( "HeightFog.hlsl", "PSComposite", Shadermodel_PS, Fog.CompositePsBlob.ReleaseAndGetAddressOf() ) )
         return false;
+    // Half-resolution path: optional, the full-resolution composite stays the fallback.
+    const bool halfShaders = m_Shaders->CompileFromFile( "HeightFog.hlsl", "PSFogHalf", Shadermodel_PS, Fog.HalfPsBlob.ReleaseAndGetAddressOf() )
+        && m_Shaders->CompileFromFile( "HeightFog.hlsl", "PSUpsample", Shadermodel_PS, Fog.UpsamplePsBlob.ReleaseAndGetAddressOf() );
 
     godRayRs.ValidateShaders( {
         { Fog.MaskCsBlob.Get(), "GodRays.hlsl:CSMask", D3D12_SHADER_VISIBILITY_ALL },
@@ -4793,6 +4796,12 @@ bool D3D12PipelineState::CreateFog() {
         { Fog.CompositeVsBlob.Get(), "HeightFog.hlsl:VSFullscreen", D3D12_SHADER_VISIBILITY_VERTEX },
         { Fog.CompositePsBlob.Get(), "HeightFog.hlsl:PSComposite",  D3D12_SHADER_VISIBILITY_PIXEL  },
     } );
+    if ( halfShaders ) {
+        compositeRs.ValidateShaders( {
+            { Fog.HalfPsBlob.Get(),     "HeightFog.hlsl:PSFogHalf",  D3D12_SHADER_VISIBILITY_PIXEL },
+            { Fog.UpsamplePsBlob.Get(), "HeightFog.hlsl:PSUpsample", D3D12_SHADER_VISIBILITY_PIXEL },
+        } );
+    }
 
     Rhi::ComputePipelineStateDesc maskPso = {};
     maskPso.pRootSignature = Fog.GodRayRootSig.Get();
@@ -4842,6 +4851,25 @@ bool D3D12PipelineState::CreateFog() {
         if ( FAILED( device->CreateGraphicsPipelineState( &pso, Fog.CompositePSO.ReleaseAndGetAddressOf() ) ) ) {
             Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (fog composition)." );
             return false;
+        }
+
+        // Half-resolution fog: the upsample blends exactly like the composite; the half pass writes its
+        // premultiplied result unblended into an RGBA16F target. Non-fatal: without them the fog stays full-res.
+        Fog.HalfPSO.Reset();
+        Fog.UpsamplePSO.Reset();
+        if ( halfShaders ) {
+            pso.PS = { Fog.UpsamplePsBlob->GetBufferPointer(), Fog.UpsamplePsBlob->GetBufferSize() };
+            const bool upOk = SUCCEEDED( device->CreateGraphicsPipelineState( &pso, Fog.UpsamplePSO.ReleaseAndGetAddressOf() ) );
+            pso.PS = { Fog.HalfPsBlob->GetBufferPointer(), Fog.HalfPsBlob->GetBufferSize() };
+            pso.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            rt.BlendEnable = FALSE;
+            rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+            const bool halfOk = SUCCEEDED( device->CreateGraphicsPipelineState( &pso, Fog.HalfPSO.ReleaseAndGetAddressOf() ) );
+            if ( !upOk || !halfOk ) {
+                Logging::Wrn( "D3D12: half-resolution fog pipelines failed; the fog stays full resolution." );
+                Fog.HalfPSO.Reset();
+                Fog.UpsamplePSO.Reset();
+            }
         }
     }
 

@@ -55,7 +55,7 @@ cbuffer FogCompositeCB : register( b2 )
     uint HFC_DepthIndex;      // full-res depth SRV (reversed-Z), heap index
     uint HFC_GodRaysIndex;    // quarter-res god-ray SRV, heap index
     uint HFC_Flags;           // bit0 = height fog enabled, bit1 = god rays enabled
-    uint HFC_Pad;
+    uint HFC_HalfIndex;       // PSUpsample: the half-resolution fog (PSFogHalf output), heap index
 };
 
 #define FOGFLAG_HEIGHTFOG 1u
@@ -255,6 +255,38 @@ VS_OUT VSFullscreen( uint vid : SV_VertexID )
     return o;
 }
 
+// Height fog, glaze and fog glow at one pixel, premultiplied (rgb = fog * alpha + added light, a = alpha), and the
+// colour the blended result tends to (for the R11G11B10 dither). God rays are not part of it.
+float4 FogTerms( float2 uv, out float3 ditherRef )
+{
+    float3 glaze;
+    float4 fog = ComputeHeightFog( uv, glaze );
+    float3 rgb = fog.rgb * fog.a;   // premultiplied — see the file header
+    ditherRef = fog.rgb;
+    // Golden glaze: light, so the scene behind is not dimmed; a floor of haze lets it show over near ground too
+    rgb += glaze * 0.8;
+    ditherRef += glaze * 0.8;
+    // Fog Glow: the haze picks up the probes' local light (torches, spells, bounce). Added light, so the
+    // scene behind is not dimmed; a thin floor of haze keeps it visible where Gothic's fog is near zero.
+    [branch] if ( DdgiIrradianceIndex != 0u && GiFogGlow > 0.0 )
+    {
+        Texture2D depthTex = GD_HEAP( HFC_DepthIndex );
+        float3 vpos = VSPositionFromDepth( depthTex.SampleLevel( SS_PointClamp, uv, 0 ).r, uv );
+        float3 wpos = mul( float4( vpos, 1 ), HF_InvView ).xyz;
+        float haze = max( fog.a, 0.06 );
+        const float3 glow = DdgiFogLight( DdgiVolumeFromCB(), HF_CameraPosition, wpos, DdgiFlatAmbient(), SS_LinearClamp ) * ( DdgiIntensity * GiFogGlow * haze );
+        rgb += glow;
+        ditherRef += glow;
+    }
+    return float4( rgb, fog.a );
+}
+
+float3 GodRaysAt( float2 uv )
+{
+    Texture2D godRayTex = GD_HEAP( HFC_GodRaysIndex );
+    return godRayTex.SampleLevel( SS_LinearClamp, uv, 0 ).rgb;
+}
+
 float4 PSComposite( VS_OUT i ) : SV_TARGET
 {
     float3 rgb = 0.0f;
@@ -265,35 +297,94 @@ float4 PSComposite( VS_OUT i ) : SV_TARGET
     // across the draw, so these branches cost nothing.
     if ( HFC_Flags & FOGFLAG_HEIGHTFOG )
     {
-        float3 glaze;
-        float4 fog = ComputeHeightFog( i.uv, glaze );
-        rgb = fog.rgb * fog.a;   // premultiplied — see the file header
+        const float4 fog = FogTerms( i.uv, ditherRef );
+        rgb = fog.rgb;
         alpha = fog.a;
-        ditherRef = fog.rgb;
-        // Golden glaze: light, so the scene behind is not dimmed; a floor of haze lets it show over near ground too
-        rgb += glaze * 0.8;
-        ditherRef += glaze * 0.8;
-        // Fog Glow: the haze picks up the probes' local light (torches, spells, bounce). Added light, so the
-        // scene behind is not dimmed; a thin floor of haze keeps it visible where Gothic's fog is near zero.
-        [branch] if ( DdgiIrradianceIndex != 0u && GiFogGlow > 0.0 )
-        {
-            Texture2D depthTex = GD_HEAP( HFC_DepthIndex );
-            float3 vpos = VSPositionFromDepth( depthTex.SampleLevel( SS_PointClamp, i.uv, 0 ).r, i.uv );
-            float3 wpos = mul( float4( vpos, 1 ), HF_InvView ).xyz;
-            float haze = max( fog.a, 0.06 );
-            const float3 glow = DdgiFogLight( DdgiVolumeFromCB(), HF_CameraPosition, wpos, DdgiFlatAmbient(), SS_LinearClamp ) * ( DdgiIntensity * GiFogGlow * haze );
-            rgb += glow;
-            ditherRef += glow;
-        }
     }
 
     if ( HFC_Flags & FOGFLAG_GODRAYS )
     {
-        Texture2D godRayTex = GD_HEAP( HFC_GodRaysIndex );
-        const float3 rays = godRayTex.SampleLevel( SS_LinearClamp, i.uv, 0 ).rgb;
+        const float3 rays = GodRaysAt( i.uv );
         rgb += rays;
         ditherRef += rays;
     }
 
     return float4( DitherSceneColorBlend( rgb, ditherRef, uint2( i.pos.xy ) ), alpha );
+}
+
+//--------------------------------------------------------------------------------------
+// Half-resolution fog (integrated GPUs, [Debug] HalfResFogOverride). The fog is smooth in screen space except at
+// depth edges, so PSFogHalf evaluates it once per 2x2 block, at the block's top-left full-resolution pixel, into an
+// RGBA16F target (premultiplied, no blend). PSUpsample then blends it onto the scene at full resolution: every
+// pixel takes the bilinear neighbours whose source pixel lies at a similar depth (the source depth is re-read from
+// the full-resolution depth buffer, so no depth target is stored), and a pixel with no such neighbour — a thin
+// silhouette, an edge against the sky — evaluates the fog itself. God rays and the dither stay full resolution.
+//--------------------------------------------------------------------------------------
+float4 PSFogHalf( VS_OUT i ) : SV_TARGET
+{
+    Texture2D depthTex = GD_HEAP( HFC_DepthIndex );
+    float2 fullSize;
+    depthTex.GetDimensions( fullSize.x, fullSize.y );
+    const float2 src = min( floor( i.pos.xy ) * 2.0, fullSize - 1.0 );
+    float3 ditherRef;
+    return FogTerms( ( src + 0.5 ) / fullSize, ditherRef );
+}
+
+// View distance of a reversed-Z depth with the infinite far plane (sky = very far), for the depth weights only.
+float FogLinearDepth( float d ) { return rcp( max( d, 1e-8 ) ); }
+
+float4 PSUpsample( VS_OUT i ) : SV_TARGET
+{
+    Texture2D depthTex = GD_HEAP( HFC_DepthIndex );
+    Texture2D halfTex = GD_HEAP( HFC_HalfIndex );
+    int2 fullSize, halfSize;
+    depthTex.GetDimensions( fullSize.x, fullSize.y );
+    halfTex.GetDimensions( halfSize.x, halfSize.y );
+
+    const int2 px = int2( i.pos.xy );
+    const float z = FogLinearDepth( depthTex.Load( int3( px, 0 ) ).r );
+
+    // Half-res pixel h holds full-res pixel 2h. An even coordinate sits exactly on one, an odd one halfway between two.
+    const int2 h0 = px >> 1;
+    const float2 f = float2( px & 1 ) * 0.5;
+    float4 sum = 0.0;
+    float wsum = 0.0;
+    [unroll]
+    for ( uint k = 0; k < 4; ++k )
+    {
+        const int2 o = int2( k & 1u, k >> 1 );
+        const float bw = ( o.x ? f.x : 1.0 - f.x ) * ( o.y ? f.y : 1.0 - f.y );
+        [branch] if ( bw > 0.0 )
+        {
+            const int2 h = min( h0 + o, halfSize - 1 );
+            const float zs = FogLinearDepth( depthTex.Load( int3( min( h * 2, fullSize - 1 ), 0 ) ).r );
+            // Relative depth difference; past ~12 % the neighbour belongs to another surface (or the sky).
+            const float rel = abs( zs - z ) / max( min( zs, z ), 1.0 );
+            const float w = bw * saturate( 1.0 - rel * 8.0 );
+            sum += halfTex.Load( int3( h, 0 ) ) * w;
+            wsum += w;
+        }
+    }
+
+    float4 fog;
+    float3 ditherRef;
+    [branch] if ( wsum > 0.05 )
+    {
+        fog = sum / wsum;
+        // The colour the result tends to, for the dither amplitude only.
+        ditherRef = fog.rgb / max( fog.a, 0.06 );
+    }
+    else
+    {
+        fog = FogTerms( i.uv, ditherRef );   // edge pixel no neighbour matches: full resolution
+    }
+
+    float3 rgb = fog.rgb;
+    if ( HFC_Flags & FOGFLAG_GODRAYS )
+    {
+        const float3 rays = GodRaysAt( i.uv );
+        rgb += rays;
+        ditherRef += rays;
+    }
+    return float4( DitherSceneColorBlend( rgb, ditherRef, uint2( px ) ), fog.a );
 }
