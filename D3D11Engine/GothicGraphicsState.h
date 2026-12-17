@@ -417,9 +417,15 @@ struct GothicRasterizerStateInfo : public GothicPipelineState {
     static void DeleteCachedObjects();
 };
 
+class zCVob;
 struct ParticleRenderInfo {
     GothicBlendStateInfo BlendState;
     int BlendMode;
+    zCVob* Source = nullptr;   // first emitter vob of this frame's bucket (logging only, never kept past the frame)
+    /** This frame's emitters in the bucket: { vob, first instance, end instance } into FrameParticles[texture] (D3D12
+        backdrop-reader test, never kept past the frame) */
+    struct EmitterRange { zCVob* Vob; uint32_t Begin, End; };
+    std::vector<EmitterRange> Emitters;
 };
 
 /** Sampler state information */

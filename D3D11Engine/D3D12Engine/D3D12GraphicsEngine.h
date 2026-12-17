@@ -1016,6 +1016,29 @@ private:
     // batching maximal same-kind runs. Payloads are indices into this backend's own arrays.
     void CollectTransparencyQueue();
     void DrawTransparencyQueue();
+    // Who in this frame's collected transparency reads the backdrop copy (the gamma-space add, TF_MODE_ADD), plus
+    // the kinds that never do, for -BACKDROPLOG. After the collect.
+    struct BackdropReaders {
+        uint32_t WorldAdd = 0;      // world transparency sections with an ADD alpha func
+        uint32_t WaterEnv = 0;      // water sections with an env-map stage (drawn additive)
+        uint32_t VobAdd = 0;        // additive alpha VOB batches
+        uint32_t StripAdd = 0;      // poly strips with an ADD material
+        uint32_t ParticleAdd = 0;   // ADD buckets/mesh emitters the last particle pass drew with a visible particle
+        uint32_t Decals = 0, QuadMarks = 0, StripsOther = 0;   // queued, but their shaders never read it
+        bool Any() const { return WorldAdd || WaterEnv || VobAdd || StripAdd || ParticleAdd; }
+    };
+    BackdropReaders CountBackdropReaders() const;
+    void LogBackdropDecision( const BackdropReaders& readers, bool skipEnabled, bool copied );
+    // ADD particle buckets / mesh emitters the last DrawParticleEffects drew with at least one particle that takes the
+    // gamma-space add (particles collect after the capture, so the next frame decides by these). Starts conservative.
+    uint32_t m_ParticleAddCount = 1;
+    std::vector<std::string> m_ParticleAddNames;   // -BACKDROPLOG: the first few of them, "vob|texture@metres"
+    static bool BackdropLogEnabled();
+    void NoteParticleAddReader( zCVob* source, const zCTexture* texture, float distance = -1.0f, const XMFLOAT3* center = nullptr );
+    // After DrawParticlesSimple: notes every ADD emitter of this frame's buckets whose visible particles (alpha past the
+    // 1/255 add, not black, non-zero size) have bounds inside the particle draw's view (its own view-projection)
+    void CountParticleAddReaders( const std::map<zCTexture*, std::vector<struct ParticleInstanceInfo>>& particles,
+        const std::map<zCTexture*, struct ParticleRenderInfo>& info );
     void DrawGhostRun( std::span<const TransparentItem> items );
     void DrawDecalRun( std::span<const TransparentItem> items );
     // This frame's visible decals (GetVisibleDecalList), collected once by the opaque decal pass and reused by

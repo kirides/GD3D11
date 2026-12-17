@@ -655,11 +655,15 @@ namespace AutomationInput {
                         const int v = val == "on" ? 1 : val == "off" ? 0 : val == "default" ? -1 : -2;
                         r = v == -2 ? "ERR bloomfold on|off|default" : "OK";
                         if ( v != -2 ) GpuDebug::BloomInTonemapOverride().store( v );
+                    } else if ( key == "backdrop" ) {   // skip the transparency backdrop copy without additive draws
+                        const int v = val == "on" ? 1 : val == "off" ? 0 : val == "default" ? -1 : -2;
+                        r = v == -2 ? "ERR backdrop on|off|default" : "OK";
+                        if ( v != -2 ) GpuDebug::TransparencyBackdropSkipOverride().store( v );
                     } else if ( key == "smaaclear" ) {   // clear SMAA's edge/blend targets first (on, old) or not (off)
                         const int v = val == "on" ? 1 : val == "off" ? 0 : val == "default" ? -1 : -2;
                         r = v == -2 ? "ERR smaaclear on|off|default" : "OK";
                         if ( v != -2 ) GpuDebug::SmaaClearOverride().store( v );
-                    } else r = "ERR unknown " + key + " (fog, smaa, rows, fogedge, skyvis, lum, bloom, bloomfold, smaaclear)";
+                    } else r = "ERR unknown " + key + " (fog, smaa, rows, fogedge, skyvis, lum, bloom, bloomfold, backdrop, smaaclear)";
                     if ( r != "OK" ) return r;
                 }
                 return "OK";

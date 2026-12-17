@@ -4117,6 +4117,7 @@ void GothicAPI::DrawParticleFX( zCVob* source, zCParticleFX* fx, ParticleFrameDa
 
         // Set render states for this type
         ParticleRenderInfo& inf = State->FrameParticleInfo[texture];
+        if ( !inf.Source ) inf.Source = source;
 
         switch ( fx->GetEmitter()->GetVisAlphaFunc() ) {
         case zRND_ALPHA_FUNC_ADD:
@@ -4136,6 +4137,7 @@ void GothicAPI::DrawParticleFX( zCVob* source, zCParticleFX* fx, ParticleFrameDa
         }
 
         std::vector<ParticleInstanceInfo>& part = State->FrameParticles[texture];
+        const uint32_t partBegin = static_cast<uint32_t>( part.size() );
 
         // A glowing spell effect gives off light in its particles' colour: spells such as Fear carry no light
         // of their own. Additive emitters of an oCVisualFX only, and none riding an item (a torch has a light).
@@ -4240,6 +4242,8 @@ void GothicAPI::DrawParticleFX( zCVob* source, zCParticleFX* fx, ParticleFrameDa
 
             fx->UpdateParticle( p );
         }
+
+        if ( part.size() > partBegin ) inf.Emitters.push_back( { source, partBegin, static_cast<uint32_t>( part.size() ) } );
 
         // The effect's glow as one light at its centre: its mean colour, brighter the more it covers
         if ( elWeight > 0.005f ) {

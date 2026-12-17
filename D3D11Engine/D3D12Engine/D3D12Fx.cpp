@@ -23,6 +23,9 @@
 #include "../zCQuadMark.h"
 #include "../zCParticleFX.h"
 #include "../zCVob.h"
+#include "../zCCamera.h"
+#include "../oCGame.h"
+#include "../Frustum.h"
 #include "../D3D7/MyDirectDrawSurface7.h"
 
 using Microsoft::WRL::ComPtr;
@@ -321,6 +324,31 @@ void D3D12GraphicsEngine::DrawPolyStripRun( std::span<const TransparentItem> ite
 }
 
 
+namespace {
+    /** The mesh emitter's shape (its local box under the emitter vob's world matrix) against the scene camera's
+        frustum. True when unknown: no camera, or a box the extraction never filled. */
+    bool ParticleMeshInFrustum( zCVob* vob, const MeshVisualInfo& mesh ) {
+        zCCamera* cam = oCGame::GetGame() ? reinterpret_cast<zCCamera*>( oCGame::GetGame()->_zCSession_camera ) : nullptr;
+        if ( !cam ) return true;
+        const XMVECTOR bmin = XMLoadFloat3( &mesh.BBox.Min ), bmax = XMLoadFloat3( &mesh.BBox.Max );
+        if ( !XMVector3Less( bmin, bmax ) ) return true;   // degenerate or never filled
+        // Gothic's world matrix keeps the translation in _14/_24/_34: transposed for DirectXMath's row vectors
+        const XMMATRIX world = XMMatrixTranspose( vob->GetWorldMatrixXM() );
+        XMVECTOR wmin = XMVectorReplicate( FLT_MAX ), wmax = XMVectorReplicate( -FLT_MAX );
+        for ( int c = 0; c < 8; ++c ) {
+            const XMVECTOR corner = XMVectorSelect( bmin, bmax, XMVectorSelectControl( c & 1, ( c >> 1 ) & 1, ( c >> 2 ) & 1, 0 ) );
+            const XMVECTOR p = XMVector3Transform( corner, world );
+            wmin = XMVectorMin( wmin, p );
+            wmax = XMVectorMax( wmax, p );
+        }
+        zTBBox3D box;
+        XMStoreFloat3( &box.Min, wmin );
+        XMStoreFloat3( &box.Max, wmax );
+        int clipFlags = EGothicCullFlags::CullSides;
+        return cam->BBox3DInFrustum( box, clipFlags ) != ZTCAM_CLIPTYPE_OUT;
+    }
+}
+
 void D3D12GraphicsEngine::DrawFrameParticleMeshes( std::unordered_map<zCVob*, std::unique_ptr<MeshVisualInfo>>& progMeshes ) {
     // Port of D3D11GraphicsEngine::DrawFrameParticleMeshes (:9066) — the mesh-shaped particle effects, i.e.
     // emitters whose visShpType is 5 (a prog-mesh visual) instead of the usual billboard quad. GothicAPI
@@ -408,6 +436,10 @@ void D3D12GraphicsEngine::DrawFrameParticleMeshes( std::unordered_map<zCVob*, st
         // Fx.hlsl's `mul( float4( pos, 1 ), World )` expects.
         const XMFLOAT4X4 world = *it.first->GetWorldMatrixPtr();
         m_CmdList->SetGraphicsRoot32BitConstants( 1, 16, &world, 0 );
+        // A backdrop reader only when it can land on screen: these draw by VFX radius alone, not by the frustum
+        const bool addReader = TransparencyFogModeForAlphaFunc( currentBlend ) == kTransparencyFogAdd
+            && ParticleMeshInFrustum( it.first, *it.second );
+        bool addCounted = false;
 
         for ( auto const& mat : it.second->Meshes ) {
             const UINT diffuseSlot = ResolveDiffuseSlot( mat.first );
@@ -434,6 +466,10 @@ void D3D12GraphicsEngine::DrawFrameParticleMeshes( std::unordered_map<zCVob*, st
                 const UINT numIndices = static_cast<UINT>( mesh->Indices.size() );
                 m_CmdList->DrawIndexedInstanced( numIndices, 1, 0, 0, 0 );
                 drawnIndices += numIndices;
+                if ( addReader && !addCounted ) {
+                    NoteParticleAddReader( it.first, nullptr );
+                    addCounted = true;
+                }
             }
         }
     }

@@ -1943,6 +1943,8 @@ XRESULT D3D12GraphicsEngine::DrawParticleEffects() {
 	// draws). DrawParticlesSimple appends into these, mirroring D3D11's clear-then-fill contract.
 	particles.clear();
 	info.clear();
+	m_ParticleAddCount = 0;   // ADD mesh emitters (DrawFrameParticleMeshes) and ADD buckets below
+	m_ParticleAddNames.clear();
 
 	// Collect this frame's visible particle effects (backend-neutral). Fills FrameParticles (instances
 	// bucketed by texture) + FrameParticleInfo (blend mode per texture). It also calls back into
@@ -1951,6 +1953,10 @@ XRESULT D3D12GraphicsEngine::DrawParticleEffects() {
 	Engine::GAPI->GetFrameEffectLights().clear();
 	Engine::GAPI->DrawParticlesSimple();
 	m_EffectLights = Engine::GAPI->GetFrameEffectLights();
+	// Backdrop readers for the next frame: ADD emitters with a particle that reaches FinishTransparentColor's gamma-space
+	// add inside the view. GetVisibleParticleEffectsList passes an emitter on its vob box, which can lag behind or overshoot
+	// where its particles are (torches and fires drawn far off screen still counted); this tests the particles themselves.
+	CountParticleAddReaders( particles, info );
 	if ( particles.empty() ) return XR_SUCCESS;
 
 	// ViewProj — identical derivation to DrawWorldMesh (particle positions are world-space).
@@ -3337,17 +3343,26 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		fogGraph.Compile();
 		fogGraph.Execute( m_CmdList );
 	}
-	// Without fog the opaque snapshot above is the backdrop, unless nothing needed it this frame.
-	PrepareTransparencyFrame( m_TransparencyFogActive || !m_OpaqueSceneCapturedThisFrame ? CaptureTransparencyBackdrop() : UINT_MAX );
+	// Everything else that blends, in ONE back-to-front pass: world transparency surfaces, blended instanced
+	// VOBs, ghosts, blended decals, quad marks and poly strips. CPU only; before the capture, which it decides.
+	// Must run every frame - it drains the per-kind lists.
+	CollectTransparencyQueue();
+
+	// Without fog the opaque snapshot above is the backdrop, unless nothing needed it this frame. Only additive
+	// draws read it; frames without one skip the full-screen copy (GpuDebug::TransparencyBackdropSkip).
+	const bool backdropSkip = GpuDebug::TransparencyBackdropSkip(
+		Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.IntegratedGpuTuning );
+	const BackdropReaders backdropReaders = CountBackdropReaders();
+	const bool backdrop = ( m_TransparencyFogActive || !m_OpaqueSceneCapturedThisFrame )
+		&& ( !backdropSkip || backdropReaders.Any() );
+	LogBackdropDecision( backdropReaders, backdropSkip, backdrop );
+	PrepareTransparencyFrame( backdrop ? CaptureTransparencyBackdrop() : UINT_MAX );
 	// Fog leaves the depth readable; Gothic's transparency state machine can write it again.
 	TransitionSceneDepth( m_CmdList, D3D12_RESOURCE_STATE_DEPTH_WRITE );
 	BindSceneColorTarget();   // the fog composite and the backdrop copy leave no DSV bound
 	FlushSceneIfGpuCaughtUp();
 
-	// Everything else that blends, in ONE back-to-front pass: world transparency surfaces, blended instanced
-	// VOBs, ghosts, blended decals, quad marks and poly strips. After the fog pass; these fog themselves.
-	// Must run every frame - it drains the per-kind lists.
-	CollectTransparencyQueue();
+	// The queue collected above draws after the fog pass; these fog themselves.
 	
     // Billboarded PFX, depth-tested but not depth-writing. Not queue content yet, same as D3D11.
 	{
