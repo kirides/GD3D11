@@ -27,4 +27,19 @@ float FF_Weight( float distanceToCamera, float nearRadius, float invFade, float 
 	return saturate( ( distanceToCamera - nearRadius ) * invFade );
 }
 
+// The original renderer's ambient level for an indoor mover (GP_Slot bits 19..27, VobInfo::EngineLight), carried in
+// vFarField.w as -1 - level, so every far-field reader sees "no bake here" (movers never carry one). 1 = unscaled.
+float4 FF_EncodeEngineLight( float4 farField, uint gpSlot )
+{
+	[branch] if ( gpSlot & ( 1u << 27 ) )
+		return float4( 0.0f, 0.0f, 0.0f, -1.0f - ( ( gpSlot >> 19 ) & 0xFFu ) / 255.0f );
+	return farField;
+}
+
+// Scales sun, sky and the rest of the ambient; point lights stay per pixel (Vob.hlsl's EngineLightScale on D3D12).
+float FF_EngineLight( float farFieldW )
+{
+	return farFieldW < -0.5f ? saturate( -farFieldW - 1.0f ) : 1.0f;
+}
+
 #endif

@@ -296,6 +296,16 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
 
     if (ignoreSun) litPixel = diffuse.rgb * IGNORE_SUN_LIGHT;
 
+    // Indoor movers: the original renderer's ambient level, in the far-field target's w (FF_EncodeEngineLight).
+    // Point lights are added by their own passes and stay per pixel.
+    float4 farField = 0.0f;
+    [branch]
+    if (SQ_FarField.z > 0.5f || SQ_FarField.w > 0.5f)
+    {
+        farField = TX_FarField.Load(int3(Input.vPosition.xy, 0));
+        litPixel *= FF_EngineLight(farField.w);
+    }
+
 	// Run scattering
     litPixel = ApplyAtmosphericScatteringGround(wsPosition, litPixel.rgb);
 
@@ -316,7 +326,6 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
     [branch]
     if (SQ_FarField.z > 0.5f)
     {
-        float4 farField = TX_FarField.Load(int3(Input.vPosition.xy, 0));
         litPixel += diffuse.rgb * farField.rgb * FF_Weight(length(vsPosition), SQ_FarField.x, SQ_FarField.y, farField.w);
     }
 

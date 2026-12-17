@@ -57,7 +57,7 @@ struct VS_INPUT
     float4 InstancePrevWorld2 : INSTANCE_PREV_WORLD_MATRIX2;
     float4 InstanceColor : INSTANCE_COLOR;
     float2 InstanceWind : INSTANCE_WINDFLUENCE;
-    uint InstanceWindMetaIndex : INSTANCE_WIND_META_INDEX; // first 31 bits are index into structure buffer, 32 bit is flag if its "focused"
+    uint InstanceWindMetaIndex : INSTANCE_WIND_META_INDEX; // VobInstanceInfo::GP_Slot: bits 0..18 wind metadata index, 19..27 engine light, 31 focused
 };
 
 #define InstWorld(I)     float3x4((I).InstanceWorld0, (I).InstanceWorld1, (I).InstanceWorld2)
@@ -246,7 +246,7 @@ VS_OUTPUT VSMain( VS_INPUT Input )
     float localMinHeight = minHeight;
     float localMaxHeight = maxHeight;
 #if WIND_META_SRV
-    WindMetaDataEntry meta = WindMetaData[Input.InstanceWindMetaIndex & 0x7FFFFFFF];
+    WindMetaDataEntry meta = WindMetaData[Input.InstanceWindMetaIndex & 0x7FFFFu];   // kGpSlotWindIndexMask
     localMinHeight = meta.minHeight;
     localMaxHeight = meta.maxHeight;
 #endif
@@ -276,6 +276,7 @@ VS_OUTPUT VSMain( VS_INPUT Input )
     Output.vTexcoord2 = Input.vTex2;
     Output.vDiffuse = Input.InstanceColor;
     Output.vFarField = FF_DecodeVob( Input.InstanceColor );   // static VOBs: the far field rides in the spare bytes
+    Output.vFarField = FF_EncodeEngineLight( Output.vFarField, Input.InstanceWindMetaIndex );   // indoor movers: the DX7 ambient level
     // 2.0 = focused (PS tests > 1.5), else 1.0 — PS_Simple multiplies by it as alpha for blended VOBs.
     Output.vDiffuse.w = (Input.InstanceWindMetaIndex >> 31u) ? 2.0f : 1.0f;
     Output.vNormalVS = mul(mul((float3x3)InstWorld(Input), objNormal), (float3x3)frame.M_View);

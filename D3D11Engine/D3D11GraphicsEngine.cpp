@@ -7045,8 +7045,8 @@ bool D3D11GraphicsEngine::PrepareAndBindWindMetadata( const std::vector<MeshVisu
         m_WindMetadataStaging.push_back( metadata );
 
         for ( auto& instance : visual->Instances ) {
-            // Keep only the focus bit: the shared instance list also carries D3D12-only flags in the other bits.
-            instance.GP_Slot = ( instance.GP_Slot & 0x80000000u ) | ( metadataIndex & 0x7FFFFFFF );
+            // Keep the flag bits above the index (focus, engine light); VS_ExInstancedObj masks the index the same way.
+            instance.GP_Slot = ( instance.GP_Slot & ~kGpSlotWindIndexMask ) | ( metadataIndex & kGpSlotWindIndexMask );
         }
     }
 
@@ -7666,7 +7666,7 @@ void D3D11GraphicsEngine::PrepareAlphaMeshWindMetadata()
             }
 
             for ( auto& instance : alphaData.instances ) {
-                instance.GP_Slot = ( instance.GP_Slot & 0x80000000u ) | ( it->second & 0x7FFFFFFF );
+                instance.GP_Slot = ( instance.GP_Slot & ~kGpSlotWindIndexMask ) | ( it->second & kGpSlotWindIndexMask );
             }
         }
 
@@ -8257,6 +8257,10 @@ void D3D11GraphicsEngine::UpdateWorldWaveSources() {
 /** True when something downstream actually consumes the main velocity buffer this frame. Mirrors the gate the
     geometry passes use when deciding whether to bind its RTV at all (D3D11ForwardPlusRenderer /
     D3D11DeferredRenderer) - if they didn't write it, nothing should be filling holes in it either. */
+bool D3D11GraphicsEngine::HasEngineLitMovers() const {
+    return VobInfo::s_EngineLightStats.Limited > 0;   // reset per world in BuildBspVobMapCache
+}
+
 bool D3D11GraphicsEngine::UpdateFarFieldBuffer() {
     const StaticLightFarField& farField = GetStaticLightFarField();
     if ( farField.GetVersion() != m_FarFieldVersion ) {

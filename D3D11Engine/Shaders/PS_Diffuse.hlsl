@@ -194,6 +194,8 @@ FORWARD_PLUS_PS_OUTPUT PSMain( PS_INPUT Input )
 	// Sun lighting
 	float3 litPixel = FP_ComputeSunLighting(wsPosition, vsPosition, nrm, color.rgb, specIntensity, specPower, shadow, vertLighting, ssao);
 	if ( ignoreSun ) litPixel = color.rgb * IGNORE_SUN_LIGHT;
+	// Indoor movers: the original renderer's ambient level; the point lights below stay per pixel
+	litPixel *= FF_EngineLight( Input.vFarField.w );
 	
 	// Atmospheric scattering
 	litPixel = ApplyAtmosphericScatteringGround(wsPosition, litPixel);

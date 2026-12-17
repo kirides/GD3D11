@@ -501,6 +501,10 @@ public:
         t21 and reports whether the lit passes should apply it this frame. */
     bool UpdateFarFieldBuffer();
     bool IsFarFieldActive() const { return m_FarFieldActive; }
+    /** The world has indoor movers lit at the DX7 renderer's ambient level (VobInfo::EngineLight). The deferred
+        path then keeps the far-field G-buffer even without the bake: its w carries the level to the sun pass. */
+    bool HasEngineLitMovers() const;
+    bool NeedsFarFieldGBuffer() const { return m_FarFieldActive || HasEngineLitMovers(); }
     /** Per frame: the world vertices' wave sources (MaterialFx::GetWorldWaveSources) and the MaterialFx table their
         waves come from, bound to VS t22/t23 for VS_ExPacked while a world needs them (Shaders/MaterialFx.h). */
     void UpdateWorldWaveSources();

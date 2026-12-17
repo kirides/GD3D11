@@ -1368,12 +1368,14 @@ namespace {
         scb.SQ_NightFill = float4( moon.NightFill.x, moon.NightFill.y, moon.NightFill.z, 0.0f );
     }
 
-    /** Static-light far field crossfade for the sun pass, which adds the bake. */
+    /** Static-light far field crossfade for the sun pass, which adds the bake. w: the far-field G-buffer also
+        carries the indoor movers' DX7 ambient level (FF_EncodeEngineLight). */
     void FillFarFieldConstants( DS_ScreenQuadConstantBuffer& scb ) {
-        const bool active = static_cast<D3D11GraphicsEngine*>( Engine::GraphicsEngine )->IsFarFieldActive();
+        const auto* engine = static_cast<D3D11GraphicsEngine*>( Engine::GraphicsEngine );
+        const bool active = engine->IsFarFieldActive();
         float nearRadius, invFade;
         StaticLightFarField::Crossfade( active, nearRadius, invFade );
-        scb.SQ_FarField = float4( nearRadius, invFade, active ? 1.0f : 0.0f, 0.0f );
+        scb.SQ_FarField = float4( nearRadius, invFade, active ? 1.0f : 0.0f, engine->HasEngineLitMovers() ? 1.0f : 0.0f );
     }
 }
 

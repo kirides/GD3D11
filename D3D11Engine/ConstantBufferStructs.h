@@ -26,11 +26,14 @@ struct VobInstanceInfo {
     Affine3x4 prevWorld;         // @64
 };
 
-/** GP_Slot bits 19..27 (D3D12/Vulkan): the original renderer's ambient level for an indoor mover, which ZenGin
+/** GP_Slot bits 19..27: the original renderer's ambient level for an indoor mover, which ZenGin
     took from its own static-light sample (VobInfo::EngineLight), 0 = none .. 255 = full; point lights stay unscaled. Bit 27 says the level is present;
-    without it the vob is lit as before. Vob.hlsl / VisResolveVob.hlsl decode it (EngineLightScale). */
+    without it the vob is lit as before. Vob.hlsl / VisResolveVob.hlsl decode it (EngineLightScale); on D3D11
+    VS_ExInstancedObj.hlsl does (FF_EncodeEngineLight). */
 inline constexpr DWORD kGpSlotEngineLightFlag = 1u << 27;
 inline constexpr DWORD kGpSlotEngineLightShift = 19;
+/** D3D11: GP_Slot bits 0..18 index the per-visual wind metadata (VS_ExInstancedObj.hlsl), below the engine light bits. */
+inline constexpr DWORD kGpSlotWindIndexMask = ( 1u << kGpSlotEngineLightShift ) - 1u;
 inline DWORD GpSlotEngineLightBits( uint8_t level ) {
     return level == 255 ? 0u : kGpSlotEngineLightFlag | ( DWORD( level ) << kGpSlotEngineLightShift );
 }
