@@ -454,7 +454,10 @@ float3 WaterTraceSSR( float3 worldPos, float3 dir, out float confidence, out flo
         hitDistance = rtDistance.SampleLevel( smpClamp, g_WaterScreenUV, 0 ) * inv;
         return WaterToGamma( confidence > 0.0f ? min( hitColor, SSR_MAX_RADIANCE ) : 0.0f );
     }
-    return WaterToGamma( TraceWaterSSR( worldPos, dir, confidence, hitDistance ) );
+    // On swell flanks the wave normal tilts the reflected ray below the water plane, and the march then reads the
+    // bed under the surface (dark bands along the crests). A reflection never leaves below the plane: run along it.
+    dir.y = max( dir.y, 0.01f );
+    return WaterToGamma( TraceWaterSSR( worldPos, normalize( dir ), confidence, hitDistance ) );
 }
 
 #include "../include/OceanSurface.hlsl"
