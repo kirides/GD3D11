@@ -65,6 +65,10 @@ The new renderer is able to utilize more of the current GPU generation's power. 
 
 Mods can read and change every renderer setting while the game runs: from C/C++ through the `GDX_Settings_*` exports of `ddraw.dll`, or from Daedalus scripts through the `GDX_Settings_*` externals. Writes are applied at the start of the next frame, and a registered frame callback can change settings every frame (for fades or weather blends). See [docs/SETTINGS_API.md](docs/SETTINGS_API.md) for examples and best practices.
 
+### Layered materials
+
+On D3D12/Vulkan a material can get a second texture blended in by a mask (moss on a wall, snow on rock) from a small JSON file `system\GD3D11\Materials\<material name>.json`. The files reload while the game runs. See [docs/LAYERED_MATERIALS.md](docs/LAYERED_MATERIALS.md).
+
 ## Bugs & Problems
 
 See also [known_issues.md](known_issues.md).
