@@ -67,6 +67,7 @@ enum class PShaderID : size_t {
     PS_QuadMarkLitFP,
     PS_Water,
     PS_ParticleDistortion,
+    PS_ParticleBlend,
     PS_PFX_ApplyParticleDistortion,
     PS_Grass,
     PS_GrassShadow,

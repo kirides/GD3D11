@@ -124,6 +124,7 @@ VS_OUTPUT VSMain( VS_INPUT Input )
     Output.vPosition = mul(float4(position, 1.0f), frame.M_ViewProj);
     Output.vViewPosition = mul(float4(position, 1.0f), frame.M_View).xyz;
     Output.vDiffuse = float4(Input.vDiffuse.rgb, pow(Input.vDiffuse.a, 2.2f));
+    Output.vNormalVS = Input.vPosition;   // the particle's own world position: PS_ParticleBlend reads its sky exposure there
     Output.vTexcoord = float2(tu[Input.vertexID], tv[Input.vertexID]);
 	return Output;
 }

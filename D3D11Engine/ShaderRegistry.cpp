@@ -201,6 +201,7 @@ void ShaderRegistry::Build() {
         .with_category( ShaderCategory::Water )  );
 
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_ParticleDistortion>( "PS_ParticleDistortion.hlsl" )  );
+    Shaders.push_back( ShaderInfo::make<PShaderID::PS_ParticleBlend>( "PS_ParticleBlend.hlsl" ) );
 
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_PFX_ApplyParticleDistortion>( "PS_PFX_ApplyParticleDistortion.hlsl" ) );
 

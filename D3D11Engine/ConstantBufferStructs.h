@@ -462,6 +462,18 @@ struct CubemapGSConstantBuffer {
     uint32_t PCR_Pad[2];
 };
 
+/** PS_ParticleBlend.hlsl's ParticleWeather (b3): the weather and time of day for alpha-blended particles. */
+struct ParticleWeatherConstantBuffer {
+    XMFLOAT4X4 PW_RainViewProj;
+    float PW_RainFx;
+    float PW_Overcast;
+    float PW_SunHeight;
+    UINT PW_RainMapValid;
+    float3 PW_WeatherTint;
+    UINT PW_WeatherActive;
+};
+static_assert( sizeof( ParticleWeatherConstantBuffer ) == 96, "PS_ParticleBlend.hlsl ParticleWeather" );
+
 struct ParticleGSInfoConstantBuffer {
     float3 CameraPosition;
     float PGS_RainFxWeight;

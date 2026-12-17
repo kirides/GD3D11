@@ -9728,6 +9728,31 @@ void D3D11GraphicsEngine::DrawFrameParticles(
     SetActivePixelShader( PShaderID::PS_Simple );
     ShaderManager->GetPShader( PShaderID::PS_Simple )->Apply();
 
+    // Alpha-blended particles (smoke, mist) follow the weather and the time of day (PS_ParticleBlend). Bound by
+    // slot, so the shader switches below keep it: b3 weather, t4 the rain map for the sky exposure, s2 its sampler.
+    const bool rainMapValid = Engine::GAPI->GetRainFXWeight() > 0.00001f && Effects->GetRainShadowmap();   // DrawRainShadowmap's gate
+    {
+        ParticleWeatherConstantBuffer pw = {};
+        const auto& rainCam = Effects->GetRainShadowmapCameraRepl();
+        XMStoreFloat4x4( &pw.PW_RainViewProj, XMLoadFloat4x4( &rainCam.ProjectionReplacement ) * XMLoadFloat4x4( &rainCam.ViewReplacement ) );
+        pw.PW_RainFx = Engine::GAPI->GetRainFXWeight();
+        pw.PW_RainMapValid = rainMapValid ? 1u : 0u;
+        GSky* sky = Engine::GAPI->GetSky();
+        if ( sky && !Engine::GAPI->IsIndoorWorld() ) {
+            const AtmosphereConstantBuffer& atmo = sky->GetAtmosphereCB();
+            pw.PW_Overcast = atmo.AC_Weather.x;
+            pw.PW_SunHeight = atmo.AC_LightPos.y;
+            pw.PW_WeatherTint = float3( atmo.AC_Weather.y, atmo.AC_Weather.z, atmo.AC_Weather.w );
+            pw.PW_WeatherActive = 1u;
+        }
+        ConstantBufferPool* pool = GetConstantBufferPool();
+        pool->BindPS( 3, pool->Allocate( &pw, sizeof( pw ) ) );
+        if ( rainMapValid ) {
+            Effects->GetRainShadowmap()->BindToPixelShader( Context, 4 );
+            if ( ShadowMaps ) ShadowMaps->BindSampler( Context.Get(), 2 );
+        }
+    }
+
     Context->OMSetRenderTargets( 1, HDRBackBuffer->GetRenderTargetView().GetAddressOf(),
         DepthStencilBuffer->GetDepthStencilView().Get() );
 
@@ -9756,7 +9781,11 @@ void D3D11GraphicsEngine::DrawFrameParticles(
             state.BlendState.SetDirty();
 
             lastBlendMode = partInfo.BlendMode;
-            BindTransparencyFog( TransparencyFogModeForAlphaFunc( partInfo.BlendMode ) );
+            const ETransparencyFog fogMode = TransparencyFogModeForAlphaFunc( partInfo.BlendMode );
+            BindTransparencyFog( fogMode );
+            const PShaderID ps = fogMode == ETransparencyFog::Blend ? PShaderID::PS_ParticleBlend : PShaderID::PS_Simple;
+            SetActivePixelShader( ps );
+            ActivePS->Apply();
             UpdateRenderStates();
         }
 
@@ -9770,6 +9799,7 @@ void D3D11GraphicsEngine::DrawFrameParticles(
     state.BlendState.SetDefault();
     state.BlendState.SetDirty();
     BindTransparencyFog( ETransparencyFog::Off );
+    if ( rainMapValid ) GetContext()->PSSetShaderResources( 4, 1, s_nullSRVs );
 
     bufferParticleColor->BindToPixelShader( Context.Get(), 1 );
     bufferParticleDistortion->BindToPixelShader( Context.Get(), 2 );
