@@ -531,6 +531,48 @@ static void LogUnionApiPresence() {
     Logging::Inf( "No union-api plugin active at startup; preloading game-folder DLLs ahead of its DLL-load scanner." );
 }
 
+/** The Vulkan validation layer is a game-folder DLL too when VK_ADD_LAYER_PATH / VK_LAYER_PATH points inside the game
+    directory (the parent of System, where a copied layer usually lands): the loader would load it after union-api is up,
+    and the scan of that large DLL is the same risk as dxcompiler.dll's. Loaded early by full path, the loader's later
+    LoadLibrary of the same file just takes another reference. */
+template<typename Preload>
+static void PreloadValidationLayer( Preload&& preload ) {
+    char exe[MAX_PATH];
+    const DWORD len = GetModuleFileNameA( nullptr, exe, MAX_PATH );
+    if ( !len || len >= MAX_PATH ) return;
+    std::error_code ec;
+    const std::filesystem::path gameDir = std::filesystem::weakly_canonical( std::filesystem::path( exe ).parent_path().parent_path(), ec );
+    if ( ec || gameDir.empty() ) return;
+    auto lower = []( std::wstring s ) { CharLowerBuffW( s.data(), static_cast<DWORD>( s.size() ) ); return s; };
+    std::wstring root = lower( gameDir.wstring() );
+    if ( !root.empty() && root.back() != L'\\' ) root += L'\\';
+
+    for ( const char* var : { "VK_ADD_LAYER_PATH", "VK_LAYER_PATH" } ) {
+        char value[4096];
+        const DWORD n = GetEnvironmentVariableA( var, value, sizeof( value ) );
+        if ( !n || n >= sizeof( value ) ) continue;
+        std::string list( value, n );
+        for ( size_t start = 0; start <= list.size(); ) {
+            size_t end = list.find( ';', start );
+            if ( end == std::string::npos ) end = list.size();
+            const std::string entry = list.substr( start, end - start );
+            start = end + 1;
+            if ( entry.empty() ) continue;
+            std::filesystem::path dir = std::filesystem::weakly_canonical( std::filesystem::path( entry ), ec );
+            if ( ec ) continue;
+            if ( std::filesystem::is_regular_file( dir, ec ) ) dir = dir.parent_path();   // a layer .json named directly
+            std::wstring d = lower( dir.wstring() );
+            if ( !d.empty() && d.back() != L'\\' ) d += L'\\';
+            if ( d.rfind( root, 0 ) != 0 ) continue;   // outside the game directory: union-api doesn't scan it
+            const std::filesystem::path dll = dir / "VkLayer_khronos_validation.dll";
+            if ( std::filesystem::is_regular_file( dll, ec ) ) {
+                preload( dll.string().c_str() );
+                return;
+            }
+        }
+    }
+}
+
 /** Loads game-folder DLLs we would otherwise load lazily. union-api plugins scan (and patch) every
     game-folder DLL loaded after them, and the scan overflows its stack on dxcompiler.dll. */
 static void PreloadGameFolderDlls() {
@@ -548,6 +590,7 @@ static void PreloadGameFolderDlls() {
     if ( Engine::IsVulkanRequested() ) {
         preload( "dxcompiler.dll" );
         preload( "ffx_fsr3upscaler_vk_x86.dll" );
+        PreloadValidationLayer( preload );
         return;
     }
 
