@@ -10,7 +10,8 @@
 
 typedef size_t ConstantBufferSize;
 typedef size_t ConstantBufferSlot;
-constexpr size_t MAX_SHADER_CB = 6;
+// One entry per API slot: a shader may use any of b0..b13 (VS_Ex and PS_Diffuse have 7 CBs with MaterialFx at b12).
+constexpr size_t MAX_SHADER_CB = D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;
 constexpr size_t INVALID_SHADER_CB_SLOT = static_cast<size_t>(static_cast<int32_t>(-1));
 
 class D3D11GraphicsShader 
