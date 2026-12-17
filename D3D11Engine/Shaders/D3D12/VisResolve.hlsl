@@ -118,5 +118,5 @@ float4 PSResolveWorld( VS_RESOLVE_OUT input ) : SV_Target
     g.posDy = bdy.y * p1 + bdy.z * p2;
 
     VIS_MATERIAL_STATS( Flags );   // -VISMATSTATS builds only
-    return float4( ShadeWorld( i, g, false ).rgb, 1.0 );
+    return float4( ShadeWorld( i, g, false ).rgb, g_WorldGiBounceWeight );
 }

@@ -254,6 +254,9 @@ VS_OUT_QUADMARK VSQuadMark( VS_IN_QUADMARK i )
     return r;
 }
 
+// ShadeWorld's GiBounceWeight, for the opaque callers' alpha (ShadeWorld's own .a is the texture's)
+static float g_WorldGiBounceWeight = 1.0;
+
 // Lit color in .rgb, the diffuse texture's alpha in .a. i.uv comes in before the material scroll; g holds the screen
 // gradients of the scrolled uv and of i.wpos (the scroll is a constant offset, so the uv gradients are the same).
 // No implicit derivatives in here: the visibility-buffer resolve calls it with analytic gradients.
@@ -319,7 +322,9 @@ float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest, bool feedback = true )
     }
     const float farFieldWeight = FarFieldWeight( i.wpos, i.farField.w );
     rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask, farFieldWeight );
-    rgb += FarFieldDiffuse( albedo, orm.b, i.farField.rgb ) * farFieldWeight;
+    const float3 farFieldLit = FarFieldDiffuse( albedo, orm.b, i.farField.rgb ) * farFieldWeight;
+    rgb += farFieldLit;
+    g_BakedPointLight += farFieldLit;   // the far field is a bake of the static lights
     // Opaque-surface SSR (temporal, D3D12 only) — additive, physically-weighted reflection sheen; 0
     // confidence on any miss reproduces today's output exactly. The weight MUST be PBR_FresnelSchlick, not
     // an ad hoc curve — see PBRLighting.hlsl's EvaluateOpaqueSSR header comment for why (a stronger weight
@@ -334,6 +339,7 @@ float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest, bool feedback = true )
     // Linear distance fog toward the (linearized) atmosphere color — keeps the HDR buffer consistently linear.
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
     rgb = lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f );
+    g_WorldGiBounceWeight = GiBounceWeight( rgb, f );
     return float4( rgb, t.a );
 }
 
@@ -358,7 +364,7 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
 {
     WORLD_CMD_PS_LOAD( i );
     [branch] if ( TessDebug > 0.5 && TessDebug < 1.5 && TessActive > 0.5 ) return WorldTessDebugColor( i.pom );
-    return float4( ShadeWorld( i, WorldQuadGrad( i ), true ).rgb, 1.0 );
+    return float4( ShadeWorld( i, WorldQuadGrad( i ), true ).rgb, g_WorldGiBounceWeight );
 }
 
 // Opaque world materials after the depth prepass: depth EQUAL already rejects everything hidden, so no clip.
@@ -367,7 +373,7 @@ float4 PSMainOpaque( VS_OUT i ) : SV_TARGET
 {
     WORLD_CMD_PS_LOAD( i );
     [branch] if ( TessDebug > 0.5 && TessDebug < 1.5 && TessActive > 0.5 ) return WorldTessDebugColor( i.pom );
-    return float4( ShadeWorld( i, WorldQuadGrad( i ), false ).rgb, 1.0 );
+    return float4( ShadeWorld( i, WorldQuadGrad( i ), false ).rgb, g_WorldGiBounceWeight );
 }
 
 // Lit quad marks: the texture's alpha drives the blend, faded by the mark's vertex alpha like D3D11

@@ -1,6 +1,7 @@
 // Screen-space global illumination (D3D12GraphicsEngine::RenderSSGI, D3D12SSGI.cpp): one diffuse bounce at
 // half resolution. Rays march this frame's prepass depth; a hit takes its radiance from last frame's opaque
-// scene (m_SsrPrevColor), reprojected. CSTrace -> CSTemporal (history) -> CSBlur (what the lit passes read).
+// scene (m_SsrPrevColor), reprojected, without what static level lights put there (its alpha, GiBounceWeight):
+// their light is already baked into the world. CSTrace -> CSTemporal (history) -> CSBlur (what the lit passes read).
 // Every GI texture holds rgb = mean incoming radiance, a = view depth of its pixel (0 = no surface).
 
 #define MOTIONCB_REGISTER b0
@@ -22,7 +23,7 @@ cbuffer SsgiCB : register( b1 )
     uint  RayCount;
     uint  StepCount;
     uint  FrameIndex;
-    uint  Flags;           // bit 0: history valid, bit 1: last frame's color is valid
+    uint  Flags;           // bit 0: history valid, bit 1: last frame's color is valid, bit 2: ignore the alpha
     float BlurStep;        // blur tap spacing, half-res pixels
     float _pad0;           // FogColor may not straddle a 16-byte boundary
     float3 FogColor;       // the lit passes' linear distance fog (World.hlsl), sRGB
@@ -146,7 +147,12 @@ void CSTrace( uint3 tid : SV_DispatchThreadID )
                 float2 puv = prevClip.w > 0.0 ? MvClipToUV( prevClip ) : float2( -1, -1 );
                 if ( InsideUV( puv ) )
                 {
-                    float3 l = RemoveDistanceFog( prevColor.SampleLevel( SS_LinearClamp, puv, 0 ).rgb, hitPos );
+                    // .a = GiBounceWeight (PBRLighting.hlsl): the share not lit by static level lights, which the
+                    // baked lighting already holds. Taken off before the fog, as the weight is of the fogged colour.
+                    // A compressed scene colour has no alpha and reads 1: everything bounces.
+                    const float4 hitColor = prevColor.SampleLevel( SS_LinearClamp, puv, 0 );
+                    const float bounce = ( Flags & 4u ) != 0u ? 1.0 : saturate( hitColor.a );
+                    float3 l = RemoveDistanceFog( hitColor.rgb * bounce, hitPos );
                     // Small bright spots (flames, glints) would sparkle at this ray count
                     float lum = dot( l, float3( 0.2126, 0.7152, 0.0722 ) );
                     radiance += l * ( min( lum, 4.0 ) / max( lum, 1e-4 ) );

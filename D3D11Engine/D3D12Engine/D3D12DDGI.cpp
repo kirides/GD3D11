@@ -15,6 +15,7 @@
 #include "../GothicAPI.h"
 #include "../WorldObjects.h"
 #include "../zCVobLight.h"
+#include "../RHI/GpuDebug.h"
 #include <random>
 
 using Microsoft::WRL::ComPtr;
@@ -209,11 +210,15 @@ UINT D3D12GraphicsEngine::GatherDdgiLights( const XMFLOAT3& center, float halfDi
     static std::vector<Pick> s_picks;
     s_picks.clear();
     const bool dropStatic = Engine::GAPI->GetRendererState().RendererSettings.DisableStaticPointlights;
+    // Static level lights are already in Gothic's baked lighting: the probes take only dynamic ones (torches,
+    // spells, PFX), as SSGI does. -GISTATICLIGHTS keeps them, the old look, for A/B.
+    static const bool s_keepStatic = GpuDebug::CommandLineHas( "-GISTATICLIGHTS" );
     const XMVECTOR c = XMLoadFloat3( &center );
     for ( const auto& [vob, info] : Engine::GAPI->GetVobLightMap() ) {
         if ( !info || !info->Vob || !info->Vob->IsEnabled() ) continue;
         const bool isStatic = info->Vob->IsStatic();
         if ( isStatic && dropStatic ) continue;
+        if ( isStatic && !info->IsPFXVobLight && !s_keepStatic ) continue;
         const float range = info->Vob->GetLightRange();
         if ( range <= 0.0f ) continue;
         const XMFLOAT3 pos = info->Vob->GetPositionWorld();

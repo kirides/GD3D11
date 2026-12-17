@@ -88,6 +88,7 @@ the engine call into it.
 | Switch | Effect |
 |---|---|
 | `-GPUTIMERS` | per-pass GPU timers in Log.txt (D3D12 and Vulkan) |
+| `-GISTATICLIGHTS` | SSGI and DDGI use static level lights again (old look). By default the lit passes write the non-static share into the scene alpha (`GiBounceWeight`) and SSGI bounces only that; DDGI's probe light list skips static non-PFX lights |
 | `-FOGZONELOG` | log every Gothic fog zone (zCZoneZFog) collected on world load: box, colour, range, volume, ground |
 | `-D3D12GBV`, `-D3D12GBVPASSES`, `-D3D12MEMLOG` | GPU-based validation (full GBV can TDR; PASSES limits it to named GPU scopes), memory log |
 | `-VKVALIDATION` / `-VKNOVALIDATION` | Vulkan validation (needs a registered **32-bit** layer; check Log.txt says it loaded) |

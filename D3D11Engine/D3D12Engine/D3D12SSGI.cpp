@@ -11,6 +11,7 @@
 #include "D3D12GraphicsEngine.h"
 #include "../Engine.h"
 #include "../GothicAPI.h"
+#include "../RHI/GpuDebug.h"
 
 using Microsoft::WRL::ComPtr;
 #include "D3D12EngineCommon.h"
@@ -154,7 +155,9 @@ void D3D12GraphicsEngine::RenderSSGI() {
         rc.RayCount = quality.Rays;
         rc.StepCount = quality.Steps;
         rc.FrameIndex = m_SsgiFrame;
-        rc.Flags = ( historyValid ? 1u : 0u ) | ( sourceValid ? 2u : 0u );
+        // -GISTATICLIGHTS: bounce the static lights too (the old look), for A/B against the baked-light filter
+        static const bool s_bounceStatic = GpuDebug::CommandLineHas( "-GISTATICLIGHTS" );
+        rc.Flags = ( historyValid ? 1u : 0u ) | ( sourceValid ? 2u : 0u ) | ( s_bounceStatic ? 4u : 0u );
         rc.BlurStep = 1.0f;
         rc.Fog = MakeSceneFogConstants();   // pushed past any view distance while the height fog runs instead
 

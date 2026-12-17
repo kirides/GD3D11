@@ -94,5 +94,5 @@ float4 PSResolveSkel( VS_RESOLVE_OUT input ) : SV_Target
     g.posDy = bdy.y * p1 + bdy.z * p2;
 
     VIS_MATERIAL_STATS( Flags );   // -VISMATSTATS builds only
-    return float4( ShadeSkeletal( i, g ).rgb, 1.0 );
+    return ShadeSkeletal( i, g );   // .a = GiBounceWeight
 }
