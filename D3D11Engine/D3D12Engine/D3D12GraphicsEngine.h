@@ -1190,6 +1190,8 @@ private:
     bool m_RtSunTraced = false;
     /** Builds the frame's ray-traced scene and the shadow mask; after the depth prepass, before the lit passes. */
     void TraceRtShadows();
+    /** The ray-traced sun is on and the sun is up, or the moon is traced too (RayTracedMoonShadows). */
+    bool RtSunWanted() const;
     /** TLAS reach for every ray-traced consumer this frame. */
     float RtSceneVobRadius() const;
     /** Camera distance inside which every opaque pixel takes the ray-traced sun alone; 0 when none does. */

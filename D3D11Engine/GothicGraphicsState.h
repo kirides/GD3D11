@@ -993,6 +993,7 @@ struct GothicRendererSettings {
         RayTracedSunShadowDistance = 8000.0f;
         RayTracedPointShadows = RT_SHADOWS_OFF;
         RayTracedContactShadows = true;
+        RayTracedMoonShadows = false;
         MinLightShadowUpdateRange = 300.0f;
         PartialDynamicShadowUpdates = true;
         EnableTiledLighting = true;
@@ -1452,6 +1453,7 @@ struct GothicRendererSettings {
     float RayTracedSunShadowDistance;           // world units
     E_RayTracedShadows RayTracedPointShadows;   // D3D12 with ray queries only; replaces the shadow cubes
     bool RayTracedContactShadows;               // screen-space march next to the rays: grass and other casters the TLAS lacks
+    bool RayTracedMoonShadows;                  // off: with the sun down the moon shades from the shadow maps, untraced
     float MinLightShadowUpdateRange;
     bool PartialDynamicShadowUpdates;
     bool EnableTiledLighting;
