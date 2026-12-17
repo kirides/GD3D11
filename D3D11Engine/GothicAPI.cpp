@@ -6944,6 +6944,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Display", "WaterReflectionMode", to_string_locale_independent( (int)s.WaterReflectionMode ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "WaterRayTracing", to_string_locale_independent( (int)s.WaterRayTracing ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "WaterRayTracingScreenSpace", to_string_locale_independent( s.WaterRayTracingScreenSpace ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "WaterRayTracingLightGain", float_to_string( s.WaterRayTracingLightGain, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "OceanColor", to_string_locale_independent( (int)s.OceanColor ).c_str(), ini.c_str() );
     WritePrivateProfileRGB( "Display", "OceanCustomColor", s.OceanCustomColor, ini );
     WritePrivateProfileStringA( "Display", "OceanCustomColorStrength", float_to_string( s.OceanCustomColorStrength, 2 ).c_str(), ini.c_str() );
@@ -7349,6 +7350,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.WaterRayTracing = static_cast<GothicRendererSettings::E_WaterRayTracing>( std::clamp<INT>( GetPrivateProfileIntA( "Display", "WaterRayTracing", ds.WaterRayTracing, ini.c_str() ),
             GothicRendererSettings::WATER_RT_OFF, GothicRendererSettings::WATER_RT_ULTRA ) );
         s.WaterRayTracingScreenSpace = GetPrivateProfileBoolA( "Display", "WaterRayTracingScreenSpace", ds.WaterRayTracingScreenSpace, ini.c_str() );
+        s.WaterRayTracingLightGain = std::clamp( GetPrivateProfileFloatA( "Display", "WaterRayTracingLightGain", ds.WaterRayTracingLightGain, ini.c_str() ), 0.0f, 16.0f );
         s.OceanColor = static_cast<GothicRendererSettings::E_OceanColor>( std::clamp<INT>( GetPrivateProfileIntA( "Display", "OceanColor", ds.OceanColor, ini.c_str() ), 0, 3 ) );
         s.OceanCustomColor = ds.OceanCustomColor;
         GetPrivateProfileRGB( "Display", "OceanCustomColor", s.OceanCustomColor, ini );

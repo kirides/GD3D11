@@ -17,12 +17,12 @@ cbuffer RtCB : register( b0 )
     uint2    RtSize;        uint2 FullSize;
     float2   InvFullSize;   uint  Scale;          uint SampleMode;     // 0 one ray, 1 one per full-res pixel, 2 four jittered
     uint     SurfaceDepthIndex; uint SceneDepthIndex; uint SceneColorIndex; uint WaveDistortionIndex;
-    uint     OutColorIndex; uint  OutDistanceIndex; uint Textured;     float MaxDistance;
+    uint     OutColorIndex; uint  OutDistanceIndex; float LightGain;   float MaxDistance;
     float    PixelAngle;    float LodBias;        float ProjA;         float ProjB;
     float3   FogColor;      float FogNear;        // FogColor is sRGB, like World.hlsl's FogCB
     float    FogFar;        uint  Flags;          uint LightsIndex;    uint LightCount;   // kFlag*; LightsIndex: GPULight[]
 };
-static const uint kFlagShadowRays = 1u, kFlagAlphaShadows = 2u, kFlagScreenReuse = 4u;
+static const uint kFlagShadowRays = 1u, kFlagAlphaShadows = 2u, kFlagScreenReuse = 4u, kFlagTextured = 8u;
 
 #include "include/RtScene.hlsl"
 #include "include/RtHitLights.hlsl"
@@ -100,7 +100,7 @@ Hit TraceReflection( float3 origin, float3 dir, float coneSpread, float coneBase
     ray.TMin = 1.0;
     ray.TMax = MaxDistance;
 
-    [branch] if ( Textured == 0u )
+    [branch] if ( ( Flags & kFlagTextured ) == 0u )
     {
         RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
         q.TraceRayInline( Scene, RAY_FLAG_NONE, 0xFF, ray );
@@ -176,7 +176,7 @@ float3 HitPointLights( float3 albedo, float3 N, float3 wpos )
         ++traced;
         light += L.Color.rgb * ( w * TraceVisibility( RtLightShadowRay( shadowOrigin, l, dist ), kRtLightTraceMask, false, 8.0 ) );
     }
-    return albedo * ( 1.0 / PI ) * light;
+    return albedo * ( LightGain / PI ) * light;
 }
 
 // Sun + sky + night fill, a reduced ComputeSunLightingPBR (Lambert only, no specular)
@@ -247,7 +247,7 @@ float3 ShadeHit( Hit h, float3 origin, float3 dir, float coneWidth )
     float vertLighting = t.light[0] + h.bary.x * ( t.light[1] - t.light[0] ) + h.bary.y * ( t.light[2] - t.light[0] );
 
     float3 albedo;
-    [branch] if ( Textured == 0u || ( t.material & kMatNoTexture ) != 0u )
+    [branch] if ( ( Flags & kFlagTextured ) == 0u || ( t.material & kMatNoTexture ) != 0u )
     {
         albedo = float3( 0.10, 0.075, 0.05 );   // dark brown silhouette
     }

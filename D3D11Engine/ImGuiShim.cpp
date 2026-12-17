@@ -1300,6 +1300,12 @@ void ImGuiShim::RenderSettingsWindow()
                 }
                 ImGui::SetItemTooltip( "Screen-space sky march on water. Off = geometry hits + reflection cube. Needs water SSR." );
 
+                ImGui::BeginDisabled( settings.WaterRayTracing < GothicRendererSettings::WATER_RT_MEDIUM );
+                ImGui::SliderFloat( "RT Reflection Light Gain", &settings.WaterRayTracingLightGain, 0.0f, 16.0f, "%.1f" );
+                ImGui::SetItemTooltip( "D3D12/Vulkan, water ray tracing Medium+: brightens torch and spell light on reflected\n"
+                    "surfaces the camera can't see. 1 = as bright as on screen. Live." );
+                ImGui::EndDisabled();
+
                 const char* oceanColors[] = { "Natural", "Per World", "Tropical", "Custom" };
                 int oceanColor = settings.OceanColor;
                 if ( ImGui::Combo( "Ocean Color", &oceanColor, oceanColors, IM_ARRAYSIZE( oceanColors ) ) ) {

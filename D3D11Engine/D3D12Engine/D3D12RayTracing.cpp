@@ -69,12 +69,12 @@ namespace {
         UINT RtSize[2]; UINT FullSize[2];
         float InvFullSize[2]; UINT Scale; UINT SampleMode;
         UINT SurfaceDepthIndex, SceneDepthIndex, SceneColorIndex, WaveDistortionIndex;
-        UINT OutColorIndex, OutDistanceIndex, Textured; float MaxDistance;
+        UINT OutColorIndex, OutDistanceIndex; float LightGain, MaxDistance;
         float PixelAngle, LodBias, ProjA, ProjB;
         XMFLOAT3 FogColor; float FogNear;
         float FogFar; UINT Flags, LightsIndex, LightCount;
     };
-    constexpr UINT kRtFlagShadowRays = 1u, kRtFlagAlphaShadows = 2u, kRtFlagScreenReuse = 4u;   // WaterRT.hlsl
+    constexpr UINT kRtFlagShadowRays = 1u, kRtFlagAlphaShadows = 2u, kRtFlagScreenReuse = 4u, kRtFlagTextured = 8u;   // WaterRT.hlsl
     static_assert( sizeof( RtCBData ) == 256, "RtCBData must match WaterRT.hlsl's RtCB" );
     // Mirror RtShadows.hlsl
     struct RtShadowCBData {
@@ -1588,7 +1588,7 @@ struct D3D12RayTracing::Impl {
         cb.WaveDistortionIndex = in.DistortionSlot;
         cb.OutColorIndex = OutColorUav;
         cb.OutDistanceIndex = OutDistUav;
-        cb.Textured = tier.Textured ? 1u : 0u;
+        cb.LightGain = in.LightGain;
         cb.MaxDistance = tier.MaxDistance;
         // Column-vector projection: [1][1] is cot(fovY / 2)
         cb.PixelAngle = 2.0f / ( std::max( std::abs( in.Projection._22 ), 1e-4f ) * fullH );
@@ -1600,10 +1600,10 @@ struct D3D12RayTracing::Impl {
         cb.FogNear = fog.FogNear;
         cb.FogFar = fog.FogFar;
         cb.Flags = ( tier.ShadowRays ? kRtFlagShadowRays : 0u ) | ( tier.AlphaShadows ? kRtFlagAlphaShadows : 0u )
-            | ( tier.ScreenReuse && in.ScreenSpace ? kRtFlagScreenReuse : 0u );
+            | ( tier.ScreenReuse && in.ScreenSpace ? kRtFlagScreenReuse : 0u ) | ( tier.Textured ? kRtFlagTextured : 0u );
         // Point lights need shadow rays: unshadowed they would light through walls
         cb.LightsIndex = in.LightsSlot;
-        cb.LightCount = tier.ShadowRays ? in.LightCount : 0u;
+        cb.LightCount = tier.ShadowRays && in.LightGain > 0.0f ? in.LightCount : 0u;
         memcpy( s.RingPtr + kOffCb, &cb, sizeof( cb ) );
 
         if ( OutState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS ) {
