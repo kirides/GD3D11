@@ -74,6 +74,7 @@
 #include "D3D11SkeletalPoseCache.h"
 #include "MaterialFx.h"
 #include "MaterialLayers.h"
+#include "ParticleWeather.h"
 #include "StaticLightFarField.h"
 #include "SkeletalNodeAttachments.h"
 
@@ -9764,16 +9765,13 @@ void D3D11GraphicsEngine::DrawFrameParticles(
         ParticleWeatherConstantBuffer pw = {};
         const auto& rainCam = Effects->GetRainShadowmapCameraRepl();
         XMStoreFloat4x4( &pw.PW_RainViewProj, XMLoadFloat4x4( &rainCam.ProjectionReplacement ) * XMLoadFloat4x4( &rainCam.ViewReplacement ) );
-        pw.PW_RainFx = Engine::GAPI->GetRainFXWeight();
         pw.PW_RainMapValid = rainMapValid ? 1u : 0u;
-        GSky* sky = Engine::GAPI->GetSky();
-        if ( sky && !Engine::GAPI->IsIndoorWorld() ) {
-            const AtmosphereConstantBuffer& atmo = sky->GetAtmosphereCB();
-            pw.PW_Overcast = atmo.AC_Weather.x;
-            pw.PW_SunHeight = atmo.AC_LightPos.y;
-            pw.PW_WeatherTint = float3( atmo.AC_Weather.y, atmo.AC_Weather.z, atmo.AC_Weather.w );
-            pw.PW_WeatherActive = 1u;
-        }
+        const ParticleWeather::State weather = ParticleWeather::Gather();   // shared with D3D12Fog.cpp
+        pw.PW_RainFx = weather.RainFx;
+        pw.PW_Overcast = weather.Overcast;
+        pw.PW_SunHeight = weather.SunHeight;
+        pw.PW_WeatherTint = float3( weather.Tint.x, weather.Tint.y, weather.Tint.z );
+        pw.PW_WeatherActive = weather.Active ? 1u : 0u;
         ConstantBufferPool* pool = GetConstantBufferPool();
         pool->BindPS( 3, pool->Allocate( &pw, sizeof( pw ) ) );
         if ( rainMapValid ) {

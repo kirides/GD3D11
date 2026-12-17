@@ -16,6 +16,7 @@
 #include "../Engine.h"
 #include "../GothicAPI.h"
 #include "../GSky.h"
+#include "../ParticleWeather.h"
 #include "../ConstantBufferStructs.h"
 #include "../Toolbox.h"
 #include "../zCBspTree.h"
@@ -208,21 +209,18 @@ void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot ) {
     data.AtmosphereIndex = m_FogAtmosphereCbvSlot[m_FrameIndex];
     data.FogActive = m_TransparencyFogActive ? 1u : 0u;
 
-    // Particle weather (Particle.hlsl ApplyParticleWeather). Taken from GSky directly rather than from the
-    // atmosphere block, which only the fog pass refreshes. The rain map is the one the lit passes' wetness reads
-    // (same validity test as UploadWetnessConstants); it doubles as the sky-occlusion map while dry.
+    // Particle weather (include/ParticleWeather.hlsl, host side shared with D3D11 in ParticleWeather.h). The rain
+    // map is the one the lit passes' wetness reads (same validity test as UploadWetnessConstants); it doubles as the
+    // sky-occlusion map while dry.
     data.RainViewProj = m_RainShadowViewProj;
     const bool haveRainMap = m_RainShadowResourcesReady && m_RainShadowViewProjValid && m_RainShadowSrvSlot != UINT_MAX;
     data.RainMapIndex = haveRainMap ? m_RainShadowSrvSlot : 0xFFFFFFFFu;
-    data.RainFx = Engine::GAPI->GetRainFXWeight();
-    GSky* sky = Engine::GAPI->GetSky();
-    if ( sky && !Engine::GAPI->IsIndoorWorld() ) {
-        const AtmosphereConstantBuffer& atmo = sky->GetAtmosphereCB();
-        data.Overcast = atmo.AC_Weather.x;
-        data.SunHeight = atmo.AC_LightPos.y;
-        data.WeatherTint = XMFLOAT3( atmo.AC_Weather.y, atmo.AC_Weather.z, atmo.AC_Weather.w );
-        data.WeatherActive = 1u;
-    }
+    const ParticleWeather::State weather = ParticleWeather::Gather();
+    data.RainFx = weather.RainFx;
+    data.Overcast = weather.Overcast;
+    data.SunHeight = weather.SunHeight;
+    data.WeatherTint = weather.Tint;
+    data.WeatherActive = weather.Active ? 1u : 0u;
     memcpy( m_FogCBMapped[m_FrameIndex] + kTransparencyFrameCbOffset, &data, sizeof( data ) );
     m_TransparencyFrameIndex = m_TransparencyFrameCbvSlot[m_FrameIndex];
 }

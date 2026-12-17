@@ -4,8 +4,10 @@
 // a layer texture over its base where the layer mask is white (mask channel MaterialLayerParams.w; without a mask the
 // layer's alpha). The layer's own normal map (its _NORMAL replacement) comes along. Layer and mask uv = the material
 // uv times their scales. D3D11GraphicsEngine::BindMaterialFx binds t24..t26 and fills MaterialLayer* in MaterialFx.h.
-// Same blend as the D3D12 shaders (Shaders/D3D12/include/MaterialLayer.hlsl), without their ORM maps.
+// The blend is include/MaterialLayerBlend.hlsl, shared with the D3D12 shaders; D3D11 has no ORM maps.
 // Needs MaterialFx.h, Toolbox.h (perturb_normal) and the shader's SS_Linear.
+
+#include <include/MaterialLayerBlend.hlsl>
 
 Texture2D TX_LayerTexture : register( t24 );
 Texture2D TX_LayerMask : register( t25 );
@@ -24,15 +26,14 @@ void ApplyMaterialLayer( float2 uv, float3 N, float3 V, float4 vertexTangent, in
 		[branch]
 		if ( MaterialLayerFlags.y != 0u )
 			w = TX_LayerMask.Sample( SS_Linear, uv * MaterialLayerParams.y )[(uint)MaterialLayerParams.w & 3u];
-		w = saturate( ( w - 0.5f ) * MaterialLayerParams.z + 0.5f );
+		w = MaterialLayerWeight( w, MaterialLayerParams.z );
 
 		float3 layerN = normalize( N );
 		[branch]
 		if ( MaterialLayerFlags.z != 0u )
 			layerN = perturb_normal( N, V, vertexTangent, TX_LayerNormal, luv, SS_Linear, 1.0f );
 
-		albedo = lerp( albedo, b.rgb, w );
-		nrm = normalize( lerp( nrm, layerN, w ) );
+		BlendMaterialLayerSurface( w, b.rgb, layerN, albedo, nrm );
 	}
 }
 

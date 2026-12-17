@@ -876,6 +876,9 @@
     <ClInclude Include="MaterialLayers.h">
       <Filter>Engine</Filter>
     </ClInclude>
+    <ClInclude Include="ParticleWeather.h">
+      <Filter>Engine</Filter>
+    </ClInclude>
     <ClInclude Include="AddressSpace.h">
       <Filter>Engine</Filter>
     </ClInclude>

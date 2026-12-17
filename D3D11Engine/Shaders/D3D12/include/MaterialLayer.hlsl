@@ -1,5 +1,6 @@
 #ifndef D3D12_MATERIALLAYER_HLSL
 #define D3D12_MATERIALLAYER_HLSL
+#include "../../include/MaterialLayerBlend.hlsl"   // shared with D3D11
 // Layered materials (MaterialLayers.h): a material named NAME with system\GD3D11\Materials\NAME.json blends a layer
 // texture over its base where the layer mask is white (mask channel LayerMaskChannel; without a mask the layer's
 // alpha). The layer brings its own replacement maps (_NORMAL, _ORM family). Layer and mask uv = the material uv times
@@ -36,7 +37,7 @@ MaterialLayer SampleMaterialLayer( MaterialFxEntry fx, float2 uv, SurfGrad g, bo
             Texture2D maskTex = GD_HEAP_MAT( fx.LayerMask );
             w = maskTex.SampleGrad( smp, uv * fx.LayerMaskUvScale, mg.uvDx, mg.uvDy )[fx.LayerMaskChannel & 3u];
         }
-        l.weight = saturate( ( w - 0.5 ) * fx.LayerContrast + 0.5 );
+        l.weight = MaterialLayerWeight( w, fx.LayerContrast );
         l.albedo = b.rgb;
         [branch]
         if ( l.weight > 0.0 )
@@ -76,8 +77,7 @@ MaterialLayer SampleMaterialLayer( MaterialFxEntry fx, float2 uv, SurfGrad g, bo
 // shading normal (its normal map on the geometric normal, or the geometric normal without one).
 void BlendMaterialLayer( MaterialLayer l, float3 layerN, inout float3 albedoGamma, inout float3 N, inout float3 orm )
 {
-    albedoGamma = lerp( albedoGamma, l.albedo, l.weight );
-    N = normalize( lerp( N, layerN, l.weight ) );
+    BlendMaterialLayerSurface( l.weight, l.albedo, layerN, albedoGamma, N );
     if ( l.hasOrm ) orm = lerp( orm, l.orm, l.weight );
 }
 
