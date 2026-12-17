@@ -2321,6 +2321,8 @@ bool D3D12GraphicsEngine::CreateRenderResolutionTargets( INT2 renderSize ) {
     CreateSsgiResources( renderSize );       // screen-space GI; see D3D12SSGI.cpp
     m_TransparencyBackdropAttempted = false;   // lazy, like DoF: only re-size if it exists
     if ( m_TransparencyBackdrop ) CreateTransparencyBackdrop( renderSize );
+    m_TransparencyBackdropDepthAttempted = false;
+    if ( m_TransparencyBackdropDepth ) CreateTransparencyBackdropDepth( renderSize );
     // DoF textures are built lazily (~20 MB of VA, off by default), so only re-size them if they exist.
     // Clearing the attempted flag lets a previous failure retry.
     m_DoFCreateAttempted = false;

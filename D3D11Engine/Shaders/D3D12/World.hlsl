@@ -401,7 +401,7 @@ cbuffer TransparencyCB : register(b5) {
     uint EnvCubeIndex;
     uint TransparencyFrameIndex;   // heap CBV of TransparencyFrameData, 0xFFFFFFFF = unavailable
     uint FogMode;                  // TF_MODE_* of the current alpha func (include/TransparencyFog.hlsl)
-    float _tpad;
+    uint EnvReflect;               // PSTransparentEnv: 1 = real reflections (include/TransparentReflection.hlsl), 0 = the cube
 };
 // World->view, VS only, used ONLY by VSTransparentPortal (see below). World.hlsl declares nothing else at
 // b4 — the shared World.RootSig's b4 (wind) is never read by this file, and an unused declaration emits no
@@ -411,6 +411,7 @@ cbuffer TransparencyViewCB : register(b4) { float4x4 TransparencyView; };
 struct VST_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float3 wpos : TEXCOORD2; };
 
 #include "include/TransparencyFog.hlsl"
+#include "include/TransparentReflection.hlsl"
 
 // Shares VS_IN + the world input layout with VSMain; NORMAL is simply not read. This ONE blob feeds both
 // the blended color PSO and the depth-fill PSO that follows it — same rule as the water Z-prepass: a
@@ -455,7 +456,7 @@ float4 PSTransparent( VST_OUT i ) : SV_TARGET
 // Divergence shared with D3D11's PS_EnvMap: ZenGin sphere-maps zFlare1.tga by the CAMERA-space reflection
 // vector, which swims with the camera; we sample the reflect_cube.dds the water pass already loads, by the
 // WORLD-space reflection vector. Needs the world normal, so this gets its own VS.
-struct VSTE_OUT { float4 clip : SV_POSITION; float3 wpos : TEXCOORD0; float3 wnrm : TEXCOORD1; };
+struct VSTE_OUT { float4 clip : SV_POSITION; float3 wpos : TEXCOORD0; float3 wnrm : TEXCOORD1; float2 uv : TEXCOORD2; };
 
 VSTE_OUT VSTransparentEnv( VS_ENTRY_IN e )
 {
@@ -465,11 +466,20 @@ VSTE_OUT VSTransparentEnv( VS_ENTRY_IN e )
     o.clip = mul( float4( wpos, 1.0 ), ViewProj );
     o.wpos = wpos;
     o.wnrm = DecodeOctNormal( i.nrm );       // already world-space
+    o.uv = i.uv;
     return o;
 }
 
 float4 PSTransparentEnv( VSTE_OUT i ) : SV_TARGET
 {
+    [branch] if ( EnvReflect != 0 && TransparencyFrameIndex != 0xFFFFFFFF )
+    {
+        // Replaces ZenGin's sheen: the scene and sky mirrored, weighted by Fresnel instead of the stage alpha
+        Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
+        const float3 ice = SrgbToLinear( difTex.Sample( smp, TexAniUv( i.uv, MatDiffuseIndex ) ).rgb );
+        const float4 r = TransparentReflection( TransparencyFrameIndex, i.wpos, normalize( i.wnrm ), ice, i.clip.xy, EnvCubeIndex, smp );
+        return float4( FinishTransparentColor( TransparencyFrameIndex, FogMode, i.clip.xy, i.wpos, r.rgb, r.rgb, r.a ), r.a );
+    }
     if ( EnvCubeIndex == 0xFFFFFFFF ) discard;
 
     float3 eye = normalize( i.wpos - EnvCamPosWS );

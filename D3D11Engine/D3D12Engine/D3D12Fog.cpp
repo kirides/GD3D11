@@ -49,8 +49,18 @@ namespace {
         float SunHeight;
         XMFLOAT3 WeatherTint;
         uint32_t WeatherActive;
+        XMFLOAT4X4 ReflViewProj;
+        uint32_t ReflDepthIndex;
+        uint32_t ReflSteps;
+        uint32_t ReflSkyIndex;
+        float ReflSkyMip;
+        XMFLOAT3 ReflCameraPos;
+        float ReflProjA;
+        float ReflViewportSize[2];
+        float ReflProjB;
+        float ReflPad;
     };
-    static_assert( sizeof( TransparencyFrameCB ) == 112, "TransparencyFrameCB must match the HLSL TransparencyFrameData" );
+    static_assert( sizeof( TransparencyFrameCB ) == 224, "TransparencyFrameCB must match the HLSL TransparencyFrameData" );
 
     // The depth buffer is still bound as the DSV from the geometry passes — dropped (color target only)
     // before transitioning it to a shader-resource state. Combined NON_PIXEL|PIXEL because the god-ray mask
@@ -169,9 +179,39 @@ bool D3D12GraphicsEngine::CreateTransparencyBackdrop( INT2 size ) {
     return true;
 }
 
-/** Copies the fogged scene (opaque + water + fog) for the transparent passes' gamma-space add. Called right
-    after the fog composite, which leaves the scene color a bound RENDER_TARGET. */
-UINT D3D12GraphicsEngine::CaptureTransparencyBackdrop() {
+bool D3D12GraphicsEngine::CreateTransparencyBackdropDepth( INT2 size ) {
+    m_TransparencyBackdropDepth.Reset();
+    if ( size.x < 4 || size.y < 4 || !m_Rhi ) return false;
+    D3D12_RESOURCE_DESC dd = {};
+    dd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    dd.Width = static_cast<UINT64>( size.x );
+    dd.Height = static_cast<UINT>( size.y );
+    dd.DepthOrArraySize = 1;
+    dd.MipLevels = 1;
+    dd.Format = DXGI_FORMAT_R32_FLOAT;   // CopyResource target of the typeless depth, like the water depth copy
+    dd.SampleDesc.Count = 1;
+    if ( FAILED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &dd, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+        m_TransparencyBackdropDepth.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) ) {
+        Logging::Wrn( "D3D12: failed to create the transparency backdrop depth ({}x{}) - ice keeps its sky-cube sheen.", size.x, size.y );
+        return false;
+    }
+    m_TransparencyBackdropDepth->SetName( L"TransparencyBackdropDepth" );
+    if ( m_TransparencyBackdropDepthSrvSlot == UINT_MAX ) m_TransparencyBackdropDepthSrvSlot = AllocateSrvSlot();
+    if ( m_TransparencyBackdropDepthSrvSlot == UINT_MAX ) { m_TransparencyBackdropDepth.Reset(); return false; }
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MipLevels = 1;
+    srv.Format = DXGI_FORMAT_R32_FLOAT;
+    m_Rhi->CreateShaderResourceView( m_TransparencyBackdropDepth.Get(), &srv, GetSrvCpuHandle( m_TransparencyBackdropDepthSrvSlot ) );
+    return true;
+}
+
+/** Copies the fogged scene (opaque + water + fog) for the transparent passes' gamma-space add, and with withDepth
+    its depth for the reflective ones. Called right after the fog composite, which leaves the scene color a bound
+    RENDER_TARGET and the depth readable. */
+UINT D3D12GraphicsEngine::CaptureTransparencyBackdrop( bool withDepth ) {
+    m_TransparencyBackdropDepthValid = false;
     if ( !m_FrameOpen || !m_CmdList || !m_SceneColor ) return UINT_MAX;
     if ( !m_TransparencyBackdrop ) {
         if ( m_TransparencyBackdropAttempted ) return UINT_MAX;
@@ -192,6 +232,23 @@ UINT D3D12GraphicsEngine::CaptureTransparencyBackdrop() {
     if ( SceneColorTransition( D3D12_RESOURCE_STATE_RENDER_TARGET, post[n] ) ) ++n;
     post[n++] = { m_TransparencyBackdrop.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE };
     m_CmdList->TransitionBarriers( post, n );
+
+    if ( withDepth && m_DepthBuffer ) {
+        if ( !m_TransparencyBackdropDepth && !m_TransparencyBackdropDepthAttempted ) {
+            m_TransparencyBackdropDepthAttempted = true;
+            CreateTransparencyBackdropDepth( m_Resolution );
+        }
+        if ( m_TransparencyBackdropDepth ) {
+            Rhi::ResourceTransition dpre[2];
+            n = 0;
+            if ( SceneDepthTransition( D3D12_RESOURCE_STATE_COPY_SOURCE, dpre[n] ) ) ++n;
+            dpre[n++] = { m_TransparencyBackdropDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST };
+            m_CmdList->TransitionBarriers( dpre, n );
+            m_CmdList->CopyResource( m_TransparencyBackdropDepth.Get(), m_DepthBuffer.Get() );
+            m_CmdList->TransitionBarrier( m_TransparencyBackdropDepth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+            m_TransparencyBackdropDepthValid = true;
+        }
+    }
     return m_TransparencyBackdropSrvSlot;
 }
 
@@ -221,6 +278,30 @@ void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot ) {
     data.SunHeight = weather.SunHeight;
     data.WeatherTint = weather.Tint;
     data.WeatherActive = weather.Active ? 1u : 0u;
+
+    // Reflective blended surfaces: march the backdrop's depth, with the water reflections' quality
+    data.ReflDepthIndex = UINT_MAX;
+    data.ReflSkyIndex = UINT_MAX;
+    if ( m_TransparencyBackdropDepthValid && backdropSlot != UINT_MAX && m_TransparencyBackdropDepthSrvSlot != UINT_MAX ) {
+        const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+        Engine::GAPI->SetViewTransformXM( Engine::GAPI->GetViewMatrixXM() );   // as BindWorldTransparencyFrameState
+        const XMFLOAT4X4& viewM = Engine::GAPI->GetRendererState().TransformState.TransformView;
+        const XMFLOAT4X4& projM = Engine::GAPI->GetProjectionMatrix();
+        XMStoreFloat4x4( &data.ReflViewProj, XMMatrixMultiply( XMLoadFloat4x4( &projM ), XMLoadFloat4x4( &viewM ) ) );
+        UINT steps = 0, refine = 0;
+        SsrStepsForQuality( settings.WaterSSRQuality, steps, refine );
+        data.ReflDepthIndex = m_TransparencyBackdropDepthSrvSlot;
+        data.ReflSteps = std::min( steps, 0xFFFFu ) | ( std::min( refine, 0xFFFFu ) << 16 );
+        data.ReflSkyIndex = ( m_SkyIblResourcesReady && m_SkyIblValid && m_SkyEnvInReadState && m_SkyEnvSrvSlot != UINT_MAX )
+            ? m_SkyEnvSrvSlot : UINT_MAX;
+        data.ReflSkyMip = 1.0f;
+        data.ReflCameraPos = Engine::GAPI->GetCameraPosition();
+        // HLSL reads the verbatim matrix column-major: its _33/_43 are the CPU matrix's _33/_34 (as D3D12Water.cpp)
+        data.ReflProjA = projM._33;
+        data.ReflProjB = projM._34;
+        data.ReflViewportSize[0] = static_cast<float>( m_Resolution.x );
+        data.ReflViewportSize[1] = static_cast<float>( m_Resolution.y );
+    }
     memcpy( m_FogCBMapped[m_FrameIndex] + kTransparencyFrameCbOffset, &data, sizeof( data ) );
     m_TransparencyFrameIndex = m_TransparencyFrameCbvSlot[m_FrameIndex];
 }
