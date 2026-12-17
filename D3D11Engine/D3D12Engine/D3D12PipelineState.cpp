@@ -633,8 +633,12 @@ bool D3D12PipelineState::CreateWorldTransparency() {
     }
     // Env-map overlay stage. Non-fatal in the same way: the caller checks these blobs and simply skips the
     // overlay, leaving the base blended surface — which is exactly what shipped before the stage existed.
+    // The reflective ice traces inline where ray queries exist (include/TransparentReflection.hlsl)
+    WorldTransparency.EnvRayQuery = device->GetCaps().RayQuery;
+    const D3D_SHADER_MACRO envDefines[] = { { "WORLD_TRANSPARENCY", "1" },
+        { "RT_TRANSPARENT_REFLECT", WorldTransparency.EnvRayQuery ? "1" : "0" }, { nullptr, nullptr } };
     if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparentEnv", Shadermodel_VS, WorldTransparency.EnvVsBlob.ReleaseAndGetAddressOf(), kWorldTransparencyDefines )
-      || !m_Shaders->CompileFromFile( "World.hlsl", "PSTransparentEnv", Shadermodel_PS, WorldTransparency.EnvPsBlob.ReleaseAndGetAddressOf(), kWorldTransparencyDefines ) ) {
+      || !m_Shaders->CompileFromFile( "World.hlsl", "PSTransparentEnv", Shadermodel_PS, WorldTransparency.EnvPsBlob.ReleaseAndGetAddressOf(), envDefines ) ) {
         Logging::Wrn( "D3D12: the env-map transparency shaders failed to compile — env-mapped surfaces lose their sheen." );
         WorldTransparency.EnvVsBlob.Reset();
         WorldTransparency.EnvPsBlob.Reset();

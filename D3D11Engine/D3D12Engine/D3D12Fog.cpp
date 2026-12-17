@@ -13,6 +13,7 @@
 #include "../pch.h"
 #include "D3D12GraphicsEngine.h"
 #include "D3D12RenderGraph.h"
+#include "D3D12RayTracing.h"
 #include "../Engine.h"
 #include "../GothicAPI.h"
 #include "../GSky.h"
@@ -58,9 +59,13 @@ namespace {
         float ReflProjA;
         float ReflViewportSize[2];
         float ReflProjB;
-        float ReflPad;
+        uint32_t ReflRtScene;
+        XMFLOAT3 ReflSunDir;
+        float ReflAmbient;
+        XMFLOAT3 ReflSunRadiance;
+        uint32_t ReflIrradianceIndex;
     };
-    static_assert( sizeof( TransparencyFrameCB ) == 224, "TransparencyFrameCB must match the HLSL TransparencyFrameData" );
+    static_assert( sizeof( TransparencyFrameCB ) == 256, "TransparencyFrameCB must match the HLSL TransparencyFrameData" );
 
     // The depth buffer is still bound as the DSV from the geometry passes — dropped (color target only)
     // before transitioning it to a shader-resource state. Combined NON_PIXEL|PIXEL because the god-ray mask
@@ -301,6 +306,25 @@ void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot ) {
         data.ReflProjB = projM._34;
         data.ReflViewportSize[0] = static_cast<float>( m_Resolution.x );
         data.ReflViewportSize[1] = static_cast<float>( m_Resolution.y );
+
+        // Ray-traced reflections (D3D12 with ray queries) under the water ray-tracing setting; hits the camera sees
+        // still take the lit backdrop, the rest a sun + sky light
+        data.ReflIrradianceIndex = UINT_MAX;
+        if ( m_RayTracing && m_Pipelines.WorldTransparency.EnvRayQuery && settings.WaterRayTracing != GothicRendererSettings::WATER_RT_OFF
+            && m_RayTracing->EnsureScene( RtSceneVobRadius(), m_RtPointShadowsActive ) ) {
+            const UINT base = m_RayTracing->PixelScene();
+            if ( base != UINT_MAX ) {
+                data.ReflRtScene = base + 1;
+                data.ReflSunDir = m_ShadowMap.GetSunDirWS();
+                const D3D12ShadowMap::SunLight& sun = m_ShadowMap.GetSunLight();
+                auto lin = []( float c ) { c = std::clamp( c, 0.0f, 1.0f ); return c <= 0.04045f ? c / 12.92f : std::pow( ( c + 0.055f ) / 1.055f, 2.4f ); };
+                data.ReflSunRadiance = XMFLOAT3( lin( sun.Color.x ) * sun.Intensity, lin( sun.Color.y ) * sun.Intensity, lin( sun.Color.z ) * sun.Intensity );
+                // The lit passes' ambient: the sky irradiance at its IBL scale, or the flat term (UploadSkyIblConstants)
+                data.ReflIrradianceIndex = m_FrameSkyIrradianceIndex;
+                data.ReflAmbient = m_FrameSkyIrradianceIndex != UINT_MAX ? m_FrameSkyIblIntensity
+                    : sun.Ambient * ( lin( sun.Color.x ) + lin( sun.Color.y ) + lin( sun.Color.z ) ) / 3.0f;
+            }
+        }
     }
     memcpy( m_FogCBMapped[m_FrameIndex] + kTransparencyFrameCbOffset, &data, sizeof( data ) );
     m_TransparencyFrameIndex = m_TransparencyFrameCbvSlot[m_FrameIndex];

@@ -2400,6 +2400,8 @@ private:
     bool m_TransparencyBackdropDepthAttempted = false;
     bool m_TransparencyBackdropDepthValid = false;   // copied this frame
     bool m_FrameTransparentReflections = false;      // this frame draws a reflective blended surface
+    UINT m_FrameSkyIrradianceIndex = UINT_MAX;       // UploadSkyIblConstants: the lit passes' IBL ambient this frame
+    float m_FrameSkyIblIntensity = 0.0f;
     bool CreateTransparencyBackdropDepth( INT2 size );
     bool TransparentReflectionsActive() const;       // the reflective overlay replaces the env cube this frame
     static bool IsReflectiveTransparency( zCMaterial* mat );
