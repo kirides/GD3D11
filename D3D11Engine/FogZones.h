@@ -7,6 +7,7 @@
 class zCVob;
 template <class T> class zCTree;
 struct WorldMeshSectionInfo;
+struct FogZoneConstantBuffer;
 
 /** Gothic's fog zones (zCZoneZFog vobs, default zones excluded), snapshotted by value when a world loads.
     Zones never move in game, so no vob pointer is kept: nothing here can outlive its vob. */
@@ -40,4 +41,8 @@ namespace FogZones {
 
     /** Up to maxCount Volume zone indices whose ellipsoid comes within maxDistance of camPos, nearest first. */
     uint32_t SelectNear( const DirectX::XMFLOAT3& camPos, float maxDistance, uint32_t* outIndices, uint32_t maxCount );
+
+    /** The volume pass constants of this frame for every renderer; 0 = nothing to draw (off, or no zone near).
+        Leaves FZ_NoiseIndex to the backend. */
+    uint32_t FillConstants( FogZoneConstantBuffer& cb );
 }

@@ -1340,7 +1340,7 @@ struct GothicRendererSettings {
     float LowCloudDistance;     // how far out the clouds start and end
     float LowCloudSpeed;
     float LowCloudSunLight;     // sun glow on cloud tops and through thin cloud
-    bool EnableFogZoneVolumes;  // D3D12/Vulkan: Gothic's fog zones as drifting volumetric mist, visible from outside
+    bool EnableFogZoneVolumes;  // Gothic's fog zones as drifting volumetric mist, visible from outside
     // [Debug] IntegratedGpuDefaults: ApplyIntegratedGpuDefaults() already ran for this ini (it runs once, so a value
     // the player sets afterwards stays).
     bool IntegratedGpuDefaultsApplied;

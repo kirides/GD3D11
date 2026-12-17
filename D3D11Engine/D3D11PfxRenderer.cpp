@@ -26,6 +26,7 @@
 #include "ConstantBufferStructs.h"
 #include "GothicAPI.h"
 #include "GSky.h"
+#include "FogZones.h"
 
 D3D11PfxRenderer::D3D11PfxRenderer() {
 
@@ -542,6 +543,102 @@ XRESULT D3D11PfxRenderer::CompositeLowClouds( ID3D11RenderTargetView* outputRTV,
     context->PSSetShaderResources( 0, 4, srvs );
 
     // Premultiplied clouds over the scene; the target's alpha stays as it is
+    auto& blend = Engine::GAPI->GetRendererState().BlendState;
+    blend.SetAlphaBlending();
+    blend.SrcBlend = GothicBlendStateInfo::BF_ONE;
+    blend.SrcBlendAlpha = GothicBlendStateInfo::BF_ZERO;
+    blend.DestBlendAlpha = GothicBlendStateInfo::BF_ONE;
+    blend.SetDirty();
+    auto& depthState = Engine::GAPI->GetRendererState().DepthState;
+    depthState.DepthBufferCompareFunc = GothicDepthBufferStateInfo::CF_COMPARISON_ALWAYS;
+    depthState.DepthWriteEnabled = false;
+    depthState.SetDirty();
+
+    DrawFullScreenQuad();
+
+    ID3D11ShaderResourceView* nullSRVs[5] = {};
+    context->PSSetShaderResources( 0, 5, nullSRVs );
+    blend.SetDefault();
+    blend.SetDirty();
+    depthState.DepthBufferCompareFunc = GothicDepthBufferStateInfo::DEFAULT_DEPTH_COMP_STATE;
+    depthState.DepthWriteEnabled = true;
+    depthState.SetDirty();
+    return XR_SUCCESS;
+}
+
+bool D3D11PfxRenderer::PrepareFogZones() {
+    if ( !FogZoneCB ) FogZoneCB = std::make_unique<FogZoneConstantBuffer>();
+    return FogZones::FillConstants( *FogZoneCB ) > 0;
+}
+
+XRESULT D3D11PfxRenderer::RenderFogZoneLayer( ID3D11RenderTargetView* layerRTV, ID3D11RenderTargetView* depthRTV,
+    INT2 layerSize, ID3D11ShaderResourceView* sceneDepth ) {
+    D3D11GraphicsEngine* engine = reinterpret_cast<D3D11GraphicsEngine*>(Engine::GraphicsEngine);
+    auto& context = engine->GetContext();
+    auto ps = engine->GetShaderManager().GetPShader( PShaderID::PS_PFX_FogZones );
+    if ( !ps || !FogZoneCB || !BindLowCloudNoise() ) return XR_FAILED;
+    engine->GetShaderManager().GetVShader( VShaderID::VS_PFX )->Apply();
+    ps->Apply();
+
+    GSky* sky = Engine::GAPI->GetSky();
+    ps->UpdateBuffer( "FogZoneCB", FogZoneCB.get(), sizeof( FogZoneConstantBuffer ) );
+    ps->UpdateBuffer( "Atmosphere", &sky->GetAtmosphereCB(), sizeof( sky->GetAtmosphereCB() ) );
+
+    D3D11_VIEWPORT vp = {};
+    vp.Width = static_cast<float>( layerSize.x );
+    vp.Height = static_cast<float>( layerSize.y );
+    vp.MaxDepth = 1.0f;
+    context->RSSetViewports( 1, &vp );
+
+    ID3D11RenderTargetView* rtvs[2] = { layerRTV, depthRTV };
+    context->OMSetRenderTargets( 2, rtvs, nullptr );
+    context->PSSetShaderResources( 0, 1, &sceneDepth );
+
+    Engine::GAPI->GetRendererState().BlendState.SetDefault();
+    Engine::GAPI->GetRendererState().BlendState.SetDirty();
+    auto& depthState = Engine::GAPI->GetRendererState().DepthState;
+    depthState.DepthBufferCompareFunc = GothicDepthBufferStateInfo::CF_COMPARISON_ALWAYS;
+    depthState.DepthWriteEnabled = false;
+    depthState.SetDirty();
+
+    DrawFullScreenQuad();
+
+    ID3D11ShaderResourceView* nullSRV = nullptr;
+    context->PSSetShaderResources( 0, 1, &nullSRV );
+    context->PSSetShaderResources( 4, 1, &nullSRV );
+    ID3D11RenderTargetView* nullRTVs[2] = {};
+    context->OMSetRenderTargets( 2, nullRTVs, nullptr );
+    depthState.DepthBufferCompareFunc = GothicDepthBufferStateInfo::DEFAULT_DEPTH_COMP_STATE;
+    depthState.DepthWriteEnabled = true;
+    depthState.SetDirty();
+    return XR_SUCCESS;
+}
+
+XRESULT D3D11PfxRenderer::CompositeFogZones( ID3D11RenderTargetView* outputRTV, ID3D11ShaderResourceView* layerSRV,
+    ID3D11ShaderResourceView* layerDepthSRV, ID3D11ShaderResourceView* sceneDepth ) {
+    D3D11GraphicsEngine* engine = reinterpret_cast<D3D11GraphicsEngine*>(Engine::GraphicsEngine);
+    auto& context = engine->GetContext();
+    auto ps = engine->GetShaderManager().GetPShader( PShaderID::PS_PFX_FogZoneComposite );
+    if ( !ps || !FogZoneCB || !BindLowCloudNoise() ) return XR_FAILED;   // depth edges re-march
+    engine->GetShaderManager().GetVShader( VShaderID::VS_PFX )->Apply();
+    ps->Apply();
+
+    GSky* sky = Engine::GAPI->GetSky();
+    ps->UpdateBuffer( "FogZoneCB", FogZoneCB.get(), sizeof( FogZoneConstantBuffer ) );
+    ps->UpdateBuffer( "Atmosphere", &sky->GetAtmosphereCB(), sizeof( sky->GetAtmosphereCB() ) );
+
+    const INT2 res = engine->GetResolution();
+    D3D11_VIEWPORT vp = {};
+    vp.Width = static_cast<float>( res.x );
+    vp.Height = static_cast<float>( res.y );
+    vp.MaxDepth = 1.0f;
+    context->RSSetViewports( 1, &vp );
+
+    context->OMSetRenderTargets( 1, &outputRTV, nullptr );
+    ID3D11ShaderResourceView* srvs[3] = { layerSRV, layerDepthSRV, sceneDepth };
+    context->PSSetShaderResources( 0, 3, srvs );
+
+    // Premultiplied mist over the scene; the target's alpha stays as it is
     auto& blend = Engine::GAPI->GetRendererState().BlendState;
     blend.SetAlphaBlending();
     blend.SrcBlend = GothicBlendStateInfo::BF_ONE;

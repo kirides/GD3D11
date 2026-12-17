@@ -4827,7 +4827,7 @@ float GothicAPI::GetFogOverride() {
     float weight = sc->GetOverrideFlag() ? std::min( veclenght, 0.5f ) * 2.0f : 0.0f;
 #ifndef BUILD_GOTHIC_1_08k
     // With zone volumes the override eases in across the zone's ellipsoid, like Gothic's own colour blend
-    if ( weight > 0.0f && RendererState.RendererSettings.EnableFogZoneVolumes && Engine::IsModernBackend() ) {
+    if ( weight > 0.0f && RendererState.RendererSettings.EnableFogZoneVolumes ) {
         const float entry = FogZones::OverrideEntryWeight( GetCameraPosition() );
         if ( entry >= 0.0f ) weight *= entry;
     }

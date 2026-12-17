@@ -551,7 +551,7 @@ struct LowCloudConstantBuffer {
 };
 static_assert( sizeof( LowCloudConstantBuffer ) == 256 );
 
-/** D3D12/Vulkan fog zone volumes (Shaders/D3D12/FogZones.hlsl b2); filled by D3D12GraphicsEngine::GenerateFogZones. */
+/** Fog zone volumes (Shaders/include/FogZones.hlsl b2), all renderers; filled by FogZones::FillConstants. */
 constexpr uint32_t kFogZoneMaxVolumes = 16;
 struct FogZoneVolume {
     XMFLOAT4 CenterSigma;         // xyz = ellipsoid centre, w = extinction per world unit at density 1

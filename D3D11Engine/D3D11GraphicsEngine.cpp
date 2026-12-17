@@ -4338,6 +4338,31 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
         } );
     }
 
+    // Fog zone volumes (FogZones.h): the same half-resolution scheme, blended in after the low clouds
+    const bool fogZones = !FeatureLevel10Compatibility && PfxRenderer->PrepareFogZones();
+    RGResourceHandle fogZoneLayerHandle = RG_INVALID_HANDLE;
+    RGResourceHandle fogZoneDepthHandle = RG_INVALID_HANDLE;
+    if ( fogZones ) {
+        const INT2 layerSize( std::max( 1, ( GetResolution().x + 1 ) / 2 ), std::max( 1, ( GetResolution().y + 1 ) / 2 ) );
+        graph.AddPass( RG_PASS_NAME("Generate Fog Zones"), [&]( RGBuilder& builder, RenderPass& pass ) {
+            const uint32_t w = static_cast<uint32_t>( layerSize.x );
+            const uint32_t h = static_cast<uint32_t>( layerSize.y );
+            fogZoneLayerHandle = builder.CreateTexture( { w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, L"FogZoneLayer" } );
+            fogZoneDepthHandle = builder.CreateTexture( { w, h, DXGI_FORMAT_R32_FLOAT, L"FogZoneDepth" } );
+            builder.Write( fogZoneLayerHandle );
+            builder.Write( fogZoneDepthHandle );
+
+            pass.m_executeCallback = [this, layerSize, fogZoneLayerHandle, fogZoneDepthHandle]( const RenderGraph& graph ) {
+                TracyD3D11ZoneCGX( "D3D11GraphicsEngine::Generate Fog Zones" );
+                auto* layer = graph.GetPhysicalTexture( fogZoneLayerHandle );
+                auto* depth = graph.GetPhysicalTexture( fogZoneDepthHandle );
+                if ( !layer || !depth ) return;
+                PfxRenderer->RenderFogZoneLayer( layer->GetRenderTargetView().Get(), depth->GetRenderTargetView().Get(),
+                    layerSize, GetDepthBuffer()->GetShaderResView().Get() );
+            };
+        } );
+    }
+
     graph.AddPass( RG_PASS_NAME("DrawWaterSurfaces"), [&]( RGBuilder& builder, RenderPass& pass ) {
         builder.Read( backBufferHandle );
         builder.Write( backBufferHandle );
@@ -4459,6 +4484,25 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
                 if ( !backBuffer || !layer || !depth || !sky ) return;
                 PfxRenderer->CompositeLowClouds( backBuffer->GetRenderTargetView().Get(), layer->GetShaderResView().Get(),
                     depth->GetShaderResView().Get(), sky->GetShaderResView().Get(), GetDepthBuffer()->GetShaderResView().Get() );
+            };
+        } );
+    }
+
+    if ( fogZones ) {
+        graph.AddPass( RG_PASS_NAME("Composite Fog Zones"), [&]( RGBuilder& builder, RenderPass& pass ) {
+            builder.Read( fogZoneLayerHandle );
+            builder.Read( fogZoneDepthHandle );
+            builder.Read( backBufferHandle );
+            builder.Write( backBufferHandle );
+
+            pass.m_executeCallback = [this, backBufferHandle, fogZoneLayerHandle, fogZoneDepthHandle]( const RenderGraph& graph ) {
+                TracyD3D11ZoneCGX( "D3D11GraphicsEngine::Composite Fog Zones" );
+                auto* backBuffer = graph.GetPhysicalTexture( backBufferHandle );
+                auto* layer = graph.GetPhysicalTexture( fogZoneLayerHandle );
+                auto* depth = graph.GetPhysicalTexture( fogZoneDepthHandle );
+                if ( !backBuffer || !layer || !depth ) return;
+                PfxRenderer->CompositeFogZones( backBuffer->GetRenderTargetView().Get(), layer->GetShaderResView().Get(),
+                    depth->GetShaderResView().Get(), GetDepthBuffer()->GetShaderResView().Get() );
             };
         } );
     }

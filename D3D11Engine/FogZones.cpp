@@ -8,6 +8,10 @@
 #include "WorldMeshSection.h"
 #include "WorldObjects.h"
 #include "RHI/GpuDebug.h"
+#include "Engine.h"
+#include "GothicAPI.h"
+#include "GSky.h"
+#include "ConstantBufferStructs.h"
 
 using namespace DirectX;
 
@@ -65,6 +69,17 @@ namespace {
 
     XMVECTOR Center( const Zone& z ) { return ( XMLoadFloat3( &z.Min ) + XMLoadFloat3( &z.Max ) ) * 0.5f; }
     XMVECTOR HalfExtent( const Zone& z ) { return ( XMLoadFloat3( &z.Max ) - XMLoadFloat3( &z.Min ) ) * 0.5f; }
+
+    // GothicAPI::GetFogColor's mix for a zone colour: Gothic's override tint, clamped to length 0.5, over the fog colour
+    XMFLOAT3 ZoneFogColor( const Zone& z, const XMFLOAT3& sceneFog ) {
+        if ( !z.OverrideColor ) return sceneFog;
+        XMVECTOR c = XMLoadFloat3( &z.Color );
+        float len = XMVectorGetX( XMVector3Length( c ) );
+        if ( len > 0.5f ) { c = XMVector3Normalize( c ) * 0.5f; len = 0.5f; }
+        XMFLOAT3 out;
+        XMStoreFloat3( &out, XMVectorLerp( XMLoadFloat3( &sceneFog ), c, len * 2.0f ) );
+        return out;
+    }
 
     // Boxes often reach far below the terrain: the mist sits on the 30th percentile height of the world mesh inside
     // the zone's inner footprint (every 4th vertex), not on the box floor
@@ -186,6 +201,57 @@ uint32_t SelectNear( const XMFLOAT3& camPos, float maxDistance, uint32_t* outInd
         best[at] = { d, i };
     }
     for ( uint32_t i = 0; i < count; ++i ) outIndices[i] = best[i].Index;
+    return count;
+}
+uint32_t FillConstants( FogZoneConstantBuffer& cb ) {
+    const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+    GSky* sky = Engine::GAPI->GetSky();
+    if ( !settings.EnableFogZoneVolumes || !settings.DrawFog || settings.FogZoneDensity <= 0.0f ) return 0;
+    if ( !sky || s_Zones.empty() ) return 0;
+
+    const XMFLOAT3 camPos = Engine::GAPI->GetCameraPosition();
+    uint32_t picked[kFogZoneMaxVolumes];
+    const uint32_t count = SelectNear( camPos, settings.FogZoneDistance, picked, kFogZoneMaxVolumes );
+    if ( !count ) return 0;
+
+    cb = {};
+    XMStoreFloat4x4( &cb.FZ_InvView, XMMatrixInverse( nullptr, Engine::GAPI->GetViewMatrixXM() ) );
+    const XMFLOAT4X4& proj = Engine::GAPI->GetProjectionMatrix();
+    cb.FZ_InvProj = XMFLOAT2( 1.0f / proj._11, 1.0f / proj._22 );
+    cb.FZ_Time = Engine::GAPI->GetTimeSeconds();
+    cb.FZ_Frame = settings.GetIsTAAEnabled() ? static_cast<float>( Engine::GAPI->GetFrameNumber() % 64 ) : 0.0f;
+    cb.FZ_CameraPos = camPos;
+    cb.FZ_Count = count;
+    cb.FZ_Speed = settings.FogZoneSpeed;
+    // Inside a colour zone the height fog already carries Gothic's override; the volume keeps only its drifting clumps
+    cb.FZ_InsideFade = 1.0f - 0.5f * std::clamp( Engine::GAPI->GetFogOverride(), 0.0f, 1.0f );
+    cb.FZ_NightFog = sky->GradeNightColor( XMFLOAT3( 0.12f, 0.18f, 0.27f ) );
+
+    const XMFLOAT3 sceneFog = sky->GetGradedFogColorMod( settings.FogColorMod );
+    const float rainMix = std::min( 1.0f, Engine::GAPI->GetRainFXWeight() * 2.0f );
+    const float fadeStart = settings.FogZoneDistance * 0.75f;
+    for ( uint32_t i = 0; i < count; ++i ) {
+        const Zone& z = s_Zones[picked[i]];
+        FogZoneVolume& v = cb.FZ_Zones[i];
+        const XMVECTOR mn = XMLoadFloat3( &z.Min ), mx = XMLoadFloat3( &z.Max );
+        XMFLOAT3 center, radius;
+        XMStoreFloat3( &center, ( mn + mx ) * 0.5f );
+        XMStoreFloat3( &radius, ( mx - mn ) * 0.5f );
+        // Gothic's far plane deep in the zone is fogRangeCenter: nearly opaque there through the mist's thick part
+        const float sigma = 4.0f / std::max( z.FogRange, 300.0f ) * settings.FogZoneDensity;
+        v.CenterSigma = XMFLOAT4( center.x, center.y, center.z, sigma );
+        v.RadiusInner = XMFLOAT4( radius.x, radius.y, radius.z, z.InnerRange );
+        // Deep mist: a scale height of a third of the box above the ground, 6 to 30 m
+        const float scaleHeight = std::clamp( ( z.Max.y - z.GroundY ) * 0.33f, 600.0f, 3000.0f );
+        v.Ground = XMFLOAT4( z.GroundY, 1.0f / scaleHeight, 0.0f, 0.0f );
+
+        XMFLOAT3 color = ZoneFogColor( z, sceneFog );
+        XMStoreFloat3( &color, XMVectorLerp( XMLoadFloat3( &color ), XMLoadFloat3( &settings.RainFogColor ), rainMix ) );
+        const XMVECTOR nearest = XMVectorClamp( XMLoadFloat3( &camPos ), mn, mx );
+        const float distance = XMVectorGetX( XMVector3Length( XMLoadFloat3( &camPos ) - nearest ) );
+        const float t = std::clamp( ( distance - fadeStart ) / std::max( 1.0f, settings.FogZoneDistance - fadeStart ), 0.0f, 1.0f );
+        v.ColorFade = XMFLOAT4( color.x, color.y, color.z, 1.0f - t * t * ( 3.0f - 2.0f * t ) );
+    }
     return count;
 }
 }

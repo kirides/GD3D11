@@ -255,6 +255,8 @@ void ShaderRegistry::Build() {
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_PFX_LowClouds>( "PS_PFX_LowClouds.hlsl" ) );
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_PFX_LowCloudComposite>( "PS_PFX_LowCloudComposite.hlsl" )
         .with_macros( sceneColorDither ) );
+    Shaders.push_back( ShaderInfo::make<PShaderID::PS_PFX_FogZones>( "PS_PFX_FogZones.hlsl" ) );
+    Shaders.push_back( ShaderInfo::make<PShaderID::PS_PFX_FogZoneComposite>( "PS_PFX_FogZoneComposite.hlsl" ) );
 
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_PFX_Tonemap>( "PS_PFX_Tonemap.hlsl" )
         .with_category(ShaderCategory::Tonemapping)

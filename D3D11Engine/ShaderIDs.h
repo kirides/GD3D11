@@ -124,6 +124,8 @@ enum class PShaderID : size_t {
     PS_PFX_Composition,
     PS_PFX_LowClouds,
     PS_PFX_LowCloudComposite,
+    PS_PFX_FogZones,
+    PS_PFX_FogZoneComposite,
     PS_PFX_BloomComposite,
     PS_FP_Diffuse,
     PS_FP_DiffuseNormalmapped,

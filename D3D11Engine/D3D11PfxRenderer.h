@@ -23,6 +23,7 @@ class D3D11PFX_SimpleSharpen;
 class D3D11PFX_ASSAO;
 
 struct HeightfogConstantBuffer;
+struct FogZoneConstantBuffer;
 
 // Downsampled/blur intermediates stay FP16 even when CompressBackBuffer makes the scene R11G11B10.
 constexpr DXGI_FORMAT DXGI_FORMAT_PFX_DOWNSAMPLED = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -70,6 +71,17 @@ public:
     /** Blends the low cloud layer onto outputRTV (premultiplied, no scene copy). */
     XRESULT CompositeLowClouds( ID3D11RenderTargetView* outputRTV, ID3D11ShaderResourceView* cloudSRV,
         ID3D11ShaderResourceView* cloudDepthSRV, ID3D11ShaderResourceView* skySRV, ID3D11ShaderResourceView* sceneDepth );
+
+    /** Fills this frame's fog zone constants (FogZones::FillConstants); false = no zone volume to draw. */
+    bool PrepareFogZones();
+
+    /** Marches the half-resolution fog zone layer (premultiplied mist, footprint depth). */
+    XRESULT RenderFogZoneLayer( ID3D11RenderTargetView* layerRTV, ID3D11RenderTargetView* depthRTV, INT2 layerSize,
+        ID3D11ShaderResourceView* sceneDepth );
+
+    /** Blends the fog zone layer onto outputRTV (premultiplied, no scene copy). */
+    XRESULT CompositeFogZones( ID3D11RenderTargetView* outputRTV, ID3D11ShaderResourceView* layerSRV,
+        ID3D11ShaderResourceView* layerDepthSRV, ID3D11ShaderResourceView* sceneDepth );
 
     /** Renders the depth-of-field effect. backbuffer = scene SRV, depthSrv sampled with normalized
         UVs, output = result RTV, resolution = working (output) resolution. */
@@ -176,6 +188,7 @@ private:
     bool BindLowCloudNoise();
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> LowCloudNoiseSRV;   // 64^3 RGBA8, filled once
     bool LowCloudNoiseFailed = false;
+    std::unique_ptr<FogZoneConstantBuffer> FogZoneCB;   // this frame's, from PrepareFogZones
 
     std::unordered_map<size_t, Microsoft::WRL::ComPtr<ID3D11SamplerState>> m_Samplers;
 };

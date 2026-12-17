@@ -2021,10 +2021,8 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
         ImGui::BeginDisabled( !settings.DrawFog );
         {
             ImGui::SameLine();
-            ImGui::BeginDisabled( !Engine::IsModernBackend() );
             ImGui::Checkbox( "Render FogZones", &settings.EnableFogZoneVolumes );
-            ImGui::EndDisabled();
-            ImGui::SetItemTooltip( "D3D12/Vulkan: Gothic's fog zones drawn as drifting mist, visible from outside the zone.\n"
+            ImGui::SetItemTooltip( "Gothic's fog zones drawn as drifting mist, visible from outside the zone.\n"
                 "Density, speed and distance: Sky window, Fog Zones." );
 
             // caution, FogRange is reduced by 0.5f (secScale - 0.5f) in D3D11PFX_HeightFog
