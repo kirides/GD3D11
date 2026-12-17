@@ -259,6 +259,9 @@ namespace Rhi {
         /** Native 16-bit shader ops (D3D12_OPTIONS4; Vulkan shaderFloat16); Polaris lacks them and rejects such DXIL,
             Pascal has no shaderFloat16. */
         bool Native16BitShaderOps = true;
+        /** ConstantBuffer<T> can be read from the bindless heap. Vulkan without update-after-bind uniform buffers for the
+            whole heap (GTX 10xx: 90) has none: GD_HEAP_CB reads those CBVs as StructuredBuffer<T> instead. */
+        bool HeapConstantBuffers = true;
         /** Root signature 1.1 (per-parameter data-static promises reach the driver). */
         bool RootSignature11 = false;
         bool GpuUploadHeap = false;

@@ -1019,7 +1019,9 @@ bool VulkanDevice::Init() {
         f12.hostQueryReset = sup12.hostQueryReset;
         f12.samplerMirrorClampToEdge = sup12.samplerMirrorClampToEdge;
         f12.bufferDeviceAddress = m_Caps.DeviceGeneratedCommands || m_Caps.DescriptorHeap;
-        m_Caps.HeapUniformBuffers = HeapUniformBuffersSupported( *info );
+        // -VKNOHEAPUBO (part of -VKPASCAL): no uniform buffers in the bindless heap, as on GTX 10xx (90 update-after-bind UBOs).
+        m_Caps.HeapUniformBuffers = HeapUniformBuffersSupported( *info ) && !CommandLineHas( "-VKPASCAL", "-vkpascal" )
+            && !CommandLineHas( "-VKNOHEAPUBO", "-vknoheapubo" );
         m_Caps.TimestampQueries = info->TimestampQueries && !CommandLineHas( "-VKNOTIMESTAMPS", "-vknotimestamps" );
 
         VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };

@@ -304,6 +304,7 @@ namespace VulkanRhi {
         m_Caps.TypedUAVLoadAdditionalFormats = ( r11g11b10.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT ) != 0;
         m_Caps.RootSignature11 = true;
         m_Caps.Native16BitShaderOps = vk.ShaderFloat16;
+        m_Caps.HeapConstantBuffers = vk.HeapUniformBuffers;
         m_Caps.ShaderStoresAllStages = vk.VertexStoresAndAtomics && vk.FragmentStoresAndAtomics;
         m_Caps.PushLayouts = vk.MaxPushConstantsSize >= 256;
         if ( !m_Caps.PushLayouts )
@@ -1818,8 +1819,11 @@ namespace VulkanRhi {
                 break;
             case Descriptor::Kind::UniformBuffer:
             case Descriptor::Kind::StorageBuffer: {
-                const VkDescriptorType type = descriptor.Type == Descriptor::Kind::UniformBuffer
+                VkDescriptorType type = descriptor.Type == Descriptor::Kind::UniformBuffer
                     ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                // No uniform buffers in the heap: the shaders read heap CBVs as StructuredBuffer<T> (GD_HEAP_CB).
+                if ( type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && !VkCaps().HeapUniformBuffers )
+                    type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
                 if ( std::find( m_MutableTypes.begin(), m_MutableTypes.end(), type ) == m_MutableTypes.end() ) return;
                 w.descriptorType = type;
                 buffer = { descriptor.Buffer, descriptor.Offset, descriptor.Range ? descriptor.Range : VK_WHOLE_SIZE };

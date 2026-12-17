@@ -687,6 +687,10 @@ namespace VulkanRhi {
         /** No mutable descriptors: the heap set is one array per descriptor type (VulkanSpirvHeapSplit.h). Decided
             at device creation, also in heap mode (its SPIR-V has no set-1 variables), which may still fall back to sets. */
         bool TypedHeap() const { return !VkCaps().MutableDescriptors; }
+        /** Bit N set for each binding N of the typed heap set (SpirvHeapSplit::Binding). */
+        uint32_t TypedHeapBindings() const {
+            return 0x3u | ( VkCaps().HeapStorageBuffers ? 0x4u : 0u ) | ( VkCaps().HeapUniformBuffers ? 0x8u : 0u );
+        }
         /** Every live command signature with root arguments runs as device-generated commands: no host mirrors. */
         bool IndirectGpuOnly() const { return VkCaps().DeviceGeneratedCommands && m_ReplaySignatures.load( std::memory_order_relaxed ) == 0; }
         std::atomic<int32_t> m_ReplaySignatures{ 0 };   // live signatures with m_NeedsReplay

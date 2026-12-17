@@ -205,6 +205,7 @@ XRESULT D3D12GraphicsEngine::Init() {
     m_DeviceCapabilities.UAVOverlap = true;
     m_DeviceCapabilities.Native16BitTextures = true;
     D3D12ShaderBackend::SetNative16Bit( caps.Native16BitShaderOps );
+    D3D12ShaderBackend::SetHeapConstantBuffers( caps.HeapConstantBuffers );
     // A GTX 1060 (Pascal, driver 582.66) hangs the device ~1 s into every world when a frame is submitted while the
     // previous one is still on the GPU: the new frame's first graphics op after the back buffer's PRESENT -> RENDER_TARGET
     // barrier never finishes, whatever that op is. A CPU wait for the previous frame before the submit avoids it (a GPU

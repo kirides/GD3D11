@@ -19,8 +19,10 @@ namespace SpirvHeapSplit {
         uint32_t Unsupported = 0;   // heap variables of a type the typed heap has no array for (texel buffers, samplers)
     };
 
-    /** Rewrites, in place, the Binding of every set-`heapSet`/binding-0 variable to its descriptor type's binding. */
-    inline Result Patch( uint32_t* code, size_t count, uint32_t heapSet = 1 ) {
+    /** Rewrites, in place, the Binding of every set-`heapSet`/binding-0 variable to its descriptor type's binding.
+        `available` has bit N set for each binding N of the layout; a variable whose binding is missing counts as
+        Unsupported (GD_HEAP_CB keeps ConstantBuffer<T> out of the heap where there is no uniform-buffer array). */
+    inline Result Patch( uint32_t* code, size_t count, uint32_t available, uint32_t heapSet = 1 ) {
         enum : uint32_t {
             OpTypeImage = 25, OpTypeArray = 28, OpTypeRuntimeArray = 29, OpTypeStruct = 30, OpTypePointer = 32,
             OpVariable = 59, OpDecorate = 71,
@@ -89,7 +91,7 @@ namespace SpirvHeapSplit {
                     if ( dim != DimBuffer ) binding = sampled == 2 ? StorageImages : SampledImages;
                 }
             }
-            if ( binding == UINT32_MAX ) { ++r.Unsupported; continue; }
+            if ( binding == UINT32_MAX || !( available & ( 1u << binding ) ) ) { ++r.Unsupported; continue; }
             if ( binding != SampledImages ) {
                 code[bind->second] = binding;
                 r.Changed = true;
@@ -98,5 +100,7 @@ namespace SpirvHeapSplit {
         return r;
     }
 
-    inline Result Patch( std::vector<uint32_t>& code, uint32_t heapSet = 1 ) { return Patch( code.data(), code.size(), heapSet ); }
+    inline Result Patch( std::vector<uint32_t>& code, uint32_t available, uint32_t heapSet = 1 ) {
+        return Patch( code.data(), code.size(), available, heapSet );
+    }
 }

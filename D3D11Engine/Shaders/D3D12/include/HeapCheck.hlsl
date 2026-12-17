@@ -36,6 +36,16 @@ uint GdHeapCheck( uint index, uint srcLine ) {
 
 #endif
 
+// A constant buffer from the heap: GD_HEAP_CB( T, name, i ); then name.Member as with ConstantBuffer<T>.
+// GD_HEAP_CB_STRUCTURED (Vulkan without uniform buffers in the heap, GTX 10xx) reads the CBV as a one-element
+// StructuredBuffer<T> instead; the RHI writes heap CBVs as storage buffers there. T must lay out the same both ways:
+// no member may cross a 16-byte boundary (cbuffer packing), so pair float3 with a scalar and float2 with float2.
+#if GD_HEAP_CB_STRUCTURED
+#define GD_HEAP_CB( T, name, i ) StructuredBuffer<T> name##_GdSb = GD_HEAP( i ); const T name = name##_GdSb[0]
+#else
+#define GD_HEAP_CB( T, name, i ) ConstantBuffer<T> name = GD_HEAP( i )
+#endif
+
 // Raw heap buffers that cross a function boundary. Native Vulkan descriptor heaps (GD_NATIVE_HEAP, DXC
 // -fspv-use-descriptor-heap) lower heap buffers to pointers that cannot be passed to or returned from a function, so
 // there GD_HEAP_BAB(i) is a slot handle whose Load* methods index the heap at each use. Elsewhere it is the

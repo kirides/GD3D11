@@ -43,7 +43,7 @@ struct TransparencyWeather {
 
 TransparencyWeather LoadTransparencyWeather( uint index )
 {
-    ConstantBuffer<TransparencyFrameData> cb = GD_HEAP( index );
+    GD_HEAP_CB( TransparencyFrameData, cb, index );
     TransparencyWeather w;
     w.RainViewProj = cb.RainViewProj;
     w.RainMapIndex = cb.RainMapIndex;
@@ -77,7 +77,7 @@ struct HeightfogData {
 
 TransparencyFrameData LoadTransparencyFrame( uint index )
 {
-    ConstantBuffer<TransparencyFrameData> cb = GD_HEAP( index );
+    GD_HEAP_CB( TransparencyFrameData, cb, index );
     TransparencyFrameData d;
     d.OpaqueSceneIndex = cb.OpaqueSceneIndex;
     d.HeightfogIndex = cb.HeightfogIndex;
@@ -93,7 +93,7 @@ float3 ApplyTransparencyFog( TransparencyFrameData tf, uint mode, float3 color, 
     if ( tf.FogActive == 0 || mode == TF_MODE_OFF )
         return color;
 
-    ConstantBuffer<HeightfogData> hf = GD_HEAP( tf.HeightfogIndex );
+    GD_HEAP_CB( HeightfogData, hf, tf.HeightfogIndex );
     float3 rel = worldPos - hf.CameraPosition;
     rel.y -= hf.FogHeight;
 
@@ -112,7 +112,7 @@ float3 ApplyTransparencyFog( TransparencyFrameData tf, uint mode, float3 color, 
     [branch]
     if ( mode == TF_MODE_MODULATE ) return lerp( color, 1.0, coverage );
 
-    ConstantBuffer<AtmosphereData> atmo = GD_HEAP( tf.AtmosphereIndex );
+    GD_HEAP_CB( AtmosphereData, atmo, tf.AtmosphereIndex );
     // World position minus the FogHeight shift, as HeightFog.hlsl: the scattering function subtracts the camera itself.
     float3 fogColor = ApplyAtmosphericScatteringGround( atmo, rel + hf.CameraPosition, hf.FogColorMod, true );
     fogColor = lerp( fogColor, hf.NightFog.w > 0.5 ? hf.NightFog.rgb : float3( 0.12, 0.18, 0.27 ), saturate( -atmo.AC_LightPos.y * 4.0 ) );

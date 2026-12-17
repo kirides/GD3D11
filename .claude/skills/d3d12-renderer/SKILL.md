@@ -89,7 +89,7 @@ the engine call into it.
 | `-D3D12GBV`, `-D3D12GBVPASSES`, `-D3D12MEMLOG` | GPU-based validation (full GBV can TDR; PASSES limits it to named GPU scopes), memory log |
 | `-VKVALIDATION` / `-VKNOVALIDATION` | Vulkan validation (needs a registered **32-bit** layer; check Log.txt says it loaded) |
 | `-VKNODGC`, `-VKDESCHEAP`, `-VKMEMLOG`, `-VKAFTERMATH` | CPU indirect replay, native descriptor heaps, memory log, Aftermath |
-| `-VKNOMUTABLE`, `-VKNOFP16`, `-VKPASCAL` | force the GTX 10xx paths on any GPU: typed bindless heap (one array per descriptor type, `VulkanSpirvHeapSplit.h` rewrites heap bindings), SPIR-V without 16-bit types; `-VKPASCAL` = both |
+| `-VKNOMUTABLE`, `-VKNOFP16`, `-VKNOHEAPUBO`, `-VKPASCAL` | force the GTX 10xx paths on any GPU: typed bindless heap (one array per descriptor type, `VulkanSpirvHeapSplit.h` rewrites heap bindings), SPIR-V without 16-bit types, no heap UBO array (`GD_HEAP_CB` reads heap CBVs as `StructuredBuffer<T>`, macro `GD_HEAP_CB_STRUCTURED`; never declare `ConstantBuffer<T> x = GD_HEAP(i)` directly); `-VKPASCAL` = all three |
 | `-GPUNOWORLDSTREAM`, `-GPUNOSKELINST`, `-GPUNOVISMATLOOP` | A/B switches for the world stream, skinned instancing, resolve material loop |
 
 Never quote timers from validation runs. For small A/Bs prefer in-launch toggles (automation `skelinst`,

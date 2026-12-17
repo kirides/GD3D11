@@ -145,6 +145,7 @@ namespace {
     bool g_SceneColor11 = false;   // scene colour is R11G11B10_FLOAT: the gradient passes dither (SetSceneColorR11G11B10)
     bool g_Native16Bit = true;   // false on Polaris-class GPUs (DXIL) and without shaderFloat16 (SPIR-V: Pascal)
     bool g_PushLayouts = true;   // SPIR-V only: Rhi::Caps::PushLayouts
+    bool g_HeapConstantBuffers = true;   // SPIR-V only: Rhi::Caps::HeapConstantBuffers
     std::mutex g_ShaderIdMutex;
     std::unordered_map<uint32_t, std::string> g_ShaderIds;
 
@@ -881,6 +882,8 @@ bool D3D12ShaderBackend::CompileImpl( const std::string& fileName, const char* e
     if ( !g_Native16Bit ) macros.push_back( { "USE_FP16_LIGHTING", "0" } );   // also keys the cache
     // The root signatures ignore their fixed push offsets then: every block a uniform buffer, so the cbuffers stay (PushLayout.hlsli).
     if ( il == ShaderIL::SPIRV && !g_PushLayouts ) macros.push_back( { "GD_PUSH_LAYOUT_OFF", "1" } );
+    // No uniform-buffer array in the heap: GD_HEAP_CB reads heap CBVs as StructuredBuffer<T> (include/HeapCheck.hlsl).
+    if ( il == ShaderIL::SPIRV && !g_HeapConstantBuffers ) macros.push_back( { "GD_HEAP_CB_STRUCTURED", "1" } );
     // Native descriptor heaps (also keys the cache, stride included: it is baked into the SPIR-V).
     char heapStride[16] = {};
     if ( il == ShaderIL::SPIRV && g_NativeHeapStride ) {
@@ -940,6 +943,10 @@ void D3D12ShaderBackend::SetNative16Bit( bool enabled ) {
 
 void D3D12ShaderBackend::SetPushLayouts( bool enabled ) {
     g_PushLayouts = enabled;
+}
+
+void D3D12ShaderBackend::SetHeapConstantBuffers( bool enabled ) {
+    g_HeapConstantBuffers = enabled;
 }
 
 void D3D12ShaderBackend::SetNativeDescriptorHeap( uint32_t stride ) {

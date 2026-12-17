@@ -79,6 +79,9 @@ public:
     static void SetSceneColorR11G11B10( bool enabled );
     // false: DXIL and SPIR-V compile without -enable-16bit-types and with USE_FP16_LIGHTING=0. Set before the first compile.
     static void SetNative16Bit( bool enabled );
+    // false: SPIR-V compiles with GD_HEAP_CB_STRUCTURED (heap CBVs read as StructuredBuffer<T>), as
+    // Rhi::Caps::HeapConstantBuffers says. Set before the first compile.
+    static void SetHeapConstantBuffers( bool enabled );
     // false: SPIR-V compiles with GD_PUSH_LAYOUT_OFF (include/PushLayout.hlsli), as Rhi::Caps::PushLayouts says. Set before the first compile.
     static void SetPushLayouts( bool enabled );
     // Non-zero: SPIR-V lowers ResourceDescriptorHeap onto VK_EXT_descriptor_heap (-fspv-use-descriptor-heap) with this
