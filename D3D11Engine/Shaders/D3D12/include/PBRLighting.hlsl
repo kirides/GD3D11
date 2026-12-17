@@ -799,15 +799,24 @@ float3 ComputeSunLightingPBR( float3 wpos, float3 N, float3 albedo, float vertLi
             float irrLum = dot( irr, lumW );
             irr = max( irrLum + ( irr - irrLum ) * DdgiSaturation, 0.0 );   // GI Saturation
             float rLum = dot( towardR.rgb, lumW );
-            float3 roomR = max( rLum + ( towardR.rgb - rLum ) * DdgiSaturation, 0.0 ) * DdgiIntensity;
+            // The room reflects only what stands out of the flat ambient every probe hit gives off (torches, spells,
+            // sunlit bounce): that flat grey, reflected with a dielectric's untinted Fresnel, put a cold plastic
+            // sheen on stone floors and the undersides of leaves.
+            float3 roomR = max( towardR.rgb - DdgiFlatAmbient(), 0.0 );
+            rLum = dot( roomR, lumW );
+            roomR = max( rLum + ( roomR - rLum ) * DdgiSaturation, 0.0 ) * DdgiIntensity;
             float3 indirect = irr * DdgiIntensity * albedo * DiffuseKd( albedo, metallic ) * ( shadowAO * ssao );
-            indirect += roomR * SpecularEnvWeight( N, V, albedo, roughness, metallic, shadowAO * ssao ) * ( 1.0 - towardR.a );
-            if ( SkySpecularIndex != 0xFFFFFFFFu && towardR.a > 0.0 )
-                indirect += EvaluateSkySpecular( N, V, albedo, roughness, metallic, shadowAO * ssao ) * ( SkyIblIntensity * towardR.a );
+            // The darkening floor holds the diffuse ambient up; scaling the reflections with it brightened the sheen too
             float floorLum = dot( ambientSun, lumW ) * ( 1.0 - DdgiMaxDarkening );
             float indirectLum = dot( indirect, lumW );
             if ( indirectLum < floorLum )
                 indirect = indirectLum > 1e-5 ? indirect * ( floorLum / indirectLum ) : ambientSun * ( 1.0 - DdgiMaxDarkening );
+            indirect += roomR * SpecularEnvWeight( N, V, albedo, roughness, metallic, shadowAO * ssao ) * ( 1.0 - towardR.a );
+            // Sky reflection no stronger than without the probes: the probes' open-sky share toward R knows nothing of
+            // the cover above the surface (vertex light, occlusion map), which kept the sky off leaf undersides.
+            const float skyR = min( towardR.a, skyVis );
+            if ( SkySpecularIndex != 0xFFFFFFFFu && skyR > 0.0 )
+                indirect += EvaluateSkySpecular( N, V, albedo, roughness, metallic, shadowAO * ssao ) * ( SkyIblIntensity * skyR );
             ambientSun = lerp( ambientSun, indirect, ddgiWeight );
         }
     }
