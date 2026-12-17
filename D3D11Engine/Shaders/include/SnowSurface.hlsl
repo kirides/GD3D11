@@ -238,28 +238,30 @@ void ApplyGrassSnowAt( float cover, float reach, float3 camPos, float3 wpos, ino
 float3 ApplySnowLightAt( float3 rgb, float3 camPos, float3 wpos, float3 sunLinear, float3 sunDir, float shadow, float worldAO )
 {
     [branch]
-    if ( g_SnowLit <= 0.0 ) return rgb;
-    const float3 N = g_SnowLitN;
-    const float ndl = dot( N, sunDir );
-    const float wrap = saturate( ( ndl + 0.35 ) / 1.35 ) - saturate( ndl );   // what a 0.35 wrap adds over plain N.L
-    const float sss = 0.07 * lerp( 0.3, 1.0, shadow );                        // light coming back out of the snow
-    rgb += g_SnowLitAlbedo * ( 1.0 / 3.14159265 ) * sunLinear * ( g_SnowLit * worldAO * ( wrap * 0.8 * shadow + sss ) );
-
-    // Glints: one candidate crystal per 2.5 cm cell, ~4% of them lit, jittered round points (no square grid), facing the
-    // viewer; only within ~12 m, in sunlight, where the cover is closed.
-    const float dist = distance( wpos, camPos );
-    [branch]
-    if ( shadow > 0.02 && dist < 1200.0 && g_SnowLit > 0.3 )
+    if ( g_SnowLit > 0.0 )
     {
-        const float2 sc = wpos.xz * 0.4 + float2( wpos.y * 0.31, -wpos.y * 0.27 );
-        const float2 cellId = floor( sc );
-        const float2 jitter = float2( SnowHash( cellId ), SnowHash( cellId + 71.3 ) ) * 2.0 - 1.0;
-        const float dotMask = 1.0 - smoothstep( 0.0, 0.22, length( frac( sc ) - ( 0.5 + jitter * 0.3 ) ) );
-        const float lit = smoothstep( 0.955, 0.985, SnowHash( cellId + 13.1 ) );
-        const float3 V = normalize( camPos - wpos );
-        const float facing = pow( saturate( dot( N, V ) ), 0.6 ) * saturate( ndl * 4.0 );
-        const float glint = dotMask * lit * facing * shadow * smoothstep( 0.3, 0.8, g_SnowLit ) * ( 1.0 - smoothstep( 500.0, 1200.0, dist ) );
-        rgb += sunLinear * ( glint * 0.6 );
+        const float3 N = g_SnowLitN;
+        const float ndl = dot( N, sunDir );
+        const float wrap = saturate( ( ndl + 0.35 ) / 1.35 ) - saturate( ndl );   // what a 0.35 wrap adds over plain N.L
+        const float sss = 0.07 * lerp( 0.3, 1.0, shadow );                        // light coming back out of the snow
+        rgb += g_SnowLitAlbedo * ( 1.0 / 3.14159265 ) * sunLinear * ( g_SnowLit * worldAO * ( wrap * 0.8 * shadow + sss ) );
+
+        // Glints: one candidate crystal per 2.5 cm cell, ~4% of them lit, jittered round points (no square grid), facing
+        // the viewer; only within ~12 m, in sunlight, where the cover is closed.
+        const float dist = distance( wpos, camPos );
+        [branch]
+        if ( shadow > 0.02 && dist < 1200.0 && g_SnowLit > 0.3 )
+        {
+            const float2 sc = wpos.xz * 0.4 + float2( wpos.y * 0.31, -wpos.y * 0.27 );
+            const float2 cellId = floor( sc );
+            const float2 jitter = float2( SnowHash( cellId ), SnowHash( cellId + 71.3 ) ) * 2.0 - 1.0;
+            const float dotMask = 1.0 - smoothstep( 0.0, 0.22, length( frac( sc ) - ( 0.5 + jitter * 0.3 ) ) );
+            const float lit = smoothstep( 0.955, 0.985, SnowHash( cellId + 13.1 ) );
+            const float3 V = normalize( camPos - wpos );
+            const float facing = pow( saturate( dot( N, V ) ), 0.6 ) * saturate( ndl * 4.0 );
+            const float glint = dotMask * lit * facing * shadow * smoothstep( 0.3, 0.8, g_SnowLit ) * ( 1.0 - smoothstep( 500.0, 1200.0, dist ) );
+            rgb += sunLinear * ( glint * 0.6 );
+        }
     }
     return rgb;
 }

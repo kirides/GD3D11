@@ -12,6 +12,11 @@ public:
     struct Pose {
         uint32_t Offset = 0;   ///< into the packed buffers; the previous-frame pose sits at the same offset
         uint32_t Count = 0;    ///< 0 when the model has no nodes
+        /** The rest (bind) pose palette for the snow on characters (SnowTracks::RestPose), Count matrices at RestOffset;
+            only while ground snow is on. RestMaxY > RestMinY when present (the rest nodes' height range). */
+        uint32_t RestOffset = 0;
+        float RestMinY = 0.0f;
+        float RestMaxY = 0.0f;
     };
 
     D3D11SkeletalPoseCache();
@@ -20,7 +25,7 @@ public:
     /** Forgets the previous frame's poses; the GPU buffers stay allocated. */
     void BeginFrame();
 
-    /** This frame's pose of the vob, gathered on first use. */
+    /** This frame's pose of the vob, gathered on first use; with the rest palette while ground snow is on. */
     Pose Acquire( SkeletalVobInfo* vi, zCModel* model );
 
     /** Uploads the poses acquired since the last flush. False when the structured buffers are unavailable. */

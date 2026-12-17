@@ -6,6 +6,7 @@ static const int NUM_MAX_BONES = 96;
 
 #include "Globals_VS_ExConstants.h"
 #include "MaterialFx.h"
+#include <include/SnowSurface.hlsl>   // SkinSnowRestMask, shared with D3D12's SkinVertices.hlsl
 
 cbuffer Matrices_PerFrame : register( b0 )
 {
@@ -27,6 +28,10 @@ cbuffer BoneTransformRange : register( b2 )
 	uint BT_PrevBoneOffset;
 	uint BT_BoneCount;
 	uint BT_UseStructuredBones;
+	uint BT_RestOffset;      // rest (bind) pose palette for the snow on characters (D3D11SkeletalPoseCache)
+	uint BT_ActorWeather;    // snow | wetness << 16 as halves (SnowTracks::ActorWeather); ~0 = not simulated
+	float BT_RestMinY;       // rest nodes' height range; BT_RestMaxY > BT_RestMinY when the palette is there
+	float BT_RestMaxY;
 };
 
 #define BT_CURR(idx) BoneTransforms[BT_BoneOffset + (idx)]
@@ -143,7 +148,26 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	
 	//Output.vPosition = float4(Input.vPosition, 1);
 	Output.vPosition = mul(float4(positionWorld,1), frame.M_ViewProj);
-	Output.vTexcoord2 = Input.vTex1;
+	// Skinned: PS_Diffuse's snow takes the character path (include/SnowD3D11.h SNOW_SKINNED_FLAG). x = where snow can
+	// sit (the rest-pose mask, quantized to 2 bits as D3D12 stores it), y = -1000 - the character's own snow, or
+	// -1000 + 0.25 when it is not simulated (the per-frame dusting).
+	float restMask = 0.0f;
+	float tagY = -1000.0f + 0.25f;
+#if SKINNING_STRUCTURED
+	[branch]
+	if ( BT_RestMaxY > BT_RestMinY )
+	{
+		float3 restPos = float3( 0, 0, 0 );
+		[unroll]
+		for ( int r = 0; r < 4; ++r )
+			restPos += Input.Weights[r] * mul( float4( Input.vPosition[r].xyz, 1.0f ), BoneTransforms[BT_RestOffset + Input.BoneIndices[r]] ).xyz;
+		const float3 restNormal = mul( Input.vNormal, (float3x3)BoneTransforms[BT_RestOffset + Input.BoneIndices.x] );
+		restMask = round( SkinSnowRestMask( restPos, restNormal, float2( BT_RestMinY, BT_RestMaxY ) ) * 3.0f ) / 3.0f;
+	}
+	if ( BT_ActorWeather != 0xFFFFFFFFu )
+		tagY = -1000.0f - max( f16tof32( BT_ActorWeather & 0xFFFFu ), 0.0f );
+#endif
+	Output.vTexcoord2 = float2( restMask, tagY );
 	Output.vTexcoord = Input.vTex1 + TexAniOffset;
 	Output.vDiffuse  = cbInstance.PI_ModelColor;
 	Output.vDiffuse.w  = cbInstance.PI_Pad1.x;

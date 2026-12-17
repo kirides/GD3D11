@@ -2,6 +2,26 @@
 // flags them in the G-buffer as a negative specular power.
 static const float IGNORE_SUN_LIGHT = 200.0f / 255.0f;
 
+// Ground snow (include/SnowD3D11.h) rides in the G-buffer's specular power: |power| >= SNOW_SPEC_FLAG marks a snowy
+// fragment, its snow-light amount (g_SnowLit, 0..1) above it; the power itself is then the snow's own. The sign still
+// says ignoreSunLight. The sun pass uses the amount for the light on snow and keeps the wetness off it.
+static const float SNOW_SPEC_FLAG = 4096.0f;
+static const float SNOW_SPEC_RANGE = 2048.0f;
+static const float SNOW_SPEC_POWER = 6.0f;
+
+float EncodeSnowSpecPower( float specPower, float snowLit )
+{
+	return snowLit > 0.0f ? SNOW_SPEC_FLAG + saturate( snowLit ) * SNOW_SPEC_RANGE : specPower;
+}
+
+// |gbuffer.y| -> the Blinn-Phong power, and the snow-light amount (0 = no snow)
+float DecodeSpecPower( float storedPower, out float snowLit )
+{
+	const float p = abs( storedPower );
+	snowLit = p >= SNOW_SPEC_FLAG ? saturate( ( p - SNOW_SPEC_FLAG ) / SNOW_SPEC_RANGE ) : 0.0f;
+	return p >= SNOW_SPEC_FLAG ? SNOW_SPEC_POWER : p;
+}
+
 struct DEFERRED_PS_OUTPUT
 {
 	float4 vDiffuse : SV_TARGET0;

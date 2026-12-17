@@ -146,7 +146,11 @@ public:
     void SelectPointShadowTechnique( EPointShadowTechnique want );
     IPointShadowTechnique* GetPointShadowTechnique() const { return m_PointTechnique.get(); }
     XRESULT DrawWorldShadow();
+    /** The rain/sky occlusion map: drawn at most once per frame, while it rains or ground snow lies (the snow is
+        limited by it too, SnowTracks::ShadedCover). The deferred G-buffer pass draws it first when snow needs it. */
     XRESULT DrawRainShadowmap();
+    /** The rain map holds this frame's occluders (DrawRainShadowmap ran this frame). */
+    bool RainShadowmapDrawnThisFrame() const;
     XRESULT DrawPointlightLights(std::vector<VobLightInfo*>& lights, RenderToTextureBuffer& color, RenderToTextureBuffer& normals, RenderToTextureBuffer
                                  & specular, ID3D11ShaderResourceView* depthSRV);
 
@@ -230,6 +234,7 @@ private:
     // per-frame-deformed caster.
     std::array<bool, MAX_CSM_CASCADES> m_CascadeHasAnimatedCaster = {};
     XMFLOAT3 m_WorldShadowPos;
+    size_t m_RainMapFrame = static_cast<size_t>( -1 );   // GetFrameNumber of the last DrawRainShadowmap
 
     std::unique_ptr<D3D11TiledDeferredShading> m_TiledDeferred;
 

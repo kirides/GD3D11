@@ -12,6 +12,7 @@
 // shadowCmp.
 
 #include "../../include/SnowSurface.hlsl"
+#include "../../include/RainWetnessSample.h"   // SampleRainReachOneTap
 
 float SnowPatchNoise( float3 wpos ) { return SnowPatchNoiseFrom( wpos, CamPosWS ); }
 
@@ -50,14 +51,6 @@ void ApplyGrassSnow( float3 wpos, inout float3 albedo )
     [branch]
     if ( SnowCover <= 0.0 || RainShadowIndex == 0xffffffffu ) return;
     Texture2D rainMap = GD_HEAP( RainShadowIndex );
-    float4 clip = mul( float4( wpos, 1.0 ), RainViewProj );
-    float2 uv = clip.xy * float2( 0.5, -0.5 ) + 0.5;
-    float reach = 1.0;   // outside the rain camera: open sky, as SampleRainReach
-    if ( all( uv >= 0.0 ) && all( uv <= 1.0 ) && clip.z >= 0.0 && clip.z <= 1.0 )
-    {
-        float zPerWorld = length( float3( RainViewProj._13, RainViewProj._23, RainViewProj._33 ) );
-        reach = rainMap.SampleCmpLevelZero( shadowCmp, uv, clip.z - ( 0.0001 + 100.0 * zPerWorld ) );
-    }
-    ApplyGrassSnowAt( SnowCover, reach, CamPosWS, wpos, albedo );
+    ApplyGrassSnowAt( SnowCover, SampleRainReachOneTap( rainMap, shadowCmp, RainViewProj, wpos ), CamPosWS, wpos, albedo );
 #endif
 }

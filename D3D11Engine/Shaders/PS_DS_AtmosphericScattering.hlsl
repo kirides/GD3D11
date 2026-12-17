@@ -80,6 +80,7 @@ Texture2D TX_FarField : register(t21);
 
 #include "ShadowSampling.h"
 #include "include/RainWetnessSample.h"
+#include "include/SnowSurface.hlsl"   // ApplySnowLightAt: the light on snow, shared with D3D12
 #include "include/FarField.h"
 
 
@@ -110,13 +111,14 @@ float CalcBlinnPhongLighting(float3 N, float3 H)
 
 
 /** Rain wetness for the sun/ambient term: rippled normal, darker albedo, and the water-film surface for PSMain. */
-WetSurface ApplySceneWettness(float3 wsPosition, float3 vsPosition, inout float3 vsNormal, inout float3 diffuse, inout float specIntensity, inout float specPower)
+WetSurface ApplySceneWettness(float3 wsPosition, float3 vsPosition, inout float3 vsNormal, inout float3 diffuse, inout float specIntensity, inout float specPower, float snow)
 {
     float3 wsNormal = normalize(mul(vsNormal, (float3x3)SQ_InvView));
     float3 wsGeomNormal = normalize(mul(GeomNormalFromDerivativesVS(vsPosition, vsNormal), (float3x3)SQ_InvView));
 
     // Wide, world-sized soft filter so occluders fade the ground damp instead of stamping their outline.
-    float reach = ComputeRainWetness(wsPosition, TX_RainShadowmap, SS_Comp, SQ_RainViewProj) * AC_SceneWettness;
+    // Snow lies over the wet ground: the film, puddles and sheen scale with what it leaves (as on D3D12)
+    float reach = ComputeRainWetness(wsPosition, TX_RainShadowmap, SS_Comp, SQ_RainViewProj) * AC_SceneWettness * (1.0f - snow);
     WetSurface wet = EvaluateWetSurface(reach, wsNormal, wsGeomNormal, wsPosition, length(vsPosition),
         TX_Distortion, SS_Linear, AC_Time, AC_RainFXWeight);
 
@@ -171,7 +173,8 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
 	bool focused = gb3.x < 0.0f;
     float specIntensity = focused ? (-gb3.x - 0.001f) : gb3.x;
     const bool ignoreSun = gb3.y < 0.0f;
-    float specPower = abs(gb3.y);
+    float snowLit;   // ground snow on this pixel (PS_Diffuse, include/SnowD3D11.h)
+    float specPower = DecodeSpecPower(gb3.y, snowLit);
 	
 #if SHD_ENABLE
 	// CSM: Use soft cascaded shadow map with configurable softness
@@ -204,7 +207,7 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
     float localWettness = 0.0f;
 
 #ifdef APPLY_RAIN_EFFECTS
-    WetSurface wet = ApplySceneWettness(wsPosition, vsPosition, normal, diffuse.rgb, specIntensity, specPower);
+    WetSurface wet = ApplySceneWettness(wsPosition, vsPosition, normal, diffuse.rgb, specIntensity, specPower, snowLit);
     localWettness = wet.wetness;
 #endif
 	// Compute specular lighting
@@ -267,6 +270,19 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
 
     // Indirect night light, so faces the moon misses don't sink to black
     litPixel += diffuse.rgb * SQ_NightFill.rgb * worldAO;
+
+    // Light on snow (include/SnowSurface.hlsl, as on D3D12): the sun's diffuse wraps past the terminator, a little
+    // comes back out of the snow in shadow, crystals glint near the camera. D3D11's sun term has no 1/pi, so the
+    // light goes in times pi to keep the same ratio to it.
+    [branch]
+    if (snowLit > 0.0f && !ignoreSun)
+    {
+        g_SnowLit = snowLit;
+        g_SnowLitN = normalize(mul(normal, (float3x3)SQ_InvView));
+        g_SnowLitAlbedo = diffuse.rgb;
+        const float3 snowSun = (SQ_MoonLight.w > 0.5f ? SQ_MoonLight.rgb : lightColor.rgb * lightColor.a) * 3.14159265f;
+        litPixel = ApplySnowLightAt(litPixel, SQ_InvView[3].xyz, wsPosition, snowSun, SQ_LightDirectionWS, shadow, worldAO * ssao);
+    }
 
 #ifdef APPLY_RAIN_EFFECTS
     // Water film: sun and moon streaks plus the sky reflected at grazing angles.

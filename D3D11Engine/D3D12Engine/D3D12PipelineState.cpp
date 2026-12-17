@@ -2914,7 +2914,7 @@ bool D3D12PipelineState::CreateSnowTracks() {
     if ( !device ) return false;
     SnowTracks = {};
     D3D12RootLayout& rs = Layout( "SnowTracks" );
-    rs.AddConstants( 0, 30, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 SnowTracksCB (rects, counts, rain camera, bindless indices)
+    rs.AddConstants( 0, 32, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 SnowTracksCB (D3D12SnowTracks::Consts) (rects, counts, rain camera, bindless indices)
     if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )
         return false;
 

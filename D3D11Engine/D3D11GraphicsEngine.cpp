@@ -75,6 +75,9 @@
 #include "MaterialFx.h"
 #include "MaterialLayers.h"
 #include "ParticleWeather.h"
+#include "SnowTracks.h"
+#include "SnowTrackMap.h"
+#include "D3D11SnowTracks.h"
 #include "StaticLightFarField.h"
 #include "SkeletalNodeAttachments.h"
 
@@ -2761,6 +2764,70 @@ XRESULT  D3D11GraphicsEngine::DrawSkeletalVertexNormals( SkeletalVobInfo* vi,
     return XR_SUCCESS;
 }
 
+/** A pose's bone ranges for VS_ExSkeletal, with the snow on the character: its rest palette and its own weather */
+static VS_ExConstantBuffer_SkeletalBoneRange SkeletalBoneRange( const SkeletalVobInfo* vi, const D3D11SkeletalPoseCache::Pose& pose ) {
+    VS_ExConstantBuffer_SkeletalBoneRange range = {};
+    range.BoneOffset = pose.Offset;
+    range.PrevBoneOffset = pose.Offset;
+    range.BoneCount = pose.Count;
+    range.UseStructuredBones = 1u;
+    range.RestOffset = pose.RestOffset;
+    range.RestMinY = pose.RestMinY;
+    range.RestMaxY = pose.RestMaxY;
+    range.ActorWeather = SnowTracks::ActorWeather( vi->VobHandle );
+    return range;
+}
+
+void D3D11GraphicsEngine::BindSnowResources() {
+    const GothicRendererSettings& settings = Engine::GAPI->GetRendererState().RendererSettings;
+    SnowConstantBuffer sn = {};
+    sn.SN_Cover = SnowTracks::ShadedCover();
+    // The snow is limited by the rain map (no snow under roofs), and the characters' sky exposure is read from it:
+    // draw it now if the lighting has not yet
+    const bool probes = settings.ActorSnow && !SnowTracks::Probes().empty() && !FeatureLevel10Compatibility;
+    if ( ( sn.SN_Cover > 0.0f || probes ) && ShadowMaps && !ShadowMaps->RainShadowmapDrawnThisFrame() ) {
+        ShadowMaps->DrawRainShadowmap();
+        SetDefaultStates();
+        SetViewport( ViewportInfo( 0, 0, GetResolution() ) );
+    }
+    const bool rainValid = ShadowMaps && ShadowMaps->RainShadowmapDrawnThisFrame();
+    XMStoreFloat4x4( &sn.SN_InvView, XMMatrixInverse( nullptr, Engine::GAPI->GetViewMatrixXM() ) );
+    const auto& rainCam = Effects->GetRainShadowmapCameraRepl();
+    XMStoreFloat4x4( &sn.SN_RainViewProj, XMLoadFloat4x4( &rainCam.ProjectionReplacement ) * XMLoadFloat4x4( &rainCam.ViewReplacement ) );
+    XMStoreFloat3( &sn.SN_CamPos, Engine::GAPI->GetCameraPositionXM() );
+    sn.SN_RainValid = rainValid ? 1u : 0u;
+
+    // Footprints and actor probes, once per frame before the first pass that reads them (shared planner: SnowTrackMap)
+    if ( m_SnowTracksFrame != Engine::GAPI->GetFrameNumber() ) {
+        m_SnowTracksFrame = Engine::GAPI->GetFrameNumber();
+        const bool wanted = ( settings.GroundSnow && settings.SnowFootprints ) || settings.ActorSnow;
+        if ( wanted && !m_SnowTracks ) m_SnowTracks = std::make_unique<D3D11SnowTracks>();
+        if ( m_SnowTracks ) {
+            m_SnowTracks->Run( *this, settings, rainValid ? Effects->GetRainShadowmap()->GetShaderResView().Get() : nullptr, sn.SN_RainViewProj );
+        }
+    }
+    const D3D11SnowTracks::ShadeConstants prints = m_SnowTracks ? m_SnowTracks->Shading() : D3D11SnowTracks::ShadeConstants{};
+    sn.SN_PrintDepth = SnowTrackMap::PrintDepth( sn.SN_Cover, settings.GroundSnowDepth );
+    sn.SN_PrintValid = prints.srv && sn.SN_PrintDepth > 0.0f ? 1u : 0u;
+    sn.SN_PrintFill = prints.fill;
+    sn.SN_PrintOrigin[0] = prints.originTexel[0];
+    sn.SN_PrintOrigin[1] = prints.originTexel[1];
+
+    ConstantBufferPool* pool = GetConstantBufferPool();
+    pool->BindPS( kSnowCbSlot, pool->Allocate( &sn, sizeof( sn ) ) );
+    ID3D11ShaderResourceView* srvs[2] = {
+        rainValid ? Effects->GetRainShadowmap()->GetShaderResView().Get() : nullptr,
+        sn.SN_PrintValid ? prints.srv : nullptr,
+    };
+    Context->PSSetShaderResources( kSnowRainMapSlot, 2, srvs );
+    if ( rainValid && ShadowMaps ) ShadowMaps->BindSampler( Context.Get(), 2 );
+}
+
+void D3D11GraphicsEngine::UnbindSnowResources() {
+    ID3D11ShaderResourceView* none[2] = {};
+    Context->PSSetShaderResources( kSnowRainMapSlot, 2, none );
+}
+
 /** Draws a skeletal mesh */
 XRESULT D3D11GraphicsEngine::DrawSkeletalMesh( SkeletalVobInfo* vi,
     const std::span<XMFLOAT4X4> transforms, float4 color, const XMFLOAT4X4& world, float fatness ) {
@@ -2794,7 +2861,7 @@ XRESULT D3D11GraphicsEngine::DrawSkeletalMesh( SkeletalVobInfo* vi,
             ActiveVS->BindResource( "BoneTransforms", m_SkeletalPoses->GetBonesSRV() );
             ActiveVS->BindResource( "PrevBoneTransforms", m_SkeletalPoses->GetPrevBonesSRV() );
 
-            const VS_ExConstantBuffer_SkeletalBoneRange range = { pose.Offset, pose.Offset, pose.Count, 1u };
+            const VS_ExConstantBuffer_SkeletalBoneRange range = SkeletalBoneRange( vi, pose );
             ActiveVS->UpdateBuffer( "BoneTransformRange", &range, sizeof( range ) );
         }
     }
@@ -3184,9 +3251,7 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
                 model->UpdateMeshLibTexAniState();
             }
 
-            XMMATRIX scale = XMMatrixScalingFromVector( model->GetModelScaleXM() );
-
-            XMMATRIX xmWorld = vi->Vob->GetWorldMatrixXM() * scale;
+            XMMATRIX xmWorld = SnowTracks::SkeletalWorld( vi, model );   // sunk into deep ground snow
             XMFLOAT4X4 world; XMStoreFloat4x4( &world, xmWorld );
             float fatness = model->GetModelFatness();
 
@@ -3216,7 +3281,7 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
                     BindDynamicCBToVertexShader(perInstanceCb, AllocateDynamicCB(&cb2));
 
                     if ( useStructuredBones ) {
-                        const VS_ExConstantBuffer_SkeletalBoneRange range = { pose.Offset, pose.Offset, pose.Count, 1u };
+                        const VS_ExConstantBuffer_SkeletalBoneRange range = SkeletalBoneRange( vi, pose );
                         BindDynamicCBToVertexShader(boneRangeCb, AllocateDynamicCB(&range));
                     } else {
                         // Copy bones
@@ -4070,6 +4135,8 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
     FrameWaterSurfaces[1].clear();
     m_FrameGeometryCache.Reset();
     m_SkeletalPoses->BeginFrame();
+    // Footprints and actor snow (SnowTracks.h): before the skeletal draws take the actor values and sink
+    SnowTracks::Update();
 
     // Producers push all through the frame; the transparency pass drains it.
     Engine::GAPI->GetTransparencyQueue().BeginFrame();
@@ -7633,9 +7700,7 @@ XRESULT D3D11GraphicsEngine::DrawVOBsInstanced() {
             DrawSkeletalMeshVobs( m_FrameGeometryCache.cachedMobs, FLT_MAX, true, true );
             for ( SkeletalVobInfo* mob : m_FrameGeometryCache.cachedMobs ) {
                 zCModel* model = static_cast<zCModel*>(mob->Vob->GetVisual());
-                XMMATRIX scale = XMMatrixScalingFromVector( model->GetModelScaleXM() );
-                XMMATRIX world = mob->Vob->GetWorldMatrixXM() * scale;
-                XMStoreFloat4x4( &mob->PrevWorldMatrix, world );
+                XMStoreFloat4x4( &mob->PrevWorldMatrix, SnowTracks::SkeletalWorld( mob, model ) );
 
                 model->GetBoneTransforms( &bones );
                 mob->StorePreviousTransforms( bones );
@@ -9760,7 +9825,7 @@ void D3D11GraphicsEngine::DrawFrameParticles(
 
     // Alpha-blended particles (smoke, mist) follow the weather and the time of day (PS_ParticleBlend). Bound by
     // slot, so the shader switches below keep it: b3 weather, t4 the rain map for the sky exposure, s2 its sampler.
-    const bool rainMapValid = Engine::GAPI->GetRainFXWeight() > 0.00001f && Effects->GetRainShadowmap();   // DrawRainShadowmap's gate
+    const bool rainMapValid = ShadowMaps && ShadowMaps->RainShadowmapDrawnThisFrame();
     {
         ParticleWeatherConstantBuffer pw = {};
         const auto& rainCam = Effects->GetRainShadowmapCameraRepl();
@@ -10225,9 +10290,7 @@ void D3D11GraphicsEngine::StoreVobPreviousTransforms() {
         zCModel* model = static_cast<zCModel*>(skelVob->Vob->GetVisual());
         if ( model ) {
             // Store world matrix with scale (same as in DrawSkeletalMeshVob)
-            XMMATRIX scale = XMMatrixScalingFromVector( model->GetModelScaleXM() );
-            XMMATRIX world = skelVob->Vob->GetWorldMatrixXM() * scale;
-            XMStoreFloat4x4( &skelVob->PrevWorldMatrix, world );
+            XMStoreFloat4x4( &skelVob->PrevWorldMatrix, SnowTracks::SkeletalWorld( skelVob, model ) );
 
             transforms.clear();
             model->GetBoneTransforms( &transforms );

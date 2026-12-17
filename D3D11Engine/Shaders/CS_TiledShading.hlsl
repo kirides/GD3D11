@@ -102,7 +102,8 @@ void CSMain( uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID, uint
     float3 normal = DecodeNormalGBuffer( TX_Nrm.Load( int3( pixelCoord, 0 ) ).xy );
     float4 gb3 = TX_SI_SP.Load( int3( pixelCoord, 0 ) );
     float specIntensity = gb3.x;
-    float specPower = abs( gb3.y );   // negative: ignoreSunLight (DS_Defines.h)
+    float snowLit;
+    float specPower = DecodeSpecPower( gb3.y, snowLit );   // negative: ignoreSunLight; snow (DS_Defines.h)
 
     float expDepth = TX_Depth.Load( int3( pixelCoord, 0 ) ).r;
     float3 vsPosition = VSPositionFromDepth( expDepth, pixelCoord );
@@ -117,7 +118,7 @@ void CSMain( uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID, uint
     if ( SceneWettness > 0.0f )
         wsGeomNormal = normalize( mul( float4( GeomNormalFromDepthVS( int2( pixelCoord ), vsPosition, normal ), 0 ), InvView ).xyz );
     WetSurface wet = ApplyPointLightWetness( wsPosition, wsNormal, wsGeomNormal, length( vsPosition ),
-        TX_RainShadowmap, SS_Comp, RainViewProj, SceneWettness, TX_Distortion, SS_Linear, RainTime, RainFxWeight,
+        TX_RainShadowmap, SS_Comp, RainViewProj, SceneWettness * ( 1.0f - snowLit ), TX_Distortion, SS_Linear, RainTime, RainFxWeight,
         diffuse.rgb, specIntensity, specPower );
     float3 litN = normalize( mul( (float3x3)InvView, wet.rippleN ) );   // G-buffer normal plus rain ripples/drop rings
     float3 coatN = normalize( mul( (float3x3)InvView, wet.coatN ) );

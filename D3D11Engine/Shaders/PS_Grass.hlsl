@@ -31,6 +31,8 @@ SamplerState SS_Linear : register( s0 );
 Texture2D	TX_Texture0 : register( t1 );
 Texture2D	TX_Ground : register( t0 );
 
+#include <include/SnowD3D11.h>   // grass frosting (include/SnowSurface.hlsl ApplyGrassSnowAt, shared with D3D12)
+
 //--------------------------------------------------------------------------------------
 // Input / Output structures
 //--------------------------------------------------------------------------------------
@@ -85,6 +87,7 @@ DEFERRED_PS_OUTPUT PSMain( PS_INPUT Input ) : SV_TARGET
 	}
 
 	color.rgb *= TX_Ground.SampleLevel(SS_Linear, frac(Input.vWorldPosition.xz / 1000), 5) * 1.1f;
+	ApplyGrassSnowD3D11(Input.vWorldPosition, color.rgb);
 
 	//color.rgb *= 1 - pow((Input.vPosition.z / 1.3f), 2.0f);
 

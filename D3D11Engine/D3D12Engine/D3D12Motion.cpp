@@ -419,8 +419,7 @@ void D3D12GraphicsEngine::StoreVobPreviousTransforms() {
         zCModel* model = static_cast<zCModel*>( skelVob->Vob->GetVisual() );
         if ( !model ) continue;
         // With this frame's snow sink, as PrepareFrameSkeletals drew it (SnowTracks::ActorSink is constant within a frame)
-        const XMMATRIX world = SnowTracks::SinkWorld( skelVob->Vob->GetWorldMatrixXM() * XMMatrixScalingFromVector( model->GetModelScaleXM() ),
-            SnowTracks::ActorSink( skelVob->VobHandle ) );
+        const XMMATRIX world = SnowTracks::SkeletalWorld( skelVob, model );
         XMStoreFloat4x4( &skelVob->PrevWorldMatrix, world );
         transforms.clear();
         model->GetBoneTransforms( &transforms );

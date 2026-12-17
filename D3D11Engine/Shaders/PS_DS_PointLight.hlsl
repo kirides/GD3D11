@@ -123,7 +123,8 @@ float4 PSMain( PS_INPUT Input ) : SV_TARGET
 	// Get specular parameters
 	float4 gb3 = TX_SI_SP.Sample(SS_Linear, uv);
 	float specIntensity = gb3.x;
-	float specPower = abs(gb3.y);   // negative: ignoreSunLight (DS_Defines.h)
+	float snowLit;
+	float specPower = DecodeSpecPower(gb3.y, snowLit);   // negative: ignoreSunLight; snow (DS_Defines.h)
 
 	// Reconstruct VS World Position from depth
 	float expDepth = TX_Depth.Sample(SS_Linear, uv).r;
@@ -134,7 +135,7 @@ float4 PSMain( PS_INPUT Input ) : SV_TARGET
 
 	// Rain wetness: the same wet surface (albedo, puddles, water film) the sun pass shaded.
 	WetSurface wet = ApplyPointLightWetness(wsPosition, wsNormal, wsGeomNormal, length(vsPosition),
-		TX_RainShadowmap, SS_Comp, PL_RainViewProj, PL_SceneWettness, TX_Distortion, SS_Linear, PL_RainTime, PL_RainFxWeight,
+		TX_RainShadowmap, SS_Comp, PL_RainViewProj, PL_SceneWettness * (1.0f - snowLit), TX_Distortion, SS_Linear, PL_RainTime, PL_RainFxWeight,
 		diffuse.rgb, specIntensity, specPower);
 	float3 litN = normalize(mul((float3x3)PL_InvView, wet.rippleN));   // G-buffer normal plus rain ripples/drop rings
 

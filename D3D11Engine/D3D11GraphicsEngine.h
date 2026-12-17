@@ -77,6 +77,7 @@ class D3D11VShader;
 class D3D11PShader;
 class D3D11PfxRenderer;
 class D3D11Ocean;
+class D3D11SnowTracks;
 class D3D11LineRenderer;
 class zCVobLight;
 class zCVob;
@@ -511,6 +512,14 @@ public:
     static constexpr UINT kWaveSourceSlot = 22;
     static constexpr UINT kWaveTableSlot = 23;
     static constexpr UINT kFarFieldSlot = 21;   // VS: per-vertex buffer; PS/CS: the far-field G-buffer
+    // Ground snow (include/SnowD3D11.h): SnowCB, the rain map and the footprint map for PS_Diffuse and PS_Grass
+    static constexpr UINT kSnowCbSlot = 9;
+    static constexpr UINT kSnowRainMapSlot = 27;
+    static constexpr UINT kSnowPrintSlot = 28;
+    /** Before the opaque scene pass (G-buffer or Forward+ lit): draws the rain map first when snow needs it and
+        binds the snow constants and maps. UnbindSnowResources after the pass. */
+    void BindSnowResources();
+    void UnbindSnowResources();
 
     const XMFLOAT4X4& GetPrevViewProjMatrix() const { return m_PrevViewProjMatrix; }
     void StorePrevViewProjMatrix();
@@ -820,6 +829,8 @@ private:
     /** Water surface indirect buffer */
     std::unique_ptr<D3D11IndirectBuffer> WaterIndirectBuffer;
     std::unique_ptr<D3D11Ocean> Ocean;   // optional FFT ocean (D3D11Ocean.h); created on first use
+    std::unique_ptr<D3D11SnowTracks> m_SnowTracks;   // footprint map + actor probes (D3D11SnowTracks.h); created on first use
+    size_t m_SnowTracksFrame = static_cast<size_t>( -1 );   // GetFrameNumber of the last run
 
     std::unique_ptr<D3D11SkeletalPoseCache> m_SkeletalPoses;
 

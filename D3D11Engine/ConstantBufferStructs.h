@@ -415,6 +415,10 @@ struct VS_ExConstantBuffer_SkeletalBoneRange {
     unsigned int PrevBoneOffset;
     unsigned int BoneCount;
     unsigned int UseStructuredBones;
+    unsigned int RestOffset = 0;            // rest pose palette (D3D11SkeletalPoseCache::Pose), VS_ExSkeletal's snow mask
+    unsigned int ActorWeather = 0xFFFFFFFFu; // SnowTracks::ActorWeather; ~0 = not simulated
+    float RestMinY = 0.0f;                  // RestMaxY > RestMinY when the rest palette is there
+    float RestMaxY = 0.0f;
 };
 
 struct ScreenFadeConstantBuffer {
@@ -473,6 +477,21 @@ struct ParticleWeatherConstantBuffer {
     UINT PW_WeatherActive;
 };
 static_assert( sizeof( ParticleWeatherConstantBuffer ) == 96, "PS_ParticleBlend.hlsl ParticleWeather" );
+
+/** include/SnowD3D11.h's SnowCB (b9): ground snow for PS_Diffuse and PS_Grass (D3D11GraphicsEngine::BindSnowResources). */
+struct SnowConstantBuffer {
+    XMFLOAT4X4 SN_InvView;
+    XMFLOAT4X4 SN_RainViewProj;
+    float3 SN_CamPos;
+    float SN_Cover;
+    float SN_PrintFill;
+    float SN_PrintDepth;
+    INT32 SN_PrintOrigin[2];
+    UINT SN_RainValid;
+    UINT SN_PrintValid;
+    float SN_Pad[2];
+};
+static_assert( sizeof( SnowConstantBuffer ) == 176, "include/SnowD3D11.h SnowCB" );
 
 struct ParticleGSInfoConstantBuffer {
     float3 CameraPosition;

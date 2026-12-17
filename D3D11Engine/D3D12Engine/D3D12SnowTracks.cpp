@@ -11,15 +11,11 @@ using Microsoft::WRL::ComPtr;
 #include "D3D12EngineCommon.h"
 
 namespace {
-    constexpr UINT kThreads = 8;                // == SnowTracks.hlsl's [numthreads(8,8,1)] (CSClearRect, CSStamp, CSRebase)
-    constexpr UINT kProbeThreads = 64;          // == CSProbe's [numthreads(64,1,1)]
-    constexpr UINT kStampTexels = 64;           // CSStamp's window per print: 1.6 m, a 95 cm deep-snow sole and its rim at any heading
-    constexpr UINT kStampFloat4s = 3;   // SnowTracks.hlsl CSStamp: position, heading/size, shape/depth
-    constexpr UINT kItemFloat4s = static_cast<UINT>( SnowTracks::kMaxStamps ) * kStampFloat4s + static_cast<UINT>( SnowTracks::kMaxProbes );
-    constexpr UINT kItemBytes = kItemFloat4s * 4 * sizeof( float );
+    constexpr UINT kThreads = SnowTrackMap::kThreads;
+    constexpr UINT kProbeThreads = SnowTrackMap::kProbeThreads;
+    constexpr UINT kStampTexels = SnowTrackMap::kStampTexels;
+    const UINT kItemBytes = SnowTrackMap::kItemFloat4s * 4 * sizeof( float );
     constexpr UINT kProbeBytes = static_cast<UINT>( SnowTracks::kMaxProbes ) * sizeof( float );
-    constexpr double kRebaseStep = 2.0;         // fill clock units moved into the base per rebase pass
-    constexpr uint32_t kReleaseIdleFrames = 1800;   // ~30 s at 60 fps without any snow: give the 16 MiB back
 
     bool Skipped( const char* why ) {
         static const char* last = nullptr;
@@ -31,11 +27,11 @@ namespace {
 
 D3D12SnowTracks::ShadeConstants D3D12SnowTracks::Shading() const {
     ShadeConstants c;
-    if ( !m_HaveMap || !m_MapCleared || !m_MapInSrvState ) return c;
+    if ( !m_HaveMap || !m_Plan.Cleared() || !m_MapInSrvState ) return c;
     c.index = m_SlotMapSrv;
-    c.fill = m_ShadeFill;
-    c.originTexel[0] = m_Origin[0];
-    c.originTexel[1] = m_Origin[1];
+    c.fill = m_Plan.ShadeFill();
+    c.originTexel[0] = m_Plan.OriginX();
+    c.originTexel[1] = m_Plan.OriginZ();
     return c;
 }
 
@@ -45,8 +41,7 @@ void D3D12SnowTracks::ReleaseMap() {
     m_Map.Reset();
     m_HaveMap = false;
     m_MapInSrvState = false;
-    m_MapCleared = false;
-    m_IdleFrames = 0;
+    m_Plan.OnMapReleased();
 }
 
 
@@ -118,7 +113,7 @@ bool D3D12SnowTracks::CreateUploads() {
         s.Format = DXGI_FORMAT_UNKNOWN;
         s.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
         s.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        s.Buffer.NumElements = kItemFloat4s;
+        s.Buffer.NumElements = SnowTrackMap::kItemFloat4s;
         s.Buffer.StructureByteStride = 4 * sizeof( float );
         device->CreateShaderResourceView( m_Upload[i].Get(), &s, m_E->GetSrvCpuHandle( m_SlotUpload[i] ) );
     }
@@ -161,7 +156,7 @@ bool D3D12SnowTracks::CreateMap() {
     device->CreateShaderResourceView( m_Map.Get(), &s, m_E->GetSrvCpuHandle( m_SlotMapSrv ) );
     m_HaveMap = true;
     m_MapInSrvState = false;
-    m_MapCleared = false;   // fresh texture holds garbage
+    m_Plan.OnMapCreated();   // fresh texture holds garbage
     Logging::Inf( "D3D12: footprint map {}x{} texels of {} world units ({} MiB).", kSize, kSize, kTexel, kSize * kSize * 4 / ( 1024 * 1024 ) );
     return true;
 }
@@ -211,12 +206,7 @@ bool D3D12SnowTracks::CreateProbeResources() {
 
 void D3D12SnowTracks::ConsumeProbes( uint32_t frame ) {
     // This slot's frame finished on the GPU before the slot was reopened, so its copy has landed
-    std::vector<uint64_t>& keys = m_ProbeKeys[frame];
-    const float* values = m_ReadbackMapped[frame];
-    if ( values ) {
-        for ( size_t i = 0; i < keys.size() && i < SnowTracks::kMaxProbes; ++i ) SnowTracks::ReportExposure( keys[i], values[i] );
-    }
-    keys.clear();
+    SnowTrackMap::ReportProbes( m_ProbeKeys[frame], m_ReadbackMapped[frame] );
 }
 
 
@@ -243,47 +233,26 @@ void D3D12SnowTracks::Record( const GothicRendererSettings& settings ) {
 
 
 void D3D12SnowTracks::RecordPrints( const GothicRendererSettings& settings, uint32_t frame ) {
-    if ( !settings.GroundSnow || !settings.SnowFootprints ) {
-        if ( m_HaveMap ) ReleaseMap();
-        m_MapFailed = false;
+    switch ( m_Plan.Decide( settings, m_HaveMap, m_MapFailed ) ) {
+    case SnowTrackMap::Action::None:
+        if ( !settings.GroundSnow || !settings.SnowFootprints ) m_MapFailed = false;
         return;
-    }
-    const bool active = SnowTracks::FootprintsActive();
-    if ( !m_HaveMap ) {
-        if ( !active || m_MapFailed ) return;   // created on the first frame with snow on the ground
+    case SnowTrackMap::Action::Release:
+        ReleaseMap();
+        if ( !settings.GroundSnow || !settings.SnowFootprints ) m_MapFailed = false;
+        return;
+    case SnowTrackMap::Action::Create:
         m_MapFailed = !CreateUploads() || !CreateMap();
         if ( m_MapFailed ) { Skipped( "resource creation failed" ); return; }
-    } else if ( !active && Engine::GAPI->GetSnowCover() <= 0.0f ) {
-        if ( ++m_IdleFrames > kReleaseIdleFrames ) { ReleaseMap(); return; }
-    } else {
-        m_IdleFrames = 0;
+        break;
+    case SnowTrackMap::Action::Update:
+        break;
     }
+
+    SnowTrackMap::Plan plan;
+    if ( !m_Plan.PlanFrame( plan, m_UploadMapped[frame] ) ) return;   // nothing changes on the map (or no camera)
 
     const auto& pp = m_E->m_Pipelines.SnowTracks;
-    const DirectX::XMFLOAT3 camera = Engine::GAPI->GetCameraPosition();
-    if ( !std::isfinite( camera.x ) || !std::isfinite( camera.z ) ) { Skipped( "camera position is not finite" ); return; }
-    const int32_t origin[2] = {
-        static_cast<int32_t>( std::floor( camera.x / kTexel ) ) - kSize / 2,
-        static_cast<int32_t>( std::floor( camera.z / kTexel ) ) - kSize / 2 };
-    const double fillClock = SnowTracks::FillClock();
-    bool fullClear = !m_MapCleared;
-    if ( SnowTracks::Generation() != m_Generation ) {   // another world, or the vobs were reset
-        m_Generation = SnowTracks::Generation();
-        fullClear = true;
-    }
-    if ( std::abs( origin[0] - m_Origin[0] ) >= kSize || std::abs( origin[1] - m_Origin[1] ) >= kSize ) fullClear = true;   // teleport
-    const int32_t dx = fullClear ? 0 : origin[0] - m_Origin[0];
-    const int32_t dz = fullClear ? 0 : origin[1] - m_Origin[1];
-    if ( fullClear ) m_FillBase = fillClock;   // nothing stored is relative to the old base any more
-    double rebase = 0.0;
-    if ( fillClock - m_FillBase >= kRebaseStep ) rebase = std::floor( ( fillClock - m_FillBase ) / kRebaseStep ) * kRebaseStep;
-    const std::vector<SnowTracks::Stamp>& stamps = SnowTracks::Stamps();
-
-    if ( !fullClear && dx == 0 && dz == 0 && rebase == 0.0 && stamps.empty() ) {   // nothing changes on the map
-        m_ShadeFill = static_cast<float>( fillClock - m_FillBase );
-        return;
-    }
-
     DX_ZONE( m_E->m_CmdList.Get(), "Snow footprints" );
     D3D12CmdList& cmd = m_E->m_CmdList;
     const D3D12_RESOURCE_STATES srvState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -299,56 +268,31 @@ void D3D12SnowTracks::RecordPrints( const GothicRendererSettings& settings, uint
     };
     Consts c = {};
     c.map = m_SlotMapUav;
-    c.origin[0] = origin[0];
-    c.origin[1] = origin[1];
+    c.origin[0] = plan.origin[0];
+    c.origin[1] = plan.origin[1];
     bool wrote = false;
-    auto clearRect = [&]( int32_t x0, int32_t z0, int32_t w, int32_t h ) {
-        if ( w <= 0 || h <= 0 ) return;
-        c.rect0[0] = x0; c.rect0[1] = z0;
-        c.rectSize[0] = w; c.rectSize[1] = h;
+    for ( uint32_t i = 0; i < plan.clearCount; ++i ) {
+        const SnowTrackMap::Rect& r = plan.clears[i];
+        c.rect0[0] = r.x0; c.rect0[1] = r.z0;
+        c.rectSize[0] = r.w; c.rectSize[1] = r.h;
         if ( wrote ) cmd->UAVBarriers( { m_Map.Get() } );
-        run( pp.ClearRect, c, ( static_cast<UINT>( w ) + kThreads - 1 ) / kThreads, ( static_cast<UINT>( h ) + kThreads - 1 ) / kThreads, 1 );
+        run( pp.ClearRect, c, ( static_cast<UINT>( r.w ) + kThreads - 1 ) / kThreads, ( static_cast<UINT>( r.h ) + kThreads - 1 ) / kThreads, 1 );
         wrote = true;
-    };
-    if ( fullClear ) {
-        clearRect( origin[0], origin[1], kSize, kSize );
-        m_MapCleared = true;
-    } else {
-        // The columns and rows that came into the window hold prints from the other side of it (toroidal addressing)
-        if ( dx > 0 ) clearRect( m_Origin[0] + kSize, origin[1], dx, kSize );
-        else if ( dx < 0 ) clearRect( origin[0], origin[1], -dx, kSize );
-        if ( dz > 0 ) clearRect( origin[0], m_Origin[1] + kSize, kSize, dz );
-        else if ( dz < 0 ) clearRect( origin[0], origin[1], kSize, -dz );
     }
-    if ( rebase > 0.0 ) {
-        c.rebase = static_cast<float>( rebase );
+    if ( plan.rebase > 0.0f ) {
+        c.rebase = plan.rebase;
         if ( wrote ) cmd->UAVBarriers( { m_Map.Get() } );
         run( pp.Rebase, c, kSize / kThreads, kSize / kThreads, 1 );
         wrote = true;
-        m_FillBase += rebase;
     }
-    m_Origin[0] = origin[0];
-    m_Origin[1] = origin[1];
-    m_ShadeFill = static_cast<float>( fillClock - m_FillBase );
-
-    if ( !stamps.empty() && m_UploadMapped[frame] ) {
-        float* out = m_UploadMapped[frame];
-        UINT count = 0;
-        for ( const SnowTracks::Stamp& s : stamps ) {
-            if ( count >= SnowTracks::kMaxStamps ) break;
-            float* d = out + count * kStampFloat4s * 4;
-            d[0] = s.x; d[1] = s.z; d[2] = s.floorY; d[3] = s.side;
-            d[4] = s.dirX; d[5] = s.dirZ; d[6] = s.length; d[7] = s.width;
-            d[8] = static_cast<float>( static_cast<uint32_t>( s.shape ) ); d[9] = s.depth; d[10] = 0.0f; d[11] = 0.0f;
-            ++count;
-        }
+    if ( plan.stampCount > 0 ) {
         c.items = m_SlotUpload[frame];
-        c.count = count;
+        c.count = plan.stampCount;
         c.first = 0;
-        c.fill = m_ShadeFill;
+        c.fill = plan.fill;
         if ( wrote ) cmd->UAVBarriers( { m_Map.Get() } );
         // Prints of one frame do not overlap in practice (two feet, different characters); where they do, one wins
-        run( pp.Stamp, c, kStampTexels / kThreads, kStampTexels / kThreads, count );
+        run( pp.Stamp, c, kStampTexels / kThreads, kStampTexels / kThreads, plan.stampCount );
     }
     cmd->TransitionBarriers( { { m_Map.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, srvState } } );
     m_MapInSrvState = true;
@@ -369,17 +313,8 @@ void D3D12SnowTracks::RecordProbes( uint32_t frame ) {
     }
     if ( !m_UploadMapped[frame] || !m_ReadbackMapped[frame] ) return;
 
-    const UINT first = static_cast<UINT>( SnowTracks::kMaxStamps ) * kStampFloat4s;
-    float* out = m_UploadMapped[frame] + first * 4;
-    UINT count = 0;
-    std::vector<uint64_t>& keys = m_ProbeKeys[frame];
-    keys.clear();
-    for ( const SnowTracks::Probe& p : probes ) {
-        if ( count >= SnowTracks::kMaxProbes ) break;
-        out[count * 4 + 0] = p.x; out[count * 4 + 1] = p.y; out[count * 4 + 2] = p.z; out[count * 4 + 3] = p.radius;
-        keys.push_back( p.key );
-        ++count;
-    }
+    const UINT first = SnowTrackMap::kProbeFirst;
+    const UINT count = SnowTrackMap::PackProbes( m_UploadMapped[frame], m_ProbeKeys[frame] );
 
     DX_ZONE( e.m_CmdList.Get(), "Snow actor probes" );
     D3D12CmdList& cmd = e.m_CmdList;

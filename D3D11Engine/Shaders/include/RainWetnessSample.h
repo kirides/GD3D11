@@ -54,6 +54,74 @@ float ComputeRainWetnessLite( float3 wsPosition, Texture2D rainMap, SamplerCompa
     return saturate( sum / weight );
 }
 
+// Rain-reach Poisson disk for SampleRainReachFull: the first 16 entries of ShadowSampling.h's g_PoissonDisk32.
+static const float2 g_RainPoisson16[16] = {
+    float2( -0.94201624, -0.39906216 ), float2(  0.94558609, -0.76890725 ),
+    float2( -0.09418410, -0.92938870 ), float2(  0.34495938,  0.29387760 ),
+    float2( -0.91588581,  0.45771432 ), float2( -0.81544232, -0.87912464 ),
+    float2( -0.38277543,  0.27676845 ), float2(  0.97484398,  0.75648379 ),
+    float2(  0.44323325, -0.97511554 ), float2(  0.53742981, -0.47373420 ),
+    float2( -0.26496911, -0.41893023 ), float2(  0.79197514,  0.19090188 ),
+    float2( -0.24188840,  0.99706507 ), float2( -0.81409955,  0.91437590 ),
+    float2(  0.19984126,  0.78641367 ), float2(  0.14383161, -0.14100790 )
+};
+
+// 1 where rain reaches wpos, 0 under cover: centre + 8 inner + 16 outer taps. The D3D12 lit passes' wetness and the
+// ground snow of every renderer (Shaders/D3D12/include/Wetness.hlsl SampleRainReach, include/SnowD3D11.h). The kernel
+// is sized in world units, so it holds for any rain-map extent. Outside the rain camera: assume open sky.
+float SampleRainReachFull( Texture2D rainMap, SamplerComparisonState cmp, float4x4 viewProj, float3 wpos )
+{
+    float4 clip = mul( float4( wpos, 1.0 ), viewProj );
+    clip.xyz /= clip.w;   // no-op for the ortho cast; kept for parity with IsWet()
+    float2 uv = clip.xy * float2( 0.5, -0.5 ) + 0.5;
+    if ( any( uv < 0.0 ) || any( uv > 1.0 ) || clip.z < 0.0 || clip.z > 1.0 )
+        return 1.0;
+
+    // World -> clip scale per axis (row-vector mul, so the columns of viewProj).
+    float sx = length( float3( viewProj._11, viewProj._21, viewProj._31 ) );
+    float sy = length( float3( viewProj._12, viewProj._22, viewProj._32 ) );
+    float sz = length( float3( viewProj._13, viewProj._23, viewProj._33 ) );
+
+    float2 radiusUV = float2( sx, sy ) * ( 0.5 * RAIN_WET_BLUR_WORLD );
+    float zReceiver = clip.z - ( 0.0001 + RAIN_WET_BLUR_WORLD * sz );
+
+    // Gaussian weights, sigma = 0.5 * radius: exp(-r^2 / (2*sigma^2)).
+    const float wCenter = 1.0;
+    const float rInner  = 0.45;
+    const float wInner  = 0.66698;   // exp(-0.45^2 * 2)
+    const float wOuter  = 0.13534;   // exp(-1.00^2 * 2)
+
+    float sum = wCenter * rainMap.SampleCmpLevelZero( cmp, uv, zReceiver );
+    float weight = wCenter;
+
+    [unroll] for ( int i = 0; i < 8; ++i )
+    {
+        sum += wInner * rainMap.SampleCmpLevelZero( cmp, uv + g_RainPoisson16[i] * ( rInner * radiusUV ), zReceiver );
+        weight += wInner;
+    }
+    [unroll] for ( int j = 0; j < 16; ++j )
+    {
+        sum += wOuter * rainMap.SampleCmpLevelZero( cmp, uv + g_RainPoisson16[j] * radiusUV, zReceiver );
+        weight += wOuter;
+    }
+
+    return smoothstep( 0.0, 1.0, saturate( sum / weight ) );
+}
+
+// One tap, for small heavy-overdraw surfaces (grass): 1 open sky, 0 under cover, 1 outside the rain camera.
+float SampleRainReachOneTap( Texture2D rainMap, SamplerComparisonState cmp, float4x4 viewProj, float3 wpos )
+{
+    float4 clip = mul( float4( wpos, 1.0 ), viewProj );
+    float2 uv = clip.xy * float2( 0.5, -0.5 ) + 0.5;
+    float reach = 1.0;
+    if ( all( uv >= 0.0 ) && all( uv <= 1.0 ) && clip.z >= 0.0 && clip.z <= 1.0 )
+    {
+        float zPerWorld = length( float3( viewProj._13, viewProj._23, viewProj._33 ) );
+        reach = rainMap.SampleCmpLevelZero( cmp, uv, clip.z - ( 0.0001 + 100.0 * zPerWorld ) );
+    }
+    return reach;
+}
+
 static const float WET_FILM_FLATTEN     = 0.7f;    // share of the normal-map relief the water film fills
 static const float WET_FILM_ROUGHNESS   = 0.40f;   // broad sheen pool around each light's reflection
 static const float WET_PUDDLE_ROUGHNESS = 0.22f;   // tighter, but still a pool rather than a thin beam

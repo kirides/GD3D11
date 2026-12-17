@@ -63,6 +63,9 @@ float3 ApplyEnvMap( float3 color, float3 nrmVS, float3 viewPosVS, float objectLi
 
 #ifdef FORWARD_PLUS
 #include <include/ForwardPlusLighting.hlsl>
+#endif
+#include <include/SnowD3D11.h>   // ground snow (include/SnowSurface.hlsl, shared with D3D12)
+#ifdef FORWARD_PLUS
 // Pre-computed screen-space CSM shadow mask from the shadow mask pre-pass (bound at t12)
 Texture2D FP_ShadowMask : register( t12 );
 // Screen-space AO mask (R8). Applied to indirect light only. White = no occlusion.
@@ -150,6 +153,9 @@ FORWARD_PLUS_PS_OUTPUT PSMain( PS_INPUT Input )
 	float specPower = MI_SpecularPower * fx.g;
 	float vertLighting = Input.vDiffuse.y;
 
+	const SnowD3D11Result snow = ApplySnowD3D11(Input.vViewPosition, normalize(Input.vNormalVS), Input.vTexcoord2,
+		color.rgb, nrm, specIntensity, specPower);
+
 	float3 vsPosition = Input.vViewPosition;
 	float3 wsPosition = mul(float4(vsPosition, 1), SQ_InvView).xyz;
 	
@@ -194,6 +200,14 @@ FORWARD_PLUS_PS_OUTPUT PSMain( PS_INPUT Input )
 
 	// Sun lighting
 	float3 litPixel = FP_ComputeSunLighting(wsPosition, vsPosition, nrm, color.rgb, specIntensity, specPower, shadow, vertLighting, ssao);
+	// Light on snow (include/SnowSurface.hlsl, as the deferred sun pass): D3D11's sun term has no 1/pi, hence times pi
+	[branch]
+	if ( snow.lit > 0.0f && !ignoreSun )
+	{
+		const float3 snowSun = ( SQ_MoonLight.w > 0.5f ? SQ_MoonLight.rgb : SQ_LightColor.rgb * SQ_LightColor.a ) * 3.14159265f;
+		litPixel = ApplySnowLightAt(litPixel, SQ_InvView[3].xyz, wsPosition, snowSun, SQ_LightDirectionWS, shadow,
+			lerp(1.0f, vertLighting, SQ_WorldAOStrength) * ssao);
+	}
 	if ( ignoreSun ) litPixel = color.rgb * IGNORE_SUN_LIGHT;
 	// Indoor movers: the original renderer's ambient level; the point lights below stay per pixel
 	litPixel *= FF_EngineLight( Input.vFarField.w );
@@ -276,6 +290,14 @@ DEFERRED_PS_OUTPUT PSMain( PS_INPUT Input ) : SV_TARGET
 	color.rgb = ApplyDetailTexture(color.rgb, Input.vTexcoord);
 	// The G-buffer has no room for an unlit term, so the env stage joins the albedo and gets lit with it.
 	color.rgb = ApplyEnvMap(color.rgb, nrm, Input.vViewPosition, Input.vDiffuse.y);
+
+	const bool ignoreSun = Input.vDiffuse.w < -0.5f;   // VS_ExPacked: an ignoreSunLight world poly
+	float rawSpecIntensity = ignoreSun ? 0.0f : MI_SpecularIntensity * fx.r; // fix negative specular intensity here.
+	float specPower = MI_SpecularPower * fx.g;
+	// Ground snow over the surface; its amount rides in the specular power for the sun pass (DS_Defines.h)
+	const SnowD3D11Result snow = ApplySnowD3D11(Input.vViewPosition, normalize(Input.vNormalVS), Input.vTexcoord2,
+		color.rgb, nrm, rawSpecIntensity, specPower);
+
 	output.vDiffuse = float4(color.rgb, Input.vDiffuse.y);
 	output.vFarField = Input.vFarField;
 	//output.vDiffuse = float4(Input.vTexcoord2, 0, 1);
@@ -285,11 +307,9 @@ DEFERRED_PS_OUTPUT PSMain( PS_INPUT Input ) : SV_TARGET
 
 	// Encode focused flag as negative specIntensity so it survives into the deferred lighting pass.
 	// PS_DS_AtmosphericScattering decodes it and applies the brightness boost post-lighting.
-	const bool ignoreSun = Input.vDiffuse.w < -0.5f;   // VS_ExPacked: an ignoreSunLight world poly
-	float rawSpecIntensity = ignoreSun ? 0.0f : MI_SpecularIntensity * fx.r; // fix negative specular intensity here.
 	bool focused = Input.vDiffuse.w > 1.5f;
 	output.vSI_SP.x = focused ? -(rawSpecIntensity + 0.001f) : rawSpecIntensity;
-	output.vSI_SP.y = ignoreSun ? -1.0f : MI_SpecularPower * fx.g;
+	output.vSI_SP.y = ignoreSun ? -1.0f : EncodeSnowSpecPower(specPower, snow.lit);
 	
 	// Calculate velocity for motion vectors
 	// For instanced objects (VOBs, skeletal meshes), vCurrClipPos/vPrevClipPos come from VS

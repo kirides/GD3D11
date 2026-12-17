@@ -7,6 +7,7 @@
 #include "GothicAPI.h"
 #include "WorldObjects.h"
 #include "zCModel.h"
+#include "SnowTracks.h"
 
 namespace {
     constexpr uint32_t kMinPoseCapacity = 1024;
@@ -62,7 +63,7 @@ D3D11SkeletalPoseCache::Pose D3D11SkeletalPoseCache::Acquire( SkeletalVobInfo* v
     if ( nodeCount == 0 ) return {};
 
     // GetBoneTransforms reserves to the exact size, which would reallocate on every vob.
-    const size_t required = m_Bones.size() + nodeCount;
+    const size_t required = m_Bones.size() + nodeCount * 2;   // + the rest palette
     if ( m_Bones.capacity() < required ) {
         m_Bones.reserve( std::max( required, m_Bones.capacity() * 2 ) );
         m_PrevBones.reserve( m_Bones.capacity() );
@@ -80,6 +81,17 @@ D3D11SkeletalPoseCache::Pose D3D11SkeletalPoseCache::Acquire( SkeletalVobInfo* v
         m_PrevBones.insert( m_PrevBones.end(), current + copyCount, m_Bones.end() );
     } else {
         m_PrevBones.insert( m_PrevBones.end(), current, m_Bones.end() );
+    }
+
+    // Rest palette after both poses' ranges (the previous-frame buffer mirrors the offsets, so it gets a copy)
+    if ( Engine::GAPI->GetRendererState().RendererSettings.GroundSnow ) {
+        pose.RestOffset = static_cast<uint32_t>( m_Bones.size() );
+        m_Bones.resize( m_Bones.size() + pose.Count );
+        float minY, maxY;
+        SnowTracks::RestPose( model, pose.Count, m_Bones.data() + pose.RestOffset, minY, maxY );
+        m_PrevBones.insert( m_PrevBones.end(), m_Bones.begin() + pose.RestOffset, m_Bones.end() );
+        pose.RestMinY = minY;
+        pose.RestMaxY = std::max( maxY, minY + 1.0f );
     }
 
     m_Entries[vi] = Entry{ model, pose };

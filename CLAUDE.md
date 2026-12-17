@@ -85,8 +85,8 @@ behavioural reference: when a D3D12 feature exists in D3D11, the D3D11 method of
 **D3D12/Vulkan renderer (`D3D12Engine/`, class `D3D12GraphicsEngine`).** Forward+ shading on a GPU-driven scene:
 mesh/VOB arenas, GPU culling with Hi-Z, `ExecuteIndirect` world/VOB/skeletal streams, bindless (SM 6.6 heap)
 materials, a visibility buffer (picking, normals/velocity rebuild, optional compute-classified resolve), CSM + point
-shadows, SSGI/DDGI, ray-traced shadows, FSR 1/2/3, plus D3D12-only extras (ground snow, footprints, water wakes,
-layered materials). It talks only to the **RHI** (`RHI/Rhi.h`, `RHI/RhiCmdList.h`): D3D12-shaped vocabulary,
+shadows, SSGI/DDGI, ray-traced shadows, FSR 1/2/3, plus extras D3D11 does not have (water wakes, tessellated
+snow prints). It talks only to the **RHI** (`RHI/Rhi.h`, `RHI/RhiCmdList.h`): D3D12-shaped vocabulary,
 refcounted `Rhi::` objects, `D3D12CmdList` = `Rhi::CmdList` (redundant-state filter). Implementations:
 `D3D12Engine/D3D12Rhi.*` (thin forwarders, `D3D12Rhi::Native*()` escape hatches) and `VulkanEngine/VulkanRhi*.cpp`
 (translation, `VulkanRhi::*` escape hatches). A native call needs a backend check. Details: `d3d12-renderer` skill.
@@ -94,6 +94,10 @@ refcounted `Rhi::` objects, `D3D12CmdList` = `Rhi::CmdList` (redundant-state fil
 **HLSL.** D3D11 shaders are `Shaders/*.hlsl`, compiled at runtime with FXC (`D3DCompileFromFile`, SM 5.x; D3D11
 can't consume SM6). D3D12/Vulkan shaders are `Shaders/D3D12/*.hlsl` (+ `include/`), compiled at runtime with the
 DXC COM API to DXIL SM 6.6+ or SPIR-V, so both keep live reload (NUMPAD0, or the automation `reload` step).
+`Shaders/include/` holds renderer-neutral HLSL that both compilers build (snow surface/light `SnowSurface.hlsl`,
+footprint compute `SnowTracksCore.hlsl`, `ParticleWeather.hlsl`, `MaterialLayerBlend.hlsl`, `RainWetnessSample.h`):
+a feature in both renderers keeps its math there and each renderer only wraps its own resources around it. The
+same goes for the host side (`SnowTracks`/`SnowTrackMap`, `ParticleWeather.h`): plan once, record per backend.
 `dxcompiler.dll` + `dxil.dll` must sit beside the mod; CI's packaging step fetches DXC 1.10.2611.19 from NuGet.
 
 ## Graphics backends
@@ -160,8 +164,8 @@ cap (top-N, overflow drop) rather than truncating quietly.
   new comments *and* to existing over-long ones you touch.
 - New settings: player-facing ones in `ImGuiSettingsWindow.cpp`, tuning/debug/opt-in ones in the advanced window
   (`RenderAdvancedColumn*` in `ImGuiShim.cpp`, Ctrl+F11). Never in the classic `ImGuiShim::RenderSettingsWindow`.
-- Experimental D3D12 features that are not ready for players (world/water tessellation, ground snow, footprints,
-  actor snow, water wakes) are forced off under `PUBLIC_RELEASE` in `LoadMenuSettings` unless
+- Experimental features that are not ready for players (world/water tessellation, ground snow, footprints,
+  actor snow, water wakes; snow on both renderers) are forced off under `PUBLIC_RELEASE` in `LoadMenuSettings` unless
   `AutomationInput::IsActive()`; follow that pattern for new ones.
 - `#ifndef BUILD_SPACER` guards code that must not run in the Spacer (world editor) build.
 - Use `#if DEBUG_D3D11` instead of `#if _DEBUG`; `_DEBUG` is never defined.

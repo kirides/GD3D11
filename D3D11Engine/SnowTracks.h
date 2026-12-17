@@ -4,8 +4,9 @@
 #include "EngineLifetime.h"
 #include <DirectXMath.h>
 
-/** Footprints in the ground snow and the snow/rain that characters carry, for the D3D12/Vulkan renderer
-    (D3D12Engine/D3D12SnowTracks.cpp draws both, Shaders/D3D12/include/Snow.hlsl shades them).
+/** Footprints in the ground snow and the snow/rain that characters carry, for every renderer: the footprint map's
+    window and passes are planned by SnowTrackMap.h and run by D3D12Engine/D3D12SnowTracks.cpp or D3D11SnowTracks.cpp
+    on the shared compute code (Shaders/include/SnowTracksCore.hlsl); Shaders/include/SnowSurface.hlsl shades both.
 
     Footprints. Every character within kTrackRange of the camera is followed through its foot nodes: the model's
     nodes named "...FOOT" with an L/R side ("BIP01 L FOOT"), and for four-legged bodies (bounding box longer than
@@ -23,18 +24,22 @@
 
     The prints fill in while snow falls and fade while the cover melts: FillClock() advances with the snowfall
     (and with every bit of cover that melts), and a print is gone once the clock moved one unit past its stamp,
-    shallow parts first (the GPU stores clock + depth - 1 per texel, see D3D12SnowTracks.h).
+    shallow parts first (the GPU stores clock + depth - 1 per texel, see SnowTrackMap.h).
 
     Actor weather. Characters within kActorRange keep a snow and a wetness value 0..1: snow builds while they stand
     in falling snow (exposure to the sky from the rain map, read back from the GPU for a few probe points over the
     character's head, 2-3 frames late), holds a while and then melts, slower under a roof; rain melts it fast and
     wets them, melting snow wets them a little, both dry slowly. The skeletal instance record carries the pair
-    (ActorWeather) to the lit skinned shaders.
+    (ActorWeather) to the lit skinned shaders (D3D12: the skeletal instance record; D3D11: BoneTransformRange). D3D11
+    takes the snow only (its wet look comes from the scene wetness).
 
     Nothing keeps an engine pointer across frames: characters are keyed by their EngineLifetime vob handle, read
     from the live SkeletalVobInfo each frame, and forgotten when they are not seen. Main thread only. */
+class zCModel;
+struct SkeletalVobInfo;
+
 namespace SnowTracks {
-    /** The print a foot leaves (Shaders/D3D12/SnowTracks.hlsl StPrintShape draws each). */
+    /** The print a foot leaves (Shaders/include/SnowTracksCore.hlsl StPrintShape draws each). */
     enum class PrintShape : uint32_t {
         Boot = 0,      // humans: sole and heel
         BareFoot = 1,  // orcs, goblins, zombies: broad sole, heel and toes
@@ -96,6 +101,20 @@ namespace SnowTracks {
         if ( sink != 0.0f ) m.r[1] = DirectX::XMVectorAdd( m.r[1], DirectX::XMVectorSet( 0.0f, 0.0f, 0.0f, -sink ) );
         return m;
     }
+
+    /** A character's world matrix as every renderer draws it: the vob's world matrix x model scale, moved down by
+        ActorSink. Constant within a frame, so the previous-frame copy for motion vectors uses it too. */
+    DirectX::XMMATRIX SkeletalWorld( const SkeletalVobInfo* vi, zCModel* model );
+
+    /** The ground snow cover the shaders see, 0..1: GetSnowCover x GroundSnowStrength while GroundSnow is on, else 0.
+        Every renderer's snow (D3D12 ShadowCB, D3D11 SnowCB) and its rain-map gate read this one value. */
+    float ShadedCover();
+
+    /** The rest (bind) pose palette of a model, for the snow on characters (include/SnowSurface.hlsl SkinSnowRestMask
+        decides from it where snow can sit, so it sticks to the body and never to a swinging limb): each node's
+        model-space rest matrix, the chain of the proto nodes' default transforms in GetBoneTransforms' order and
+        layout. Writes `count` matrices; minY/maxY = the nodes' height range (translation in the last column). */
+    void RestPose( zCModel* model, uint32_t count, DirectX::XMFLOAT4X4* out, float& minY, float& maxY );
 
     /** World change / vobs reset: forgets every character and every print. */
     void Clear();

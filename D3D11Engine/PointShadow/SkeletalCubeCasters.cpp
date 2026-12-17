@@ -15,6 +15,7 @@
 #include "../zCVisual.h"
 #include "../zCVob.h"
 #include "../SkeletalNodeAttachments.h"
+#include "../SnowTracks.h"
 
 using SkeletalCubeCasters::AttachmentDraw;
 using SkeletalCubeCasters::Record;
@@ -91,7 +92,7 @@ namespace {
         const D3D11SkeletalPoseCache::Pose pose = poses.Acquire( vi, model );
         if ( pose.Count == 0 ) return kNoRecord;
 
-        const XMMATRIX world = vi->Vob->GetWorldMatrixXM() * XMMatrixScalingFromVector( model->GetModelScaleXM() );
+        const XMMATRIX world = SnowTracks::SkeletalWorld( vi, model );
         const float fatness = model->GetModelFatness();
         float4 white;
         white = 0xFFFFFFFF;

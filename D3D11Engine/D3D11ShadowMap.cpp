@@ -23,6 +23,7 @@
 #include "zCVobLight.h"
 #include "zCBspTree.h"
 #include "StaticLightFarField.h"
+#include "SnowTracks.h"
 // ^---------------------------------
 
 using namespace DirectX;
@@ -1170,8 +1171,11 @@ XRESULT D3D11ShadowMap::DrawWorldShadow( )
 }
 
 XRESULT D3D11ShadowMap::DrawRainShadowmap() {
-    // Draw rainmap, if raining
-    if ( Engine::GAPI->GetRainFXWeight() > 0.00001f ) {
+    // Draw rainmap, if raining or snow lies; once per frame
+    const size_t frame = Engine::GAPI->GetFrameNumber();
+    if ( m_RainMapFrame == frame ) return XR_SUCCESS;
+    if ( Engine::GAPI->GetRainFXWeight() > 0.00001f || SnowTracks::ShadedCover() > 0.0f ) {
+        m_RainMapFrame = frame;
         auto graphicsEngine = reinterpret_cast<D3D11GraphicsEngine*>(Engine::GraphicsEngine);
         auto _ = graphicsEngine->RecordGraphicsEvent( GE_NAME( "DrawRainShadowmap" ) );
         ZoneScopedN( "DrawRainShadowmap" );
@@ -1179,6 +1183,11 @@ XRESULT D3D11ShadowMap::DrawRainShadowmap() {
         graphicsEngine->Effects->DrawRainShadowmap();
     }
     return XR_SUCCESS;
+}
+
+bool D3D11ShadowMap::RainShadowmapDrawnThisFrame() const {
+    auto graphicsEngine = reinterpret_cast<D3D11GraphicsEngine*>( Engine::GraphicsEngine );
+    return m_RainMapFrame == Engine::GAPI->GetFrameNumber() && graphicsEngine->Effects->GetRainShadowmap();
 }
 
 XRESULT D3D11ShadowMap::DrawPointlightLights(

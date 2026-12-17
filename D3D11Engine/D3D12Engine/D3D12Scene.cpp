@@ -1234,7 +1234,7 @@ void D3D12GraphicsEngine::UploadWorldTessConstants() {
 		cb.DispScale = cb.HeightDepth;
 		cb.Debug = static_cast<float>( s.WorldTessDebug );
 		// Footprints sink into the tessellated ground: same map and values the lit passes read (UploadWetnessConstants)
-		const float cover = s.GroundSnow ? std::clamp( Engine::GAPI->GetSnowCover() * s.GroundSnowStrength, 0.0f, 1.0f ) : 0.0f;
+		const float cover = SnowTracks::ShadedCover();
 		const D3D12SnowTracks::ShadeConstants prints = m_SnowTracks ? m_SnowTracks->Shading() : D3D12SnowTracks::ShadeConstants{};
 		if ( cover > 0.0f && prints.index != 0xFFFFFFFFu ) {
 			cb.PrintIndex = prints.index;
@@ -6163,8 +6163,7 @@ void D3D12GraphicsEngine::PrepareFrameSkeletals( std::vector<SkeletalVobInfo*>& 
             if ( numBones > kSkeletalMaxBones ) numBones = kSkeletalMaxBones;
 
             // Sunk into deep ground snow (SnowTracks::ActorSink): the body and its attachments together, in every pass
-            const XMMATRIX xmWorld = SnowTracks::SinkWorld( vi->Vob->GetWorldMatrixXM() * XMMatrixScalingFromVector( model->GetModelScaleXM() ),
-                SnowTracks::ActorSink( vi->VobHandle ) );
+            const XMMATRIX xmWorld = SnowTracks::SkeletalWorld( vi, model );
 
             // Once per vob per frame (one polygon lookup); it is what darkens skeletal meshes indoors (vertLighting).
             const float4 groundLight = SkeletalGroundLight( vi->Vob );
@@ -6231,19 +6230,10 @@ void D3D12GraphicsEngine::PrepareFrameSkeletals( std::vector<SkeletalVobInfo*>& 
                 memcpy( ringBase + boneOff, boneCache.data(), boneSize );
                 memcpy( ringBase + boneOff + boneSize, prevBones.data(), boneSize );
                 if ( restPose ) {
-                    zCArray<zCModelNodeInst*>* restNodes = model->GetNodeList();
                     static std::vector<XMFLOAT4X4> restCache;
                     restCache.resize( numBones );
-                    float minY = FLT_MAX, maxY = -FLT_MAX;
-                    for ( UINT n = 0; n < numBones; ++n ) {
-                        XMMATRIX m = XMMatrixIdentity();
-                        int depth = 0;
-                        for ( const zCModelNodeInst* c = restNodes->Array[n]; c && depth < 64; c = c->ParentNode, ++depth )
-                            if ( c->ProtoNode ) m = XMMatrixMultiply( XMLoadFloat4x4( &c->ProtoNode->Transform ), m );
-                        XMStoreFloat4x4( &restCache[n], m );
-                        minY = std::min( minY, restCache[n]._24 );   // translation in the last column (ZenGin)
-                        maxY = std::max( maxY, restCache[n]._24 );
-                    }
+                    float minY, maxY;
+                    SnowTracks::RestPose( model, numBones, restCache.data(), minY, maxY );   // shared with D3D11
                     memcpy( ringBase + boneOff + boneSize * 2, restCache.data(), boneSize );
                     // World's fourth row is (0,0,0,1) and never read: it carries the rest palette's first row and the
                     // rest pose's node height range (include/SkeletalInstance.hlsl RestBoneRow; 0 = none)

@@ -1678,8 +1678,8 @@ struct GothicRendererSettings {
     E_WaterShoreFoamStyle WaterShoreFoamStyle;
     // D3D12/Vulkan: wading and swimming characters ripple the water (WaterWakes.h, D3D12WaterRipples.h)
     bool WaterWakes;
-    // D3D12/Vulkan: snow settles on open, up-facing ground while it snows and melts after (GothicAPI::GetSnowCover,
-    // Shaders/D3D12/include/Snow.hlsl). Strength scales the cover the shaders see, 0..1.
+    // All renderers: snow settles on open, up-facing ground while it snows and melts after (GothicAPI::GetSnowCover,
+    // Shaders/include/SnowSurface.hlsl). Strength scales the cover the shaders see, 0..1 (SnowTracks::ShadedCover).
     bool GroundSnow;
     float GroundSnowStrength;
     // Test override, read from the ini only and never written: 0..1 forces that snow cover, negative = simulated.
@@ -1688,14 +1688,15 @@ struct GothicRendererSettings {
     // move (green free, blue crease, yellow material/UV boundary, red pinned open edge) with its base triangles outlined;
     // 2 draws the tessellated opaque world with GREATER_EQUAL instead of depth EQUAL against the prepass.
     int WorldTessDebug;
-    // D3D12/Vulkan: how deep full snow is, in world units (cm): characters standing in it sink this far, and a footprint
-    // presses down about as much (SnowTracks::ActorSink, D3D12SnowTracks::PrintDepth). 0 = flat snow, no sinking.
+    // All renderers: how deep full snow is, in world units (cm): characters standing in it sink this far, and a footprint
+    // presses down about as much (SnowTracks::ActorSink, SnowTrackMap::PrintDepth). 0 = flat snow, no sinking.
     float GroundSnowDepth;
-    // D3D12/Vulkan: characters leave footprints in the ground snow that fill in while it snows (SnowTracks.h,
-    // D3D12SnowTracks.h). Needs GroundSnow.
+    // All renderers: characters leave footprints in the ground snow that fill in while it snows (SnowTracks.h,
+    // SnowTrackMap.h). Needs GroundSnow; FL10 D3D11 has none (no compute).
     bool SnowFootprints;
-    // D3D12/Vulkan: characters gather snow while they stand in the snowfall and get wet in the rain, keep it a while
-    // under a roof and lose it slowly (SnowTracks.h). Off: the per-frame dusting from the rain map, as before.
+    // All renderers: characters gather snow while they stand in the snowfall and get wet in the rain (D3D11: snow
+    // only), keep it a while under a roof and lose it slowly (SnowTracks.h). Off: the per-frame dusting from the rain
+    // map, as before.
     bool ActorSnow;
     // Water materials or textures that are sea: '|'-separated, case-insensitive; X* prefix, *X suffix, *X* contains,
     // X exact. Zero-filled so the per-frame memcmp stays stable. Read at world load (IsOceanWaterMaterial).

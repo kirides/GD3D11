@@ -556,6 +556,12 @@ void ShaderRegistry::Build() {
         Shaders.push_back( ShaderInfo::make<CShaderID::CS_OceanMip>( "CS_Ocean.hlsl" )
             .with_macros( {{ "OCEAN_PASS_MIP", "1" }} ).with_category( ShaderCategory::Water ) );
 
+        // Footprint map and actor probes (CS_SnowTracks.hlsl over the shared include/SnowTracksCore.hlsl)
+        Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowClear>( "CS_SnowTracks.hlsl" ).with_macros( {{ "CS_SNOW_CLEAR", "1" }} ) );
+        Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowRebase>( "CS_SnowTracks.hlsl" ).with_macros( {{ "CS_SNOW_REBASE", "1" }} ) );
+        Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowStamp>( "CS_SnowTracks.hlsl" ).with_macros( {{ "CS_SNOW_STAMP", "1" }} ) );
+        Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowProbe>( "CS_SnowTracks.hlsl" ).with_macros( {{ "CS_SNOW_PROBE", "1" }} ) );
+
         // Optional Forward+ smooth-normals-from-depth pass (feeds SAO/ASSAO AO producers)
         Shaders.push_back( ShaderInfo::make<CShaderID::CS_GenerateNormalsFromDepth>( "CS_GenerateNormalsFromDepth.hlsl" ));
 

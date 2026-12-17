@@ -3665,9 +3665,8 @@ void GothicAPI::DrawSkeletalMeshVob( SkeletalVobInfo* vi, float distance, bool u
         }
     }
 
-    XMMATRIX scale = XMMatrixScalingFromVector( model->GetModelScaleXM() );
-
-    XMMATRIX xmWorld = vi->Vob->GetWorldMatrixXM() * scale;
+    // Sunk into deep ground snow (SnowTracks::SkeletalWorld): the body and its attachments together
+    XMMATRIX xmWorld = SnowTracks::SkeletalWorld( vi, model );
     XMFLOAT4X4 world; XMStoreFloat4x4(&world, xmWorld);
 
     float fatness = model->GetModelFatness();
@@ -4029,9 +4028,7 @@ void GothicAPI::DrawSkeletalVN() {
         zCModel* model = static_cast<zCModel*>(vi->Vob->GetVisual());
 
         if ( model && vi->VisualInfo && static_cast<SkeletalMeshVisualInfo*>(vi->VisualInfo)->GetIsReady() ) {
-            XMMATRIX scale = XMMatrixScalingFromVector( model->GetModelScaleXM() );
-
-            XMMATRIX xmWorld = vi->Vob->GetWorldMatrixXM() * scale;
+            XMMATRIX xmWorld = SnowTracks::SkeletalWorld( vi, model );
             XMFLOAT4X4 world; XMStoreFloat4x4( &world, xmWorld );
 
             float fatness = model->GetModelFatness();

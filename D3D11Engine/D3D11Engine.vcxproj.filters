@@ -921,6 +921,12 @@
     <ClInclude Include="SnowTracks.h">
       <Filter>Engine\Water</Filter>
     </ClInclude>
+    <ClInclude Include="SnowTrackMap.h">
+      <Filter>Engine\Water</Filter>
+    </ClInclude>
+    <ClInclude Include="D3D11SnowTracks.h">
+      <Filter>Engine\Water</Filter>
+    </ClInclude>
     <ClInclude Include="D3D12Engine\D3D12SnowTracks.h">
       <Filter>Engine\Water</Filter>
     </ClInclude>
@@ -1365,6 +1371,12 @@
       <Filter>Engine\Water</Filter>
     </ClCompile>
     <ClCompile Include="SnowTracks.cpp">
+      <Filter>Engine\Water</Filter>
+    </ClCompile>
+    <ClCompile Include="SnowTrackMap.cpp">
+      <Filter>Engine\Water</Filter>
+    </ClCompile>
+    <ClCompile Include="D3D11SnowTracks.cpp">
       <Filter>Engine\Water</Filter>
     </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12SnowTracks.cpp">

@@ -100,7 +100,6 @@ namespace {
     bool Wanted( const GothicRendererSettings& s, bool& prints, bool& weather ) {
         prints = weather = false;
         if ( !Engine::GAPI || !Engine::GraphicsEngine ) return false;
-        if ( Engine::GraphicsEngine->GetBackendAPI() == EGraphicsEngineBackend::D3D11 ) return false;   // no consumer
         prints = s.GroundSnow && s.SnowFootprints;
         weather = s.ActorSnow;
         return prints || weather;
@@ -415,8 +414,7 @@ void SnowTracks::Update() {
     const GothicRendererSettings& rs = api->GetRendererState().RendererSettings;
     bool prints = false, weather = false;
     const bool sinking = rs.GroundSnow && rs.GroundSnowDepth > 0.0f;
-    if ( !( Wanted( rs, prints, weather ) || ( sinking && Engine::GraphicsEngine
-            && Engine::GraphicsEngine->GetBackendAPI() != EGraphicsEngineBackend::D3D11 ) ) || !api->GetLoadedWorldInfo() || !api->GetLoadedWorldInfo()->MainWorld
+    if ( !( Wanted( rs, prints, weather ) || ( sinking && Engine::GraphicsEngine ) ) || !api->GetLoadedWorldInfo() || !api->GetLoadedWorldInfo()->MainWorld
         || api->IsInSavingLoadingState() ) {
         if ( !g_Actors.empty() ) g_Actors.clear();
         return;
@@ -558,6 +556,33 @@ float SnowTracks::ActorSink( const EngineLifetime::Handle& vob ) {
     auto it = g_Actors.find( ActorKey( vob ) );
     if ( it == g_Actors.end() || it->second.sinkSerial != g_Serial ) return 0.0f;
     return it->second.sink;
+}
+
+void SnowTracks::RestPose( zCModel* model, uint32_t count, DirectX::XMFLOAT4X4* out, float& minY, float& maxY ) {
+    using namespace DirectX;
+    zCArray<zCModelNodeInst*>* nodes = model->GetNodeList();
+    minY = FLT_MAX;
+    maxY = -FLT_MAX;
+    for ( uint32_t n = 0; n < count; ++n ) {
+        XMMATRIX m = XMMatrixIdentity();
+        int depth = 0;
+        for ( const zCModelNodeInst* c = nodes && n < static_cast<uint32_t>( nodes->NumInArray ) ? nodes->Array[n] : nullptr;
+              c && depth < 64; c = c->ParentNode, ++depth )
+            if ( c->ProtoNode ) m = XMMatrixMultiply( XMLoadFloat4x4( &c->ProtoNode->Transform ), m );
+        XMStoreFloat4x4( &out[n], m );
+        minY = std::min( minY, out[n]._24 );
+        maxY = std::max( maxY, out[n]._24 );
+    }
+    if ( count == 0 ) minY = maxY = 0.0f;
+}
+
+XMMATRIX SnowTracks::SkeletalWorld( const SkeletalVobInfo* vi, zCModel* model ) {
+    return SinkWorld( vi->Vob->GetWorldMatrixXM() * XMMatrixScalingFromVector( model->GetModelScaleXM() ), ActorSink( vi->VobHandle ) );
+}
+
+float SnowTracks::ShadedCover() {
+    const auto& rs = Engine::GAPI->GetRendererState().RendererSettings;
+    return rs.GroundSnow ? std::clamp( Engine::GAPI->GetSnowCover() * rs.GroundSnowStrength, 0.0f, 1.0f ) : 0.0f;
 }
 
 void SnowTracks::Clear() {

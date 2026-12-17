@@ -342,9 +342,13 @@ void D3D11ForwardPlusRenderer::AddGeometryPasses(
                 : engine.GetWhiteTexture()->GetShaderResourceView().Get();
             context->PSSetShaderResources( 13, 1, &aoMaskSRV );
 
+            // Ground snow (the rain map was drawn with the shadow maps)
+            engine.BindSnowResources();
+
             // Draw all world geometry with Forward+ shaders
             Engine::GAPI->DrawWorldMeshNaive();
             engine.SetViewport( ViewportInfo( 0, 0, engine.GetResolution() ) );
+            engine.UnbindSnowResources();
 
             engine.StoreVobPreviousTransforms();
 

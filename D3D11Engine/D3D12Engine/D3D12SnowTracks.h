@@ -1,27 +1,18 @@
 #pragma once
 #include "../RHI/Rhi.h"
-// Footprint map and actor-weather probes for the D3D12/Vulkan backend (Shaders/D3D12/SnowTracks.hlsl); the host side is
-// SnowTracks.h.
-//
-// Footprint map: R32_UINT, 2048 x 2048 texels of 2.5 cm (51.2 m, 16 MiB) around the camera, addressed toroidally (world
-// texel & 2047), so the window follows the camera without copying: when its origin moves, only the rows and columns
-// that came in are cleared. 2.5 cm resolves a boot print (about 11 x 4 texels) with its heel and the window covers the
-// 25 m range characters stamp in. Each texel packs two halves: low = the fill clock at the stamp + print depth - 1
-// (the print is visible while the current clock is below that + 1; shallow parts fill first), high = the floor height
-// of the stamp, so a print only shows on surfaces at that height (not on a roof or a bridge above the path). The fill
-// clock is stored relative to a base that moves in steps of 2 (one pass over the map subtracts 2 from every texel), so
-// the halves keep their precision however long it snows.
+// Footprint map and actor-weather probes for the D3D12/Vulkan backend (Shaders/D3D12/SnowTracks.hlsl over the shared
+// include/SnowTracksCore.hlsl); the window, its passes and the probe packing are planned by the shared SnowTrackMap.h
+// (also D3D11SnowTracks), the prints and characters by SnowTracks.h. This file only owns the resources and records.
 //
 // Recorded once per frame after the opaque lit passes, so every pass of the next frame (depth prepass, tessellation,
 // lit, visibility-buffer resolves) reads the same map; the shading constants describe the map as of the last dispatch.
-//
-// Actor probes: a few rain-map samples over each simulated character's head -> exposure 0..1, copied to a readback
-// buffer per frame in flight and handed to SnowTracks::ReportExposure when the slot comes round again (2-3 frames).
+// Probes: copied to a readback buffer per frame in flight, reported when the slot comes round again (2-3 frames).
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <cstdint>
 #include <vector>
+#include "../SnowTrackMap.h"
 
 class D3D12GraphicsEngine;
 struct GothicRendererSettings;
@@ -44,12 +35,12 @@ public:
     ShadeConstants Shading() const;
     /** World units a full-depth print sinks into snow of this cover (0..1): about as deep as the snow
         (GroundSnowDepth, which characters also sink by), at least the old 2 + 6 x cover. */
-    static float PrintDepth( float cover, float snowDepth ) { return cover > 0.0f ? 2.0f + std::max( snowDepth, 6.0f ) * cover : 0.0f; }
+    static float PrintDepth( float cover, float snowDepth ) { return SnowTrackMap::PrintDepth( cover, snowDepth ); }
 
     void Release();
 
-    static constexpr int kSize = 2048;
-    static constexpr float kTexel = 2.5f;   // world units (cm)
+    static constexpr int kSize = SnowTrackMap::kSize;
+    static constexpr float kTexel = SnowTrackMap::kTexel;   // world units (cm)
 
 private:
     struct Consts {
@@ -58,9 +49,10 @@ private:
         uint32_t map, items, count;
         float fill, rebase;
         uint32_t rain, out, first;   // first: the items' first float4 (probes follow the stamps)
+        uint32_t pad[2];             // HLSL starts the matrix on a new 16-byte register (byte 64)
         float rainViewProj[16];
     };
-    static_assert( sizeof( Consts ) == 30 * sizeof( uint32_t ), "must match SnowTracks.hlsl's SnowTracksCB (30 root constants)" );
+    static_assert( sizeof( Consts ) == 32 * sizeof( uint32_t ), "must match SnowTracks.hlsl's SnowTracksCB (32 root constants)" );
     static constexpr uint32_t kMaxFrames = 4;
 
     bool CreateUploads();
@@ -77,15 +69,10 @@ private:
     // Footprint map
     Microsoft::WRL::ComPtr<Rhi::Resource> m_Map;
     uint32_t m_SlotMapUav = UINT32_MAX, m_SlotMapSrv = UINT32_MAX;
-    bool m_HaveMap = false, m_MapFailed = false, m_MapInSrvState = false, m_MapCleared = false;
-    int32_t m_Origin[2] = { 0, 0 };   // window minimum corner, world texels
-    double m_FillBase = 0.0;          // SnowTracks::FillClock() value the stored halves are relative to
-    float m_ShadeFill = 0.0f;
-    uint32_t m_Generation = ~0u;
+    bool m_HaveMap = false, m_MapFailed = false, m_MapInSrvState = false;
+    SnowTrackMap m_Plan;              // the window and its passes (shared with D3D11)
 
-    uint32_t m_IdleFrames = 0;        // frames without snow while the map exists: released after a while
-
-    // Per-frame uploads: stamps (2 float4 each), then probes (1 float4 each)
+    // Per-frame uploads: stamps (3 float4 each), then probes (1 float4 each), SnowTrackMap::kItemFloat4s
     bool m_HaveUploads = false;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_Upload[kMaxFrames];
     float* m_UploadMapped[kMaxFrames] = {};
