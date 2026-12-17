@@ -7044,7 +7044,8 @@ bool D3D11GraphicsEngine::PrepareAndBindWindMetadata( const std::vector<MeshVisu
         m_WindMetadataStaging.push_back( metadata );
 
         for ( auto& instance : visual->Instances ) {
-            instance.GP_Slot |= metadataIndex & 0x7FFFFFFF;
+            // Keep only the focus bit: the shared instance list also carries D3D12-only flags in the other bits.
+            instance.GP_Slot = ( instance.GP_Slot & 0x80000000u ) | ( metadataIndex & 0x7FFFFFFF );
         }
     }
 
@@ -7664,7 +7665,7 @@ void D3D11GraphicsEngine::PrepareAlphaMeshWindMetadata()
             }
 
             for ( auto& instance : alphaData.instances ) {
-                instance.GP_Slot |= it->second & 0x7FFFFFFF;
+                instance.GP_Slot = ( instance.GP_Slot & 0x80000000u ) | ( it->second & 0x7FFFFFFF );
             }
         }
 
