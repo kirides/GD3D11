@@ -4,8 +4,17 @@
 #include "zCMaterial.h"
 #include "zCTexture.h"
 #include "zSTRING.h"
+// rapidjson returns infinity for out-of-range numbers, which clang flags under -ffast-math. Material files hold
+// ordinary numbers (NaN/Inf parsing is off by default), so the vendored header stays as it is.
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wnan-infinity-disabled"
+#endif
 #include "include/contrib/rapidjson/include/rapidjson/document.h"
 #include "include/contrib/rapidjson/include/rapidjson/error/en.h"
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
 #include <filesystem>
 #include <fstream>
 #include <mutex>
