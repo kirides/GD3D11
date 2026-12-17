@@ -684,6 +684,9 @@ namespace VulkanRhi {
         VkDescriptorSetLayout BindlessLayout() const { return m_BindlessLayout; }
         /** VK_EXT_descriptor_heap in use: root signatures are descriptor mappings + push data, not pipeline layouts. */
         bool HeapMode() const { return m_HeapMode; }
+        /** No mutable descriptors: the heap set is one array per descriptor type (VulkanSpirvHeapSplit.h). Decided
+            at device creation, also in heap mode (its SPIR-V has no set-1 variables), which may still fall back to sets. */
+        bool TypedHeap() const { return !VkCaps().MutableDescriptors; }
         /** Every live command signature with root arguments runs as device-generated commands: no host mirrors. */
         bool IndirectGpuOnly() const { return VkCaps().DeviceGeneratedCommands && m_ReplaySignatures.load( std::memory_order_relaxed ) == 0; }
         std::atomic<int32_t> m_ReplaySignatures{ 0 };   // live signatures with m_NeedsReplay
@@ -717,6 +720,8 @@ namespace VulkanRhi {
 
     private:
         bool CreateBindlessLayout();
+        bool CreateTypedBindlessLayout();
+        static uint32_t TypedHeapBinding( VkDescriptorType type );
         bool CreateHeapResources();   // descriptor heaps: sampler heap, null buffer, the resource heap's memory
         void DestroyHeapResources();
         struct ResourceHeapMemory {

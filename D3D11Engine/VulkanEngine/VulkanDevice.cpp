@@ -478,7 +478,8 @@ namespace {
         require( info.GraphicsFamily != UINT32_MAX, "a graphics+compute queue that can present to a window" );
         require( info.Has( VK_KHR_SWAPCHAIN_EXTENSION_NAME ), VK_KHR_SWAPCHAIN_EXTENSION_NAME );
         require( info.PushDescriptors(), "push descriptors (Vulkan 1.4 or " VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME ")" );
-        require( info.MutableExtension && info.Mutable.mutableDescriptorType, VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME );
+        // Mutable descriptors (VK_EXT_mutable_descriptor_type) are optional: without them the bindless heap is one array
+        // per descriptor type (GTX 10xx and older).
 
         const VkPhysicalDeviceFeatures& f = info.Features.features;
         require( f.multiDrawIndirect, "multiDrawIndirect" );
@@ -530,6 +531,18 @@ namespace {
         require( l12.maxDescriptorSetUpdateAfterBindStorageImages >= heap
             && l12.maxPerStageDescriptorUpdateAfterBindStorageImages >= heap, "65536 update-after-bind storage images" );
         require( l12.maxPerStageUpdateAfterBindResources >= heap, "maxPerStageUpdateAfterBindResources >= 65536" );
+    }
+
+    bool MutableDescriptorsSupported( const DeviceInfo& info ) {
+        return info.MutableExtension && info.Mutable.mutableDescriptorType;
+    }
+
+    /** The typed heap (no mutable descriptors) gives storage buffers their own update-after-bind array. */
+    bool HeapStorageBuffersSupported( const DeviceInfo& info ) {
+        const uint32_t heap = VulkanDevice::kBindlessHeapSize;
+        return info.Features12.descriptorBindingStorageBufferUpdateAfterBind
+            && info.Props12.maxDescriptorSetUpdateAfterBindStorageBuffers >= heap
+            && info.Props12.maxPerStageDescriptorUpdateAfterBindStorageBuffers >= heap;
     }
 
     bool HeapUniformBuffersSupported( const DeviceInfo& info ) {
@@ -586,6 +599,7 @@ namespace {
             "per-stage resources {}.", info.Props12.maxDescriptorSetUpdateAfterBindSampledImages,
             info.Props12.maxDescriptorSetUpdateAfterBindStorageImages, info.Props12.maxDescriptorSetUpdateAfterBindUniformBuffers,
             info.Props12.maxDescriptorSetUpdateAfterBindStorageBuffers, info.Props12.maxPerStageUpdateAfterBindResources );
+        Logging::Inf( "Vulkan: optional: mutable descriptors {}.", yn( MutableDescriptorsSupported( info ) ) );
         Logging::Inf( "Vulkan: optional: heap UBOs {}, nullDescriptor {}, storageBuffer16BitAccess {}, fragmentStoresAndAtomics {}, "
             "depthBiasClamp {}, fillModeNonSolid {}.", yn( HeapUniformBuffersSupported( info ) ),
             yn( info.Robustness2Extension && info.Robustness2.nullDescriptor ), yn( info.Features11.storageBuffer16BitAccess ),
@@ -776,11 +790,20 @@ bool VulkanDevice::Init() {
             m_BindingMessenger = VK_NULL_HANDLE;
         }
         // --- Extensions ---
-        std::vector<const char*> extensions = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, info->MutableExtension };
+        std::vector<const char*> extensions = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
         auto enableIf = [&]( bool condition, const char* ext ) {
             if ( condition ) extensions.push_back( ext );
             return condition;
         };
+        // Mutable descriptors are used when present; -VKNOMUTABLE / GD3D11_VULKAN_NO_MUTABLE=1 force the typed heap of
+        // GPUs without them (GTX 10xx) on any GPU.
+        const bool noMutable = CommandLineHas( "-VKNOMUTABLE", "-vknomutable" )
+            || GetEnvironmentVariableA( "GD3D11_VULKAN_NO_MUTABLE", nullptr, 0 ) > 0;
+        m_Caps.MutableDescriptors = enableIf( !noMutable && MutableDescriptorsSupported( *info ), info->MutableExtension );
+        m_Caps.HeapStorageBuffers = !m_Caps.MutableDescriptors && HeapStorageBuffersSupported( *info );
+        if ( !m_Caps.MutableDescriptors )
+            Logging::Inf( "Vulkan: bindless heap uses one array per descriptor type ({}).",
+                noMutable ? "forced from the command line" : "no VK_EXT_mutable_descriptor_type" );
         // 1.4 core features are enabled through VkPhysicalDeviceVulkan14Features instead of their extensions.
         const bool core14 = info->Core14();
         const bool pushDescriptorCore = info->PushDescriptorCore();
@@ -1064,8 +1087,8 @@ bool VulkanDevice::Init() {
         features.pNext = &f11;
         f11.pNext = &f12;
         f12.pNext = &f13;
-        f13.pNext = &mutableFeatures;
-        void** tail = &mutableFeatures.pNext;
+        void** tail = &f13.pNext;
+        if ( m_Caps.MutableDescriptors ) { *tail = &mutableFeatures; tail = &mutableFeatures.pNext; }
         if ( core14 ) { *tail = &f14; tail = &f14.pNext; }
         if ( m_Caps.NullDescriptor ) { *tail = &robustness2; tail = &robustness2.pNext; }
         if ( m_Caps.DeviceFault ) { *tail = &fault; tail = &fault.pNext; }

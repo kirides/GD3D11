@@ -38,6 +38,12 @@ struct VulkanDeviceCaps {
     bool DepthBiasClamp = false;
     bool FillModeNonSolid = false;
     bool TessellationShader = false;
+    /** VK_EXT/VALVE_mutable_descriptor_type: the bindless heap is one mutable descriptor array. Without it (Pascal and
+        older NVIDIA, or -VKNOMUTABLE) the heap is one array per descriptor type at the same index, and the RHI moves
+        each ResourceDescriptorHeap variable of the SPIR-V to its type's binding (VulkanSpirvHeapSplit.h). */
+    bool MutableDescriptors = false;
+    /** Typed heap only: storage buffers get an array of their own (update-after-bind feature + limits). */
+    bool HeapStorageBuffers = false;
     /** Heap-indexed ConstantBuffers can live in the mutable heap (feature + limits); else they need regular bindings. */
     bool HeapUniformBuffers = false;
     bool TimestampQueries = false;

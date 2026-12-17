@@ -1,6 +1,7 @@
 #include "../pch.h"
 #include "VulkanRhiInternal.h"
 #include "VulkanSpirvReflect.h"
+#include "VulkanSpirvHeapSplit.h"
 #include "../Logger.h"
 #include "../RHI/ShaderNames.h"
 #include "../RHI/GpuDebug.h"
@@ -104,6 +105,17 @@ namespace VulkanRhi {
             VkShaderModuleCreateInfo ci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
             ci.codeSize = code.BytecodeLength;
             ci.pCode = static_cast<const uint32_t*>( code.pShaderBytecode );
+            std::vector<uint32_t> typed;
+            if ( device->TypedHeap() ) {
+                // Heap variables move from the one aliased binding to their type's array.
+                typed.assign( ci.pCode, ci.pCode + code.BytecodeLength / sizeof( uint32_t ) );
+                const SpirvHeapSplit::Result split = SpirvHeapSplit::Patch( typed );
+                if ( split.Unsupported ) {
+                    Logging::Err( "Vulkan: {} has {} descriptor-heap variable(s) of a type the typed heap has no array for.",
+                        ShaderNames::Lookup( code.pShaderBytecode, code.BytecodeLength ), split.Unsupported );
+                }
+                if ( split.Changed ) ci.pCode = typed.data();
+            }
             VkShaderModule module = VK_NULL_HANDLE;
             if ( device->CheckResult( vkCreateShaderModule( device->Vk(), &ci, nullptr, &module ), "vkCreateShaderModule" ) )
                 return VK_NULL_HANDLE;
