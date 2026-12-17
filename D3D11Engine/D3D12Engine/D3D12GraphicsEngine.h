@@ -1145,15 +1145,19 @@ private:
     // world and VOB pass of the frame reads these, so prepass and lit pass always agree and the two never mix.
     // m_WorldVbSlot = the world VB's heap index = the stream table's base.
     bool m_VertexPullWorld = false;
+    // Rhi::Caps::GpuIndirectRootConstants: false (Vulkan without device-generated commands) leaves the GPU world and
+    // GPU scene only their command-stream pipelines, which need vertex pulling and Rhi::Caps::PerDrawInstanceStreams.
+    bool m_GpuIndirectRootConstants = true;
+    bool m_PerDrawInstanceStreams = true;
     UINT m_WorldVbSlot = UINT_MAX;
     // World tessellation latch (OnStartWorldRendering): main-view world prepass + lit opaque pass use the patch PSOs.
     bool m_WorldTessActive = false;
     Rhi::PipelineState* WorldTessPick( Rhi::PipelineState* flat, Rhi::PipelineState* tess ) const { return m_WorldTessActive && tess ? tess : flat; }
     Rhi::PipelineState* PullPick( Rhi::PipelineState* ia, Rhi::PipelineState* pulled ) const { return m_VertexPullWorld && pulled ? pulled : ia; }
-    /** Whether the GPU world's flat pulled draws may take the WORLD_CMD_STREAM pipelines (include/WorldCmdStream.hlsl)
+    /** Whether the GPU world's pulled draws may take the WORLD_CMD_STREAM pipelines (include/WorldCmdStream.hlsl)
         this frame, given they exist: no per-draw constants, the command buffer as instance stream 1. */
-    bool WorldCmdStreamAllowed( bool tessellated ) const {
-        return m_GpuWorldActive && m_VertexPullWorld && !tessellated && m_WorldDepthOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
+    bool WorldCmdStreamAllowed() const {
+        return m_GpuWorldActive && m_VertexPullWorld && m_WorldDepthOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
     }
     /** The opaque twin of a G-buffer prepass PSO, picked IA / pulled / tessellated exactly like PullPick + WorldTessPick
         pick the clipping one (`clip*`); the clipping PSO itself when that twin is missing or -GPUCLIPOPAQUEGBUF is set. */
@@ -1482,7 +1486,10 @@ private:
     // View c reports what it left out at reportBase + c * reportStride (D3D12PointShadows' bake report).
     bool CullGpuScenePoints( const GpuScenePointView* views, UINT count, D3D12_GPU_VIRTUAL_ADDRESS reportBase, UINT64 reportStride );
     // A point view's cube commands through `sig` (D3D12PointShadows' caster signature); any thread.
-    void DrawGpuScenePoints( D3D12CmdList& cmdList, UINT view, bool alphaTested, Rhi::CommandSignature* sig ) const;
+    void DrawGpuScenePoints( D3D12CmdList& cmdList, UINT view, bool alphaTested, Rhi::CommandSignature* sig,
+                             UINT argOffset = 0 ) const;   // argOffset: 12 for the draw-only signature (CUBE_CMD_STREAM)
+    /** CUBE_CMD_STREAM: binds a point view's cube commands as vertex slot 1 (each command's StartInstanceLocation is its index). */
+    void BindGpuScenePointStream( D3D12CmdList& cmdList, UINT view ) const;
 
     // ---- GPU morph fold (D3D12MorphFold.cpp + MorphGpu.h + Shaders/D3D12/MorphFold.hlsl) ----
     // Morph attachments (NPC heads, bow/crossbow draw meshes) fold their blend shapes in a compute pass that

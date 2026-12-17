@@ -81,7 +81,8 @@ public:
     static constexpr D3D12_RESOURCE_STATES kArgsRestState = static_cast<D3D12_RESOURCE_STATES>(
         D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER );
     /** A point view's cube commands through `sig` (D3D12PointShadows' caster signature). Any thread. */
-    void DrawCube( Rhi::CmdList& cmd, UINT view, bool alphaTested, Rhi::CommandSignature* sig ) const;
+    void DrawCube( Rhi::CmdList& cmd, UINT view, bool alphaTested, Rhi::CommandSignature* sig,
+                   UINT argOffset = 0 ) const;   // argOffset: 12 for the draw-only signature (CUBE_CMD_STREAM, BindCommandStream first)
     bool Drawable( UINT view ) const { return m_ArgsDrawable[view]; }
     /** A view's command list (WorldDrawCommand, the alpha list from CommandCapacity on); INDIRECT_ARGUMENT while Drawable. */
     Rhi::Resource* Args( UINT view ) const { return m_Args[view].Get(); }

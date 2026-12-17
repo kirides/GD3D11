@@ -171,9 +171,11 @@ VS_GBUF_OUT VSWorldGBuf( VS_GBUF_ENTRY_IN e )
 [domain( "tri" )]
 VS_OUT DSWorldDepth( WorldTessPatch t, float3 bary : SV_DomainLocation, const OutputPatch<WorldTessCP, 3> p )
 {
+    WORLD_CMD_DS_LOAD( p[0] );
     const float3 rest = WorldTessPosition( p, t, bary );
     const float3 wpos = rest + WorldTessWaveOffset( rest, uint3( p[0].waveSrc, p[1].waveSrc, p[2].waveSrc ), bary, p[0].mat, false );
     VS_OUT o;
+    WORLD_CMD_VS_STORE( o );
     o.clip = mul( float4( wpos, 1.0 ), ViewProj );
     o.uv = p[0].uv * bary.x + p[1].uv * bary.y + p[2].uv * bary.z;
     o.wpos = wpos;
@@ -186,9 +188,11 @@ VS_OUT DSWorldDepth( WorldTessPatch t, float3 bary : SV_DomainLocation, const Ou
 [domain( "tri" )]
 VS_GBUF_OUT DSWorldGBuf( WorldTessPatch t, float3 bary : SV_DomainLocation, const OutputPatch<WorldTessCP, 3> p )
 {
+    WORLD_CMD_DS_LOAD( p[0] );
     const float3 rest = WorldTessPosition( p, t, bary );
     const float3 wpos = rest + WorldTessWaveOffset( rest, uint3( p[0].waveSrc, p[1].waveSrc, p[2].waveSrc ), bary, p[0].mat, false );
     VS_GBUF_OUT o;
+    WORLD_CMD_VS_STORE( o );
     o.clip     = mul( float4( wpos, 1.0 ), ViewProj );
     o.uv       = p[0].uv * bary.x + p[1].uv * bary.y + p[2].uv * bary.z;
     o.wnrm     = WorldTessInterpNormal( p, bary );

@@ -161,10 +161,12 @@ void EmitCommand( WorldMaterial mat, uint startIndex, uint indexCount )
     }
     if ( ViewFlags & VIEW_CUBE )
     {
-        // One instance per cube face, routed by the cube VS.
-        const uint cubeAt = ( ( alpha ? OpaqueCapacity : 0u ) + slot ) * CUBE_COMMAND_STRIDE;
+        // One instance per cube face, routed by the cube VS. StartInstanceLocation = the command's own index: the
+        // CUBE_CMD_STREAM pipelines fetch the command as their per-draw stream (PointShadow.hlsl).
+        const uint cubeIndex = ( alpha ? OpaqueCapacity : 0u ) + slot;
+        const uint cubeAt = cubeIndex * CUBE_COMMAND_STRIDE;
         Args.Store4( cubeAt,      uint4( mat.Diffuse, 0u, 0u, indexCount ) );
-        Args.Store4( cubeAt + 16, uint4( 6u, startIndex, 0u, 0u ) );
+        Args.Store4( cubeAt + 16, uint4( 6u, startIndex, 0u, cubeIndex ) );
         return;
     }
 

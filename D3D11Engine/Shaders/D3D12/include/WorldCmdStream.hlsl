@@ -29,17 +29,33 @@ static float MatNormalStrength;
 static uint MatDrawKey;
 // WorldDrawCommand { MatNormalIndex, MatOrmIndex, MatDiffuseIndex, MatNormalStrength } @0, DrawKey @16.
 #define WORLD_CMD_IN uint4 cmdMat : WORLDCMD0; uint cmdKey : WORLDCMD1;
-#define WORLD_CMD_VARYING nointerpolation uint2 cmd : WORLDCMDV;   // MatDiffuseIndex, MatDrawKey
 #define WORLD_CMD_VS_LOAD( e ) MatNormalIndex = e.cmdMat.x; MatOrmIndex = e.cmdMat.y; MatDiffuseIndex = e.cmdMat.z; \
                                MatNormalStrength = asfloat( e.cmdMat.w ); MatDrawKey = e.cmdKey
+#ifdef WORLD_CMD_FULL   // the lit world pass (World.hlsl): its pixel shaders read every material field
+#define WORLD_CMD_VARYING nointerpolation uint4 cmdMat : WORLDCMDV; nointerpolation uint cmdKey : WORLDCMDK;
+#define WORLD_CMD_VS_STORE( o ) o.cmdMat = uint4( MatNormalIndex, MatOrmIndex, MatDiffuseIndex, asuint( MatNormalStrength ) ); \
+                                o.cmdKey = MatDrawKey
+#define WORLD_CMD_PS_LOAD( i ) MatNormalIndex = i.cmdMat.x; MatOrmIndex = i.cmdMat.y; MatDiffuseIndex = i.cmdMat.z; \
+                               MatNormalStrength = asfloat( i.cmdMat.w ); MatDrawKey = i.cmdKey
+#else   // the prepasses read only the diffuse and the draw key
+#define WORLD_CMD_VARYING nointerpolation uint2 cmd : WORLDCMDV;   // MatDiffuseIndex, MatDrawKey
 #define WORLD_CMD_VS_STORE( o ) o.cmd = uint2( MatDiffuseIndex, MatDrawKey )
 #define WORLD_CMD_PS_LOAD( i ) MatDiffuseIndex = i.cmd.x; MatDrawKey = i.cmd.y
+#endif
+// Tessellation: the control points carry the whole command (VS -> HS -> DS); the DS reloads it from p[0].
+#define WORLD_CMD_CP nointerpolation uint4 cmdMat : WORLDCMDCP0; nointerpolation uint cmdKey : WORLDCMDCP1;
+#define WORLD_CMD_CP_STORE( o ) o.cmdMat = uint4( MatNormalIndex, MatOrmIndex, MatDiffuseIndex, asuint( MatNormalStrength ) ); \
+                                o.cmdKey = MatDrawKey
+#define WORLD_CMD_DS_LOAD( cp ) WORLD_CMD_VS_LOAD( cp )
 #else
 #define WORLD_CMD_IN
 #define WORLD_CMD_VARYING
 #define WORLD_CMD_VS_LOAD( e )
 #define WORLD_CMD_VS_STORE( o )
 #define WORLD_CMD_PS_LOAD( i )
+#define WORLD_CMD_CP
+#define WORLD_CMD_CP_STORE( o )
+#define WORLD_CMD_DS_LOAD( cp )
 #endif
 
 #endif // D3D12_WORLDCMDSTREAM_HLSL

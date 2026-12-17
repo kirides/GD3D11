@@ -191,6 +191,9 @@ private:
     // and alpha partition, device-generated on Vulkan. Per-frame UPLOAD ring, drop+log on overflow.
     static constexpr UINT kMaxCasterCommands = 8192;
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_CasterCmdSig;
+    // Draw-only twin over the same 32-byte commands (from their Draw @12), for the CUBE_CMD_STREAM pipelines that read
+    // the GPU-built cube commands as a vertex stream. Optional: null keeps m_CasterCmdSig.
+    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_CasterStreamCmdSig;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_CasterArgs[kBackBufferMax];
     uint8_t* m_CasterArgsPtr[kBackBufferMax] = {};
 

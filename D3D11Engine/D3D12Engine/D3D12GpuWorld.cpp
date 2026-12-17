@@ -821,9 +821,9 @@ void D3D12GpuWorld::DrawStream( Rhi::CmdList& cmd, UINT view, bool alphaTested )
 }
 
 
-void D3D12GpuWorld::DrawCube( Rhi::CmdList& cmd, UINT view, bool alphaTested, Rhi::CommandSignature* sig ) const {
+void D3D12GpuWorld::DrawCube( Rhi::CmdList& cmd, UINT view, bool alphaTested, Rhi::CommandSignature* sig, UINT argOffset ) const {
     cmd.ExecuteIndirect( sig, kPointCommandCapacity, m_Args[view].Get(),
-        alphaTested ? static_cast<UINT64>( kPointCommandCapacity ) * kCubeCommandStride : 0ull,
+        ( alphaTested ? static_cast<UINT64>( kPointCommandCapacity ) * kCubeCommandStride : 0ull ) + argOffset,
         m_ArgCount[view].Get(), alphaTested ? sizeof( uint32_t ) : 0u );
 }
 

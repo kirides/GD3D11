@@ -1668,7 +1668,7 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 		cmdList->IASetVertexBuffers( 0, 1, &vbv );
 		cmdList->IASetIndexBuffer( &ibv );
 
-		if ( gpuWorld && m_CasterWorldPSOStream && m_E->WorldCmdStreamAllowed( false ) ) {
+		if ( gpuWorld && m_CasterWorldPSOStream && m_E->WorldCmdStreamAllowed() ) {
 			// WORLD_CMD_STREAM: the material comes from the command stream, no per-draw constants (see m_CasterWorldPSOStream).
 			cmdList->SetPipelineState( splitAlpha ? m_CasterWorldNoAlphaPSOStream.Get() : m_CasterWorldPSOStream.Get() );
 			m_E->m_GpuWorld->BindCommandStream( cmdList, c + 1 );

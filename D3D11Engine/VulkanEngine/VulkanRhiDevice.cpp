@@ -307,9 +307,11 @@ namespace VulkanRhi {
         m_Caps.HeapConstantBuffers = vk.HeapUniformBuffers;
         m_Caps.ShaderStoresAllStages = vk.VertexStoresAndAtomics && vk.FragmentStoresAndAtomics;
         m_Caps.PushLayouts = vk.MaxPushConstantsSize >= 256;
+        m_Caps.GpuIndirectRootConstants = vk.DeviceGeneratedCommands && m_Caps.PushLayouts;
+        m_Caps.PerDrawInstanceStreams = vk.InstanceDivisor && vk.InstanceDivisorZero;
         if ( !m_Caps.PushLayouts )
             Logging::Err( "Vulkan: the device has {} push-constant bytes, 256 needed: root constants fall back to uniform buffers "
-                "and GPU-culled draws are skipped.", vk.MaxPushConstantsSize );
+                "(the GPU world and GPU scene draw through the command-stream pipelines).", vk.MaxPushConstantsSize );
         m_Caps.NativeDescriptorHeapStride = m_HeapMode ? vk.HeapSlotStride : 0;
         m_Caps.Tessellation = vk.TessellationShader;
         m_Caps.TiledResourcesTier = vk.SparseResidency ? 2u : 0u;   // reserved 2D textures; unbound reads only zero if strict

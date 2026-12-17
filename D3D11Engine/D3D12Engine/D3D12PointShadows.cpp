@@ -153,6 +153,16 @@ bool D3D12PointShadows::CreateCasterSignature() {
 		Logging::Wrn( "D3D12: failed to create the point-shadow caster command signature." );
 		return false;
 	}
+	D3D12_INDIRECT_ARGUMENT_DESC drawOnly = {};
+	drawOnly.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+	D3D12_COMMAND_SIGNATURE_DESC streamDesc = {};
+	streamDesc.ByteStride = sizeof( PointShadowCasterCommand );
+	streamDesc.NumArgumentDescs = 1;
+	streamDesc.pArgumentDescs = &drawOnly;
+	if ( FAILED( m_E->m_Rhi->CreateCommandSignature( &streamDesc, nullptr, m_CasterStreamCmdSig.ReleaseAndGetAddressOf() ) ) ) {
+		Logging::Wrn( "D3D12: failed to create the point-shadow draw-only caster signature; GPU-built cubes keep per-draw constants." );
+		m_CasterStreamCmdSig.Reset();
+	}
 	return true;
 }
 
@@ -1500,6 +1510,10 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 		cmdList->DrawIndexedInstanced( d.indexCount, d.instanceCount, d.startIndex, d.baseVertex, 0 );
 		};
 
+	// GPU-built cube commands (GPU world, GPU scene) draw through the draw-only signature with CUBE_CMD_STREAM pipelines
+	// when they exist: pulled frames only (the IA VOB caster needs StartInstanceLocation for its instances).
+	const bool cubeStream = m_CasterStreamCmdSig && m_E->m_VertexPullWorld && !GpuDebug::NoWorldCmdStream();
+	constexpr UINT kCubeDrawOffset = offsetof( PointShadowCasterCommand, Draw );
 	// A light's skinned/attachment run: one ExecuteIndirect per alpha partition. The commands only write b1, so
 	// the face CBV and the IA binds set here hold for the whole run.
 	Rhi::Resource* const casterArgs = m_CasterArgs[m_E->m_FrameIndex].Get();
@@ -1604,12 +1618,21 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 				m_E->BindWorldPull( cmdList, psPipe.PullRootParam );
 				cmdList->IASetVertexBuffers( 0, 1, &g_PsWorldVbv );
 				cmdList->IASetIndexBuffer( &g_PsWorldIbv );
-				Rhi::PipelineState* const worldClip = m_E->PullPick( psPipe.CasterWorldPSO.Get(), psPipe.CasterWorldPSOPull.Get() );
-				Rhi::PipelineState* const worldNoAlpha = m_E->PullPick( psPipe.CasterWorldNoAlphaPSO.Get(), psPipe.CasterWorldNoAlphaPSOPull.Get() );
-				bindCasterPso( worldClip, worldNoAlpha, false );
-				m_E->m_GpuWorld->DrawCube( cmdList, static_cast<UINT>( L.gpuWorldView ), false, m_CasterCmdSig.Get() );
-				bindCasterPso( worldClip, worldNoAlpha, true );
-				m_E->m_GpuWorld->DrawCube( cmdList, static_cast<UINT>( L.gpuWorldView ), true, m_CasterCmdSig.Get() );
+				const UINT view = static_cast<UINT>( L.gpuWorldView );
+				if ( cubeStream && psPipe.CasterWorldPSOStream ) {   // CUBE_CMD_STREAM: draw-only, the commands as vertex slot 1
+					m_E->m_GpuWorld->BindCommandStream( cmdList, view );
+					bindCasterPso( psPipe.CasterWorldPSOStream.Get(), psPipe.CasterWorldNoAlphaPSOStream.Get(), false );
+					m_E->m_GpuWorld->DrawCube( cmdList, view, false, m_CasterStreamCmdSig.Get(), kCubeDrawOffset );
+					bindCasterPso( psPipe.CasterWorldPSOStream.Get(), psPipe.CasterWorldNoAlphaPSOStream.Get(), true );
+					m_E->m_GpuWorld->DrawCube( cmdList, view, true, m_CasterStreamCmdSig.Get(), kCubeDrawOffset );
+				} else {
+					Rhi::PipelineState* const worldClip = m_E->PullPick( psPipe.CasterWorldPSO.Get(), psPipe.CasterWorldPSOPull.Get() );
+					Rhi::PipelineState* const worldNoAlpha = m_E->PullPick( psPipe.CasterWorldNoAlphaPSO.Get(), psPipe.CasterWorldNoAlphaPSOPull.Get() );
+					bindCasterPso( worldClip, worldNoAlpha, false );
+					m_E->m_GpuWorld->DrawCube( cmdList, view, false, m_CasterCmdSig.Get() );
+					bindCasterPso( worldClip, worldNoAlpha, true );
+					m_E->m_GpuWorld->DrawCube( cmdList, view, true, m_CasterCmdSig.Get() );
+				}
 				resetBindCache();   // the commands wrote b1, and the IA binds are not the cache's
 			}
 
@@ -1620,12 +1643,21 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 				cmdList->SetGraphicsRootConstantBufferView( 0, L.faceCb );
 				const D3D12GpuScene& scene = *m_E->m_GpuScene;
 				if ( m_E->BindVobArenaIA( cmdList, scene.PointInstances(), scene.PointInstanceBytes(), D3D12GpuScene::kCasterInstanceStride, &psPipe.VobPull ) ) {
-					Rhi::PipelineState* const vobClip = m_E->PullPick( psPipe.CasterVobPSO.Get(), psPipe.CasterVobPSOPull.Get() );
-					Rhi::PipelineState* const vobNoAlpha = m_E->PullPick( psPipe.CasterVobNoAlphaPSO.Get(), psPipe.CasterVobNoAlphaPSOPull.Get() );
-					bindCasterPso( vobClip, vobNoAlpha, false );
-					m_E->DrawGpuScenePoints( cmdList, static_cast<UINT>( L.gpuVobView ), false, m_CasterCmdSig.Get() );
-					bindCasterPso( vobClip, vobNoAlpha, true );
-					m_E->DrawGpuScenePoints( cmdList, static_cast<UINT>( L.gpuVobView ), true, m_CasterCmdSig.Get() );
+					const UINT view = static_cast<UINT>( L.gpuVobView );
+					if ( cubeStream && psPipe.CasterVobPSOStream ) {   // CUBE_CMD_STREAM (the cull wrote StartInstanceLocation = index)
+						m_E->BindGpuScenePointStream( cmdList, view );
+						bindCasterPso( psPipe.CasterVobPSOStream.Get(), psPipe.CasterVobNoAlphaPSOStream.Get(), false );
+						m_E->DrawGpuScenePoints( cmdList, view, false, m_CasterStreamCmdSig.Get(), kCubeDrawOffset );
+						bindCasterPso( psPipe.CasterVobPSOStream.Get(), psPipe.CasterVobNoAlphaPSOStream.Get(), true );
+						m_E->DrawGpuScenePoints( cmdList, view, true, m_CasterStreamCmdSig.Get(), kCubeDrawOffset );
+					} else {
+						Rhi::PipelineState* const vobClip = m_E->PullPick( psPipe.CasterVobPSO.Get(), psPipe.CasterVobPSOPull.Get() );
+						Rhi::PipelineState* const vobNoAlpha = m_E->PullPick( psPipe.CasterVobNoAlphaPSO.Get(), psPipe.CasterVobNoAlphaPSOPull.Get() );
+						bindCasterPso( vobClip, vobNoAlpha, false );
+						m_E->DrawGpuScenePoints( cmdList, view, false, m_CasterCmdSig.Get() );
+						bindCasterPso( vobClip, vobNoAlpha, true );
+						m_E->DrawGpuScenePoints( cmdList, view, true, m_CasterCmdSig.Get() );
+					}
 				}
 				resetBindCache();
 			}

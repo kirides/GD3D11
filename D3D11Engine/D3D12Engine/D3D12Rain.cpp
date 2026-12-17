@@ -984,7 +984,7 @@ void D3D12GraphicsEngine::RecordRainShadowmap( D3D12CmdList& cmdList ) {
 
         Rhi::PipelineState* const streamClip = m_ShadowMap.GetWorldCasterStreamPSO( false );
         Rhi::PipelineState* const streamOpaque = m_ShadowMap.GetWorldCasterStreamPSO( true );
-        if ( gpuWorld && streamClip && streamOpaque && WorldCmdStreamAllowed( false ) ) {
+        if ( gpuWorld && streamClip && streamOpaque && WorldCmdStreamAllowed() ) {
             // WORLD_CMD_STREAM, as in the cascades: no per-draw constants.
             cmdList->SetPipelineState( streamOpaque );
             m_GpuWorld->BindCommandStream( cmdList, D3D12GpuWorld::kViewRain );

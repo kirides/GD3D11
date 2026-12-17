@@ -206,6 +206,12 @@ XRESULT D3D12GraphicsEngine::Init() {
     m_DeviceCapabilities.Native16BitTextures = true;
     D3D12ShaderBackend::SetNative16Bit( caps.Native16BitShaderOps );
     D3D12ShaderBackend::SetHeapConstantBuffers( caps.HeapConstantBuffers );
+    m_GpuIndirectRootConstants = caps.GpuIndirectRootConstants;
+    m_PerDrawInstanceStreams = caps.PerDrawInstanceStreams;
+    if ( !m_GpuIndirectRootConstants )
+        Logging::Inf( "{}: no per-draw root constants from GPU-written ExecuteIndirect arguments; the GPU world and GPU scene "
+            "draw through the command-stream pipelines{}.", m_Api == Rhi::Backend::Vulkan ? "Vulkan" : "D3D12",
+            m_PerDrawInstanceStreams ? " (and stay off without vertex pulling)" : ", which need a zero vertex-attribute divisor: they stay off" );
     // A GTX 1060 (Pascal, driver 582.66) hangs the device ~1 s into every world when a frame is submitted while the
     // previous one is still on the GPU: the new frame's first graphics op after the back buffer's PRESENT -> RENDER_TARGET
     // barrier never finishes, whatever that op is. A CPU wait for the previous frame before the submit avoids it (a GPU

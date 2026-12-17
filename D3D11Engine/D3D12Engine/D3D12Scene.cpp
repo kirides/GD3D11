@@ -2964,7 +2964,12 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	{
 		const GothicRendererSettings& srs = Engine::GAPI->GetRendererState().RendererSettings;
 		const auto& cull = m_Pipelines.Cull;
-		const bool sceneWanted = srs.GpuScene && srs.DrawVOBs && m_FrameOpen && m_VobCullReady && m_VobIndirectCmdSig
+		// Without per-draw constants from GPU-written commands (Vulkan without device-generated commands) the GPU world
+		// and scene draw only through the command-stream pipelines, which need vertex pulling and per-draw instance streams
+		// (the VOB and cube commands). Without those they stay off.
+		const bool gpuCommandsDrawable = m_GpuIndirectRootConstants
+			|| ( srs.VertexPulling && !m_Pipelines.VertexPullFailed && !GpuDebug::NoWorldCmdStream() && m_PerDrawInstanceStreams );
+		const bool sceneWanted = srs.GpuScene && gpuCommandsDrawable && srs.DrawVOBs && m_FrameOpen && m_VobCullReady && m_VobIndirectCmdSig
 			&& cull.VobCullPSO && cull.VobCullNoMotionPSO && cull.VobCullRootSig && cull.PatchPSO && cull.PatchRootSig
 			&& cull.VobCullScenePSO && cull.VobCullSceneNoMotionPSO && cull.SceneArgsRootSig && cull.SceneArgsPSO
 			&& cull.SceneClearPSO;
@@ -2979,7 +2984,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		if ( m_GpuSceneActive && oCGame::GetHighlightInteractFocus() && oCGame::GetPlayer() )
 			m_GpuSceneFocusSlot = m_GpuScene->SlotOf( oCGame::GetPlayer()->GetFocusVob() );
 		// GPU world (D3D12GpuWorld.h): the world mesh is culled per view on the GPU.
-		m_GpuWorldActive = srs.GpuWorld && m_FrameOpen && m_WorldIndirectCmdSig && cull.WorldCullPSO && cull.WorldClearPSO
+		m_GpuWorldActive = srs.GpuWorld && gpuCommandsDrawable && m_FrameOpen && m_WorldIndirectCmdSig && cull.WorldCullPSO && cull.WorldClearPSO
 			&& m_GpuWorld->BeginFrame( m_CmdList );
 	}
 
@@ -5281,10 +5286,13 @@ void D3D12GraphicsEngine::DrawDepthPrepass( bool lateWorld ) {
         const UINT worldView = lateWorld ? D3D12GpuWorld::kViewMainLate : D3D12GpuWorld::kViewMain;
         if ( !m_GpuWorld->Drawable( worldView ) ) return;
         // WORLD_CMD_STREAM twins of the two PSOs picked above: same split, no per-draw constants.
-        Rhi::PipelineState* const streamClip = gbuf ? wp.DepthPrepassGBufPSOStream.Get() : wp.DepthPrepassPSOStream.Get();
+        const bool tess = m_WorldTessActive;
+        Rhi::PipelineState* const streamClip = gbuf ? ( tess ? wp.TessDepthPrepassGBufPSOStream.Get() : wp.DepthPrepassGBufPSOStream.Get() )
+                                                    : ( tess ? wp.TessDepthPrepassPSOStream.Get() : wp.DepthPrepassPSOStream.Get() );
         Rhi::PipelineState* const streamOpaque = !splitPso ? streamClip
-            : gbuf ? wp.DepthPrepassGBufOpaquePSOStream.Get() : wp.DepthPrepassNoAlphaPSOStream.Get();
-        if ( streamClip && streamOpaque && WorldCmdStreamAllowed( m_WorldTessActive ) && !GpuDebug::ExpWorldPrepassNoConstants() ) {
+            : gbuf ? ( tess ? wp.TessDepthPrepassGBufOpaquePSOStream.Get() : wp.DepthPrepassGBufOpaquePSOStream.Get() )
+                   : ( tess ? wp.TessDepthPrepassNoAlphaPSOStream.Get() : wp.DepthPrepassNoAlphaPSOStream.Get() );
+        if ( streamClip && streamOpaque && WorldCmdStreamAllowed() && !GpuDebug::ExpWorldPrepassNoConstants() ) {
             m_CmdList->SetPipelineState( streamOpaque );
             m_GpuWorld->BindCommandStream( m_CmdList, worldView );
             m_GpuWorld->DrawStream( m_CmdList, worldView, false );
@@ -5525,6 +5533,29 @@ XRESULT D3D12GraphicsEngine::DrawWorldMesh( bool /*noTextures*/ ) {
     if ( m_GpuWorldActive ) {
         // Both phases, in the PSOs the prepass drew them with.
         const bool late = m_GpuWorldTwoPhase && m_GpuWorld->Drawable( D3D12GpuWorld::kViewMainLate );
+        // WORLD_CMD_STREAM twins of opaquePso / clipPso: the draw-only signature, the command buffer as instance stream 1
+        const bool tess = m_WorldTessActive;
+        Rhi::PipelineState* const streamClip = tess ? wp.TessPSOStream.Get() : wp.PSOStream.Get();
+        Rhi::PipelineState* const streamOpaque = opaquePso == clipPso ? streamClip : tess ? wp.TessOpaquePSOStream.Get() : wp.OpaquePSOStream.Get();
+        if ( streamClip && streamOpaque && WorldCmdStreamAllowed() && m_GpuWorld->Drawable( D3D12GpuWorld::kViewMain ) ) {
+            // Each view has its own command buffer, so the stream is rebound per view
+            const UINT views[2] = { D3D12GpuWorld::kViewMain, D3D12GpuWorld::kViewMainLate };
+            const UINT viewCount = late ? 2u : 1u;
+            if ( !resolved ) {
+                m_CmdList->SetPipelineState( streamOpaque );
+                for ( UINT v = 0; v < viewCount; ++v ) {
+                    m_GpuWorld->BindCommandStream( m_CmdList, views[v] );
+                    m_GpuWorld->DrawStream( m_CmdList, views[v], false );
+                }
+            }
+            m_CmdList->SetPipelineState( streamClip );
+            for ( UINT v = 0; v < viewCount; ++v ) {
+                m_GpuWorld->BindCommandStream( m_CmdList, views[v] );
+                m_GpuWorld->DrawStream( m_CmdList, views[v], true );
+            }
+            if ( m_GpuTimers ) m_GpuWorld->RecordStats( m_CmdList );
+            return XR_SUCCESS;
+        }
         if ( m_GpuWorld->Drawable( D3D12GpuWorld::kViewMain ) ) {
             if ( !resolved ) {
                 m_GpuWorld->Draw( m_CmdList, D3D12GpuWorld::kViewMain, false );

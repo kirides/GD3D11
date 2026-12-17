@@ -15,8 +15,13 @@
 #ifdef __cplusplus
 GD_PUSH_LAYOUT( PointShadow, PSHADOW_SLOTS )
 #else
+#ifdef CUBE_CMD_STREAM   // the command stream carries them (PointShadow.hlsl); the push blocks stay, unread
+#define PSHADOW_FIELDS_CASTER( F, S ) F( S, uint, _casterCbDiffuseIndex )
+#define PSHADOW_FIELDS_VOBDRAW( F, S ) F( S, uint, _vobDrawCbVertexBase ) F( S, uint, _vobDrawCbInstanceBase )
+#else
 #define PSHADOW_FIELDS_CASTER( F, S ) F( S, uint, DiffuseIndex )
 #define PSHADOW_FIELDS_VOBDRAW( F, S ) F( S, uint, VobVertexBase ) F( S, uint, VobInstanceBase )
+#endif
 #define VOBDRAWCB_DECL GD_SLOT_CBUFFER( PSHADOW, VOBDRAW, VobDrawCB )   // include/VobVertexPull.hlsl
 #if GD_PUSH_ANY( PSHADOW_SLOTS )
 GD_PUSH_STRUCT( PointShadow, PSHADOW_SLOTS )

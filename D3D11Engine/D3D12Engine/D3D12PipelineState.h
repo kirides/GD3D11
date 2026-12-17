@@ -147,10 +147,18 @@ public:
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassVobAttachGBufOpaquePSO, DepthPrepassVobAttachGBufOpaquePSOPull;
         // WORLD_CMD_STREAM twins of the pulled world prepass PSOs (include/WorldCmdStream.hlsl): the material comes
         // from the command buffer bound as instance stream 1, so the GPU world draws them through the draw-only
-        // signature. Optional: null keeps the b6 root-constant path. Flat (not tessellated) world only.
+        // signature. Optional: null keeps the b6 root-constant path. Vulkan without device-generated commands can only
+        // draw the GPU world through these (it cannot replay GPU-written root constants).
         Microsoft::WRL::ComPtr<ID3DBlob>            StreamVsBlob, StreamCasterVsBlob, StreamGBufVsBlob;   // VSWorld, VSWorldCaster, VSWorldGBuf
         Microsoft::WRL::ComPtr<ID3DBlob>            StreamClipPsBlob, StreamShadowClipPsBlob, StreamClipGBufPsBlob, StreamOpaqueGBufPsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassPSOStream, DepthPrepassNoAlphaPSOStream, DepthPrepassGBufPSOStream, DepthPrepassGBufOpaquePSOStream;
+        // ...of the lit world pass (World.hlsl VSMain / PSMain / PSMainOpaque)...
+        Microsoft::WRL::ComPtr<ID3DBlob>            StreamLitVsBlob, StreamLitPsBlob, StreamLitOpaquePsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> PSOStream, OpaquePSOStream;
+        // ...and of the tessellated ones (VSWorldTess / HSWorldTess carry the command through the control points).
+        Microsoft::WRL::ComPtr<ID3DBlob>            StreamTessVsBlob, StreamTessHsBlob, StreamTessDsBlob, StreamTessDepthDsBlob, StreamTessGBufDsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> TessPSOStream, TessOpaquePSOStream, TessDepthPrepassPSOStream, TessDepthPrepassNoAlphaPSOStream,
+                                                   TessDepthPrepassGBufPSOStream, TessDepthPrepassGBufOpaquePSOStream;
         // VOB_CMD_STREAM twins of the pulled VOB prepass PSOs (include/VobCmdStream.hlsl): the VobDrawCommand is vertex slot 2.
         Microsoft::WRL::ComPtr<ID3DBlob>            VobStreamDepthVsBlob, VobStreamClipPsBlob, VobStreamShadowClipPsBlob, VobStreamAttachDepthVsBlob, VobStreamAttachGBufVsBlob, VobStreamGBufVsBlob, VobStreamClipGBufPsBlob, VobStreamOpaqueGBufPsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassVobIndirectPSOStream, DepthPrepassVobNoAlphaPSOStream, DepthPrepassVobGBufPSOStream, DepthPrepassVobGBufOpaquePSOStream;
@@ -344,6 +352,10 @@ public:
         VobPullRoots VobPull;
         Microsoft::WRL::ComPtr<ID3DBlob>            VobVsBlobPull;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> CasterVobPSOPull, CasterVobNoAlphaPSOPull;
+        // CUBE_CMD_STREAM twins of the pulled world / VOB casters (PointShadow.hlsl): the GPU-built cube commands draw
+        // through the draw-only signature with the command buffer as vertex slot 1. Optional: null keeps b1 / b10.
+        Microsoft::WRL::ComPtr<ID3DBlob>            StreamWorldVsBlob, StreamVobVsBlob, StreamPsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> CasterWorldPSOStream, CasterWorldNoAlphaPSOStream, CasterVobPSOStream, CasterVobNoAlphaPSOStream;
     };
 
     // Bink video playback (zBinkPlayer): own root sig (b0 viewport consts, t0-t2 YUV planes SRV table, static
@@ -967,13 +979,17 @@ private:
         `pulledVs` is set. A failure only leaves the twins null (the clipping PSO then draws the opaque prefix). */
     /** Compiles a DepthPrepass.hlsl entry with WORLD_CMD_STREAM (+ VISBUFFER when `vis`); false (blob reset) on failure. */
     bool CompileWorldStream( const char* entry, const char* model, bool vis, Microsoft::WRL::ComPtr<ID3DBlob>& out, D3D12_SHADER_VISIBILITY visibility,
-                             bool vob = false );   // vob: a Vob.hlsl entry with VOB_CMD_STREAM
+                             bool vob = false,   // vob: a Vob.hlsl entry with VOB_CMD_STREAM
+                             const char* file = nullptr );   // another world shader than DepthPrepass.hlsl (World.hlsl)
     void CreateOpaqueGBufTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* ps, ID3DBlob* pulledVs,
                                Rhi::PipelineState** ia, Rhi::PipelineState** pulled, const char* what );
     /** Records a pulled Vob.hlsl VS compile (a failure sets VertexPullFailed) and validates the blob against the World root signature. */
     bool VobPullCompiled( bool compiled, const Microsoft::WRL::ComPtr<ID3DBlob>& blob, const char* name );
     /** World tessellation twin of `desc`: VS/HS/DS swapped in, PATCH topology, no input layout. Returns false on failure. */
     bool CreateWorldTessPso( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* ds, Rhi::PipelineState** out, const char* what );
+    /** The WORLD_CMD_STREAM twin of CreateWorldTessPso (stream VS/HS, the command stream as the input layout). Optional:
+        a failure leaves `out` null. */
+    void CreateWorldTessStreamPso( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* ds, Rhi::PipelineState** out, const char* what );
     /** Drops every world tessellation PSO and marks the feature unavailable. */
     void FailWorldTess( const char* what );
 

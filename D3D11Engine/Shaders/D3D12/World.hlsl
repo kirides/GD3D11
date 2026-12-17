@@ -2,7 +2,11 @@
 // row-major XMFLOAT4X4 bytes we upload here, so mul(float4(pos,1), ViewProj) is byte-for-byte identical.
 // Root constants: include/RootLayout_World.hlsli declares them for the World root signature from these lists (and its
 // shared ones). The transparency entry points below run on WorldTransparency and compile with GD_PUSH_LAYOUT_OFF.
+#ifndef WORLD_CMD_STREAM   // with it the material comes from the instance stream (include/WorldCmdStream.hlsl)
 #define WORLD_FIELDS_MATERIAL( F, S ) F( S, uint, MatNormalIndex ) F( S, uint, MatOrmIndex ) F( S, uint, MatDiffuseIndex ) F( S, float, MatNormalStrength )
+#else
+#define WORLD_CMD_FULL
+#endif
 #define WORLD_FIELDS_WIND( F, S ) F( S, float4, QmWorldRow0 ) F( S, float4, QmWorldRow1 ) F( S, float4, QmWorldRow2 )   // QuadMarkCB
 #include "include/RootLayout_World.hlsli"
 WORLD_CBUFFER( VIEWPROJ, WorldCB )
@@ -40,9 +44,10 @@ SamplerComparisonState  shadowCmp : register(s2);
 #undef MATERIALCB_EXTRA_FIELDS
 #elif defined( WORLD_TRANSPARENCY )   // the WorldTransparency root signature's (include/RootLayout_World.hlsli)
 GD_SLOT_CBUFFER( WTRANSP, MATERIAL, MaterialCB )
-#else
+#elif !defined( WORLD_CMD_STREAM )
 WORLD_CBUFFER( MATERIAL, MaterialCB )
 #endif
+#include "include/WorldCmdStream.hlsl"   // WORLD_CMD_STREAM: the material statics, fed by the command stream
 #include "include/MaterialFx.hlsl"
 TextureCubeArray        PointShadowCubes : register(t5);   // point-light shadow cubes (P2.10d), R16 linear depth
 WORLD_CBUFFER( AO, AOCB )
@@ -91,7 +96,7 @@ struct VS_IN  { float3 pos : POSITION; float2 nrm : NORMAL; float4 tan : TANGENT
 #ifdef VERTEX_PULL
 #include "include/WorldVertexPull.hlsl"
 #include "include/WorldTessStream.hlsl"
-struct VS_ENTRY_IN { uint vid : SV_VertexID; };
+struct VS_ENTRY_IN { uint vid : SV_VertexID; WORLD_CMD_IN };
 VS_IN FetchWorldVertex( VS_ENTRY_IN e )
 {
     const WorldRawVertex v = LoadWorldRaw( e.vid );
@@ -106,12 +111,15 @@ VS_IN FetchWorldVertex( VS_ENTRY_IN e ) { return e; }
 // `precise` (here and in DepthPrepass.hlsl) keeps clip bit-identical to the prepass, which PSMainOpaque's EQUAL test needs.
 struct VS_OUT { precise float4 clip : SV_POSITION; precise float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; precise float3 wpos : TEXCOORD3; precise float3 wnrm : TEXCOORD4; precise float4 wtan : TEXCOORD5;
                 float4 farField : TEXCOORD7;      // baked static-light irradiance, w = 1 when present
-                precise float4 pom : TEXCOORD8; };        // x uvDensity, y borderFade (1 interior, 0 boundary), zw curvature kT, kB; zeros = no POM
+                precise float4 pom : TEXCOORD8;           // x uvDensity, y borderFade (1 interior, 0 boundary), zw curvature kT, kB; zeros = no POM
+                WORLD_CMD_VARYING };      // WORLD_CMD_STREAM: the material, flat
 
 VS_OUT VSMain( VS_ENTRY_IN e )
 {
+    WORLD_CMD_VS_LOAD( e );
     const VS_IN i = FetchWorldVertex( e );
     VS_OUT o;
+    WORLD_CMD_VS_STORE( o );
     // World verts are already world-space; DepthPrepass.hlsl's VSWorld waves them identically
     const float3 wpos = i.pos + WorldWaveOffset( i.pos, i.vid, MatDiffuseIndex, false );
     o.clip = mul( float4( wpos, 1.0 ), ViewProj );
@@ -135,8 +143,10 @@ VS_OUT VSMain( VS_ENTRY_IN e )
 #define WORLD_TESS_HULL
 #include "include/WorldTess.hlsl"
 
-WorldTessCP VSWorldTess( uint vid : SV_VertexID )
+WorldTessCP VSWorldTess( VS_ENTRY_IN e )
 {
+    WORLD_CMD_VS_LOAD( e );
+    const uint vid = e.vid;
     const WorldRawVertex v = LoadWorldRaw( vid );
     const WorldTessRaw r = LoadWorldTessRaw( vid );
     const float4 prm = asfloat( r.entry );   // .x roundness scale, .y factor scale, .z displacement, .w see WorldTessStream.hlsl
@@ -169,15 +179,18 @@ WorldTessCP VSWorldTess( uint vid : SV_VertexID )
     o.farField = LoadWorldFarField( vid );
     o.mat = MatDiffuseIndex;
     o.waveSrc = WorldWaveBorderSource( vid, MatDiffuseIndex );
+    WORLD_CMD_CP_STORE( o );
     return o;
 }
 
 [domain( "tri" )]
 VS_OUT DSWorld( WorldTessPatch t, float3 bary : SV_DomainLocation, const OutputPatch<WorldTessCP, 3> p )
 {
+    WORLD_CMD_DS_LOAD( p[0] );
     const float3 rest = WorldTessPosition( p, t, bary );
     const float3 wpos = rest + WorldTessWaveOffset( rest, uint3( p[0].waveSrc, p[1].waveSrc, p[2].waveSrc ), bary, p[0].mat, false );
     VS_OUT o;
+    WORLD_CMD_VS_STORE( o );
     o.clip = mul( float4( wpos, 1.0 ), ViewProj );
     o.uv = p[0].uv * bary.x + p[1].uv * bary.y + p[2].uv * bary.z;
     o.col = p[0].col * bary.x + p[1].col * bary.y + p[2].col * bary.z;
@@ -343,6 +356,7 @@ float4 WorldTessDebugColor( float4 pom )
 [earlydepthstencil]
 float4 PSMain( VS_OUT i ) : SV_TARGET
 {
+    WORLD_CMD_PS_LOAD( i );
     [branch] if ( TessDebug > 0.5 && TessDebug < 1.5 && TessActive > 0.5 ) return WorldTessDebugColor( i.pom );
     return float4( ShadeWorld( i, WorldQuadGrad( i ), true ).rgb, 1.0 );
 }
@@ -351,6 +365,7 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
 [earlydepthstencil]
 float4 PSMainOpaque( VS_OUT i ) : SV_TARGET
 {
+    WORLD_CMD_PS_LOAD( i );
     [branch] if ( TessDebug > 0.5 && TessDebug < 1.5 && TessActive > 0.5 ) return WorldTessDebugColor( i.pom );
     return float4( ShadeWorld( i, WorldQuadGrad( i ), false ).rgb, 1.0 );
 }

@@ -63,7 +63,8 @@ the engine call into it.
 - **Indirect draw rule (settled, measured):** command signature = draw args only; the command index rides in
   `StartInstanceLocation`; the command buffer is bound as a per-instance vertex stream with bindless material
   indices + draw key. No per-draw root constants (AMD pays per constant argument). See the DECIDED note in
-  `include/WorldCmdStream.hlsl`; `VobCmdStream.hlsl` / `SkelCmdStream.hlsl` follow it.
+  `include/WorldCmdStream.hlsl`; `VobCmdStream.hlsl` / `SkelCmdStream.hlsl` follow it, and so do the lit and tessellated
+  world passes (`WORLD_CMD_FULL`, `WORLD_CMD_CP`) and the GPU-built point-light cubes (`CUBE_CMD_STREAM` in PointShadow.hlsl).
 - Visibility buffer (`[Display] VisibilityBuffer`, restart): R32G32_UINT draw key (`kind<<28 | cmd index`) +
   primitive. The resolve (`VisBufferResolve`) is opt-in. Tessellated world, grass, decals, water and blended
   geometry stay forward. Editor picking reads the vis buffer back.
@@ -90,7 +91,7 @@ the engine call into it.
 | `-VKVALIDATION` / `-VKNOVALIDATION` | Vulkan validation (needs a registered **32-bit** layer; check Log.txt says it loaded) |
 | `-VKNODGC`, `-VKDESCHEAP`, `-VKMEMLOG`, `-VKAFTERMATH` | CPU indirect replay, native descriptor heaps, memory log, Aftermath |
 | `-VKNOMUTABLE`, `-VKNOFP16`, `-VKNOHEAPUBO`, `-VKPASCAL` | force the GTX 10xx paths on any GPU: typed bindless heap (one array per descriptor type, `VulkanSpirvHeapSplit.h` rewrites heap bindings), SPIR-V without 16-bit types, no heap UBO array (`GD_HEAP_CB` reads heap CBVs as `StructuredBuffer<T>`, macro `GD_HEAP_CB_STRUCTURED`; never declare `ConstantBuffer<T> x = GD_HEAP(i)` directly); `-VKPASCAL` = all three |
-| `-VKOFF=name[,name]` | pretend optional Vulkan features are missing: safe, mutable, fp16, heapubo, nulldesc, sparse, eds3, divisor, m5, swapm1, dgc, budget, fault, timestamps, push128. Permutation runner: `pascalvk-tmp/permute.py` pattern (one gothic_auto run per set, -VKVALIDATION, shot diff vs base) |
+| `-VKOFF=name[,name]` | pretend optional Vulkan features are missing: safe, mutable, fp16, heapubo, nulldesc, sparse, eds3, divisor, m5, swapm1, dgc, budget, fault, timestamps, push128. Without DGC (or with push128) `Rhi::Caps::GpuIndirectRootConstants` is false: GPU-written commands with per-draw constants cannot be replayed, so the GPU world / GPU scene draw only through the command-stream pipelines (WORLD_CMD_STREAM, VOB_CMD_STREAM, CUBE_CMD_STREAM) and stay off without vertex pulling or a zero vertex-attribute divisor (`Rhi::Caps::PerDrawInstanceStreams`; `-VKOFF=safe`/`divisor` + `dgc`). A new GPU-built draw must use a draw-only signature plus a command stream, or it vanishes there (log: "fell back to CPU replay; skipped"). Permutation runner: `pascalvk-tmp/permute.py` pattern (one gothic_auto run per set, -VKVALIDATION, shot diff vs base) |
 | `-GPUNOWORLDSTREAM`, `-GPUNOSKELINST`, `-GPUNOVISMATLOOP` | A/B switches for the world stream, skinned instancing, resolve material loop |
 
 Never quote timers from validation runs. For small A/Bs prefer in-launch toggles (automation `skelinst`,

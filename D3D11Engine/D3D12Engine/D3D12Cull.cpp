@@ -695,7 +695,7 @@ bool D3D12GraphicsEngine::CullGpuScenePoints( const GpuScenePointView* views, UI
             scene.PointCountsReadable = false;
         }
         if ( scene.PointArgsDrawable ) {
-            pre[n++] = { scene.PointArgs(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+            pre[n++] = { scene.PointArgs(), kVobArgsRestState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
             pre[n++] = { scene.PointArgCount(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
             scene.PointArgsDrawable = false;
         }
@@ -749,8 +749,9 @@ bool D3D12GraphicsEngine::CullGpuScenePoints( const GpuScenePointView* views, UI
     m_CmdList->UAVBarrier( scene.PointArgCount(), D3D12_BARRIER_SYNC_COMPUTE_SHADING );
     if ( scene.TemplateCount() > 0 ) {
         m_CmdList->SetPipelineState( cull.SceneCubeArgsPSO.Get() );
+        // UseLodIndices bit 1: StartInstanceLocation = the command's index (CUBE_CMD_STREAM, PointShadow.hlsl)
         const SceneArgsCB acb = { scene.TemplateCount(), D3D12GpuScene::kPointCommandCapacity, D3D12GpuScene::kPointCommandCapacity,
-            0u, 0u, scene.VisualCount() * 2u, D3D12GpuScene::kPointInstanceCapacity };
+            0u, m_VertexPullWorld ? kSceneStartIsCommand : 0u, scene.VisualCount() * 2u, D3D12GpuScene::kPointInstanceCapacity };
         m_CmdList->SetComputeRoot32BitConstants( 0, kSceneArgsConstants, &acb, 0 );
         for ( UINT c = 0; c < count; ++c ) {
             m_CmdList->SetComputeRootShaderResourceView( 3, counts + c * scene.PointCountsStride() );
@@ -761,7 +762,7 @@ bool D3D12GraphicsEngine::CullGpuScenePoints( const GpuScenePointView* views, UI
         }
     }
     m_CmdList->TransitionBarriers( {
-        { scene.PointArgs(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT },
+        { scene.PointArgs(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kVobArgsRestState },   // drawn, and read as the cube command stream
         { scene.PointArgCount(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT },
         { scene.PointInstances(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kVobInstanceRead },
     } );
@@ -771,11 +772,20 @@ bool D3D12GraphicsEngine::CullGpuScenePoints( const GpuScenePointView* views, UI
 }
 
 
-void D3D12GraphicsEngine::DrawGpuScenePoints( D3D12CmdList& cmdList, UINT view, bool alphaTested, Rhi::CommandSignature* sig ) const {
+void D3D12GraphicsEngine::BindGpuScenePointStream( D3D12CmdList& cmdList, UINT view ) const {
+    const D3D12GpuScene& scene = *m_GpuScene;
+    const D3D12_VERTEX_BUFFER_VIEW vbv = { scene.PointArgs()->GetGPUVirtualAddress() + view * scene.PointArgsStride(),
+        static_cast<UINT>( scene.PointArgsStride() ), D3D12GpuScene::kPointCommandStride };
+    cmdList->IASetVertexBuffers( 1, 1, &vbv );
+}
+
+
+void D3D12GraphicsEngine::DrawGpuScenePoints( D3D12CmdList& cmdList, UINT view, bool alphaTested, Rhi::CommandSignature* sig,
+                                              UINT argOffset ) const {
     const D3D12GpuScene& scene = *m_GpuScene;
     const UINT capacity = D3D12GpuScene::kPointCommandCapacity;
     cmdList->ExecuteIndirect( sig, capacity, scene.PointArgs(),
-        view * scene.PointArgsStride() + ( alphaTested ? static_cast<UINT64>( capacity ) * D3D12GpuScene::kPointCommandStride : 0ull ),
+        view * scene.PointArgsStride() + ( alphaTested ? static_cast<UINT64>( capacity ) * D3D12GpuScene::kPointCommandStride : 0ull ) + argOffset,
         scene.PointArgCount(), view * D3D12GpuScene::kCasterArgCountStride + ( alphaTested ? sizeof( uint32_t ) : 0u ) );
 }
 

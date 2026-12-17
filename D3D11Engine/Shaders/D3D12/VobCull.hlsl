@@ -586,8 +586,12 @@ void CSBuildCubeArgs( uint3 DTid : SV_DispatchThreadID )
         BakeReport.InterlockedOr( REPORT_OVERFLOW_WORD * 4u, 1u );
         return;
     }
-    const uint at = ( ( alpha ? OpaqueCapacity : 0u ) + slot ) * CUBE_COMMAND_STRIDE;
+    const uint index = ( alpha ? OpaqueCapacity : 0u ) + slot;
+    const uint at = index * CUBE_COMMAND_STRIDE;
     const uint first = SceneCounts[t.VisualIndex * 2u + 1u];   // the visual's first element in the view's instance region
+    // The IA caster (step rate 6) fetches its instances from StartInstanceLocation; the pulled ones walk InstanceBase,
+    // which frees StartInstanceLocation for the command's index (CUBE_CMD_STREAM, PointShadow.hlsl).
+    const uint startInstance = ( UseLodIndices & SCENE_ARGS_START_IS_COMMAND ) ? index : first;
     SceneArgs.Store4( at,      uint4( t.MatDiffuseIndex, asuint( t.BaseVertex ), first, t.IndexCount ) );
-    SceneArgs.Store4( at + 16, uint4( count * 6u, t.StartIndex, asuint( t.BaseVertex ), first ) );
+    SceneArgs.Store4( at + 16, uint4( count * 6u, t.StartIndex, asuint( t.BaseVertex ), startInstance ) );
 }
