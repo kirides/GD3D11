@@ -21,6 +21,12 @@
 #ifndef SMAA_QUALITY
 #define SMAA_QUALITY 3
 #endif
+// SMAA_QUALITY_CAP: the reduced pipelines of integrated GPUs ([Debug] ReducedSmaaOverride) compile the player's
+// preset capped at MEDIUM (no diagonal/corner passes, 8 search steps, threshold 0.1).
+#if defined( SMAA_QUALITY_CAP ) && SMAA_QUALITY > SMAA_QUALITY_CAP
+#undef SMAA_QUALITY
+#define SMAA_QUALITY SMAA_QUALITY_CAP
+#endif
 #if SMAA_QUALITY == 0
 #define SMAA_PRESET_LOW
 #elif SMAA_QUALITY == 1

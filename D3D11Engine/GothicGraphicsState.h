@@ -1253,6 +1253,8 @@ struct GothicRendererSettings {
         DebugSettings.FeatureSet.IntegratedGpuTuning = false;
         DebugSettings.FeatureSet.HalfResFogOverride = FEATURE_AUTO;
         DebugSettings.FeatureSet.HalfResFog = false;
+        DebugSettings.FeatureSet.ReducedSmaaOverride = FEATURE_AUTO;
+        DebugSettings.FeatureSet.ReducedSmaa = false;
         DebugSettings.FeatureSet.EnableDriverExtensions = true;
         DebugSettings.FeatureSet.UseWorldSectionBVH = true;
         DebugSettings.FeatureSet.UseScreenSpaceShadowMask = false;
@@ -1836,9 +1838,13 @@ struct GothicRendererSettings {
             // D3D12/Vulkan: height fog evaluated at half resolution with a depth-aware upsample (HeightFog.hlsl).
             // Auto follows IntegratedGpuTuning.
             bool HalfResFog;
+            // D3D12/Vulkan: SMAA's edge and blend-weight passes capped at the MEDIUM preset (D3D12PostFX.cpp
+            // UseReducedSmaa). Auto follows IntegratedGpuTuning; SmaaQuality itself is not changed.
+            bool ReducedSmaa;
 
             E_FeatureOverride IntegratedGpuTuningOverride;
             E_FeatureOverride HalfResFogOverride;
+            E_FeatureOverride ReducedSmaaOverride;
             E_FeatureOverride EnableDriverExtensionsOverride;
             E_FeatureOverride UseMDIOverride;
             E_FeatureOverride UseLayeredRenderingOverride;

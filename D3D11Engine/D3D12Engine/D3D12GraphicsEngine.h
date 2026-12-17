@@ -1701,6 +1701,7 @@ private:
     struct DisplayChainStep;
     void AddSmaaPasses( class D3D12RenderGraph& graph, INT2 size, std::function<DisplayChainStep( D3D12CmdList& )> begin,
         std::function<void( D3D12CmdList& )> end );
+    bool UseReducedSmaa() const;   // integrated GPUs: edge + blend-weight passes capped at the MEDIUM preset
 
     // --- The post-tonemap DISPLAY CHAIN -------------------------------------------------------------------
     // SMAA, sharpen and the underwater FX each read the finished display image and write it back, which a

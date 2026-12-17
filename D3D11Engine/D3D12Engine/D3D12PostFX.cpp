@@ -555,6 +555,16 @@ void D3D12GraphicsEngine::RenderSMAA( D3D12RenderGraph& graph ) {
 }
 
 
+/** Integrated GPUs: SMAA's edge and blend-weight passes with the preset capped at MEDIUM ([Debug] ReducedSmaaOverride,
+    automation `reducedsmaa`). The blend-weight pass is the expensive one (0.8-1.0 ms ULTRA on a 680M at 1080p); MEDIUM
+    drops the diagonal and corner searches and raises the edge threshold. Decided per pass at execute time. */
+bool D3D12GraphicsEngine::UseReducedSmaa() const {
+	const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+	return settings.DebugSettings.FeatureSet.ReducedSmaa && settings.SmaaQuality > GothicRendererSettings::SMAA_QUALITY_MEDIUM
+		&& m_Pipelines.Smaa.ReducedEdgePSO && m_Pipelines.Smaa.ReducedBlendPSO;
+}
+
+
 void D3D12GraphicsEngine::AddSmaaPasses( D3D12RenderGraph& graph, INT2 size, std::function<DisplayChainStep( D3D12CmdList& )> begin,
 	std::function<void( D3D12CmdList& )> end ) {
 	auto consts = std::make_shared<SmaaConsts>( SmaaConsts{
@@ -600,7 +610,7 @@ void D3D12GraphicsEngine::AddSmaaPasses( D3D12RenderGraph& graph, INT2 size, std
 			cmdList.IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 			cmdList.IASetVertexBuffers( 0, 0, nullptr );
 			cmdList.SetGraphicsRootSignature( m_Pipelines.Smaa.RootSig.Get() );
-			cmdList.SetPipelineState( m_Pipelines.Smaa.EdgePSO.Get() );
+			cmdList.SetPipelineState( UseReducedSmaa() ? m_Pipelines.Smaa.ReducedEdgePSO.Get() : m_Pipelines.Smaa.EdgePSO.Get() );
 			cmdList.SetGraphicsRoot32BitConstants( 0, 9, consts.get(), 0 );
 			const D3D12_CPU_DESCRIPTOR_HANDLE rtv = edges->GetRTV();
 			cmdList.OMSetRenderTargets( 1, &rtv, FALSE, nullptr );
@@ -633,7 +643,7 @@ void D3D12GraphicsEngine::AddSmaaPasses( D3D12RenderGraph& graph, INT2 size, std
 			cmdList.IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 			cmdList.IASetVertexBuffers( 0, 0, nullptr );
 			cmdList.SetGraphicsRootSignature( m_Pipelines.Smaa.RootSig.Get() );
-			cmdList.SetPipelineState( m_Pipelines.Smaa.BlendPSO.Get() );
+			cmdList.SetPipelineState( UseReducedSmaa() ? m_Pipelines.Smaa.ReducedBlendPSO.Get() : m_Pipelines.Smaa.BlendPSO.Get() );
 			cmdList.SetGraphicsRoot32BitConstants( 0, 9, consts.get(), 0 );
 			const D3D12_CPU_DESCRIPTOR_HANDLE rtv = blend->GetRTV();
 			cmdList.OMSetRenderTargets( 1, &rtv, FALSE, nullptr );

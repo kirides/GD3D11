@@ -3816,6 +3816,28 @@ bool D3D12PipelineState::CreateSmaa() {
         return false;
     if ( !makePso( Smaa.BlendVsBlob.Get(), Smaa.BlendPsBlob.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, Smaa.BlendPSO.ReleaseAndGetAddressOf(), "blend" ) )
         return false;
+
+    // Reduced set (preset capped at MEDIUM) for integrated GPUs. Non-fatal: without it SMAA keeps the player's preset.
+    {
+        Smaa.ReducedEdgePSO.Reset();
+        Smaa.ReducedBlendPSO.Reset();
+        static const D3D_SHADER_MACRO capDefines[] = { { "SMAA_QUALITY_CAP", "1" }, { nullptr, nullptr } };
+        Microsoft::WRL::ComPtr<ID3DBlob> edgePs, blendVs, blendPs;
+        if ( m_Shaders->CompileFromFile( "SMAA.hlsl", "ColorEdgeDetectionPS", Shadermodel_PS, edgePs.ReleaseAndGetAddressOf(), capDefines )
+            && m_Shaders->CompileFromFile( "SMAA.hlsl", "BlendingWeightCalculationVS", Shadermodel_VS, blendVs.ReleaseAndGetAddressOf(), capDefines )
+            && m_Shaders->CompileFromFile( "SMAA.hlsl", "BlendingWeightCalculationPS", Shadermodel_PS, blendPs.ReleaseAndGetAddressOf(), capDefines ) ) {
+            rs.ValidateShaders( {
+                { edgePs.Get(),  "SMAA.hlsl:ColorEdgeDetectionPS (capped)",        D3D12_SHADER_VISIBILITY_PIXEL  },
+                { blendVs.Get(), "SMAA.hlsl:BlendingWeightCalculationVS (capped)", D3D12_SHADER_VISIBILITY_VERTEX },
+                { blendPs.Get(), "SMAA.hlsl:BlendingWeightCalculationPS (capped)", D3D12_SHADER_VISIBILITY_PIXEL  },
+            } );
+            if ( !makePso( Smaa.EdgeVsBlob.Get(), edgePs.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, Smaa.ReducedEdgePSO.ReleaseAndGetAddressOf(), "edge, reduced" )
+                || !makePso( blendVs.Get(), blendPs.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, Smaa.ReducedBlendPSO.ReleaseAndGetAddressOf(), "blend, reduced" ) ) {
+                Smaa.ReducedEdgePSO.Reset();
+                Smaa.ReducedBlendPSO.Reset();
+            }
+        }
+    }
     if ( !makePso( Smaa.NeighborVsBlob.Get(), Smaa.NeighborPsBlob.Get(), DisplayFormat, Smaa.NeighborPSO.ReleaseAndGetAddressOf(), "neighbor" ) )
         return false;
 

@@ -538,6 +538,10 @@ public:
         Microsoft::WRL::ComPtr<Rhi::PipelineState> EdgePSO;      // pass 1: color -> edges (R8G8B8A8)
         Microsoft::WRL::ComPtr<Rhi::PipelineState> BlendPSO;     // pass 2: edges+LUTs -> blend weights (R8G8B8A8)
         Microsoft::WRL::ComPtr<Rhi::PipelineState> NeighborPSO;  // pass 3: color+blend -> display target (DisplayFormat)
+        // Integrated GPUs ([Debug] ReducedSmaaOverride): passes 1+2 with the preset capped at MEDIUM. Pass 3 does not
+        // depend on the preset. Both sets exist at once, so switching needs no shader reload.
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> ReducedEdgePSO;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> ReducedBlendPSO;
     };
 
     // Gothic FX geometry — quad marks (zCQuadMark) and poly strips (weapon/spell trails, lightning). Both are

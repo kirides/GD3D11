@@ -2693,6 +2693,12 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
                             settings.DebugSettings.FeatureSet.IntegratedGpuTuning,
                             "D3D12/Vulkan: evaluate the height fog once per 2x2 pixels and blend it in with a\ndepth-aware upsample; edge pixels no neighbour matches compute their own fog.\nAuto follows Integrated GPU Tuning (\"Device reports\" below means the tuning)." );
 
+                        FeatureOverrideRow( "Reduced SMAA", settings,
+                            settings.DebugSettings.FeatureSet.ReducedSmaaOverride,
+                            settings.DebugSettings.FeatureSet.ReducedSmaa,
+                            settings.DebugSettings.FeatureSet.IntegratedGpuTuning,
+                            "D3D12/Vulkan: SMAA's edge and blend-weight passes use at most the Medium preset (no\ndiagonal or corner search, threshold 0.1), whatever SMAA Quality says. Live, no reload.\nAuto follows Integrated GPU Tuning (\"Device reports\" below means the tuning)." );
+
                         ImGui::Checkbox( "Visibility Buffer", &settings.VisibilityBuffer );
                         ImGui::SetItemTooltip( "D3D12/Vulkan: the depth prepass also writes each pixel's draw and triangle. The editor\npicks objects with it, and normals and motion vectors come from it.\nRequires restart." );
                         ImGui::BeginDisabled( !settings.VisibilityBuffer );

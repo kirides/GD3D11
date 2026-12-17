@@ -617,6 +617,8 @@ namespace AutomationInput {
             }
             if ( cmd == "halffog" )   // half-resolution height fog ([Debug] HalfResFogOverride)
                 return SetFeatureOverride( Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.HalfResFogOverride, cmd, arg );
+            if ( cmd == "reducedsmaa" )   // SMAA capped at the MEDIUM preset ([Debug] ReducedSmaaOverride)
+                return SetFeatureOverride( Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.ReducedSmaaOverride, cmd, arg );
             if ( cmd == "freecam" || cmd == "campos" || cmd == "lookat" || cmd == "camget" ) return ExecuteCamera( cmd, arg );
             if ( cmd == "pick" ) return ExecutePick( arg );
             if ( cmd == "state" ) return StateText();

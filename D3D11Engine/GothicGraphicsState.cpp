@@ -217,6 +217,7 @@ void GothicRendererSettings::ApplyDeviceCapabilities( const GraphicsDeviceCapabi
     fs.IntegratedGpuTuning = resolve( fs.IntegratedGpuTuningOverride, caps.IntegratedGpu );
     // Integrated-GPU follow-ups: Auto follows the tuning above, not the device directly.
     fs.HalfResFog = resolve( fs.HalfResFogOverride, fs.IntegratedGpuTuning );
+    fs.ReducedSmaa = resolve( fs.ReducedSmaaOverride, fs.IntegratedGpuTuning );
 }
 
 // ResetDebugSettings() zeroes the capability bools and the FL10 cascade Lambda/Bias; restore both.

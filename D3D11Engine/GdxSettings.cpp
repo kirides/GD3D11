@@ -525,6 +525,8 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_OVERRIDE( DebugSettings.FeatureSet.IntegratedGpuTuningOverride ).Reload( ShaderCategory::All );
     GDX_BOOL( DebugSettings.FeatureSet.HalfResFog ).ReadOnly();
     GDX_OVERRIDE( DebugSettings.FeatureSet.HalfResFogOverride );
+    GDX_BOOL( DebugSettings.FeatureSet.ReducedSmaa ).ReadOnly();
+    GDX_OVERRIDE( DebugSettings.FeatureSet.ReducedSmaaOverride );
     GDX_OVERRIDE( DebugSettings.FeatureSet.EnableDriverExtensionsOverride );
     GDX_OVERRIDE( DebugSettings.FeatureSet.UseMDIOverride );
     GDX_OVERRIDE( DebugSettings.FeatureSet.UseLayeredRenderingOverride );
