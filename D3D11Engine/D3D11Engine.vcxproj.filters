@@ -1128,9 +1128,6 @@
     <ClInclude Include="vendor\stb\stb_image.h">
       <Filter>Librarys\stb</Filter>
     </ClInclude>
-    <ClInclude Include="vendor\D3D12MemoryAllocator\src\Common.h">
-      <Filter>Librarys\D3D12MemoryAllocator</Filter>
-    </ClInclude>
     <ClInclude Include="vendor\D3D12MemoryAllocator\include\D3D12MemAlloc.h">
       <Filter>Librarys\D3D12MemoryAllocator</Filter>
     </ClInclude>
@@ -1787,9 +1784,6 @@
     <ClCompile Include="ConstantBufferPool.cpp" />
     <ClCompile Include="vendor\mikktspace.c" />
     <ClCompile Include="BaseGraphicsEngine.cpp" />
-    <ClCompile Include="vendor\D3D12MemoryAllocator\src\Common.cpp">
-      <Filter>Librarys\D3D12MemoryAllocator</Filter>
-    </ClCompile>
     <ClCompile Include="vendor\D3D12MemoryAllocator\src\D3D12MemAlloc.cpp">
       <Filter>Librarys\D3D12MemoryAllocator</Filter>
     </ClCompile>

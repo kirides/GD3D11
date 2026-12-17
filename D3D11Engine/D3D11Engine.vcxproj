@@ -1239,7 +1239,6 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="ThreadPool.h" />
     <ClInclude Include="vendor\stb\stb_image.h" />
     <ClInclude Include="vendor\D3D12MemoryAllocator\include\D3D12MemAlloc.h" />
-    <ClInclude Include="vendor\D3D12MemoryAllocator\src\Common.h" />
     <ClInclude Include="VersionCheck.h" />
     <ClInclude Include="widenarrow.h" />
     <ClInclude Include="WidgetContainer.h" />
@@ -1581,11 +1580,6 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D12Engine\D3D12RenderTarget.cpp" />
     <ClCompile Include="VulkanEngine\VulkanRhiState.cpp" />
     <ClCompile Include="D3D11SkeletalPoseCache.cpp" />
-    <ClCompile Include="vendor\D3D12MemoryAllocator\src\Common.cpp">
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
-      <ForcedIncludeFiles>
-      </ForcedIncludeFiles>
-    </ClCompile>
     <ClCompile Include="RenderGraph.cpp" />
     <ClCompile Include="D3D11CascadedShadowMapBuffer.cpp" />
     <ClCompile Include="include\ImGuizmo\src\ImGradient.cpp">
