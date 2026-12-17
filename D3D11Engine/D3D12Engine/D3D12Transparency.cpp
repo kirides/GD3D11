@@ -123,8 +123,9 @@ bool D3D12GraphicsEngine::IsWorldMeshAlphaBlended( zCMaterial* mat ) {
 /** Env-mapped blended surfaces other than water get real reflections instead of the cube: the Valley of Mines'
     frozen lake (LAKE_ENV_MAP_AND_LOOKTHROUGH_01) is the case this is for. */
 bool D3D12GraphicsEngine::IsReflectiveTransparency( zCMaterial* mat ) {
+    // The env strength, not the stage alpha: that one carries the sky-fog luma, 0 at the lake at dusk
     return mat && mat->GetMatGroup() != zMAT_GROUP_WATER && ResolveAlphaFunc( mat ) == zMAT_ALPHA_FUNC_BLEND
-        && Engine::GAPI->GetEnvMapStageAlpha( mat ) > 0.0f;
+        && MaterialFx::GetEnvStrength( mat ) > 0.0f;
 }
 
 /** Whether this frame's world transparency holds a reflective surface. Tied to the water reflections' setting. */

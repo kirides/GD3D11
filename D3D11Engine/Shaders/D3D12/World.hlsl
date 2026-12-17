@@ -480,10 +480,12 @@ float4 PSTransparentEnv( VSTE_OUT i ) : SV_TARGET
 {
     [branch] if ( EnvReflect != 0 && TransparencyFrameIndex != 0xFFFFFFFF )
     {
-        // Replaces ZenGin's sheen: the scene and sky mirrored, weighted by Fresnel instead of the stage alpha
+        // Replaces ZenGin's sheen: the scene and sky mirrored, weighted by Fresnel instead of the stage alpha. The ice
+        // texture's luminance bumps the surface, so the reflection wavers like uneven ice. EnvReflect is uniform.
         Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
         const float3 ice = SrgbToLinear( difTex.Sample( smp, TexAniUv( i.uv, MatDiffuseIndex ) ).rgb );
-        const float4 r = TransparentReflection( TransparencyFrameIndex, i.wpos, normalize( i.wnrm ), ice, i.clip.xy, EnvCubeIndex, smp );
+        const float3 N = TReflBumpNormal( normalize( i.wnrm ), i.wpos, dot( ice, float3( 0.2126, 0.7152, 0.0722 ) ) * TREFL_BUMP );
+        const float4 r = TransparentReflection( TransparencyFrameIndex, i.wpos, N, ice, i.clip.xy, EnvCubeIndex, smp );
         return float4( FinishTransparentColor( TransparencyFrameIndex, FogMode, i.clip.xy, i.wpos, r.rgb, r.rgb, r.a ), r.a );
     }
     if ( EnvCubeIndex == 0xFFFFFFFF ) discard;
