@@ -601,6 +601,8 @@ bool D3D12PipelineState::CreateWorldTransparency() {
 
     // s0 diffuse: same 16x anisotropic wrap sampler the opaque world pass uses.
     rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
+    // s1: trilinear clamp for the ice's planar-reflection mips (include/TransparentReflection.hlsl)
+    rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 1, D3D12_SHADER_VISIBILITY_PIXEL ) );
 
     // The diffuse texture is fetched bindlessly (ResourceDescriptorHeap[MatDiffuseIndex]), like the opaque
     // world pass — no per-material descriptor table.
@@ -3107,7 +3109,8 @@ bool D3D12PipelineState::CreateSspr() {
         pso.CS = { cs->GetBufferPointer(), cs->GetBufferSize() };
         return SUCCEEDED( device->CreateComputePipelineState( &pso, out.ReleaseAndGetAddressOf() ) );
         };
-    if ( !make( "CSClear", Sspr.ClearPSO ) || !make( "CSProject", Sspr.ProjectPSO ) || !make( "CSResolve", Sspr.ResolvePSO ) ) {
+    if ( !make( "CSClear", Sspr.ClearPSO ) || !make( "CSProject", Sspr.ProjectPSO ) || !make( "CSResolve", Sspr.ResolvePSO )
+        || !make( "CSDownsample", Sspr.DownsamplePSO ) ) {
         Sspr = {};
         return false;
     }

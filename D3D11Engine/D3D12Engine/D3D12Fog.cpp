@@ -310,7 +310,7 @@ void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot ) {
         data.ReflProjA = projM._33;
         data.ReflProjB = projM._34;
         data.ReflViewport = static_cast<uint32_t>( m_Resolution.x ) | ( static_cast<uint32_t>( m_Resolution.y ) << 16 );
-        data.ReflSsprIndex = SsprReady() ? m_SsprColorSrvSlot : UINT_MAX;   // RenderSspr records right after this
+        data.ReflSsprIndex = SsprSrvSlot();   // RenderSspr records right after this
         data.ReflSsprPlaneY = m_SsprPlaneY;
 
         // Ray-traced reflections (D3D12 with ray queries) under the water ray-tracing setting; hits the camera sees
