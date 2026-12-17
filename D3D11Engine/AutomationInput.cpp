@@ -636,7 +636,11 @@ namespace AutomationInput {
                         const int v = val == "on" ? 1 : val == "off" ? 0 : val == "default" ? -1 : -2;
                         r = v == -2 ? "ERR rows on|off|default" : "OK";
                         if ( v != -2 ) GpuDebug::SsrCopyRowsOverride().store( v );
-                    } else r = "ERR unknown " + key + " (fog, smaa, rows)";
+                    } else if ( key == "fogedge" ) {   // half-res fog edges: on = nearest neighbour, off = full fog (old)
+                        const int v = val == "on" ? 0 : val == "off" ? 1 : val == "default" ? -1 : -2;
+                        r = v == -2 ? "ERR fogedge on|off|default" : "OK";
+                        if ( v != -2 ) GpuDebug::FogEdgeFullOverride().store( v );
+                    } else r = "ERR unknown " + key + " (fog, smaa, rows, fogedge)";
                     if ( r != "OK" ) return r;
                 }
                 return "OK";

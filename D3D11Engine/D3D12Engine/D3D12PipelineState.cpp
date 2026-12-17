@@ -4789,8 +4789,8 @@ bool D3D12PipelineState::CreateFog() {
     // Both are per-frame ring writes RenderFogAndGodRays completes before binding them.
     compositeRs.AddCBV( 0, D3D12_SHADER_VISIBILITY_PIXEL, 0, D3D12RootLayout::RootDataStatic );   // 0: b0 PFXBuffer (HeightfogConstantBuffer)
     compositeRs.AddCBV( 1, D3D12_SHADER_VISIBILITY_PIXEL, 0, D3D12RootLayout::RootDataStatic );   // 1: b1 Atmosphere (AtmosphereConstantBuffer)
-    // 2: b2 FogCompositeCB { depthIdx, godRaysIdx, flags, pad }
-    compositeRs.AddConstants( 2, 4, D3D12_SHADER_VISIBILITY_PIXEL );
+    // 2: b2 FogCompositeCB { depthIdx, godRaysIdx, flags, halfIdx, halfDepthIdx, pad[3] }
+    compositeRs.AddConstants( 2, 8, D3D12_SHADER_VISIBILITY_PIXEL );
     compositeRs.AddCBV( 3, D3D12_SHADER_VISIBILITY_PIXEL, 0, D3D12RootLayout::RootDataStatic );   // 3: b3 shadow CB (its DDGI block)
     // s0: god-ray upscale (quarter -> full res); s1: depth (1:1, never filtered).
     D3D12_STATIC_SAMPLER_DESC upscaleSampler = D3D12RootLayout::SamplerLinear( 0, D3D12_SHADER_VISIBILITY_PIXEL );
@@ -4883,9 +4883,12 @@ bool D3D12PipelineState::CreateFog() {
             pso.PS = { Fog.UpsamplePsBlob->GetBufferPointer(), Fog.UpsamplePsBlob->GetBufferSize() };
             const bool upOk = SUCCEEDED( device->CreateGraphicsPipelineState( &pso, Fog.UpsamplePSO.ReleaseAndGetAddressOf() ) );
             pso.PS = { Fog.HalfPsBlob->GetBufferPointer(), Fog.HalfPsBlob->GetBufferSize() };
+            pso.NumRenderTargets = 2;
             pso.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            pso.RTVFormats[1] = DXGI_FORMAT_R16_FLOAT;   // log2 view distance for the upsample's depth test
             rt.BlendEnable = FALSE;
             rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+            pso.BlendState.RenderTarget[1] = rt;
             const bool halfOk = SUCCEEDED( device->CreateGraphicsPipelineState( &pso, Fog.HalfPSO.ReleaseAndGetAddressOf() ) );
             if ( !upOk || !halfOk ) {
                 Logging::Wrn( "D3D12: half-resolution fog pipelines failed; the fog stays full resolution." );

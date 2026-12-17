@@ -178,6 +178,15 @@ namespace GpuDebug {
         const int o = SsrCopyRowsOverride().load( std::memory_order_relaxed );
         return o < 0 ? s : o == 1;
     }
+    /** A/B switch for the half-resolution fog upsample: pixels whose bilinear neighbours all lie on another surface
+        evaluate the full fog themselves, as before, instead of borrowing the closest-depth neighbour's colour.
+        -GPUFOGEDGEFULL, automation `igpufixes fogedge=off` (-1 = command line, 1 = full, 0 = nearest neighbour). */
+    inline std::atomic<int>& FogEdgeFullOverride() { static std::atomic<int> s{ -1 }; return s; }
+    inline bool FogEdgeFull() {
+        static const bool s = CommandLineHas( "-GPUFOGEDGEFULL" );
+        const int o = FogEdgeFullOverride().load( std::memory_order_relaxed );
+        return o < 0 ? s : o == 1;
+    }
     inline bool ClipOpaqueGBuf() { static const bool s = CommandLineHas( "-GPUCLIPOPAQUEGBUF" ); return s; }
     /** Timing experiment for the point-light shadow lookups in the lit shaders (PBRLighting.hlsl GPU_EXP_POINT_SHADOW):
         -GPUEXPPOINTSHADOW:1 no cube lookups (lit), :2 static tier only (no dynamic overlay), :3 two taps per tier,

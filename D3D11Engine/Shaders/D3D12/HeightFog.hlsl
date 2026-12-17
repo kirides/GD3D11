@@ -56,10 +56,13 @@ cbuffer FogCompositeCB : register( b2 )
     uint HFC_GodRaysIndex;    // quarter-res god-ray SRV, heap index
     uint HFC_Flags;           // bit0 = height fog enabled, bit1 = god rays enabled
     uint HFC_HalfIndex;       // PSUpsample: the half-resolution fog (PSFogHalf output), heap index
+    uint HFC_HalfDepthIndex;  // PSUpsample: PSFogHalf's log2 view distance per half-res pixel (R16F), heap index
+    uint3 HFC_Pad;
 };
 
 #define FOGFLAG_HEIGHTFOG 1u
 #define FOGFLAG_GODRAYS   2u
+#define FOGFLAG_EDGE_FULL 4u   // PSUpsample: unmatched pixels always evaluate the fog themselves (A/B of the old path)
 
 SamplerState SS_LinearClamp : register( s0 );   // god-ray upscale (quarter -> full res)
 SamplerState SS_PointClamp  : register( s1 );   // depth (1:1, never filtered across silhouettes)
@@ -88,6 +91,18 @@ float3 VSPositionFromDepth( float depth, float2 vTexCoord )
         pos *= maxLen / len;
 
     return pos;
+}
+
+float ComputeVolumetricFog( float3 cameraToWorldPos, float3 posOriginal );
+
+// Fog coverage alone (the alpha ComputeHeightFog returns), without the colour terms.
+float FogAlphaAt( float depth, float2 texcoord )
+{
+    float3 position = mul( float4( VSPositionFromDepth( depth, texcoord ), 1 ), HF_InvView ).xyz;
+    float3 posOriginal = position;
+    position -= HF_CameraPosition;
+    position.y -= HF_FogHeight;
+    return saturate( 1.0f - ComputeVolumetricFog( position, posOriginal ) ) * 0.85f;
 }
 
 float ComputeVolumetricFog( float3 cameraToWorldPos, float3 posOriginal )
@@ -315,40 +330,55 @@ float4 PSComposite( VS_OUT i ) : SV_TARGET
 //--------------------------------------------------------------------------------------
 // Half-resolution fog (integrated GPUs, [Debug] HalfResFogOverride). The fog is smooth in screen space except at
 // depth edges, so PSFogHalf evaluates it once per 2x2 block, at the block's top-left full-resolution pixel, into an
-// RGBA16F target (premultiplied, no blend). PSUpsample then blends it onto the scene at full resolution: every
-// pixel takes the bilinear neighbours whose source pixel lies at a similar depth (the source depth is re-read from
-// the full-resolution depth buffer, so no depth target is stored), and a pixel with no such neighbour — a thin
-// silhouette, an edge against the sky — evaluates the fog itself. God rays and the dither stay full resolution.
+// RGBA16F target (premultiplied, no blend) plus that pixel's log2 view distance (R16F). PSUpsample blends it onto
+// the scene at full resolution: every pixel takes the bilinear neighbours whose depth is similar to its own, read
+// with one gather from the small depth target. God rays and the dither stay full resolution.
 //--------------------------------------------------------------------------------------
-float4 PSFogHalf( VS_OUT i ) : SV_TARGET
+// View distance of a reversed-Z depth with the infinite far plane (sky = very far), for the depth weights only.
+float FogLinearDepth( float d ) { return rcp( max( d, 1e-8 ) ); }
+
+struct FogHalfOut
+{
+    float4 fog   : SV_TARGET0;
+    float  depth : SV_TARGET1;   // log2 view distance: the sky (1e8) stays in R16F range, steps are relative
+};
+
+FogHalfOut PSFogHalf( VS_OUT i )
 {
     Texture2D depthTex = GD_HEAP( HFC_DepthIndex );
     float2 fullSize;
     depthTex.GetDimensions( fullSize.x, fullSize.y );
     const float2 src = min( floor( i.pos.xy ) * 2.0, fullSize - 1.0 );
     float3 ditherRef;
-    return FogTerms( ( src + 0.5 ) / fullSize, ditherRef );
+    FogHalfOut o;
+    o.fog = FogTerms( ( src + 0.5 ) / fullSize, ditherRef );
+    o.depth = log2( FogLinearDepth( depthTex.Load( int3( src, 0 ) ).r ) );
+    return o;
 }
-
-// View distance of a reversed-Z depth with the infinite far plane (sky = very far), for the depth weights only.
-float FogLinearDepth( float d ) { return rcp( max( d, 1e-8 ) ); }
 
 float4 PSUpsample( VS_OUT i ) : SV_TARGET
 {
     Texture2D depthTex = GD_HEAP( HFC_DepthIndex );
     Texture2D halfTex = GD_HEAP( HFC_HalfIndex );
-    int2 fullSize, halfSize;
-    depthTex.GetDimensions( fullSize.x, fullSize.y );
+    Texture2D halfDepthTex = GD_HEAP( HFC_HalfDepthIndex );
+    int2 halfSize;
     halfTex.GetDimensions( halfSize.x, halfSize.y );
 
     const int2 px = int2( i.pos.xy );
-    const float z = FogLinearDepth( depthTex.Load( int3( px, 0 ) ).r );
+    const float depth = depthTex.Load( int3( px, 0 ) ).r;
+    const float z = log2( FogLinearDepth( depth ) );
 
     // Half-res pixel h holds full-res pixel 2h. An even coordinate sits exactly on one, an odd one halfway between two.
     const int2 h0 = px >> 1;
     const float2 f = float2( px & 1 ) * 0.5;
+    // The four candidates h0 + (0|1, 0|1) in one gather; the clamp sampler repeats the last row/column like min() did.
+    const float4 zg = halfDepthTex.GatherRed( SS_PointClamp, ( float2( h0 ) + 1.0 ) / float2( halfSize ) );
+    const float zs[4] = { zg.w, zg.z, zg.x, zg.y };   // gather order (-,+) (+,+) (+,-) (-,-) -> o = (0,0) (1,0) (0,1) (1,1)
+
     float4 sum = 0.0;
     float wsum = 0.0;
+    float bestGap = 1e30;
+    int2 best = h0;
     [unroll]
     for ( uint k = 0; k < 4; ++k )
     {
@@ -357,12 +387,15 @@ float4 PSUpsample( VS_OUT i ) : SV_TARGET
         [branch] if ( bw > 0.0 )
         {
             const int2 h = min( h0 + o, halfSize - 1 );
-            const float zs = FogLinearDepth( depthTex.Load( int3( min( h * 2, fullSize - 1 ), 0 ) ).r );
-            // Relative depth difference; past ~12 % the neighbour belongs to another surface (or the sky).
-            const float rel = abs( zs - z ) / max( min( zs, z ), 1.0 );
-            const float w = bw * saturate( 1.0 - rel * 8.0 );
-            sum += halfTex.Load( int3( h, 0 ) ) * w;
-            wsum += w;
+            const float gap = abs( zs[k] - z );
+            // Relative depth difference exp2(gap) - 1; past ~12 % the neighbour belongs to another surface (or the sky).
+            const float w = bw * saturate( 1.0 - ( exp2( gap ) - 1.0 ) * 8.0 );
+            [branch] if ( w > 0.0 )
+            {
+                sum += halfTex.Load( int3( h, 0 ) ) * w;
+                wsum += w;
+            }
+            if ( gap < bestGap ) { bestGap = gap; best = h; }
         }
     }
 
@@ -376,7 +409,20 @@ float4 PSUpsample( VS_OUT i ) : SV_TARGET
     }
     else
     {
-        fog = FogTerms( i.uv, ditherRef );   // edge pixel no neighbour matches: full resolution
+        // No neighbour on this surface (thin silhouettes, 1-2 px gaps). Take the closest-depth neighbour's fog colour
+        // and rescale it to this pixel's own coverage, which is cheap; only a pixel that needs real fog where that
+        // neighbour has almost none (sky seen through a gap in near foliage) has no colour to borrow and evaluates it.
+        const float4 n = halfTex.Load( int3( best, 0 ) );
+        const float a = FogAlphaAt( depth, i.uv );
+        [branch] if ( ( HFC_Flags & FOGFLAG_EDGE_FULL ) || ( n.a < 0.02 && a > n.a + 0.1 ) )
+        {
+            fog = FogTerms( i.uv, ditherRef );
+        }
+        else
+        {
+            fog = n.a >= 0.02 ? float4( n.rgb * ( a / n.a ), a ) : n;
+            ditherRef = fog.rgb / max( fog.a, 0.06 );
+        }
     }
 
     float3 rgb = fog.rgb;

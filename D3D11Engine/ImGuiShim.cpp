@@ -2691,7 +2691,7 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
                             settings.DebugSettings.FeatureSet.HalfResFogOverride,
                             settings.DebugSettings.FeatureSet.HalfResFog,
                             settings.DebugSettings.FeatureSet.IntegratedGpuTuning,
-                            "D3D12/Vulkan: evaluate the height fog once per 2x2 pixels and blend it in with a\ndepth-aware upsample; edge pixels no neighbour matches compute their own fog.\nAuto follows Integrated GPU Tuning (\"Device reports\" below means the tuning)." );
+                            "D3D12/Vulkan: evaluate the height fog once per 2x2 pixels and blend it in with a\ndepth-aware upsample; edge pixels no neighbour matches borrow the closest-depth one.\nAuto follows Integrated GPU Tuning (\"Device reports\" below means the tuning)." );
 
                         FeatureOverrideRow( "Reduced SMAA", settings,
                             settings.DebugSettings.FeatureSet.ReducedSmaaOverride,
