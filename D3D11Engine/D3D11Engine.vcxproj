@@ -907,6 +907,8 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
       <AdditionalOptions>/Zc:inline /Zc:throwingNew /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
   </ItemDefinitionGroup>
+  <!-- Third-party sources (the PrecompiledHeader=NotUsing items) are never analyzed: nobody acts on /analyze findings in
+       vendored code, and that batch runs alone between pch.cpp and the main batch, so its analysis was pure wall time. -->
   <!-- /p:GD3D11_DISABLE_ANALYZE=true (or the same env var) skips /analyze in every config; roughly halves release build time. -->
   <ItemDefinitionGroup Condition="'$(GD3D11_DISABLE_ANALYZE)'=='true'">
     <ClCompile>
@@ -1316,23 +1318,27 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <None Include="Shaders\PS_PFX_VelocityDebug.hlsl" />
     <ClCompile Include="include\imgui\imgui.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="include\imgui\imgui_widgets.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="D3D11GraphicsEngine.cpp" />
     <ClCompile Include="include\imgui\imgui_draw.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="GothicAPI.cpp" />
     <ClCompile Include="vendor\D3D12MemoryAllocator\src\D3D12MemAlloc.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1340,12 +1346,14 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D12Engine\D3D12PipelineState.cpp" />
     <ClCompile Include="include\imgui\imgui_tables.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12GraphicsEngine.cpp" />
     <ClCompile Include="Detours\disasm.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1353,11 +1361,13 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="WorldConverter.cpp" />
     <ClCompile Include="include\ImGuizmo\src\ImGuizmo.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="include\meshoptimizer\src\simplifier.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1366,6 +1376,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="VulkanEngine\VulkanRhiCommandList.cpp" />
     <ClCompile Include="Detours\detours.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1375,16 +1386,19 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="VulkanEngine\VulkanDevice.cpp" />
     <ClCompile Include="Detours\image.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="Detours\creatwth.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="vendor\mikktspace.c">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1395,11 +1409,13 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D12Engine\D3D12Rhi.cpp" />
     <ClCompile Include="include\imgui\backends\imgui_impl_win32.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="include\imgui\backends\imgui_impl_dx12.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1407,6 +1423,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="VulkanEngine\VulkanRhiPipeline.cpp" />
     <ClCompile Include="include\ImGuizmo\src\GraphEditor.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1421,12 +1438,14 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D7\MyDirectDrawSurface7.cpp" />
     <ClCompile Include="include\imgui\backends\imgui_impl_dx11.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="ShaderRegistry.cpp" />
     <ClCompile Include="Detours\modules.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1437,6 +1456,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D12Engine\D3D12ShaderBackend.cpp" />
     <ClCompile Include="include\ImGuizmo\src\ImSequencer.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1476,6 +1496,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="HookedFunctions.cpp" />
     <ClCompile Include="include\meshoptimizer\src\indexgenerator.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1497,6 +1518,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D12Engine\D3D12AO.cpp" />
     <ClCompile Include="include\ImGuizmo\src\ImCurveEdit.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1506,6 +1528,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D12Engine\D3D12Texture.cpp" />
     <ClCompile Include="include\meshoptimizer\src\vcacheoptimizer.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1526,6 +1549,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="PointShadow\TiledCubeArrayTechnique.cpp" />
     <ClCompile Include="include\meshoptimizer\src\overdrawoptimizer.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1585,6 +1609,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D11CascadedShadowMapBuffer.cpp" />
     <ClCompile Include="include\ImGuizmo\src\ImGradient.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1631,12 +1656,14 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D11PFX_DistanceBlur.cpp" />
     <ClCompile Include="include\meshoptimizer\src\vfetchoptimizer.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12TexturePool.cpp" />
     <ClCompile Include="include\meshoptimizer\src\quantization.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1647,6 +1674,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="GSpriteCloud.cpp" />
     <ClCompile Include="include\tracy\public\TracyClient.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1657,6 +1685,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="GraphicsEventRecord.cpp" />
     <ClCompile Include="include\meshoptimizer\src\allocator.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
@@ -1668,26 +1697,31 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="MeshManager.cpp" />
     <ClCompile Include="Detours\disolarm64.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="Detours\disolia64.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="Detours\disolarm.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="Detours\disolx64.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
     <ClCompile Include="Detours\disolx86.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <EnablePREfast>false</EnablePREfast>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
