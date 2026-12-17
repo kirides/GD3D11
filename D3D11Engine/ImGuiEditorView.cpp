@@ -18,6 +18,7 @@
 #include "D3D12Engine/D3D12Texture.h"
 #include "WorldMeshSection.h"
 #include "WorldTessOverrides.h"
+#include "TextureStreamer.h"
 
 static XMFLOAT3 GetCameraPosition() {
     if (oCGame::GetGame() && oCGame::GetGame()->_zCSession_camVob) {
@@ -270,7 +271,11 @@ void ImGuiEditorView::RenderTextureSelectionPanel() {
     // Thumbnail image, resolved per frame: a texture purge (e.g. toggling normal maps) frees the engine texture
     GfxTexture* thumbnail = nullptr;
     if (zCTexture* tx = Selection.SelectedMaterial ? Selection.SelectedMaterial->GetTextureSingle() : nullptr) {
-        if (MyDirectDrawSurface7* surface = tx->GetSurface(); surface && surface->IsSurfaceReady()) {
+        // With texture streaming a texture never goes through CacheIn, so its surface stays empty.
+        TextureStreamer::Resident streamed;
+        if (TextureStreamer::Peek(tx, streamed) == TextureStreamer::Result::Ready) {
+            thumbnail = streamed.Diffuse;
+        } else if (MyDirectDrawSurface7* surface = tx->GetSurface(); surface && surface->IsSurfaceReady()) {
             thumbnail = surface->GetEngineTexture();
         }
     }
@@ -404,8 +409,15 @@ void ImGuiEditorView::RenderWorldTessellationGroup() {
     }
 
     zCTexture* meshTex = overrides.GetMeshTexture(SelectedTessMesh);
+    TextureStreamer::Resident streamed;
+    const bool isStreamed = meshTex && TextureStreamer::Peek(meshTex, streamed) == TextureStreamer::Result::Ready;
     MyDirectDrawSurface7* heightSurface = meshTex && meshTex->GetCacheState() == zRES_CACHED_IN ? meshTex->GetSurface() : nullptr;
-    if (!Engine::IsModernBackend() || !heightSurface || !heightSurface->HasHeightmapFile()) {
+    if (Engine::IsModernBackend() && isStreamed) {
+        // A streamed texture (never cached in) brings its maps along once its full chain is in.
+        ImGui::TextUnformatted(streamed.Height ? "Height map: loaded (streamed)"
+                               : streamed.FullRes ? "Height map: none"
+                               : "Height map: not loaded yet (streaming)");
+    } else if (!Engine::IsModernBackend() || !heightSurface || !heightSurface->HasHeightmapFile()) {
         ImGui::TextUnformatted("Height map: none");
     } else {
         ImGui::TextUnformatted(heightSurface->GetHeightmap() ? "Height map: loaded" : "Height map: not loaded");
