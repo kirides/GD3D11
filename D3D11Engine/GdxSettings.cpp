@@ -473,6 +473,7 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_ENUM( WaterReflectionMode, RS::WATER_REFLECTION_GEOMETRY, RS::WATER_REFLECTION_GEOMETRY_SKY );
     GDX_ENUM( WaterRayTracing, RS::WATER_RT_OFF, RS::WATER_RT_ULTRA );
     GDX_BOOL( WaterRayTracingScreenSpace );
+    GDX_FLOAT( WaterRayTracingLightGain ).Range( 0.0f, 16.0f );
     GDX_ENUM( OceanColor, RS::OCEAN_COLOR_NATURAL, RS::OCEAN_COLOR_CUSTOM );
     GDX_FLOAT3_RANGE( OceanCustomColor, 0.0f, 1.0f );
     GDX_FLOAT( OceanCustomColorStrength ).Range( 0.0f, 1.0f );

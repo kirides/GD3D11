@@ -1117,6 +1117,7 @@ struct GothicRendererSettings {
         WaterReflectionMode = WATER_REFLECTION_GEOMETRY_SKY;
         WaterRayTracing = WATER_RT_OFF;
         WaterRayTracingScreenSpace = true;
+        WaterRayTracingLightGain = 12.0f;   // night water reflects so little that 1 barely shows
         OceanColor = OCEAN_COLOR_NATURAL;
         OceanCustomColor = float3( 0.85f, 0.975f, 1.0f );
         OceanCustomColorStrength = 0.18f;
@@ -1677,6 +1678,7 @@ struct GothicRendererSettings {
     E_WaterReflectionMode WaterReflectionMode;   // sky march needs WaterSSRQuality != DISABLED (or ray tracing)
     E_WaterRayTracing WaterRayTracing;           // D3D12 with ray queries only; otherwise ignored
     bool WaterRayTracingScreenSpace;             // Medium+: shade hits the camera sees from the scene image
+    float WaterRayTracingLightGain;              // scales torch/spell light at ray-traced hits off screen; 1 = as the lit pass
     E_OceanColor OceanColor;
     float3 OceanCustomColor;          // hue only; the shader keeps the water's brightness
     float OceanCustomColorStrength;
