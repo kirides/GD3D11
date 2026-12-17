@@ -11,7 +11,7 @@
 #define MOTIONCB_REGISTER b1
 #include "include/MotionVectors.hlsl"   // EncodeOctNormal
 #include "include/VertexFetch.hlsl"     // LoadSkel76, PackSnorm2x16
-#include "include/SnowNoise.hlsl"       // SnowValueNoise
+#include "../include/SnowSurface.hlsl"       // SnowValueNoise
 #include "include/SkinSnowMask.hlsl"
 
 cbuffer SkinCB : register( b0 )
@@ -73,20 +73,14 @@ void CSSkin( uint3 gid : SV_GroupID, uint gi : SV_GroupIndex )
         prevPos = SkelToWorld( inst.PrevWorld, prevSkinned, prevNormal, inst.Fatness );
     }
 
-    // Where snow can sit on this vertex, from the rest pose (bind pose), so it stays on the body whatever the animation
-    // does: upward faces of the upper body (head, shoulders, the tops of the arms), never the legs. Model space, so the
-    // patch noise moves with the character.
+    // Where snow can sit on this vertex, from the rest pose (bind pose): include/SnowSurface.hlsl SkinSnowRestMask
     uint snowBits = 0u;
     [branch]
     if ( inst.RestBoneRow != 0u )
     {
         float3 restPos, restNormal;
         SkinVertex( pos, normal, bones, weights, inst.RestBoneRow, restPos, restNormal );
-        const float h = ( restPos.y - inst.RestHeight.x ) / max( inst.RestHeight.y - inst.RestHeight.x, 1.0 );
-        const float up = smoothstep( 0.35, 0.85, normalize( restNormal ).y );
-        const float upper = smoothstep( 0.55, 0.72, h );
-        const float noise = SnowValueNoise( restPos.xz * ( 1.0 / 9.0 ) + restPos.y * ( 1.0 / 13.0 ) );
-        snowBits = (uint)round( saturate( up * upper * lerp( 0.55, 1.0, noise ) ) * 3.0 );
+        snowBits = (uint)round( SkinSnowRestMask( restPos, restNormal, inst.RestHeight ) * 3.0 );
     }
 
     const uint dst = job.DstBase + v;

@@ -4,7 +4,7 @@
 //   CSStamp      one 64x64-texel window (1.6 m) per print, presses a boot, bare foot, paw, claw, hoof or round print
 //   CSProbe      sky exposure over a character's head from the rain map, one thread per character
 
-#include "include/SnowPrints.hlsl"
+#include "../include/SnowPrints.hlsl"
 
 cbuffer SnowTracksCB : register( b0 )
 {

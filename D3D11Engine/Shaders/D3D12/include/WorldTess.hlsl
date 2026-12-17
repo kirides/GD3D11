@@ -6,8 +6,8 @@
 
 #include "WorldTessCB.hlsl"
 #include "WorldTessStream.hlsl"
-#include "SnowPrints.hlsl"
-#include "SnowNoise.hlsl"
+#include "../../include/SnowPrints.hlsl"
+#include "../../include/SnowNoise.hlsl"
 
 SamplerState TessHeightSmp : register( s4 );         // World root sig static sampler, linear wrap, visible to the DS
 

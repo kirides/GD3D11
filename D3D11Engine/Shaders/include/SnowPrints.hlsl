@@ -1,7 +1,7 @@
 #ifndef SNOW_PRINTS_HLSL
 #define SNOW_PRINTS_HLSL
-// The footprint map's layout, shared by SnowTracks.hlsl (writes it) and include/Snow.hlsl (shades with it). C++ side:
-// D3D12SnowTracks.h (kSize, kTexel must match).
+// The footprint map's layout, shared by every renderer: the footprint compute passes (include/SnowTracksShapes.hlsl)
+// write it and include/SnowSurface.hlsl shades with it. C++ side: SnowTrackMap.h (kSize, kTexel must match).
 //
 // R32_UINT, SNOW_PRINT_N x SNOW_PRINT_N texels of SNOW_PRINT_TEXEL world units, addressed toroidally: world texel t
 // lives at t & SNOW_PRINT_MASK. A texel holds two halves: low = fill clock at the stamp + depth - 1 (relative to the

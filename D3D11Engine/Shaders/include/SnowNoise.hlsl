@@ -1,7 +1,8 @@
 #ifndef SNOW_NOISE_HLSL
 #define SNOW_NOISE_HLSL
-// The static world-space drift noise of the ground snow, without any constant buffer: include/Snow.hlsl (lit passes)
-// and include/WorldTess.hlsl (footprints in the tessellated ground) both use it, so the dents follow the same patches.
+// The static world-space drift noise of the ground snow, without any constant buffer, shared by every renderer:
+// include/SnowSurface.hlsl (lit passes, D3D11 and D3D12) and D3D12's include/WorldTess.hlsl (footprints in the
+// tessellated ground) use it, so the dents follow the same patches.
 
 static const float  SNOW_PATCH_SCALE   = 1.0 / 420.0;   // coarse drifts, ~4 m
 static const float  SNOW_DETAIL_SCALE  = 1.0 / 95.0;    // ragged edges, ~1 m
