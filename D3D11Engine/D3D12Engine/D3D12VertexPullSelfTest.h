@@ -22,4 +22,5 @@ private:
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT m_Footprint = {};
     enum class State { Idle, Pending, Done } m_State = State::Idle;
     UINT m_FramesWaited = 0;
+    UINT64 m_SignalValue = 0;
 };

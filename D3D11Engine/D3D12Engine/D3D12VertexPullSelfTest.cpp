@@ -126,13 +126,15 @@ void D3D12VertexPullSelfTest::Run() {
     E.QueueCleanupJob( [tex = std::move( tex ), ib = std::move( ib ), rtvHeap = std::move( rtvHeap ),
         state = std::move( state ), root = layout.RootSig()]() mutable {} );
     m_FramesWaited = 0;
+    m_SignalValue = E.m_FenceValues[E.m_FrameIndex];   // what this frame signals at Present
     m_State = State::Pending;
 }
 
 void D3D12VertexPullSelfTest::Poll() {
     // Wait out the frames in flight, then until the direct queue has drained past the copy.
     if ( ++m_FramesWaited < D3D12GraphicsEngine::kBackBufferMax + 1 ) return;
-    if ( !E.GpuCaughtUp() ) {
+    // This frame's own fence value, not GpuCaughtUp: a GPU-bound game is never fully drained, so that gave up.
+    if ( !E.m_Fence || E.m_Fence->GetCompletedValue() < m_SignalValue ) {
         if ( m_FramesWaited > kGiveUpFrames ) {
             Logging::Wrn( "Vertex pulling self-test: GPU never caught up; no result." );
             m_Readback.Reset();

@@ -3142,6 +3142,13 @@ XRESULT D3D12GraphicsEngine::Present() {
     // Close the cleanup ordinal for this frame BEFORE its fence signal: from here on any QueueCleanupJob
     // (render thread or worker) belongs to the next frame.
     const UINT64 frameFenceValue = m_FenceValues[m_FrameIndex];
+    if ( frameFenceValue <= m_LastDirectSignal.load() ) {
+        // The slot's wait three frames from now would not wait for this frame (see WaitForGpuIdle).
+        static bool logged = false;
+        if ( !std::exchange( logged, true ) )
+            Logging::Wrn( "D3D12: frame fence value {} was already signalled (last {}); frame slots may be reused too early.",
+                frameFenceValue, m_LastDirectSignal.load() );
+    }
     uint64_t submittedOrdinal = 0;
     {
         std::lock_guard<std::mutex> lock( m_CleanupMutex );
@@ -3231,7 +3238,10 @@ void D3D12GraphicsEngine::MoveToNextFrame( UINT64 currentFenceValue, uint64_t su
     m_BackBufferIndex = m_SwapChain->GetCurrentBackBufferIndex();
 
     WaitOnFrameFence( m_FenceValues[m_FrameIndex], "MoveToNextFrame" );
-    m_FenceValues[m_FrameIndex] = currentFenceValue + 1;
+    // Strictly above everything signalled so far (a WaitForGpuIdle/FlushCommandListSync between the submit and
+    // here may have signalled past currentFenceValue): a value the fence already reached would make the wait three
+    // frames from now return while this frame is still on the GPU.
+    m_FenceValues[m_FrameIndex] = std::max( currentFenceValue, m_LastDirectSignal.load() ) + 1;
 
     // The fence we just waited on is the one the frame that last used this back-buffer index signalled,
     // i.e. ordinal (submitted - (kBackBufferCount-1)). Every job queued in that frame or earlier is now
@@ -3305,10 +3315,15 @@ void D3D12GraphicsEngine::WaitForGpuIdle() {
         }
     }
 
-    // Update our CPU-side trackers so they know the GPU is completely caught up.
+    // Update our CPU-side trackers so they know the GPU is completely caught up: the other slots need no more wait.
+    // The open frame must signal a NEW value, though. It used to get idleValue too, which the fence has already
+    // reached, so the slot's next MoveToNextFrame wait returned at once while this frame was still executing: on a
+    // GPU-bound machine the frame three later reset its allocator and rewrote its rings (skin jobs, bone palettes)
+    // under the running GPU, and the next shader reload / settings change hung the device (DRED in "Compute skinning").
     for ( UINT i = 0; i < kBackBufferCount; ++i ) {
         m_FenceValues[i] = idleValue;
     }
+    m_FenceValues[m_FrameIndex] = idleValue + 1;
 }
 
 
@@ -3332,6 +3347,8 @@ void D3D12GraphicsEngine::FlushCommandListSync() {
         m_LastDirectSignal.store( waitValue );
         WaitOnFrameFence( waitValue, "FlushCommandListSync" );
     }
+    // The rest of the frame signals at Present: it needs a value of its own (see WaitForGpuIdle).
+    m_FenceValues[m_FrameIndex] = std::max( waitValue, m_LastDirectSignal.load() ) + 1;
 
     m_CmdAllocators[m_FrameIndex]->Reset();
     m_CmdList->Reset( m_CmdAllocators[m_FrameIndex].Get(), nullptr );
