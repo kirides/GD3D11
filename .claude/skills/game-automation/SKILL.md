@@ -55,6 +55,14 @@ python tools/gothic_auto.py sweep --api D3D12 --set-each "Shadows.EnableShadows=
   sight and can end up inside a wall; pick another approach with `freecam_pos`. `tp:` the hero near the target first
   so the area is simulated and streamed in.
 
+## GPU A/B profiling
+
+`tools/gpuprofile_ab.ps1` runs settings variants against each other with `-GPUTIMERS`: interleaved launches
+(A B / B A per repeat) per API, spots visited per launch (`tools/gpuprofile_run.py`), ini backup + SHA-256 restore,
+optional `-Deploy <System-shaped build folder>` with restore. `tools/gpuprofile_extract.py <result dir>` writes
+`SUMMARY.md`, `summary.csv`, `zones_long.csv` (median of the 5 s GPU-zone blocks per launch, then over launches; real
+swapchain size and screenshot diffs per launch). The script header has the notebook command and examples.
+
 ## Raw DLL commands
 
 Custom Python drivers can `import gothic_auto` and call `Game.cmd("<command> [args]")` (answer `OK ...`/`ERR ...`
