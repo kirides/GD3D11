@@ -3350,13 +3350,15 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 
 	// Without fog the opaque snapshot above is the backdrop, unless nothing needed it this frame. Only additive
 	// draws read it; frames without one skip the full-screen copy (GpuDebug::TransparencyBackdropSkip).
+	// Reflective blended surfaces (frozen lakes) march the backdrop and its depth, so both are copied when one draws
+	m_FrameTransparentReflections = TransparentReflectionsActive();
 	const bool backdropSkip = GpuDebug::TransparencyBackdropSkip(
 		Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.IntegratedGpuTuning );
 	const BackdropReaders backdropReaders = CountBackdropReaders();
-	const bool backdrop = ( m_TransparencyFogActive || !m_OpaqueSceneCapturedThisFrame )
-		&& ( !backdropSkip || backdropReaders.Any() );
+	const bool backdrop = ( ( m_TransparencyFogActive || !m_OpaqueSceneCapturedThisFrame )
+		&& ( !backdropSkip || backdropReaders.Any() ) ) || m_FrameTransparentReflections;
 	LogBackdropDecision( backdropReaders, backdropSkip, backdrop );
-	PrepareTransparencyFrame( backdrop ? CaptureTransparencyBackdrop() : UINT_MAX );
+	PrepareTransparencyFrame( backdrop ? CaptureTransparencyBackdrop( m_FrameTransparentReflections ) : UINT_MAX );
 	// Fog leaves the depth readable; Gothic's transparency state machine can write it again.
 	TransitionSceneDepth( m_CmdList, D3D12_RESOURCE_STATE_DEPTH_WRITE );
 	BindSceneColorTarget();   // the fog composite and the backdrop copy leave no DSV bound

@@ -29,6 +29,17 @@ struct TransparencyFrameData {
     float SunHeight;         // AC_LightPos.y
     float3 WeatherTint;      // GSky weather tint (AC_Weather.yzw), multiplies a grey
     uint WeatherActive;      // outdoor world with a sky; 0 = leave particles alone
+    // Reflective blended surfaces (include/TransparentReflection.hlsl): the backdrop's depth and how to march it.
+    float4x4 ReflViewProj;   // the camera's world->clip, as the transparent VS
+    uint ReflDepthIndex;     // backdrop depth (R32_FLOAT), 0xFFFFFFFF = no reflections this frame
+    uint ReflSteps;          // march steps | refine steps << 16
+    uint ReflSkyIndex;       // sky-IBL radiance cube (linear), 0xFFFFFFFF = none
+    float ReflSkyMip;
+    float3 ReflCameraPos;
+    float ReflProjA;         // linear depth = ReflProjB / ( raw - ReflProjA )
+    float2 ReflViewportSize;
+    float ReflProjB;
+    float ReflPad;
 };
 
 struct TransparencyWeather {

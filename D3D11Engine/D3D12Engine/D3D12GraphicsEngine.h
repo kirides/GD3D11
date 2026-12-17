@@ -2433,7 +2433,17 @@ private:
     UINT m_TransparencyBackdropSrvSlot = UINT_MAX;
     bool m_TransparencyBackdropAttempted = false;
     bool CreateTransparencyBackdrop( INT2 size );
-    UINT CaptureTransparencyBackdrop();            // SRV slot of this frame's copy, or UINT_MAX
+    UINT CaptureTransparencyBackdrop( bool withDepth = false );   // SRV slot of this frame's copy, or UINT_MAX
+    // Depth beside the backdrop for reflective blended surfaces (include/TransparentReflection.hlsl). Lazy: only
+    // created once such a surface is drawn.
+    Microsoft::WRL::ComPtr<Rhi::Resource>      m_TransparencyBackdropDepth;
+    UINT m_TransparencyBackdropDepthSrvSlot = UINT_MAX;
+    bool m_TransparencyBackdropDepthAttempted = false;
+    bool m_TransparencyBackdropDepthValid = false;   // copied this frame
+    bool m_FrameTransparentReflections = false;      // this frame draws a reflective blended surface
+    bool CreateTransparencyBackdropDepth( INT2 size );
+    bool TransparentReflectionsActive() const;       // the reflective overlay replaces the env cube this frame
+    static bool IsReflectiveTransparency( zCMaterial* mat );
     void PrepareTransparencyFrame( UINT backdropSlot );   // after the fog pass, before any transparent draw
     // TF_MODE_* for a Gothic alpha func, as D3D11's TransparencyFogModeForAlphaFunc.
     static uint32_t TransparencyFogModeForAlphaFunc( int alphaFunc );

@@ -120,6 +120,23 @@ bool D3D12GraphicsEngine::IsWorldMeshAlphaBlended( zCMaterial* mat ) {
 }
 
 
+/** Env-mapped blended surfaces other than water get real reflections instead of the cube: the Valley of Mines'
+    frozen lake (LAKE_ENV_MAP_AND_LOOKTHROUGH_01) is the case this is for. */
+bool D3D12GraphicsEngine::IsReflectiveTransparency( zCMaterial* mat ) {
+    return mat && mat->GetMatGroup() != zMAT_GROUP_WATER && ResolveAlphaFunc( mat ) == zMAT_ALPHA_FUNC_BLEND
+        && Engine::GAPI->GetEnvMapStageAlpha( mat ) > 0.0f;
+}
+
+/** Whether this frame's world transparency holds a reflective surface. Tied to the water reflections' setting. */
+bool D3D12GraphicsEngine::TransparentReflectionsActive() const {
+    if ( Engine::GAPI->GetRendererState().RendererSettings.WaterSSRQuality == GothicRendererSettings::WATER_SSR_DISABLED ) return false;
+    if ( !m_Pipelines.WorldTransparency.EnvVsBlob || !m_Pipelines.WorldTransparency.EnvPsBlob ) return false;
+    for ( const WorldTransparencyMesh& entry : g_FrameWorldTransparency )
+        if ( IsReflectiveTransparency( entry.Material ) ) return true;
+    return false;
+}
+
+
 /** One run of alpha-blended world mesh sections. The three lists are just the payload store now; SubKind
     picks between them and runs interleave with every other blended kind. */
 void D3D12GraphicsEngine::DrawWorldTransparencyRun( std::span<const TransparentItem> items,
@@ -157,9 +174,12 @@ void D3D12GraphicsEngine::DrawWorldTransparencyRun( std::span<const TransparentI
     // effects, and ZenGin never env-maps a portal. Both blobs are required because
     // GetOrCreateWorldTransparencyPipeline degrades a missing blob to the plain shader, which here would
     // re-draw the base surface.
-    const bool envOverlayAvailable = kind == EKind::Simple
-        && m_Pipelines.WorldTransparency.EnvVsBlob && m_Pipelines.WorldTransparency.EnvPsBlob
-        && m_ReflectionCubeSrvSlot != UINT_MAX;
+    const bool envBlobs = kind == EKind::Simple
+        && m_Pipelines.WorldTransparency.EnvVsBlob && m_Pipelines.WorldTransparency.EnvPsBlob;
+    const bool envOverlayAvailable = envBlobs && m_ReflectionCubeSrvSlot != UINT_MAX;
+    // The reflective overlay also needs this frame's backdrop depth (CaptureTransparencyBackdrop)
+    const bool reflectAvailable = envBlobs && m_FrameTransparentReflections && m_TransparencyBackdropDepthValid
+        && m_TransparencyFrameIndex != UINT_MAX;
     const XMFLOAT3 camPosWS = Engine::GAPI->GetCameraPosition();
 
     GothicBlendStateInfo blend;
@@ -222,7 +242,8 @@ void D3D12GraphicsEngine::DrawWorldTransparencyRun( std::span<const TransparentI
 
         // ZenGin appends the env-map stage to the SAME zCShader (zRenderManager.cpp:671), so the overlay
         // goes inline here rather than as a second sweep, keeping the painter's order intact.
-        if ( envOverlayAvailable && mat->GetEnvMapEnabled() && Engine::GAPI->GetEnvMapStageAlpha( mat ) > 0.0f ) {
+        const bool reflect = reflectAvailable && IsReflectiveTransparency( mat );
+        if ( reflect || ( envOverlayAvailable && mat->GetEnvMapEnabled() && Engine::GAPI->GetEnvMapStageAlpha( mat ) > 0.0f ) ) {
             GothicBlendStateInfo envBlend;
             // Water gets an additive stage in ZenGin (zRenderManager.cpp:709); everything else blends.
             if ( mat->GetMatGroup() == zMAT_GROUP_WATER ) envBlend.SetAdditiveBlending();
@@ -242,6 +263,8 @@ void D3D12GraphicsEngine::DrawWorldTransparencyRun( std::span<const TransparentI
                 m_CmdList->SetGraphicsRoot32BitConstants( 1, 4, &envFactor, 0 );
                 m_CmdList->SetGraphicsRoot32BitConstants( 1, 3, &camPosWS, 5 );
                 m_CmdList->SetGraphicsRoot32BitConstants( 1, 1, &m_ReflectionCubeSrvSlot, 8 );
+                const uint32_t envReflect = reflect ? 1u : 0u;   // b5.EnvReflect
+                m_CmdList->SetGraphicsRoot32BitConstants( 1, 1, &envReflect, 11 );
 
                 m_CmdList->DrawIndexedInstanced( static_cast<UINT>( entry.Mesh->Indices.size() ), 1,
                     entry.Mesh->BaseIndexLocation, 0, 0 );
