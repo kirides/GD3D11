@@ -450,6 +450,9 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
             ImGui::BeginDisabled( settings.RayTracedSunShadows == GothicRendererSettings::RT_SHADOWS_OFF );
             DistanceRow( "Ray-Traced Shadow Distance", "##RayTracedSunShadowDistance", &settings.RayTracedSunShadowDistance, 10.0f, 400.0f,
                 "How far from the camera sun shadows are ray traced before they fade into the shadow maps." );
+            CheckRow( "Ray-Traced Moon Shadows", &settings.RayTracedMoonShadows,
+                "Also traces the moon's shadows at night. Off, the shadow maps cast them, which costs\n"
+                "about a millisecond less at 1440p and is hard to tell apart in the dark." );
             ImGui::EndDisabled();
         }
     }

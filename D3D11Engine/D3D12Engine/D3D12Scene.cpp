@@ -1828,10 +1828,18 @@ D3D12_GPU_VIRTUAL_ADDRESS D3D12GraphicsEngine::AllocLightCb( const LightCBData& 
 
 
 
+bool D3D12GraphicsEngine::RtSunWanted() const {
+	const GothicRendererSettings& rs = Engine::GAPI->GetRendererState().RendererSettings;
+	if ( !rs.EnableShadows || rs.RayTracedSunShadows == GothicRendererSettings::RT_SHADOWS_OFF ) return false;
+	// Sun down: the moon (or nothing) is the directional light
+	return rs.RayTracedMoonShadows || Engine::GAPI->GetSky()->GetAtmosphereCB().AC_LightPos.y > 0.0f;
+}
+
+
 float D3D12GraphicsEngine::RtSceneVobRadius() const {
 	const GothicRendererSettings& rs = Engine::GAPI->GetRendererState().RendererSettings;
 	float radius = 0.0f;
-	if ( rs.EnableShadows && rs.RayTracedSunShadows != GothicRendererSettings::RT_SHADOWS_OFF )
+	if ( RtSunWanted() )
 		radius = std::max( radius, rs.RayTracedSunShadowDistance + 4000.0f );   // occluders up the sun ray
 	if ( m_RtPointShadowsActive ) radius = std::max( radius, 15000.0f );
 	if ( rs.WaterRayTracing != GothicRendererSettings::WATER_RT_OFF && !FrameWaterSurfacesEmpty() )
@@ -1842,8 +1850,8 @@ float D3D12GraphicsEngine::RtSceneVobRadius() const {
 
 float D3D12GraphicsEngine::RtSunOnlyRadius() const {
 	const GothicRendererSettings& rs = Engine::GAPI->GetRendererState().RendererSettings;
-	if ( !m_RtSunTraced || !rs.EnableShadows || rs.RayTracedSunShadows == GothicRendererSettings::RT_SHADOWS_OFF )
-		return 0.0f;
+	// Asked again: the cascades are placed before this frame's trace decides
+	if ( !m_RtSunTraced || !RtSunWanted() ) return 0.0f;
 	float radius = rs.RayTracedSunShadowDistance - D3D12RayTracing::SunFadeBand( rs.RayTracedSunShadowDistance );
 	// Grass past Vegetation.hlsl's mask cut-off (7000) shades from the CSM
 	if ( !Engine::GAPI->GetVegetationBoxes().empty() && rs.OutdoorSmallVobDrawRadius > 7000.0f )
@@ -1875,7 +1883,7 @@ void D3D12GraphicsEngine::TraceRtShadows() {
 	if ( !m_RayTracing || !m_FrameOpen || !m_Pipelines.RtShadows.PSO || !m_DepthBuffer || m_DepthSrvSlot == UINT_MAX
 		|| !m_LightBuffer[m_FrameIndex] || !m_LightGridBuffer ) return;
 	const GothicRendererSettings& rs = Engine::GAPI->GetRendererState().RendererSettings;
-	const bool sun = rs.EnableShadows && rs.RayTracedSunShadows != GothicRendererSettings::RT_SHADOWS_OFF;
+	const bool sun = RtSunWanted();
 	if ( !sun && !m_RtPointShadowsActive ) return;
 	if ( !m_RayTracing->EnsureScene( RtSceneVobRadius(), m_RtPointShadowsActive ) ) return;
 
