@@ -10,6 +10,11 @@ Measured 2026-09-30, 16 threads, clean builds: MSBuild `Release_NoOpt` 111 → 2
 compile CPU 642 → 373 s. Almost all of it was **frontend** work (parsing + template instantiation) repeated
 in every TU, so the rule is: **measure, then keep heavy things out of headers that 50–130 TUs include.**
 
+Round 2, 2026-12-17 (MSVC `Release_AVX2`, clean, 16 threads): it had crept back to 54 s without `/analyze` and
+134 s with it; now ~47.5 s / ~87 s. Of the 47.5 s, ~25 s is compiling (pch.cpp 3.3 s serial, then the vendor
+batch, then the main batch, which is throughput bound) and ~20 s is the LTCG link, ~14 s of it code generation
+(211 CPU-s over 74k functions, already ~15 threads wide). The biggest single win was magic_enum (section 2).
+
 ## 1. Measure first — never guess
 
 A header is only worth touching if `cost × includers` is large. Profile with Clang (MSVC has no
@@ -32,6 +37,17 @@ python $S/hdrcheck.py out/build/trace GothicAPI.h WorldObjects.h+BaseGraphicsEng
 - `<main file>` in `attrib.py` output = end-of-TU `PerformPendingInstantiations`, i.e. function templates
   pulled in by **inline code in headers** (ctors, accessors, logging). Find the trigger with
   `python -c` over the trace JSON: the parent `InstantiateFunction` events of the hot `CheckConstraintSatisfaction`.
+- **MSVC view** (what ships; costs differ from Clang's, e.g. magic_enum was 10x worse under MSVC). `cl` reads extra
+  options from the `CL` and `LINK` environment variables, so no project edit is needed:
+  - per-file front-end time and start/end timestamps: `CL=/Bt+` on a full `-t:Rebuild` (parse the
+    `time(...c1xx.dll)=Ns < start - end >` lines; with `/analyze` each file appears twice, the second is the analysis);
+  - linker phases / LTCG hot functions: `LINK=/time+` or `LINK=/d2:-cgsummary`;
+  - one file's per-header, per-class and per-function front-end cost: `CL=/d1reportTime` and
+    `msbuild D3D11Engine.vcxproj -t:ClCompile -p:SelectedFiles=MeshManager.cpp -p:Configuration=Release_AVX2 ...`.
+    Don't use `/d1reportTime` on a full `/MP` build: the processes' output interleaves.
+  Reference points (single-file `c1xx`, after round 2): a 4-line TU with `MeshManager.h` + `BaseGraphicsEngine.h`
+  0.31 s of headers; a small D3D12 TU 0.57 s, of which the `D3D12GraphicsEngine` class body is 0.10 s (dozens of
+  1–3 ms member container types, no single culprit).
 - Wall vs. throughput: from `.ninja_log`, compare `sum(obj durations)/16` to the build's end. Equal ⇒ only less
   CPU helps; big gap ⇒ a long TU starts late (fix ordering, or split that TU).
 
@@ -40,11 +56,12 @@ python $S/hdrcheck.py out/build/trace GothicAPI.h WorldObjects.h+BaseGraphicsEng
 | Pattern | Cost seen | Fix |
 |---|---|---|
 | `Logging::X("..{}", "literal")` / `LE(x)` passing `#x` | 15–30 ms **per distinct literal length** | Already fixed centrally: `Logging::Detail::FmtArg` maps `char[N]` → `string_view`. Don't bypass `Logging` with raw `std::format` in headers. |
-| `gtl::flat_hash_map`/`std::unordered_map` **members** of a widely included class | 25–40 ms per distinct map type per TU (gtl's `std::tuple` layers) | Pimpl: `struct Lookup; std::unique_ptr<Lookup> m_Lookup;` defined in the .cpp (see `PointLightSlotSelector`, `D3D11GraphicsShader::Reflection`, `GothicAPIState`). |
+| `gtl::flat_hash_map`/`std::unordered_map` **members** of a widely included class | 25–40 ms per distinct map type per TU (gtl's `std::tuple` layers) | Pimpl: `struct Lookup; std::unique_ptr<Lookup> m_Lookup;` defined in the .cpp (see `PointLightSlotSelector`, `D3D11GraphicsShader::Reflection`, `GothicAPIState`). For a public member, a named type in its own header held by `unique_ptr` (`SkeletalNodeAttachments.h`; SkeletalVobInfo was 55–90 ms per TU). |
 | `std::span<T>` in class members / inline bodies | 10–40 ms per distinct `T` (MSVC STL C++23 `const_iterator` concept checks); vector→span return ~70 ms | Declarations are free; move span-returning/constructing **bodies** to the .cpp. Virtual defaults `{}` with span params → define out of line. |
 | By-value subsystem members in a hub (`D3D11DeferredRenderer`, `D3D12VobArena`, `TransparencyQueue`, `BspPortalCuller`, …) | drags the whole subsystem header into every includer | `std::unique_ptr<X>` + forward declaration, construct in the .cpp ctor init list (same declaration order ⇒ same init/destroy order). |
 | `__declspec(selectany)` / `inline` globals of container type in headers | ctor+dtor instantiated in every TU | `extern` in a small header (`GothicStateCache.h`), define in one .cpp. |
 | Big inline ctors / thread spawning / resource creation in headers (`ThreadPool`, `RenderToTextureBuffer`, `HookExceptionFilter`) | 20–100 ms per TU | Move bodies to a .cpp; keep the declaration and default args in the header. |
+| `magic_enum::enum_name(value)` / `enum_type_name` on an enum | ~0.25 s `is_reflected` + ~0.25 s `enum_name` **per enum per TU** under MSVC, scaling with the probed range (the settings windows reflected ~20 enums: 9–10 s each) | `pch.h` sets the default range to [-8, 31]. An enum with values outside it declares its own `magic_enum::customize::enum_range<E>` (shader IDs: `ShaderIDs.h`, bounded by `COUNT` and checked by static_asserts in `ShaderRegistry.cpp`; `DXGI_FORMAT`: `D3D12Texture.cpp`), otherwise those values get an empty name. |
 | `std::tie` comparators, `std::chrono` math, `make_unique` default member initializers | 5–15 ms each | Plain comparisons; out-of-line bodies; initialize in the .cpp ctor. |
 | Headers that are only needed for a pointer/reference/signature type | whole include chain | Forward-declare. Opaque enums need the underlying type: `enum class EWorldTransparencyVariant : uint8_t;`. Nested namespace types: `namespace MorphGpu { struct Job; }`. |
 
@@ -93,12 +110,18 @@ be editing the same tree concurrently — make targeted edits, not whole-file re
 - **Largest sources first**: CMake sorts via `gd3d11_sort_sources_by_size_desc`; the vcxproj via
   `python tools/vcxproj_sort_sources.py` (re-run after adding/growing a big .cpp; MSBuild 29 → 25 s). Ninja 1.12
   does not reorder by logged durations, so without this `GothicAPI.cpp` (~12 s) started last.
-- `/p:GD3D11_DISABLE_ANALYZE=true` skips `/analyze` (~55% of an MSVC release build); CI passes it.
+- `/p:GD3D11_DISABLE_ANALYZE=true` skips `/analyze` (~45% of an MSVC release build); CI passes it.
+- `/analyze` scope: vendored sources (the `NotUsing` items) have `EnablePREfast=false` (their batch runs alone
+  before the main batch: 95.5 → 88.7 s); `/external:anglebrackets /external:W3 /analyze:external-` skips analysis of
+  `<...>` headers while keeping their compiler warnings at the project level. Include new vendored sources the same way.
 - `CMAKE_CONFIGURE_DEPENDS` on the vcxproj: CMake reconfigures when sources are added there.
-- Did **not** help: `UseMultiToolTask`, `/Z7` instead of `/ZI`, Ninja scheduling from its log.
+- Did **not** help: `UseMultiToolTask` (retested 2026-12-17: pch.cpp still runs alone and the main batch has gaps,
+  compile span 31 → 42 s), `/Z7` instead of `/ZI`, Ninja scheduling from its log, `LINK=/CGTHREADS:16` (link
+  20 → 24 s; the default is already ~15 threads wide), turning off `/Qpar` (no change in LTCG time).
 - Untried / next levers: splitting `GothicAPI.cpp` (8.8k lines), `D3D11GraphicsEngine.cpp` (10.2k) or `D3D12Scene.cpp` (6.7k) if the
   tail comes back; unity builds (risky: anonymous-namespace/static name clashes); `-fpch-codegen`;
-  `SkeletalVobInfo::NodeAttachments` gtl map in `WorldObjects.h` (~25 ms/TU, ~30 call sites).
+  fewer LTCG functions (the link is ~40% of a no-`/analyze` build and scales with generated code, so template
+  bloat such as `std::format` argument stores shows up there too).
 
 ## 6. Verification matrix after moving code between headers
 
