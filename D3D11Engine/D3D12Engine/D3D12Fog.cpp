@@ -299,12 +299,11 @@ void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot ) {
     data.ReflDepthIndex = UINT_MAX;
     data.ReflSkyIndex = UINT_MAX;
     data.ReflSsprIndex = UINT_MAX;
+    WriteTransparencyCamera( data.ReflViewProj, data.ReflViewport );   // always: the water's planar pass reads them too
     if ( m_TransparencyBackdropDepthValid && backdropSlot != UINT_MAX && m_TransparencyBackdropDepthSrvSlot != UINT_MAX ) {
         const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
         Engine::GAPI->SetViewTransformXM( Engine::GAPI->GetViewMatrixXM() );   // as BindWorldTransparencyFrameState
-        const XMFLOAT4X4& viewM = Engine::GAPI->GetRendererState().TransformState.TransformView;
         const XMFLOAT4X4& projM = Engine::GAPI->GetProjectionMatrix();
-        XMStoreFloat4x4( &data.ReflViewProj, XMMatrixMultiply( XMLoadFloat4x4( &projM ), XMLoadFloat4x4( &viewM ) ) );
         UINT steps = 0, refine = 0;
         SsrStepsForQuality( settings.WaterSSRQuality, steps, refine );
         data.ReflDepthIndex = m_TransparencyBackdropDepthSrvSlot;
@@ -315,7 +314,6 @@ void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot ) {
         // HLSL reads the verbatim matrix column-major: its _33/_43 are the CPU matrix's _33/_34 (as D3D12Water.cpp)
         data.ReflProjA = projM._33;
         data.ReflProjB = projM._34;
-        data.ReflViewport = static_cast<uint32_t>( m_Resolution.x ) | ( static_cast<uint32_t>( m_Resolution.y ) << 16 );
         data.ReflSsprIndex = SsprSrvSlot();   // RenderSspr records right after this
         data.ReflSsprPlaneY = m_SsprPlaneY;
 
@@ -340,6 +338,29 @@ void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot ) {
     }
     memcpy( m_FogCBMapped[m_FrameIndex] + kTransparencyFrameCbOffset, &data, sizeof( data ) );
     m_TransparencyFrameIndex = m_TransparencyFrameCbvSlot[m_FrameIndex];
+}
+
+/** The camera's world->clip and the viewport, as the transparency block carries them. With no output arguments it
+    writes them straight into this frame's block (the water's planar pass, before PrepareTransparencyFrame) and
+    returns its CBV; PrepareTransparencyFrame later rewrites the same values. */
+UINT D3D12GraphicsEngine::WriteTransparencyCamera( XMFLOAT4X4& viewProj, uint32_t& viewport ) {
+    Engine::GAPI->SetViewTransformXM( Engine::GAPI->GetViewMatrixXM() );
+    const XMFLOAT4X4& viewM = Engine::GAPI->GetRendererState().TransformState.TransformView;
+    const XMFLOAT4X4& projM = Engine::GAPI->GetProjectionMatrix();
+    XMStoreFloat4x4( &viewProj, XMMatrixMultiply( XMLoadFloat4x4( &projM ), XMLoadFloat4x4( &viewM ) ) );
+    viewport = static_cast<uint32_t>( m_Resolution.x ) | ( static_cast<uint32_t>( m_Resolution.y ) << 16 );
+    return m_TransparencyFrameCbvSlot[m_FrameIndex];
+}
+
+UINT D3D12GraphicsEngine::WriteTransparencyCameraToFrame() {
+    if ( !m_FogCBMapped[m_FrameIndex] || m_TransparencyFrameCbvSlot[m_FrameIndex] == UINT_MAX ) return UINT_MAX;
+    XMFLOAT4X4 viewProj;
+    uint32_t viewport = 0;
+    const UINT slot = WriteTransparencyCamera( viewProj, viewport );
+    uint8_t* base = m_FogCBMapped[m_FrameIndex] + kTransparencyFrameCbOffset;
+    memcpy( base + offsetof( TransparencyFrameCB, ReflViewProj ), &viewProj, sizeof( viewProj ) );
+    memcpy( base + offsetof( TransparencyFrameCB, ReflViewport ), &viewport, sizeof( viewport ) );
+    return slot;
 }
 
 

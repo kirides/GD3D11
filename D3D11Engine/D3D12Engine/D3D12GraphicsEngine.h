@@ -2462,6 +2462,13 @@ private:
     bool SsprReady() const { return m_SsprThisFrame; }
     UINT SsprSrvSlot() const;       // color SRV; the height SRV follows it; UINT_MAX = none this frame
     void RenderSspr( UINT backdropSlot );
+    // The water's own mirror: the nearest flat water plane, from the pre-water copies, before the water draws.
+    // The ice pass later in the frame reuses the same targets for its plane.
+    bool RenderWaterSspr( UINT sceneSlot, UINT depthSlot );
+    float m_WaterSsprPlaneY = 0.0f;
+    void DispatchSspr( UINT frameCbv, UINT sceneSlot, UINT depthSlot, float planeY );
+    UINT WriteTransparencyCamera( DirectX::XMFLOAT4X4& viewProj, uint32_t& viewport );
+    UINT WriteTransparencyCameraToFrame();
     void PrepareTransparencyFrame( UINT backdropSlot );   // after the fog pass, before any transparent draw
     // TF_MODE_* for a Gothic alpha func, as D3D11's TransparencyFogModeForAlphaFunc.
     static uint32_t TransparencyFogModeForAlphaFunc( int alphaFunc );

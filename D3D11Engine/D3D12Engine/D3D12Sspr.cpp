@@ -145,18 +145,84 @@ void D3D12GraphicsEngine::RenderSspr( UINT backdropSlot ) {
     if ( backdropSlot == UINT_MAX || m_TransparencyFrameIndex == UINT_MAX ) { m_SsprThisFrame = false; return; }
     DX_ZONE( m_CmdList.Get(), "Planar reflections" );
     TracyD3D12ZoneCGX( m_CmdList.Get(), "Planar reflections" );
+    DispatchSspr( m_TransparencyFrameIndex, backdropSlot, m_TransparencyBackdropDepthSrvSlot, m_SsprPlaneY );
+}
 
+namespace {
+    // Per water mesh: its height range and xz box, cached until the world mesh changes (the meshes are freed with it)
+    struct WaterSsprBox { float Lo, Hi; XMFLOAT2 Min, Max; };
+    std::unordered_map<const MeshInfo*, WaterSsprBox> g_WaterSsprBoxes;
+    const void* g_WaterSsprWorld = nullptr;
+
+    const WaterSsprBox& WaterBoxOf( MeshInfo* mesh ) {
+        auto it = g_WaterSsprBoxes.find( mesh );
+        if ( it != g_WaterSsprBoxes.end() ) return it->second;
+        WaterSsprBox b = { FLT_MAX, -FLT_MAX, XMFLOAT2( FLT_MAX, FLT_MAX ), XMFLOAT2( -FLT_MAX, -FLT_MAX ) };
+        auto add = [&]( const XMFLOAT3& p ) {
+            b.Lo = std::min( b.Lo, p.y ); b.Hi = std::max( b.Hi, p.y );
+            b.Min.x = std::min( b.Min.x, p.x ); b.Min.y = std::min( b.Min.y, p.z );
+            b.Max.x = std::max( b.Max.x, p.x ); b.Max.y = std::max( b.Max.y, p.z );
+        };
+        if ( const std::vector<WorldVertexCPU>* cpu = mesh->GetCpuVertices() ) { for ( const WorldVertexCPU& v : *cpu ) add( v.Position ); }
+        else { for ( const ExVertexStruct& v : mesh->Vertices ) add( v.Position ); }
+        return g_WaterSsprBoxes.emplace( mesh, b ).first->second;
+    }
+}
+
+/** The nearest flat water plane among this frame's water surfaces, mirrored from the water's pre-water copies. */
+bool D3D12GraphicsEngine::RenderWaterSspr( UINT sceneSlot, UINT depthSlot ) {
+    if ( !m_Pipelines.Sspr.RootSig || sceneSlot == UINT_MAX || depthSlot == UINT_MAX || Engine::GAPI->IsUnderWater() ) return false;
+    const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+    if ( !settings.WaterSSPR || settings.WaterSSRQuality == GothicRendererSettings::WATER_SSR_DISABLED ) return false;
+    if ( m_RayTracing && settings.WaterRayTracing != GothicRendererSettings::WATER_RT_OFF ) return false;   // RT reads first
+
+    const void* world = Engine::GAPI->GetWrappedWorldMesh();
+    if ( world != g_WaterSsprWorld ) { g_WaterSsprBoxes.clear(); g_WaterSsprWorld = world; }
+    const XMFLOAT3 cam = Engine::GAPI->GetCameraPosition();
+    float bestDistSq = FLT_MAX;
+    for ( auto& bucket : g_FrameWaterSurfaces ) {
+        for ( auto const& [tex, meshes] : bucket ) {
+            for ( MeshInfo* mesh : meshes ) {
+                if ( !mesh ) continue;
+                const WaterSsprBox& b = WaterBoxOf( mesh );
+                if ( b.Lo > b.Hi || b.Hi - b.Lo > kSsprFlatness ) continue;
+                const float dx = std::max( { b.Min.x - cam.x, 0.0f, cam.x - b.Max.x } );
+                const float dz = std::max( { b.Min.y - cam.z, 0.0f, cam.z - b.Max.y } );
+                const float plane = ( b.Lo + b.Hi ) * 0.5f;
+                const float dy = cam.y - plane;
+                if ( dy <= 0.0f ) continue;   // a plane above the eye mirrors nothing it sees
+                const float d = dx * dx + dz * dz + dy * dy;
+                if ( d < bestDistSq ) { bestDistSq = d; m_WaterSsprPlaneY = plane; }
+            }
+        }
+    }
+    if ( bestDistSq == FLT_MAX ) return false;
+    if ( !m_SsprColor && !m_SsprAttempted ) {
+        m_SsprAttempted = true;
+        CreateSsprResources( m_Resolution );
+    }
+    if ( !m_SsprColor ) return false;
+    const UINT frameCbv = WriteTransparencyCameraToFrame();
+    if ( frameCbv == UINT_MAX ) return false;
+
+    DX_ZONE( m_CmdList.Get(), "Water planar reflections" );
+    TracyD3D12ZoneCGX( m_CmdList.Get(), "Water planar reflections" );
+    DispatchSspr( frameCbv, sceneSlot, depthSlot, m_WaterSsprPlaneY );
+    return true;
+}
+
+void D3D12GraphicsEngine::DispatchSspr( UINT frameCbv, UINT sceneSlot, UINT depthSlot, float planeY ) {
     Engine::GAPI->SetViewTransformXM( Engine::GAPI->GetViewMatrixXM() );   // as PrepareTransparencyFrame
     const XMFLOAT4X4& viewM = Engine::GAPI->GetRendererState().TransformState.TransformView;
     const XMFLOAT4X4& projM = Engine::GAPI->GetProjectionMatrix();
     SsprConsts c = {};
     XMStoreFloat4x4( &c.InvViewProj, XMMatrixInverse( nullptr, XMMatrixMultiply( XMLoadFloat4x4( &projM ), XMLoadFloat4x4( &viewM ) ) ) );
-    c.FrameIndex = m_TransparencyFrameIndex;
+    c.FrameIndex = frameCbv;
     c.HashIndex = m_SsprSlotBase + kSlotHashUav;
     c.ColorIndex = m_SsprSlotBase + kSlotColorMipUav;
-    c.PlaneY = m_SsprPlaneY;
-    c.SceneIndex = backdropSlot;
-    c.DepthIndex = m_TransparencyBackdropDepthSrvSlot;
+    c.PlaneY = planeY;
+    c.SceneIndex = sceneSlot;
+    c.DepthIndex = depthSlot;
     c.HalfSize = static_cast<UINT>( m_SsprSize.x ) | ( static_cast<UINT>( m_SsprSize.y ) << 16 );
     c.HeightIndex = m_SsprSlotBase + kSlotHeightUav;
 

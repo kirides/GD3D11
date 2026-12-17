@@ -472,6 +472,7 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_ENUM( WaterSSRQuality, RS::WATER_SSR_DISABLED, RS::WATER_SSR_ULTRA ).Reload( ShaderCategory::Water );
     GDX_ENUM( OpaqueSSRQuality, RS::WATER_SSR_DISABLED, RS::WATER_SSR_ULTRA );
     GDX_ENUM( WaterReflectionMode, RS::WATER_REFLECTION_GEOMETRY, RS::WATER_REFLECTION_GEOMETRY_SKY );
+    GDX_BOOL( WaterSSPR );
     GDX_ENUM( WaterRayTracing, RS::WATER_RT_OFF, RS::WATER_RT_ULTRA );
     GDX_BOOL( WaterRayTracingScreenSpace );
     GDX_FLOAT( WaterRayTracingLightGain ).Range( 0.0f, 16.0f );

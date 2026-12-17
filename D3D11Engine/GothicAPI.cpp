@@ -6932,6 +6932,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Display", "WaterWindDrift", to_string_locale_independent( s.WaterWindDrift ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "WaterSSRQuality", to_string_locale_independent( (int)s.WaterSSRQuality ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "WaterReflectionMode", to_string_locale_independent( (int)s.WaterReflectionMode ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "WaterSSPR", s.WaterSSPR ? "1" : "0", ini.c_str() );
     WritePrivateProfileStringA( "Display", "WaterRayTracing", to_string_locale_independent( (int)s.WaterRayTracing ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "WaterRayTracingScreenSpace", to_string_locale_independent( s.WaterRayTracingScreenSpace ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "WaterRayTracingLightGain", float_to_string( s.WaterRayTracingLightGain, 2 ).c_str(), ini.c_str() );
@@ -7341,6 +7342,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.WaterSSRQuality = static_cast<GothicRendererSettings::E_WaterSSRQuality>(std::clamp<INT>(GetPrivateProfileIntA("Display", "WaterSSRQuality", ds.WaterSSRQuality, ini.c_str()), 0, 4));
         s.OpaqueSSRQuality = static_cast<GothicRendererSettings::E_WaterSSRQuality>(std::clamp<INT>(GetPrivateProfileIntA("Display", "OpaqueSSRQuality", ds.OpaqueSSRQuality, ini.c_str()), 0, 4));
         s.WaterReflectionMode = static_cast<GothicRendererSettings::E_WaterReflectionMode>( std::clamp<INT>( GetPrivateProfileIntA( "Display", "WaterReflectionMode", ds.WaterReflectionMode, ini.c_str() ), 0, 1 ) );
+        s.WaterSSPR = GetPrivateProfileIntA( "Display", "WaterSSPR", ds.WaterSSPR ? 1 : 0, ini.c_str() ) != 0;
         s.WaterRayTracing = static_cast<GothicRendererSettings::E_WaterRayTracing>( std::clamp<INT>( GetPrivateProfileIntA( "Display", "WaterRayTracing", ds.WaterRayTracing, ini.c_str() ),
             GothicRendererSettings::WATER_RT_OFF, GothicRendererSettings::WATER_RT_ULTRA ) );
         s.WaterRayTracingScreenSpace = GetPrivateProfileBoolA( "Display", "WaterRayTracingScreenSpace", ds.WaterRayTracingScreenSpace, ini.c_str() );

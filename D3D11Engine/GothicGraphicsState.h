@@ -1122,6 +1122,7 @@ struct GothicRendererSettings {
         WaterSSRQuality = WATER_SSR_MEDIUM;
         OpaqueSSRQuality = WATER_SSR_MEDIUM;   // D3D12 only — temporal SSR on wet/glossy opaque surfaces
         WaterReflectionMode = WATER_REFLECTION_GEOMETRY_SKY;
+        WaterSSPR = true;
         WaterRayTracing = WATER_RT_OFF;
         WaterRayTracingScreenSpace = true;
         WaterRayTracingLightGain = 12.0f;   // night water reflects so little that 1 barely shows
@@ -1696,6 +1697,7 @@ struct GothicRendererSettings {
     // same quality/cost tradeoff, different geometry class. See D3D12_SSR_WET_SURFACES_PLAN.md.
     E_WaterSSRQuality OpaqueSSRQuality;
     E_WaterReflectionMode WaterReflectionMode;   // sky march needs WaterSSRQuality != DISABLED (or ray tracing)
+    bool WaterSSPR;   // D3D12/Vulkan: flat water reads a screen-space planar mirror first, the SSR march fills its holes
     E_WaterRayTracing WaterRayTracing;           // D3D12 with ray queries only; otherwise ignored
     bool WaterRayTracingScreenSpace;             // Medium+: shade hits the camera sees from the scene image
     float WaterRayTracingLightGain;              // scales torch/spell light at ray-traced hits off screen; 1 = as the lit pass

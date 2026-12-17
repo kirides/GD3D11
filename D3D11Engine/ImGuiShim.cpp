@@ -1299,6 +1299,10 @@ void ImGuiShim::RenderSettingsWindow()
                                                                  : GothicRendererSettings::WATER_REFLECTION_GEOMETRY;
                 }
                 ImGui::SetItemTooltip( "Screen-space sky march on water. Off = geometry hits + reflection cube. Needs water SSR." );
+                if ( Engine::IsModernBackend() ) {
+                    ImGui::Checkbox( "Water Planar Reflections", &settings.WaterSSPR );
+                    ImGui::SetItemTooltip( "Flat water mirrors the screen across its plane (no stepping, clean under boats and creatures); the SSR march fills what the mirror lacks. Needs water SSR." );
+                }
 
                 ImGui::BeginDisabled( settings.WaterRayTracing < GothicRendererSettings::WATER_RT_MEDIUM );
                 ImGui::SliderFloat( "RT Reflection Light Gain", &settings.WaterRayTracingLightGain, 0.0f, 16.0f, "%.1f" );

@@ -86,6 +86,10 @@ cbuffer WaterCB : register(b2)
     uint   RippleIndex;          // wake ripple slope texture, D3D12WaterRipples.h (0xFFFFFFFF = none)
 
     float4 RippleMapping;        // xy = map corner (world xz), z = 1 / map extent, w = slope gain
+
+    uint   SsprIndex;            // planar mirror (Sspr.hlsl): premultiplied mipped color, height at +1; 0xFFFFFFFF = none
+    float  SsprPlaneY;           // the water plane it mirrors across
+    uint2  SsprPad;
 };
 
 #define WATER_FIELDS_BATCH( F, S ) F( S, uint, IsOcean )   // per texture batch: NW_WATER_LAKE*, pushed (include/RootLayout_Passes.hlsli)
@@ -229,6 +233,54 @@ bool SSR_ProjectToUV( float3 posVS, out float2 uv )
     if ( clip.w <= 0.0f ) { uv = float2( 0.0f, 0.0f ); return false; }
     uv = ( clip.xy / clip.w ) * float2( 0.5f, -0.5f ) + 0.5f;
     return true;
+}
+
+static float2 g_WaterScreenUV;   // set first thing in PSMain
+
+// --- Planar mirror (Sspr.hlsl) -----------------------------------------------------------------------------------
+#define SSPR_PLANE_TOLERANCE 60.0f   // world units a (wave-displaced) pixel may sit off the mirrored plane
+#define SSPR_BLUR_CONE       0.006f  // blur radius per unit of reflected distance (~0.35 degrees)
+
+// The mirror holds, at each screen texel, the scene point whose reflection across the plane lands there, and its
+// height above the plane. Follow the (wave-bent) reflected ray to that height and look up its mirror image there:
+// two passes converge on the point the ray meets, so waves distort the mirror with the right parallax.
+float3 WaterPlanarReflection( float3 worldPos, float3 dir, out float coverage, out float travelled )
+{
+    coverage = 0.0f;
+    travelled = 0.0f;
+    Texture2D<float4> tex = GD_HEAP( SsprIndex );
+    Texture2D<float> heightTex = GD_HEAP( SsprIndex + 1u );
+    uint w, h, mips;
+    tex.GetDimensions( 0, w, h, mips );
+    const float2 size = float2( w, h );
+
+    const float originH = worldPos.y - SsprPlaneY;
+    float2 uv = g_WaterScreenUV;
+    float hitH = 0.0f;
+    [unroll] for ( uint k = 0; k < 2u; ++k )
+    {
+        const float sh = heightTex.Load( int3( clamp( int2( uv * size ), int2( 0, 0 ), int2( size ) - 1 ), 0 ) );
+        if ( sh <= 0.0f ) break;   // nothing mirrored here: keep the last lookup
+        hitH = sh;
+        const float t = max( ( sh - originH ) / max( dir.y, 0.02f ), 0.0f );
+        const float3 p = worldPos + dir * t;
+        const float3 mirrored = float3( p.x, 2.0f * SsprPlaneY - p.y, p.z );
+        float2 m;
+        if ( !SSR_ProjectToUV( mul( float4( mirrored, 1.0f ), RI_View ).xyz, m ) ) return 0.0f;
+        uv = m;
+        travelled = t;
+    }
+    if ( any( uv < 0.0f ) || any( uv > 1.0f ) ) return 0.0f;
+    if ( hitH <= 0.0f ) travelled = SSR_MAX_DISTANCE * 0.25f;
+
+    // Blur with the reflected distance: mip n box-filters 2^n texels
+    const float viewZ = max( mul( float4( worldPos, 1.0f ), RI_View ).z, 1.0f );
+    const float radiusPx = SSPR_BLUR_CONE * travelled * RI_Projection._22 * 0.5f * size.y / viewZ;
+    const float lod = clamp( log2( max( radiusPx, 1.0f ) ), 0.0f, float( mips - 1u ) );
+    const float4 s = tex.SampleLevel( smpClamp, uv, lod );
+    const float2 edge = smoothstep( 0.0f, 0.03f, uv ) * smoothstep( 0.0f, 0.03f, 1.0f - uv );
+    coverage = saturate( s.a ) * edge.x * edge.y * saturate( 1.0f - travelled / SSR_MAX_DISTANCE );
+    return s.a > 1e-3f && all( isfinite( s.rgb ) ) ? min( s.rgb / s.a, SSR_MAX_RADIANCE ) : 0.0f;
 }
 
 float3 TraceWaterSSR( float3 worldPos, float3 reflectDirWS, out float confidence, out float hitDistance )
@@ -426,7 +478,6 @@ float4 WaterSkyAverage()
     return float4( WaterToGamma( c ), avg.Load( int3( 3, 0, 0 ) ) );
 }
 
-static float2 g_WaterScreenUV;   // set first thing in PSMain
 
 // Wakes of wading and swimming characters (WaterRipples.hlsl): surface slope at a world position, faded out where a pixel
 // covers more than a couple of the field's 25 cm texels (it would only alias there)
@@ -457,7 +508,26 @@ float3 WaterTraceSSR( float3 worldPos, float3 dir, out float confidence, out flo
     // On swell flanks the wave normal tilts the reflected ray below the water plane, and the march then reads the
     // bed under the surface (dark bands along the crests). A reflection never leaves below the plane: run along it.
     dir.y = max( dir.y, 0.01f );
-    return WaterToGamma( TraceWaterSSR( worldPos, normalize( dir ), confidence, hitDistance ) );
+    dir = normalize( dir );
+
+    float planarCoverage = 0.0f, planarDistance = 0.0f;
+    float3 planar = 0.0f;
+    [branch] if ( SsprIndex != 0xFFFFFFFFu && abs( worldPos.y - SsprPlaneY ) < SSPR_PLANE_TOLERANCE )
+        planar = WaterPlanarReflection( worldPos, dir, planarCoverage, planarDistance );
+    [branch] if ( planarCoverage > 0.995f )
+    {
+        confidence = planarCoverage;
+        hitDistance = planarDistance;
+        return WaterToGamma( planar );
+    }
+    // The march fills what the mirror lacks (holes, the screen edges, water off the plane)
+    float marchConfidence, marchDistance;
+    const float3 march = TraceWaterSSR( worldPos, dir, marchConfidence, marchDistance );
+    const float marchWeight = marchConfidence * ( 1.0f - planarCoverage );
+    confidence = saturate( planarCoverage + marchWeight );
+    const float inv = confidence > 1e-4f ? 1.0f / confidence : 0.0f;
+    hitDistance = ( planarDistance * planarCoverage + marchDistance * marchWeight ) * inv;
+    return WaterToGamma( ( planar * planarCoverage + march * marchWeight ) * inv );
 }
 
 #include "../include/OceanSurface.hlsl"

@@ -109,8 +109,12 @@ namespace {
         UINT RippleIndex;             // D3D12WaterRipples slope SRV; 0xFFFFFFFF => no wakes
 
         XMFLOAT4 RippleMapping;       // D3D12WaterRipples::Mapping
+
+        UINT SsprIndex;               // planar mirror color SRV (height SRV follows); 0xFFFFFFFF => march only
+        float SsprPlaneY;             // its water plane
+        UINT SsprPad[2];
     };
-    static_assert( sizeof( WaterCBData ) == 400, "WaterCBData must match Water.hlsl's b2 layout" );
+    static_assert( sizeof( WaterCBData ) == 416, "WaterCBData must match Water.hlsl's b2 layout" );
     static_assert( offsetof( WaterCBData, RippleMapping ) % 16 == 0, "HLSL starts a float4 on a 16-byte row" );
 
     // Resting state of the water copies: the water PS and the sky-average compute pass both read them.
@@ -598,6 +602,9 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
         if ( copiesReady ) skyAverageReady = UpdateWaterSkyAverage( waterSceneSrvSlot, waterDepthSrvSlot );
     }
 
+    // The planar mirror of the nearest flat water plane, from the same pre-water copies
+    const bool waterSspr = copiesReady && RenderWaterSspr( waterSceneSrvSlot, waterDepthSrvSlot );
+
     // --- Water constant buffer (b2) + the atmosphere block (b1) -----------------------------------------
     if ( copiesReady ) {
         auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
@@ -637,6 +644,8 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
         cb.RtColorIndex = UINT_MAX;        // patched after the ray-traced reflections below
         cb.RtDistanceIndex = UINT_MAX;
         cb.LowCloudIndex = m_LowCloudLayerSrvSlot;   // set by GenerateLowClouds this frame, UINT_MAX without clouds
+        cb.SsprIndex = ( waterSspr && cb.SsrMaxSteps > 0 ) ? m_SsprSlotBase : UINT_MAX;   // color SRV is the range's first slot
+        cb.SsprPlaneY = m_WaterSsprPlaneY;
 
         const OceanProfile ocean = GetOceanProfile();
         cb.OceanClimate = ocean.Climate;
