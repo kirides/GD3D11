@@ -5,7 +5,8 @@
 // such gradients add noise of one quantisation step before the write; the rounding then spreads the error over
 // neighbouring pixels instead of collecting it in bands. Without SCENE_COLOR_R11G11B10 (RGBA16F scene colour,
 // 10 mantissa bits) everything here is a no-op and compiles out. The host defines the macro only for the files
-// that use it (D3D12ShaderBackend::AppendGlobalMacros).
+// that use it (D3D12ShaderBackend::AppendGlobalMacros; on D3D11 the ShaderRegistry entries of the sky, the
+// fog/god-ray composition and the low-cloud composite). Plain SM5 HLSL, shared by both shader trees.
 // ---------------------------------------------------
 #ifndef SCENE_COLOR_DITHER_HLSL
 #define SCENE_COLOR_DITHER_HLSL

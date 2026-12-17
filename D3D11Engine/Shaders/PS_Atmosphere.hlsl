@@ -3,6 +3,7 @@
 //--------------------------------------------------------------------------------------
 
 #include <AtmosphericScattering.h>
+#include <include/SceneColorDither.hlsl>   // R11G11B10 scene colour: the sky gradient bands without it
 
 cbuffer cbPerFrame : register( b0 )
 {
@@ -146,7 +147,7 @@ PS_OUTPUT PSMain( PS_INPUT Input )
 	float4 prevPosClip = mul(viewDir, Frame_PrevViewProj);
 	
 	PS_OUTPUT output;
-	output.Color = float4(atmoColor,1);
+	output.Color = float4(DitherSceneColor(atmoColor, uint2(Input.vPosition.xy)),1);
 	output.MotionVectors = CalculateVelocity(curPosClip, prevPosClip);
 
 	return output;

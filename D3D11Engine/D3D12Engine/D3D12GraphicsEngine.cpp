@@ -296,7 +296,7 @@ XRESULT D3D12GraphicsEngine::Init() {
     }
     // Must run BEFORE any Create*() too: every scene PSO bakes kSceneColorFormat into RTVFormats[0]. And before the
     // precompile below: the passes that write smooth gradients into the scene colour dither for R11G11B10
-    // (SCENE_COLOR_R11G11B10, include/SceneColorDither.hlsl), so the format is part of their shader macros.
+    // (SCENE_COLOR_R11G11B10, Shaders/include/SceneColorDither.hlsl), so the format is part of their shader macros.
     // R11G11B10 drops alpha (TAA keeps its own RGBA16F history for that); it is also an optional typed-UAV format.
     {
         auto& rs = Engine::GAPI->GetRendererState().RendererSettings;

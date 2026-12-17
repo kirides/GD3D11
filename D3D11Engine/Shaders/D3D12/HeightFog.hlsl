@@ -19,7 +19,7 @@
 #define SHADOWCB_REGISTER b3                       // only its DDGI block: fog lit by the probes
 #include "include/ShadowCB.hlsl"
 #include "include/DDGISample.hlsl"
-#include "include/SceneColorDither.hlsl"             // R11G11B10 scene colour: fog gradients band without it
+#include "../include/SceneColorDither.hlsl"             // R11G11B10 scene colour: fog gradients band without it
 
 //--------------------------------------------------------------------------------------
 // Constant buffers

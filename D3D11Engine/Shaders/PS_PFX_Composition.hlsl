@@ -7,6 +7,7 @@
 #if COMPOSE_HEIGHTFOG
 #include "DepthReconstruction.h"
 #include "HeightfogColor.h"
+#include <include/SceneColorDither.hlsl>   // R11G11B10 scene colour: fog and god-ray gradients band without it
 #endif
 
 //--------------------------------------------------------------------------------------
@@ -115,6 +116,7 @@ float4 PSMain( PS_INPUT Input ) : SV_TARGET
 {
     float3 color = 0;
     float coverage = 0;
+    float3 ditherRef = 0;   // what the blended result tends to: the fog colour plus the light added on top
 
     // Composition order: HeightFog (alpha blend) -> GodRays (additive)
     // (Ambient occlusion is applied in the lighting pass, on indirect light only.)
@@ -123,11 +125,14 @@ float4 PSMain( PS_INPUT Input ) : SV_TARGET
     float4 fog = ComputeHeightFog( Input.vTexcoord );
     color = fog.rgb * fog.a;
     coverage = fog.a;
+    ditherRef = fog.rgb;
 #endif
 
 #if COMPOSE_GODRAYS
-    color += TX_GodRays.Sample( SS_Linear, Input.vTexcoord ).rgb;
+    const float3 rays = TX_GodRays.Sample( SS_Linear, Input.vTexcoord ).rgb;
+    color += rays;
+    ditherRef += rays;
 #endif
 
-    return float4( color, coverage );
+    return float4( DitherSceneColorBlend( color, ditherRef, uint2( Input.vPosition.xy ) ), coverage );
 }

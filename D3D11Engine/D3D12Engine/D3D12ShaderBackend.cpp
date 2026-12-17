@@ -580,7 +580,7 @@ namespace {
     }
 
     // The passes that write smooth gradients into the scene colour (sky, fog, clouds, the TAA scene copy) and
-    // dither them when it is R11G11B10 (include/SceneColorDither.hlsl). Only these take the macro, so switching
+    // dither them when it is R11G11B10 (Shaders/include/SceneColorDither.hlsl). Only these take the macro, so switching
     // CompressBackBuffer recompiles these few files instead of every shader.
     bool UsesSceneColorDither( const std::string& fileName ) {
         const size_t slash = fileName.find_last_of( "/\\" );

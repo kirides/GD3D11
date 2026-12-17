@@ -1658,6 +1658,9 @@ XRESULT D3D11GraphicsEngine::OnBeginFrame() {
     if ( GetBackBufferFormat() != s_oldBackBufferFormat ) {
         s_oldBackBufferFormat = GetBackBufferFormat();
         RecreateBuffers();
+        // The sky, fog and cloud passes dither for R11G11B10 (SCENE_COLOR_R11G11B10, ShaderRegistry); only
+        // their compile hash changes, so only they recompile.
+        ReloadShaders();
     }
 
     // Lets alpha-tested pixel shaders know whether to sharpen their alpha test into a per-pixel

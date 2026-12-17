@@ -30,6 +30,14 @@ void ShaderRegistry::Build() {
 
     auto& Shaders = m_Shaders;
 
+    // The passes that write smooth gradients into the scene colour dither them when it is R11G11B10
+    // (Shaders/include/SceneColorDither.hlsl). The format follows GetUseCompressedBackBuffer
+    // (D3D11GraphicsEngine::GetBackBufferFormat), which reloads the shaders when it changes.
+    const auto sceneColorDither = []( std::vector<D3D_SHADER_MACRO>& list ) {
+        const auto& s = Engine::GAPI->GetRendererState().RendererSettings;
+        list.push_back( { "SCENE_COLOR_R11G11B10", s.GetUseCompressedBackBuffer() ? "1" : "0" } );
+    };
+
     Shaders.push_back( ShaderInfo::make<VShaderID::VS_Ex>( "VS_Ex.hlsl" )
         .with_layout( VERTEX_INPUT_LAYOUT_1 )  );
 
@@ -240,10 +248,12 @@ void ShaderRegistry::Build() {
             // AO is now applied in the lighting pass (indirect light only), not in composition.
             list.push_back( { "COMPOSE_GODRAYS", s.EnableGodRays ? "1" : "0" } );
             list.push_back( { "COMPOSE_HEIGHTFOG", s.DrawFog ? "1" : "0" } );
-        } ) );
+        } )
+        .with_macros( sceneColorDither ) );
 
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_PFX_LowClouds>( "PS_PFX_LowClouds.hlsl" ) );
-    Shaders.push_back( ShaderInfo::make<PShaderID::PS_PFX_LowCloudComposite>( "PS_PFX_LowCloudComposite.hlsl" ) );
+    Shaders.push_back( ShaderInfo::make<PShaderID::PS_PFX_LowCloudComposite>( "PS_PFX_LowCloudComposite.hlsl" )
+        .with_macros( sceneColorDither ) );
 
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_PFX_Tonemap>( "PS_PFX_Tonemap.hlsl" )
         .with_category(ShaderCategory::Tonemapping)
@@ -254,9 +264,11 @@ void ShaderRegistry::Build() {
 
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_AtmosphereGround>( "PS_AtmosphereGround.hlsl" )  );
 
-    Shaders.push_back( ShaderInfo::make<PShaderID::PS_Atmosphere>( "PS_Atmosphere.hlsl" )  );
+    Shaders.push_back( ShaderInfo::make<PShaderID::PS_Atmosphere>( "PS_Atmosphere.hlsl" )
+        .with_macros( sceneColorDither ) );
 
-    Shaders.push_back( ShaderInfo::make<PShaderID::PS_AtmosphereOuter>( "PS_AtmosphereOuter.hlsl" ) );
+    Shaders.push_back( ShaderInfo::make<PShaderID::PS_AtmosphereOuter>( "PS_AtmosphereOuter.hlsl" )
+        .with_macros( sceneColorDither ) );
 
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_FixedFunctionPipe>( "PS_FixedFunctionPipe.hlsl" )  );
 

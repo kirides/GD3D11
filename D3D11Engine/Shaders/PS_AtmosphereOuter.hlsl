@@ -3,6 +3,7 @@
 //--------------------------------------------------------------------------------------
 
 #include <AtmosphericScattering.h>
+#include <include/SceneColorDither.hlsl>   // R11G11B10 scene colour: the sky gradient bands without it
 
 
 //--------------------------------------------------------------------------------------
@@ -33,6 +34,6 @@ float4 PSMain( PS_INPUT Input ) : SV_TARGET
 {
 	float3 atmoColor = ApplyAtmosphericScatteringOuter(Input.vWorldPosition);
 	
-	return float4(atmoColor,1);
+	return float4(DitherSceneColor(atmoColor, uint2(Input.vPosition.xy)),1);
 }
 

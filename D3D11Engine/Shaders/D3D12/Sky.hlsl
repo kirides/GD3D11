@@ -22,7 +22,7 @@
 //--------------------------------------------------------------------------------------
 
 #include "include/AtmosphericScattering.hlsl"   // declares the Atmosphere cbuffer at b1
-#include "include/SceneColorDither.hlsl"         // R11G11B10 scene colour: the sky gradient bands without it
+#include "../include/SceneColorDither.hlsl"         // R11G11B10 scene colour: the sky gradient bands without it
 
 cbuffer SkyViewProjCB : register( b0 ) { float4x4 ViewProj; };
 cbuffer SkyWorldCB    : register( b2 ) { float4x4 World; };

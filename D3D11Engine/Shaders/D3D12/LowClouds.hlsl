@@ -2,7 +2,7 @@
 // it onto the linear HDR scene. The layer is stored in gamma space, like D3D11, and linearized on the way out.
 
 #include "include/AtmosphericScattering.hlsl"   // the Atmosphere cbuffer (b1)
-#include "include/SceneColorDither.hlsl"         // R11G11B10 scene colour: soft cloud edges band without it
+#include "../include/SceneColorDither.hlsl"         // R11G11B10 scene colour: soft cloud edges band without it
 
 // Generate: Idx0 = scene depth SRV, Idx1 = cloud UAV, Idx2 = footprint depth UAV, Idx3 = sky cloud UAV; noise SRV in LC_NoiseIndex
 // Composite: Idx0 = cloud SRV, Idx1 = footprint depth SRV, Idx2 = sky cloud SRV, Idx3 = scene depth SRV

@@ -75,7 +75,7 @@ public:
     // Compiles MipFeedback() (Shaders/D3D12/include/MaterialFx.hlsl) as a real write (GD_MIP_FEEDBACK). Set before the first compile.
     static void SetMipFeedback( bool enabled );
     // The scene colour is R11G11B10_FLOAT: compiles the gradient passes with SCENE_COLOR_R11G11B10 (they dither their
-    // writes, include/SceneColorDither.hlsl). Set before the first compile, precompile included.
+    // writes, Shaders/include/SceneColorDither.hlsl). Set before the first compile, precompile included.
     static void SetSceneColorR11G11B10( bool enabled );
     // false: DXIL and SPIR-V compile without -enable-16bit-types and with USE_FP16_LIGHTING=0. Set before the first compile.
     static void SetNative16Bit( bool enabled );

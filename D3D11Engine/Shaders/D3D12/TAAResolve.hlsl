@@ -103,7 +103,7 @@ typedef uint16_t2  ui16_t2;
 // what makes reconstructing the expected previous depth possible without a third velocity channel.
 #define MOTIONCB_REGISTER b0
 #include "include/MotionVectors.hlsl"
-#include "include/SceneColorDither.hlsl"   // the R11G11B10 scene copy below
+#include "../include/SceneColorDither.hlsl"   // the R11G11B10 scene copy below
 
 cbuffer TaaCB : register( b1 )
 {
