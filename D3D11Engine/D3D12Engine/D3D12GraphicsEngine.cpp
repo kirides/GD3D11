@@ -1974,7 +1974,7 @@ void D3D12GraphicsEngine::ResolveSceneToBackBuffer() {
 	// applyDisplayCorrection=false: brightness/contrast are applied later, in Present, so they cover the UI too.
 	const TonemapRootConstants tonemapConsts = MakeTonemapConstants( m_HdrOutputActive, false );
 	// Count MUST match the AddConstants( 0, ... ) in D3D12PipelineState::CreateTonemap.
-	static_assert( kTonemapRootConstantCount == 12, "Tonemap root constant count changed - update CreateTonemap" );
+	static_assert( kTonemapRootConstantCount == 16, "Tonemap root constant count changed - update CreateTonemap" );
 	m_CmdList->SetGraphicsRoot32BitConstants( 1, kTonemapRootConstantCount, &tonemapConsts, 0 );
 	m_CmdList->SetGraphicsRootShaderResourceView( 2, m_LumAdaptedBuffer->GetGPUVirtualAddress() );
 	m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
@@ -2007,6 +2007,10 @@ D3D12GraphicsEngine::TonemapRootConstants D3D12GraphicsEngine::MakeTonemapConsta
 	// 1.0/1.0 is the identity the shader branches around; only the screenshot path asks for the real values.
 	c.Brightness = applyDisplayCorrection ? std::max( Engine::GAPI->GetBrightnessValue(), 0.0f ) : 1.0f;
 	c.Gamma = applyDisplayCorrection ? std::max( Engine::GAPI->GetGammaValue(), 0.01f ) : 1.0f;
+	if ( m_BloomFoldSlot != UINT_MAX ) {
+		c.BloomIntensity = m_BloomFoldIntensity;
+		c.BloomIndex = m_BloomFoldSlot;
+	}
 	return c;
 }
 

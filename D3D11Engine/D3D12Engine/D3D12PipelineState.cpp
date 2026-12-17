@@ -2801,12 +2801,12 @@ bool D3D12PipelineState::CreateTonemap() {
     // is uniform for the whole process (see DisplayFormat). The count is asserted against
     // D3D12GraphicsEngine::TonemapRootConstants at the SetGraphicsRoot32BitConstants call site (that struct is
     // private, so it can't be named from here).
-    rs.AddConstants( 0, 12, D3D12_SHADER_VISIBILITY_PIXEL );
+    rs.AddConstants( 0, 16, D3D12_SHADER_VISIBILITY_PIXEL );   // + BloomIntensity, BloomIndex (bindless), pad
     // CS_LumAdapt writes AdaptedLum earlier in this same list, so it stays volatile.
     rs.AddSRV( 1, D3D12_SHADER_VISIBILITY_PIXEL );   // 2: t1 AdaptedLum
     rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );   // s0
 
-    if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT ) )
+    if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT | D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )
         return false;
     Tonemap.RootSig = rs.RootSig();
 
@@ -2923,12 +2923,12 @@ bool D3D12PipelineState::CreateLumAdapt() {
 
     // --- LumReduce root sig: b0 4x32-bit consts, t0 SRV table (scene color), u0 UAV root descriptor ---
     D3D12RootLayout& reduceRs = Layout( "LumReduce" );
-    reduceRs.AddConstants( 0, 4, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 LumReduceCB
+    reduceRs.AddConstants( 0, 8, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 LumReduceCB (+ folded bloom index/intensity)
     // RangeStatic: engine-owned scene-colour slot (see Tonemap), scene already final at this point.
     reduceRs.AddTable( D3D12RootLayout::SRVRange( 0, 1, 0, D3D12RootLayout::RangeStatic ), D3D12_SHADER_VISIBILITY_ALL );   // 1: t0 SceneHDR
     reduceRs.AddUAV( 0, D3D12_SHADER_VISIBILITY_ALL );            // 2: u0 PartialSums
     reduceRs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 0, D3D12_SHADER_VISIBILITY_ALL ) );   // s0: 4x4-block variant
-    if ( !reduceRs.Build( device ) )
+    if ( !reduceRs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )
         return false;
     LumReduce.RootSig = reduceRs.RootSig();
 

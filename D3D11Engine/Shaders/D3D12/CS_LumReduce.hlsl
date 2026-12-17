@@ -3,7 +3,12 @@
 // the GenerateMips box-filter it relied on to average down to a 1x1 texel — here the whole first reduction
 // step happens in one compute dispatch instead of a mip chain. CS_LumAdapt.hlsl finishes the reduction and
 // applies temporal adaptation.
-cbuffer LumReduceCB : register(b0) { uint Width; uint Height; uint NumGroupsX; uint _pad; };
+cbuffer LumReduceCB : register(b0)
+{
+    uint Width; uint Height; uint NumGroupsX; uint _pad;
+    // Bloom folded into the tonemap (D3D12PostFX.cpp RenderBloom): metered as part of the scene. 0 = none.
+    float BloomIntensity; uint BloomIndex; uint2 _pad2;
+};
 Texture2D SceneHDR : register(t0);
 RWStructuredBuffer<float2> PartialSums : register(u0);   // per-group {sum, count}
 
@@ -25,11 +30,23 @@ float MeterLum( float3 color )
     return ( ( asuint( lum ) & 0x7F800000u ) == 0x7F800000u ) ? MIN_LUM : clamp( lum, MIN_LUM, 65504.0 );
 }
 
+SamplerState SS_LinearClamp : register( s0 );
+
+// The folded bloom at a screen position (0 when the bloom went onto the scene colour itself).
+float3 BloomAt( float2 uv )
+{
+    [branch] if ( BloomIntensity > 0.0 )
+    {
+        Texture2D<float4> bloom = ResourceDescriptorHeap[BloomIndex];
+        return bloom.SampleLevel( SS_LinearClamp, uv, 0 ).rgb * BloomIntensity;
+    }
+    return 0.0;
+}
+
 #if LUM_REDUCE_BLOCK4
 // Each thread meters a 4x4 block with four bilinear taps, one at the shared corner of each 2x2 quad: the tap is that
 // quad's exact mean and the metering is linear, so the average is the same (only the per-pixel clamp now applies per
 // quad). Quads cut by the right/bottom edge load their pixels one by one.
-SamplerState SS_LinearClamp : register( s0 );
 #endif
 
 [numthreads(16, 16, 1)]
@@ -45,7 +62,8 @@ void CSMain( uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, ui
         const uint2 p = dtid.xy * 4 + uint2( q & 1u, q >> 1 ) * 2;
         [branch] if ( p.x + 1 < Width && p.y + 1 < Height )
         {
-            sum += MeterLum( SceneHDR.SampleLevel( SS_LinearClamp, ( float2( p ) + 1.0 ) * invSize, 0 ).rgb ) * 4.0;
+            const float2 uv = ( float2( p ) + 1.0 ) * invSize;
+            sum += MeterLum( SceneHDR.SampleLevel( SS_LinearClamp, uv, 0 ).rgb + BloomAt( uv ) ) * 4.0;
             count += 4.0;
         }
         else
@@ -55,7 +73,7 @@ void CSMain( uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, ui
                 const uint2 s = p + uint2( k & 1u, k >> 1 );
                 if ( s.x < Width && s.y < Height )
                 {
-                    sum += MeterLum( SceneHDR.Load( int3( s, 0 ) ).rgb );
+                    sum += MeterLum( SceneHDR.Load( int3( s, 0 ) ).rgb + BloomAt( ( float2( s ) + 0.5 ) * invSize ) );
                     count += 1.0;
                 }
             }
@@ -66,7 +84,7 @@ void CSMain( uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, ui
 #else
     if ( dtid.x < Width && dtid.y < Height )
     {
-        float3 color = SceneHDR.Load( int3( dtid.xy, 0 ) ).rgb;
+        float3 color = SceneHDR.Load( int3( dtid.xy, 0 ) ).rgb + BloomAt( ( float2( dtid.xy ) + 0.5 ) / float2( Width, Height ) );
         // One Inf/NaN pixel (fp16 overflow in lighting) made the whole sum Inf, CS_LumAdapt clamped the adapted value
         // to its 1e4 cap, and exposure stayed at its minimum for ~20 s while it decayed. Meter such a pixel as black
         // and cap finite ones at the fp16 maximum, like the bloom prefilter sanitises its input. The exponent test

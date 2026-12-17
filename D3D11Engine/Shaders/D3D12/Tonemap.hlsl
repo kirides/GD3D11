@@ -10,7 +10,9 @@ cbuffer TonemapCB : register(b0)
     // RendererSettings.BrightnessValue / .GammaValue. On screen these are applied by the separate post-UI pass
     // (GammaCorrect.hlsl) so the 2D UI/HUD gets them too; only the screenshot re-tonemap pushes them here,
     // where there is no UI to include. Both 1.0 on the on-screen path, which skips the branch below entirely.
-    float Brightness; float Gamma; float _pad;
+    float Brightness; float Gamma;
+    // Bloom folded in here instead of added onto the scene colour (D3D12PostFX.cpp RenderBloom); 0 = none.
+    float BloomIntensity; uint BloomIndex; uint3 _pad;
 };
 Texture2D    SceneHDR : register(t0);
 SamplerState smp      : register(s0);
@@ -213,7 +215,13 @@ float4 PSTonemap( VS_OUT i ) : SV_TARGET
     float autoExposure = pow( max( MiddleGray, 1e-6 ) / lum, saturate( AutoExposureStrength ) );
     autoExposure = clamp( autoExposure, AutoExposureMin, max( AutoExposureMin, AutoExposureMax ) );
     float exposureFactor = Exposure * autoExposure;
-    float3 hdr = SceneHDR.Sample( smp, i.uv ).rgb * exposureFactor;
+    float3 scene = SceneHDR.Sample( smp, i.uv ).rgb;
+    [branch] if ( BloomIntensity > 0.0 )
+    {
+        Texture2D<float4> bloom = ResourceDescriptorHeap[BloomIndex];
+        scene += bloom.SampleLevel( smp, i.uv, 0 ).rgb * BloomIntensity;
+    }
+    float3 hdr = scene * exposureFactor;
 
     [branch] if ( HdrOutput != 0 )
         return float4( LinearToSrgbExtended( ToneMapHDRDisplay( hdr, DisplayHeadroom ) ), 1.0 );

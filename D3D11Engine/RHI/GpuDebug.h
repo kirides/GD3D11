@@ -205,6 +205,14 @@ namespace GpuDebug {
     }
     /** -GPUNOBLOOMR11: keep the bloom pyramid in RGBA16F under integrated-GPU tuning (A/B; read at pyramid creation). */
     inline bool NoBloomR11() { static const bool s = CommandLineHas( "-GPUNOBLOOMR11" ); return s; }
+    /** Bloom added in the tonemap resolve and the exposure meter instead of a full-screen add onto the scene colour.
+        -GPUNOBLOOMFOLD or `igpufixes bloomfold=off` for the separate composite. */
+    inline std::atomic<int>& BloomInTonemapOverride() { static std::atomic<int> s{ -1 }; return s; }
+    inline bool BloomInTonemap() {
+        static const bool s = !CommandLineHas( "-GPUNOBLOOMFOLD" );
+        const int o = BloomInTonemapOverride().load( std::memory_order_relaxed );
+        return o < 0 ? s : o == 1;
+    }
     inline bool ClipOpaqueGBuf() { static const bool s = CommandLineHas( "-GPUCLIPOPAQUEGBUF" ); return s; }
     /** Timing experiment for the point-light shadow lookups in the lit shaders (PBRLighting.hlsl GPU_EXP_POINT_SHADOW):
         -GPUEXPPOINTSHADOW:1 no cube lookups (lit), :2 static tier only (no dynamic overlay), :3 two taps per tier,

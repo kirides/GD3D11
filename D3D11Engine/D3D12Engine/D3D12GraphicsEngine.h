@@ -406,7 +406,9 @@ private:
         float MiddleGray; float AutoExposureStrength; float AutoExposureMin;
         float AutoExposureMax;
         // RendererSettings.BrightnessValue / .GammaValue — D3D11 applies these in its final swapchain blit.
-        float Brightness; float Gamma; float _pad;
+        float Brightness; float Gamma;
+        // Bloom folded into the resolve (RenderBloom): the pyramid's final level, added before exposure. 0 = none.
+        float BloomIntensity; UINT BloomIndex; UINT _pad[3];
     };
     static constexpr UINT kTonemapRootConstantCount = sizeof( TonemapRootConstants ) / sizeof( UINT );
     TonemapRootConstants MakeTonemapConstants( bool hdrOutput, bool applyDisplayCorrection ) const;
@@ -1660,6 +1662,12 @@ private:
     int m_BloomMipCount = 0;
     // RGBA16F, or R11G11B10 with integrated-GPU tuning where it is a typed-UAV format; picked at (re)creation.
     DXGI_FORMAT m_BloomFormat = kPostFxDownsampledFormat;
+    // Bloom folded into the tonemap and the exposure meter instead of a full-screen add onto the scene colour (exact;
+    // not when an FSR upscale reads the HDR scene). Slot/intensity of this frame's final level, UINT_MAX = not folded;
+    // that level stays shader-readable until the next RenderBloom (m_BloomFoldPending) for the screenshot re-tonemap.
+    UINT m_BloomFoldSlot = UINT_MAX;
+    float m_BloomFoldIntensity = 0.0f;
+    Rhi::Resource* m_BloomFoldPending = nullptr;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_BloomDown[kBloomMaxMips];
     Microsoft::WRL::ComPtr<Rhi::Resource> m_BloomUp[kBloomMaxMips];
     INT2 m_BloomMipSize[kBloomMaxMips] = {};

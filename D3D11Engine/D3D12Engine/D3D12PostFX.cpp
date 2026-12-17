@@ -60,6 +60,8 @@ bool D3D12GraphicsEngine::CreateBloomResources( INT2 size ) {
 	// ONCE (persist across resizes, like m_SceneColorSrvSlot) and just get their views re-pointed at the fresh
 	// resource. Non-fatal on failure — RenderBloom() checks m_BloomMipCount > 0 before doing anything.
 	m_BloomMipCount = 0;
+	m_BloomFoldSlot = UINT_MAX;      // the new mips start in UNORDERED_ACCESS
+	m_BloomFoldPending = nullptr;
 	if ( size.x < 4 || size.y < 4 ) return false;
 	Rhi::Device* device = m_Rhi.Get();
 	if ( !device ) return false;
@@ -170,6 +172,7 @@ void D3D12GraphicsEngine::RenderBloom() {
 	// color. Mirrors D3D11PFX_Bloom::Render pass-for-pass. Called from OnStartWorldRendering right before
 	// ResolveSceneToBackBuffer, while m_SceneColor is still bound as the world pass's render target.
 	auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+	m_BloomFoldSlot = UINT_MAX;
 	if ( !settings.EnableBloom ) return;
 	if ( m_BloomMipCount < 1 || !m_Pipelines.Bloom.PrefilterPSO || !m_Pipelines.Bloom.DownsamplePSO
 		|| !m_Pipelines.Bloom.UpsamplePSO || !m_Pipelines.Bloom.CompositePSO || !m_SceneColor )
@@ -210,6 +213,11 @@ void D3D12GraphicsEngine::RenderBloom() {
 	auto toBloomRead = [&]( Rhi::Resource* res ) {
 		m_CmdList->TransitionBarrier( res, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kBloomRead );
 		};
+	// Last frame's folded level stayed readable for the tonemap and the screenshot re-tonemap.
+	if ( m_BloomFoldPending ) {
+		m_CmdList->TransitionBarrier( m_BloomFoldPending, kBloomRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
+		m_BloomFoldPending = nullptr;
+	}
 
 	// --- Prefilter: scene color -> down[first] ---
 	{
@@ -242,6 +250,7 @@ void D3D12GraphicsEngine::RenderBloom() {
 	// Both halves of each level's SRV pair (t0 = source, t1 = down[i]) and up[i]'s own SRV are written once at
 	// creation (CreateBloomResources); nothing is written to the descriptor heap here.
 	UINT finalBloomSrvSlot = m_BloomDownSrvSlot[first];
+	Rhi::Resource* finalBloom = m_BloomDown[first].Get();
 	if ( mipCount - first >= 2 ) {
 		m_CmdList->SetPipelineState( m_Pipelines.Bloom.UpsamplePSO.Get() );
 		m_CmdList->SetComputeRootSignature( m_Pipelines.Bloom.UpRootSig.Get() );
@@ -261,6 +270,16 @@ void D3D12GraphicsEngine::RenderBloom() {
 			toBloomRead( m_BloomUp[i].Get() );
 		}
 		finalBloomSrvSlot = m_BloomUpSrvSlot[first];
+		finalBloom = m_BloomUp[first].Get();
+	}
+
+	// Fold: the tonemap resolve and the exposure meter add the final level themselves, which saves a full-screen
+	// read-modify-write of the scene colour. Not when an FSR upscale reads the HDR scene before the tonemap.
+	const bool fold = GpuDebug::BloomInTonemap() && ( m_Fsr1LateFrame || !IsFsrEnabled() );
+	if ( fold ) {
+		m_BloomFoldSlot = finalBloomSrvSlot;
+		m_BloomFoldIntensity = strength;
+		m_BloomFoldPending = finalBloom;
 	}
 
 	// --- Composite: additively blend the (upsampled) bloom onto the HDR scene color ---
@@ -278,7 +297,7 @@ void D3D12GraphicsEngine::RenderBloom() {
 	m_CmdList->OMSetRenderTargets( 1, &m_SceneColorRtv, FALSE, nullptr );
 	m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 	m_CmdList->IASetVertexBuffers( 0, 0, nullptr );
-	m_CmdList->DrawInstanced( 3, 1, 0, 0 );
+	if ( !fold ) m_CmdList->DrawInstanced( 3, 1, 0, 0 );
 
 	// Return every written bloom mip to UNORDERED_ACCESS so next frame's compute passes can write them again and
 	// so the "before" state is deterministic at the top of the next RenderBloom (the toBloomRead transitions
@@ -287,9 +306,11 @@ void D3D12GraphicsEngine::RenderBloom() {
 		D3D12ResourceTransition resets[2 * kBloomMaxMips];
 		UINT n = 0;
 		for ( int i = first; i < mipCount; ++i )
-			resets[n++] = { m_BloomDown[i].Get(), kBloomRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+			if ( m_BloomDown[i].Get() != m_BloomFoldPending )
+				resets[n++] = { m_BloomDown[i].Get(), kBloomRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
 		for ( int i = first; i < mipCount - 1; ++i )
-			resets[n++] = { m_BloomUp[i].Get(), kBloomRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+			if ( m_BloomUp[i].Get() != m_BloomFoldPending )
+				resets[n++] = { m_BloomUp[i].Get(), kBloomRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
 		m_CmdList->TransitionBarriers( resets, n );
 	}
 
@@ -393,11 +414,12 @@ void D3D12GraphicsEngine::RenderLuminanceAdapt() {
 	const bool block4 = m_Pipelines.LumReduceBlock4.PSO && GpuDebug::LumReduceBlock4();
 	const UINT groupsX = block4 ? ( static_cast<UINT>( m_Resolution.x ) + 63 ) / 64 : m_LumGroupsX;
 	const UINT groupsY = block4 ? ( static_cast<UINT>( m_Resolution.y ) + 63 ) / 64 : m_LumGroupsY;
-	struct LumReduceCB { UINT Width, Height, NumGroupsX, _pad; };
-	LumReduceCB reduceCb = { static_cast<UINT>(m_Resolution.x), static_cast<UINT>(m_Resolution.y), groupsX, 0 };
+	struct LumReduceCB { UINT Width, Height, NumGroupsX, _pad; float BloomIntensity; UINT BloomIndex, _pad2[2]; };
+	LumReduceCB reduceCb = { static_cast<UINT>(m_Resolution.x), static_cast<UINT>(m_Resolution.y), groupsX, 0,
+		m_BloomFoldSlot != UINT_MAX ? m_BloomFoldIntensity : 0.0f, m_BloomFoldSlot != UINT_MAX ? m_BloomFoldSlot : 0u, { 0, 0 } };
 	m_CmdList->SetPipelineState( block4 ? m_Pipelines.LumReduceBlock4.PSO.Get() : m_Pipelines.LumReduce.PSO.Get() );
 	m_CmdList->SetComputeRootSignature( m_Pipelines.LumReduce.RootSig.Get() );
-	m_CmdList->SetComputeRoot32BitConstants( 0, 4, &reduceCb, 0 );
+	m_CmdList->SetComputeRoot32BitConstants( 0, 8, &reduceCb, 0 );
 	m_CmdList->SetComputeRootDescriptorTable( 1, GetSrvGpuHandle( m_SceneColorSrvSlot ) );
 	m_CmdList->SetComputeRootUnorderedAccessView( 2, m_LumPartialBuffer->GetGPUVirtualAddress() );
 	m_CmdList->Dispatch( groupsX, groupsY, 1 );

@@ -651,7 +651,11 @@ namespace AutomationInput {
                         const int v = val == "on" ? 1 : val == "off" ? 0 : val == "default" ? -1 : -2;
                         r = v == -2 ? "ERR lum on|off|default" : "OK";
                         if ( v != -2 ) GpuDebug::LumReduceBlock4Override().store( v );
-                    } else r = "ERR unknown " + key + " (fog, smaa, rows, fogedge, skyvis, lum, bloom)";
+                    } else if ( key == "bloomfold" ) {   // bloom added in the tonemap (on) or onto the scene colour (off)
+                        const int v = val == "on" ? 1 : val == "off" ? 0 : val == "default" ? -1 : -2;
+                        r = v == -2 ? "ERR bloomfold on|off|default" : "OK";
+                        if ( v != -2 ) GpuDebug::BloomInTonemapOverride().store( v );
+                    } else r = "ERR unknown " + key + " (fog, smaa, rows, fogedge, skyvis, lum, bloom, bloomfold)";
                     if ( r != "OK" ) return r;
                 }
                 return "OK";
