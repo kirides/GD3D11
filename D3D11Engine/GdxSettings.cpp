@@ -515,7 +515,7 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_FLOAT( DebugSettings.ShadowCascades.CasterMinTexels ).Range( 0.0f, 32.0f );
     GDX_BOOL( DebugSettings.Culling.CullVobs );
     GDX_BOOL( DebugSettings.Culling.CullBspSections );
-    GDX_INT( DebugSettings.RtShadowDebugFlags ).Range( 0, 7 );
+    GDX_INT( DebugSettings.RtShadowDebugFlags ).Range( 0, 15 );
     // The effective capability bools follow their *Override; write the override.
     GDX_BOOL( DebugSettings.FeatureSet.EnableDriverExtensions ).ReadOnly();
     GDX_BOOL( DebugSettings.FeatureSet.UseMDI ).ReadOnly();

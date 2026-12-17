@@ -145,7 +145,11 @@ float ContactBlocker( float3 start, float3 N, float3 dir, float length, uint ste
 }
 
 // [Debug] RtShadowDebugFlags cost probes
-static const uint kDebugOpaque = 1u, kDebugShortSun = 2u, kDebugNoTileSkip = 4u;
+static const uint kDebugOpaque = 1u, kDebugShortSun = 2u, kDebugNoTileSkip = 4u, kDebugNoBackfaceSkip = 8u;
+
+// A receiver whose geometric normal faces this far away from a point light gets no light from it (the lit pass's
+// N.L), so its ray is skipped; the margin leaves room for normal maps leaning toward the light.
+static const float kPointBackfaceCos = -0.15;
 
 // TraceBlocker, or with kDebugOpaque the first hit of any kind
 float ShadowBlocker( RayDesc ray, uint mask, float cone )
@@ -385,7 +389,10 @@ void CSMain( uint3 id : SV_DispatchThreadID )
                 // Any member reaching this pixel traces for the whole group
                 float dist = length( L.PositionWorld - wpos );
                 float fade = saturate( ( length( L.PositionView ) - L.Range * 6.0 ) / ( L.Range * 3.0 ) );
-                [branch] if ( dist < L.Range && fade < 1.0 )
+                bool facing = ( DebugFlags & kDebugNoBackfaceSkip ) != 0u
+                    || dot( N, L.PositionWorld - wpos ) > kPointBackfaceCos * dist;
+                groupTraced = groupTraced || ( dist < L.Range && !facing );   // lit as stored: the slot stays kRtMaskAllLit
+                [branch] if ( dist < L.Range && fade < 1.0 && facing )
                 {
                     uint b = PointBits( L.PositionWorld, (uint)L.RtShadowMask, origin, originRel, N, merge, rot, jitter, cone, footprint );
                     m = RtMaskSetPointBits( m, (uint)k, b );
