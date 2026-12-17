@@ -73,6 +73,7 @@
 #include "D3D11ForwardPlusRenderer.h"
 #include "D3D11SkeletalPoseCache.h"
 #include "MaterialFx.h"
+#include "MaterialLayers.h"
 #include "StaticLightFarField.h"
 #include "SkeletalNodeAttachments.h"
 
@@ -2524,6 +2525,7 @@ namespace {
     constexpr UINT kMaterialFxSlot = 12;       // Shaders/MaterialFx.h
     constexpr UINT kDetailTextureSlot = 20;    // PS_Diffuse.hlsl
     constexpr UINT kReflectionCubeSlot = 4;    // PS_Diffuse.hlsl
+    constexpr UINT kMaterialLayerSlot = 24;    // Shaders/include/MaterialLayer.h: t24 layer, t25 mask, t26 layer normal map
 }
 
 void D3D11GraphicsEngine::ResetMaterialFx() {
@@ -2537,6 +2539,7 @@ void D3D11GraphicsEngine::ResetMaterialFx() {
     GetContext()->PSSetConstantBuffers( kMaterialFxSlot, 1, m_MaterialFxZeroCB.GetAddressOf() );
     m_MaterialFxBound = {};
     m_MaterialFxDetailBound = nullptr;
+    for ( auto& srv : m_MaterialFxLayerBound ) srv = nullptr;
 }
 
 void D3D11GraphicsEngine::BindMaterialFx( zCMaterial* mat, bool objectFx ) {
@@ -2571,10 +2574,36 @@ void D3D11GraphicsEngine::BindMaterialFx( zCMaterial* mat, bool objectFx ) {
         }
     }
 
-    if ( memcmp( &cb, &m_MaterialFxBound, sizeof( cb ) ) == 0 && detailSrv == m_MaterialFxDetailBound ) return;
+    // Blend layer (MaterialLayers.h, system\GD3D11\Materials\<material name>.json) on world and object draws alike
+    ID3D11ShaderResourceView* layerSrv[3] = {};
+    if ( mat && Engine::GAPI->GetRendererState().RendererSettings.MaterialLayers && MaterialLayers::Has( mat ) ) {
+        MaterialLayers::Layer layer;
+        zCTexture* layerTex = nullptr;
+        zCTexture* maskTex = nullptr;
+        auto ready = []( zCTexture* t ) { return t && t->CacheIn( 0.6f ) == zRES_CACHED_IN && t->GetSurface(); };
+        if ( MaterialLayers::Resolve( mat, layer, layerTex, maskTex ) && ready( layerTex ) && ( !maskTex || ready( maskTex ) ) ) {
+            layerSrv[0] = GetSrvFromGfx( layerTex->GetSurface()->GetEngineTexture() );
+            if ( maskTex ) layerSrv[1] = GetSrvFromGfx( maskTex->GetSurface()->GetEngineTexture() );
+            if ( GfxTexture* nrm = layerTex->GetSurface()->GetNormalmap() ) layerSrv[2] = GetSrvFromGfx( nrm );
+            if ( layerSrv[0] && ( !maskTex || layerSrv[1] ) ) {
+                cb.LayerParams = XMFLOAT4( layer.UvScale, layer.MaskUvScale, layer.Contrast, static_cast<float>( layer.MaskChannel & 3u ) );
+                cb.LayerFlags[0] = 1u;
+                cb.LayerFlags[1] = layerSrv[1] ? 1u : 0u;
+                cb.LayerFlags[2] = layerSrv[2] ? 1u : 0u;
+            } else {
+                layerSrv[0] = layerSrv[1] = layerSrv[2] = nullptr;
+            }
+        }
+    }
+
+    if ( memcmp( &cb, &m_MaterialFxBound, sizeof( cb ) ) == 0 && detailSrv == m_MaterialFxDetailBound
+        && ( !layerSrv[0] || memcmp( layerSrv, m_MaterialFxLayerBound, sizeof( layerSrv ) ) == 0 ) ) return;
     m_MaterialFxBound = cb;
     m_MaterialFxDetailBound = detailSrv;
     if ( detailSrv ) GetContext()->PSSetShaderResources( kDetailTextureSlot, 1, &detailSrv );
+    if ( layerSrv[0] && memcmp( layerSrv, m_MaterialFxLayerBound, sizeof( layerSrv ) ) != 0 )
+        GetContext()->PSSetShaderResources( kMaterialLayerSlot, 3, layerSrv );
+    if ( layerSrv[0] ) std::memcpy( m_MaterialFxLayerBound, layerSrv, sizeof( layerSrv ) );
     if ( cb.EnvAlpha != 0.0f ) GetContext()->PSSetShaderResources( kReflectionCubeSlot, 1, ReflectionCube.GetAddressOf() );
 
     const MaterialFxCB zero = {};

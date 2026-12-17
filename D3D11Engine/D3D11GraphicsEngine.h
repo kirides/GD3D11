@@ -849,10 +849,15 @@ private:
         XMFLOAT4 Wave;           // MaterialFx::GetWave, zero = no waves
         float WaveTimeMs, WavePrevTimeMs;
         XMFLOAT2 Pad;
+        // Blend layer (MaterialLayers.h): { uv scale, mask uv scale, contrast, mask channel 0..3 } and
+        // { layer (t24), mask (t25, else the layer's alpha), layer normal map (t26), 0 }
+        XMFLOAT4 LayerParams;
+        UINT LayerFlags[4];
     };
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_MaterialFxZeroCB;   // b12 whenever no stage is active
     MaterialFxCB m_MaterialFxBound = {};
     ID3D11ShaderResourceView* m_MaterialFxDetailBound = nullptr;
+    ID3D11ShaderResourceView* m_MaterialFxLayerBound[3] = {};   // t24..t26
     void ResetMaterialFx();   // frame start: zero bound
 
     /** Shared stand-in bound for non-normalmapped materials while the scene is wet (distortion noise as normalmap). */

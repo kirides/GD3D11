@@ -35,6 +35,7 @@ Texture2D	TX_DetailTexture : register( t20 );
 
 #include <MaterialFx.h>
 #include <include/FarField.h>
+#include <include/MaterialLayer.h>
 
 // ZenGin's MUL2 detail stage, folded into the gamma-space albedo (exact for diffuse light).
 float3 ApplyDetailTexture( float3 albedo, float2 uv )
@@ -129,13 +130,13 @@ FORWARD_PLUS_PS_OUTPUT PSMain( PS_INPUT Input )
 
 	float alphaCoverage = DoAlphaTestCoverage(color.a);
 #endif
-	color.rgb = ApplyDetailTexture(color.rgb, Input.vTexcoord);
-
 #if NORMALMAPPING == 1
 	float3 nrm = perturb_normal(Input.vNormalVS, Input.vViewPosition, Input.vTangent, TX_Texture1, Input.vTexcoord, SS_Linear, MI_NormalmapStrength);
 #else
 	float3 nrm = normalize(Input.vNormalVS);
 #endif
+	ApplyMaterialLayer(Input.vTexcoord, Input.vNormalVS, Input.vViewPosition, Input.vTangent, color.rgb, nrm);
+	color.rgb = ApplyDetailTexture(color.rgb, Input.vTexcoord);
 
 	float4 fx;
 #if FXMAP == 1
@@ -271,6 +272,7 @@ DEFERRED_PS_OUTPUT PSMain( PS_INPUT Input ) : SV_TARGET
 	fx = 1.0f;
 #endif
 	
+	ApplyMaterialLayer(Input.vTexcoord, Input.vNormalVS, Input.vViewPosition, Input.vTangent, color.rgb, nrm);
 	color.rgb = ApplyDetailTexture(color.rgb, Input.vTexcoord);
 	// The G-buffer has no room for an unlit term, so the env stage joins the albedo and gets lit with it.
 	color.rgb = ApplyEnvMap(color.rgb, nrm, Input.vViewPosition, Input.vDiffuse.y);

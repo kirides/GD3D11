@@ -1602,7 +1602,7 @@ struct GothicRendererSettings {
     bool EnvMapping;
     float EnvMappingStrength;
     bool DetailTextures;
-    bool MaterialLayers;   // D3D12/Vulkan: materials with system\GD3D11\Materials\<name>.json blend a layer by its mask (MaterialLayers.h)
+    bool MaterialLayers;   // materials with system\GD3D11\Materials\<name>.json blend a layer by its mask (MaterialLayers.h)
 
     bool AllowNumpadKeys;
     bool EnableDebugLog;

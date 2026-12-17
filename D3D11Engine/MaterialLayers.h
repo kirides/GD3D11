@@ -6,13 +6,14 @@
 class zCMaterial;
 class zCTexture;
 
-// Layered materials (D3D12/Vulkan): a material named NAME gets a blend layer from system\GD3D11\Materials\NAME.json,
+// Layered materials: a material named NAME gets a blend layer from system\GD3D11\Materials\NAME.json,
 //   { "layer": { "texture": "MOSS_01", "mask": "WALLMASK_01", "maskChannel": "r",
 //                "uvScale": 4.0, "maskUvScale": 1.0, "contrast": 1.0 } }
 // texture = the blend texture (it brings its own _NORMAL/_ORM replacement maps), mask = where it shows (white = layer;
 // without one the blend texture's alpha is the mask), maskChannel r|g|b|a, uvScale/maskUvScale multiply the material's
 // uv, contrast sharpens the mask around 0.5. Keyed by the material, not its texture: ZenGin shares one zCMaterial per
-// name, so one file covers every polygon of that material in worlds and meshes. D3D11 and ZenGin draw the base only.
+// name, so one file covers every polygon of that material in worlds and meshes. D3D11 blends colour and normal map
+// (no ORM maps); ZenGin draws the base only.
 namespace MaterialLayers {
     struct Layer {
         std::string Texture;

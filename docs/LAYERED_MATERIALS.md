@@ -3,8 +3,9 @@
 Blend a second texture ("layer") over a Gothic material, controlled by a mask. Typical uses are moss on a wall,
 dirt at the foot of a cliff or snow on rock, without touching the original texture or the world meshes.
 
-- Works on **D3D12 and Vulkan**, in Gothic 1 and Gothic 2. The D3D11 renderer and the original ZenGin draw only the base material.
-- Switch: `Layered Materials` in the F11 settings menu (D3D12/Vulkan only), `MaterialLayers` in the settings API. On by default.
+- Works on **D3D11, D3D12 and Vulkan**, in Gothic 1 and Gothic 2. D3D11 blends colour and normal map but has no ORM maps
+  (see below). The original ZenGin draws only the base material.
+- Switch: `Layered Materials` in the F11 settings menu, `MaterialLayers` in the settings API. On by default.
 - Applies to world geometry, static VOBs and meshes alike.
 
 ## Where the files go
@@ -52,7 +53,7 @@ Texture names are case-insensitive. Numbers must be real JSON numbers. A missing
 Where the mask is white, the layer replaces the base's colour, its shading normal and its roughness/metallic/AO. The layer texture
 brings its own replacement maps: a `_NORMAL` map and an `_ORM`-family map next to it are picked up like they are for any other
 texture. Without a normal map the layer takes the surface's geometric normal, and without an ORM map the base's
-material values stay.
+material values stay. D3D11 has no ORM maps: there the layer replaces colour and normal only.
 
 ## Editing and reloading
 

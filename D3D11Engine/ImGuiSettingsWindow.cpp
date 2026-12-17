@@ -399,11 +399,9 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
     CheckRow( "Detail Textures", &settings.DetailTextures,
         "Gothic's close-up detail layer on materials that name a detail texture\n"
         "(the material's detailObject or Presets\\detailTexturePresets.txt)." );
-    if ( IsD3D12() ) {
-        CheckRow( "Layered Materials", &settings.MaterialLayers,
-            "Materials with a file system\\GD3D11\\Materials\\<material name>.json blend\n"
-            "its layer texture in where the layer mask is white (D3D12/Vulkan)." );
-    }
+    CheckRow( "Layered Materials", &settings.MaterialLayers,
+        "Materials with a file system\\GD3D11\\Materials\\<material name>.json blend\n"
+        "its layer texture in where the layer mask is white." );
 
     ImGui::SeparatorText( "Shadows" );
 
