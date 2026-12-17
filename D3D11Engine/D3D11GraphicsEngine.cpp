@@ -74,6 +74,7 @@
 #include "D3D11SkeletalPoseCache.h"
 #include "MaterialFx.h"
 #include "StaticLightFarField.h"
+#include "SkeletalNodeAttachments.h"
 
 #ifdef BUILD_SPACER
 #define IS_SPACER_BUILD true
@@ -3364,7 +3365,7 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
             auto& prevWorld = data.PrevWorld;
             const auto handsOnly = model->GetDrawHandVisualsOnly();
 
-            auto& nodeAttachments = vi->NodeAttachments;
+            auto& nodeAttachments = *vi->NodeAttachments;
             for ( unsigned int i = 0; i < transforms.size(); i++ ) {
                 // Check for new visual
                 zCModel* mvis = static_cast<zCModel*>( vi->Vob->GetVisual() );
@@ -8616,7 +8617,7 @@ void D3D11GraphicsEngine::DrawVobSingle( SkeletalVobInfo* vob, zCCamera& camera 
         SetupVS_ExMeshDrawCall();
         SetupVS_ExConstantBuffer();
 
-        auto& attachments = vob->NodeAttachments;
+        auto& attachments = *vob->NodeAttachments;
         for ( int i = 0; i < numNodes; i++ ) {
             zCModelNodeInst* node = nodeList->Array[i];
             if ( !node->NodeVisual ) continue;

@@ -14,6 +14,7 @@
 #include "../zCTexture.h"
 #include "../zCVisual.h"
 #include "../zCVob.h"
+#include "../SkeletalNodeAttachments.h"
 
 using SkeletalCubeCasters::AttachmentDraw;
 using SkeletalCubeCasters::Record;
@@ -134,7 +135,7 @@ namespace {
         const bool handsOnly = model->GetDrawHandVisualsOnly();
         oCNPC* npc = vi->Vob->As<oCNPC>();
         zCArray<zCModelNodeInst*>* nodeList = model->GetNodeList();
-        auto& nodeAttachments = vi->NodeAttachments;
+        auto& nodeAttachments = *vi->NodeAttachments;
 
         for ( uint32_t i = 0; i < pose.Count; ++i ) {
             zCModelNodeInst* node = nodeList->Array[i];

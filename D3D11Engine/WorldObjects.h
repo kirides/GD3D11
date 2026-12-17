@@ -21,6 +21,7 @@ struct BspInfo;
 class zCQuadMark;
 struct MaterialInfo;
 struct MeshVisualInfo;
+struct SkeletalNodeAttachments;
 
 /** Blocks until a background node-visual extraction targeting this MeshVisualInfo has finished.
     Defined in WorldConverter.cpp - declared here so MeshVisualInfo's destructor can never free a
@@ -646,18 +647,7 @@ static auto g_MatIdentity = XMFLOAT4X4(
 );
 /** Holds the converted mesh of a VOB */
 struct SkeletalVobInfo : public BaseVobInfo {
-    SkeletalVobInfo() : 
-        NodeAttachments{},
-        IndoorVob{},
-        VisibleInRenderPass{},
-        WorldMatrix{},
-        ParentBSPNodes{},
-        PrevBoneTransforms{},
-        PrevWorldMatrix{},
-        HasValidPrevTransforms{},
-        LastAniUpdateFrame{}
-    {
-    }
+    SkeletalVobInfo();
 
     SkeletalVobInfo(SkeletalVobInfo&& other) = delete;
     SkeletalVobInfo& operator=( SkeletalVobInfo&& ) = delete;
@@ -677,8 +667,8 @@ struct SkeletalVobInfo : public BaseVobInfo {
         HasValidPrevTransforms = true;
     }
 
-    /** Map of visuals attached to nodes */
-    gtl::flat_hash_map<int, std::vector<MeshVisualInfo*>> NodeAttachments;
+    /** Map of visuals attached to nodes (never null; SkeletalNodeAttachments.h has the type). */
+    std::unique_ptr<SkeletalNodeAttachments> NodeAttachments;
 
     /** Indoor* */
     bool IndoorVob;

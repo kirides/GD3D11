@@ -74,6 +74,7 @@ using Microsoft::WRL::ComPtr;
 #include "../TransparencyQueue.h"
 #include "../StaticLightFarField.h"
 #include "../WorldTessOverrides.h"
+#include "../SkeletalNodeAttachments.h"
 #include <DirectXPackedVector.h>
 
 
@@ -696,7 +697,7 @@ void D3D12GraphicsEngine::DrawVobSingle( SkeletalVobInfo* vob, zCCamera& camera 
         m_CmdList->SetGraphicsRootSignature( m_Pipelines.Preview.RootSig.Get() );
         m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );   // b0 ViewProj
 
-        auto& attachments = vob->NodeAttachments;
+        auto& attachments = *vob->NodeAttachments;
         for ( int n = 0; n < numNodes; ++n ) {
             zCModelNodeInst* node = nodeList->Array[n];
             if ( !node || !node->NodeVisual ) continue;
@@ -2546,17 +2547,17 @@ void D3D12GraphicsEngine::DrawGhostRun( std::span<const TransparentItem> items )
 					// of it), so this is the ONLY place that kicks their extraction — without it a permanently
 					// ghosted NPC would never get its attachments built at all. Same async contract as the lit
 					// path: the attachment simply isn't drawn until the worker lands, gated by Ready below.
-					auto it = skel->NodeAttachments.find( n );
-					if ( it == skel->NodeAttachments.end() ) {
-						WorldConverter::ExtractNodeVisualAsync( n, node, skel->NodeAttachments );
-						it = skel->NodeAttachments.find( n );
+					auto it = skel->NodeAttachments->find( n );
+					if ( it == skel->NodeAttachments->end() ) {
+						WorldConverter::ExtractNodeVisualAsync( n, node, *skel->NodeAttachments );
+						it = skel->NodeAttachments->find( n );
 					} else if ( !it->second.empty() && it->second[0]
 						&& it->second[0]->GetIsReady()
 						&& it->second[0]->Visual != node->NodeVisual ) {
-						WorldConverter::ExtractNodeVisualAsync( n, node, skel->NodeAttachments );  // visual changed
-						it = skel->NodeAttachments.find( n );
+						WorldConverter::ExtractNodeVisualAsync( n, node, *skel->NodeAttachments );  // visual changed
+						it = skel->NodeAttachments->find( n );
 					}
-					if ( it == skel->NodeAttachments.end() ) continue;
+					if ( it == skel->NodeAttachments->end() ) continue;
 
 					XMFLOAT4X4 attWorld;
 					XMStoreFloat4x4( &attWorld, xmWorld * XMLoadFloat4x4( &ghostBoneCache[n] ) );
@@ -6272,7 +6273,7 @@ void D3D12GraphicsEngine::PrepareFrameSkeletals( std::vector<SkeletalVobInfo*>& 
             // Node attachments (weapons/heads/lamps/held items): world = modelWorld * boneMatrix[node]. Upload
             // each as a VOB instance into the VOB ring NOW (pre-cull) so it can be depth-prepassed, color-drawn
             // AND shadow-cast from one snapshot. Lazily convert the node visual on first sight (or if changed).
-            gtl::flat_hash_map<int, std::vector<MeshVisualInfo*>>& nodeAttachments = vi->NodeAttachments;
+            SkeletalNodeAttachments& nodeAttachments = *vi->NodeAttachments;
             entry.attachFirst = static_cast<uint32_t>( g_SkelAttachPool.size() );
             zCArray<zCModelNodeInst*>* nodeList = model->GetNodeList();
             const int nodeCount = nodeList ? std::min<int>( static_cast<int>( boneCache.size() ), nodeList->NumInArray ) : 0;

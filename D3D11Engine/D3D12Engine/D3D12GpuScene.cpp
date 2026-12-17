@@ -21,6 +21,7 @@
 #include "../SharedVisualRegistry.h"
 #include "../PointLightSlotSelector.h"
 #include "../TextureLoadPriority.h"
+#include "../SkeletalNodeAttachments.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -731,10 +732,10 @@ void D3D12GpuScene::GatherMobs( std::vector<MobPart>& parts ) {
             for ( int n = 0; n < nodes->NumInArray; ++n ) {
                 zCModelNodeInst* node = nodes->Array[n];
                 if ( !node || !node->NodeVisual ) continue;
-                const auto it = vi->NodeAttachments.find( n );
-                const MeshVisualInfo* mvi = ( it != vi->NodeAttachments.end() && !it->second.empty() ) ? it->second[0] : nullptr;
+                const auto it = vi->NodeAttachments->find( n );
+                const MeshVisualInfo* mvi = ( it != vi->NodeAttachments->end() && !it->second.empty() ) ? it->second[0] : nullptr;
                 if ( !mvi || ( mvi->GetIsReady() && mvi->Visual != node->NodeVisual ) )
-                    WorldConverter::ExtractNodeVisualAsync( n, node, vi->NodeAttachments );
+                    WorldConverter::ExtractNodeVisualAsync( n, node, *vi->NodeAttachments );
             }
             mobs.push_back( vi );
         }
@@ -751,8 +752,8 @@ void D3D12GpuScene::GatherMobs( std::vector<MobPart>& parts ) {
         for ( int n = 0; n < nodes->NumInArray && ok; ++n ) {
             zCModelNodeInst* node = nodes->Array[n];
             if ( !node || !node->NodeVisual ) continue;
-            const auto it = vi->NodeAttachments.find( n );
-            if ( it == vi->NodeAttachments.end() || it->second.empty() ) continue;   // nothing to draw, as on the CPU path
+            const auto it = vi->NodeAttachments->find( n );
+            if ( it == vi->NodeAttachments->end() || it->second.empty() ) continue;   // nothing to draw, as on the CPU path
             MeshVisualInfo* mvi = it->second[0];
             ok = mvi && mvi->GetIsReady() && mvi->Visual == node->NodeVisual && mvi->NodeAttachment;
             if ( ok && !mvi->MeshesByTexture.empty() ) parts.push_back( { mvi, m, static_cast<uint32_t>( n ), node->NodeVisual } );

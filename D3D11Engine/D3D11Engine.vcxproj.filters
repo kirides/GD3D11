@@ -462,6 +462,9 @@
     <ClInclude Include="WorldObjects.h">
       <Filter>Engine\GAPI</Filter>
     </ClInclude>
+    <ClInclude Include="SkeletalNodeAttachments.h">
+      <Filter>Engine\GAPI</Filter>
+    </ClInclude>
     <ClInclude Include="WindAnimation.h">
       <Filter>Engine\GAPI</Filter>
     </ClInclude>

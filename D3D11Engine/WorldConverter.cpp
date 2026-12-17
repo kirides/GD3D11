@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "WorldConverter.h"
+#include "SkeletalNodeAttachments.h"
 #include "TextureHeaders.h"
 #include "Engine.h"
 #include "BaseGraphicsEngine.h"
@@ -2430,7 +2431,7 @@ namespace {
 
 /** Drops this node's attachment(s) back to the shared registry and empties the slot. The slot itself
     stays in the map - callers read find() != end() as "extraction already attempted for this node". */
-void WorldConverter::ReleaseNodeAttachments( gtl::flat_hash_map<int, std::vector<MeshVisualInfo*>>& attachments, int index ) {
+void WorldConverter::ReleaseNodeAttachments( SkeletalNodeAttachments& attachments, int index ) {
     auto& slot = attachments[index];
     for ( MeshVisualInfo* mvi : slot ) {
         s_SharedVisualRegistry->Release( mvi );
@@ -2438,7 +2439,7 @@ void WorldConverter::ReleaseNodeAttachments( gtl::flat_hash_map<int, std::vector
     slot.clear();
 }
 
-void WorldConverter::ReleaseAllNodeAttachments( gtl::flat_hash_map<int, std::vector<MeshVisualInfo*>>& attachments ) {
+void WorldConverter::ReleaseAllNodeAttachments( SkeletalNodeAttachments& attachments ) {
     for ( auto& [index, slot] : attachments ) {
         for ( MeshVisualInfo* mvi : slot ) {
             s_SharedVisualRegistry->Release( mvi );
@@ -2448,7 +2449,7 @@ void WorldConverter::ReleaseAllNodeAttachments( gtl::flat_hash_map<int, std::vec
 }
 
 /** Extracts a node-visual */
-void WorldConverter::ExtractNodeVisual( int index, zCModelNodeInst* node, gtl::flat_hash_map<int, std::vector<MeshVisualInfo*>>& attachments ) {
+void WorldConverter::ExtractNodeVisual( int index, zCModelNodeInst* node, SkeletalNodeAttachments& attachments ) {
     ZoneScoped;
 
     // Only allow 1 attachment
@@ -2601,7 +2602,7 @@ namespace {
 }
 
 /** Extracts a node-visual on a worker thread. See the header for the contract. */
-void WorldConverter::ExtractNodeVisualAsync( int index, zCModelNodeInst* node, gtl::flat_hash_map<int, std::vector<MeshVisualInfo*>>& attachments ) {
+void WorldConverter::ExtractNodeVisualAsync( int index, zCModelNodeInst* node, SkeletalNodeAttachments& attachments ) {
     ZoneScoped;
 
     if ( !node->NodeVisual || !UseWorkerExtraction() ) {

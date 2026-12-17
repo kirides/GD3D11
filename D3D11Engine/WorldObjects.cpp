@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "AsyncVisualExtractor.h"
 #include "WorldObjects.h"
+#include "SkeletalNodeAttachments.h"
 #include "WorldMeshSection.h"
 #include "zCPolygon.h"
 #include "GothicAPI.h"
@@ -55,8 +56,21 @@ void MeshVisualInfo::operator delete( void* p, size_t size ) {
     ::operator delete( p, size );
 }
 
+SkeletalVobInfo::SkeletalVobInfo() :
+    NodeAttachments( std::make_unique<SkeletalNodeAttachments>() ),
+    IndoorVob{},
+    VisibleInRenderPass{},
+    WorldMatrix{},
+    ParentBSPNodes{},
+    PrevBoneTransforms{},
+    PrevWorldMatrix{},
+    HasValidPrevTransforms{},
+    LastAniUpdateFrame{}
+{
+}
+
 SkeletalVobInfo::~SkeletalVobInfo() {
-    WorldConverter::ReleaseAllNodeAttachments( NodeAttachments );
+    WorldConverter::ReleaseAllNodeAttachments( *NodeAttachments );
 }
 
 /** Updates the vobs constantbuffer */

@@ -9,6 +9,8 @@
 #include "BaseShadowedPointLight.h"
 #include "WorldObjects.h"
 
+struct SkeletalNodeAttachments;
+
 /** Square size of a single world-section */
 const float WORLD_SECTION_SIZE = 16000;
 
@@ -110,13 +112,13 @@ public:
 
     /** Releases this node's attachment(s) and empties the slot without erasing it. Use instead of
         deleting a MeshVisualInfo out of a NodeAttachments map - the object is shared. */
-    static void ReleaseNodeAttachments( gtl::flat_hash_map<int, std::vector<MeshVisualInfo*>>& attachments, int index );
+    static void ReleaseNodeAttachments( SkeletalNodeAttachments& attachments, int index );
 
     /** Releases and clears every slot. */
-    static void ReleaseAllNodeAttachments( gtl::flat_hash_map<int, std::vector<MeshVisualInfo*>>& attachments );
+    static void ReleaseAllNodeAttachments( SkeletalNodeAttachments& attachments );
 
     /** Extracts a node-visual */
-    static void ExtractNodeVisual( int index, zCModelNodeInst* node, gtl::flat_hash_map<int, std::vector<MeshVisualInfo*>>& attachments );
+    static void ExtractNodeVisual( int index, zCModelNodeInst* node, SkeletalNodeAttachments& attachments );
 
     /** Same as ExtractNodeVisual, but hands the expensive part (vertex unpacking, meshoptimizer, and above
         all the D3D12MA/D3D11 buffer creation, which costs ~0.1ms per buffer on the main thread) to a
@@ -126,7 +128,7 @@ public:
         Falls back to the synchronous path for .MDS/.ASC node visuals - ExtractProgMeshProtoFromModel
         writes back into ZENGIN state (UpdateAttachedVobs/UpdateMeshLibTexAniState/node->TrafoObjToCam),
         which must not run while the game thread animates the same model. */
-    static void ExtractNodeVisualAsync( int index, zCModelNodeInst* node, gtl::flat_hash_map<int, std::vector<MeshVisualInfo*>>& attachments );
+    static void ExtractNodeVisualAsync( int index, zCModelNodeInst* node, SkeletalNodeAttachments& attachments );
 
     /** Same idea as ExtractNodeVisualAsync, but for a MeshVisualInfo that isn't SharedVisualRegistry-owned
         (GothicAPI::StaticMeshVisuals / ParticleEffectProgMeshes): no shell-building or rest-pose handling,

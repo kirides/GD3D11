@@ -79,6 +79,7 @@
 #include "zCResourceManager.h"
 #include "WaterWakes.h"
 #include "SnowTracks.h"
+#include "SkeletalNodeAttachments.h"
 
 #ifndef PUBLIC_RELEASE
 #define OPT_DBG_NOINLINE __declspec(noinline)
@@ -1950,7 +1951,7 @@ int GothicAPI::DialogFinished() {
 }
 
 static bool GetShouldRenderAsMorphMesh(SkeletalVobInfo* vi, zCModel* model) {
-    auto& nodeAttachments = vi->NodeAttachments;
+    auto& nodeAttachments = *vi->NodeAttachments;
     auto nodeList = model->GetNodeList();
     auto numTransforms = static_cast<unsigned int>(nodeList->NumInArray);
 
@@ -3710,7 +3711,7 @@ void GothicAPI::DrawSkeletalMeshVob( SkeletalVobInfo* vi, float distance, bool u
         ? XMLoadFloat4x4( &vi->PrevWorldMatrix )
         : XMLoadFloat4x4( &world );
     
-    gtl::flat_hash_map<int, std::vector<MeshVisualInfo*>>& nodeAttachments = vi->NodeAttachments;
+    SkeletalNodeAttachments& nodeAttachments = *vi->NodeAttachments;
     
     auto cbPool = g->GetConstantBufferPool();
     auto vsBufMPI = g->GetActiveVS()->GetInputIndex( "Matrices_PerInstances" );

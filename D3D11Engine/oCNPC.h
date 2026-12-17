@@ -62,7 +62,7 @@ public:
             if ( SkeletalVobInfo* svi = Engine::GAPI->GetSkeletalVobByVob( thisptr ) ) {
                 // Forces head/held-item attachments to re-extract against the settled model instead of
                 // trusting the per-frame pointer-identity check, which fast repeated visual swaps can fool.
-                WorldConverter::ReleaseAllNodeAttachments( svi->NodeAttachments );
+                WorldConverter::ReleaseAllNodeAttachments( *svi->NodeAttachments );
 
                 svi->VisualInfo = Engine::GAPI->LoadzCModelData( static_cast<oCNPC*>(thisptr) );
             }

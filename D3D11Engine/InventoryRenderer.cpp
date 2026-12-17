@@ -12,6 +12,7 @@
 #include "zCTexture.h"
 #include "zCVisual.h"
 #include "zCVob.h"
+#include "SkeletalNodeAttachments.h"
 
 #if GD3D11_INVENTORY_RENDERER
 namespace {
@@ -233,7 +234,7 @@ namespace {
 
         zCArray<zCModelNodeInst*>* nodeList = model->GetNodeList();
         const int numNodes = nodeList ? std::min<int>( nodeList->NumInArray, static_cast<int>( bones.size() ) ) : 0;
-        auto& attachments = vob->NodeAttachments;
+        auto& attachments = *vob->NodeAttachments;
         for ( int i = 0; i < numNodes; i++ ) {
             zCModelNodeInst* node = nodeList->Array[i];
             if ( !node || !node->NodeVisual ) continue;
