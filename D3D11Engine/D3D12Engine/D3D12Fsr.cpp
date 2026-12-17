@@ -13,6 +13,7 @@
 // frees GPU resources immediately, so it only happens with the GPU idle (ReleaseFsr / ApplyPendingUpscalerChange).
 #include "../pch.h"
 #include "D3D12GraphicsEngine.h"
+#include "D3D12Device.h"
 #include "../Engine.h"
 #include "../GothicAPI.h"
 #include "../zCCamera.h"
@@ -900,7 +901,7 @@ bool D3D12GraphicsEngine::Fsr1LateEligible() const {
     if ( m_Pipelines.DisplayFormat != DXGI_FORMAT_B8G8R8A8_UNORM ) return false;
     ID3D12Device* device = D3D12Rhi::NativeDevice( m_Rhi.Get() );
     D3D12_FEATURE_DATA_FORMAT_SUPPORT fs = { DXGI_FORMAT_B8G8R8A8_UNORM };
-    return device && SUCCEEDED( device->CheckFeatureSupport( D3D12_FEATURE_FORMAT_SUPPORT, &fs, sizeof( fs ) ) )
+    return device && SUCCEEDED( D3D12CheckFeature( device, D3D12_FEATURE_FORMAT_SUPPORT, fs ) )
         && ( fs.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE ) != 0;
 }
 

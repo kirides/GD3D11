@@ -4,6 +4,15 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
+/** CheckFeatureSupport1 (ID3D12Device16) at min(D3D12_SDK_VERSION, runtime SDK), so tiers are
+    reported as the SDK we build against defines them; plain CheckFeatureSupport on older runtimes. */
+HRESULT D3D12CheckFeature( ID3D12Device* device, D3D12_FEATURE feature, void* data, UINT size );
+
+template <typename T>
+HRESULT D3D12CheckFeature( ID3D12Device* device, D3D12_FEATURE feature, T& data ) {
+    return D3D12CheckFeature( device, feature, &data, sizeof( data ) );
+}
+
 /** Owns the core D3D12 device objects: DXGI factory, selected adapter, the device, and the
     direct + copy command queues.
 

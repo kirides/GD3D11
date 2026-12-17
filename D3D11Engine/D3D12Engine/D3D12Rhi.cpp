@@ -459,8 +459,8 @@ namespace {
     D3D_ROOT_SIGNATURE_VERSION QueryHighestRootSignatureVersion( ID3D12Device* device ) {
         D3D12_FEATURE_DATA_ROOT_SIGNATURE feature = {};
         feature.HighestVersion = D3D_ROOT_SIGNATURE_VERSION_1_1;
-        if ( !device || FAILED( device->CheckFeatureSupport( D3D12_FEATURE_ROOT_SIGNATURE, &feature, sizeof( feature ) ) ) ) {
-            // CheckFeatureSupport rejects the struct outright when the runtime predates 1.1.
+        if ( !device || FAILED( D3D12CheckFeature( device, D3D12_FEATURE_ROOT_SIGNATURE, feature ) ) ) {
+            // The query rejects the struct outright when the runtime predates 1.1.
             Logging::Inf( "D3D12: root signature 1.1 unavailable; falling back to 1.0 (all root parameters stay fully volatile — no descriptor/data preload)." );
             return D3D_ROOT_SIGNATURE_VERSION_1_0;
         }
@@ -731,7 +731,7 @@ namespace {
                 Logging::Inf( "D3D12 mem: telemetry on (-D3D12MEMLOG)." );
             }
             D3D12_FEATURE_DATA_ARCHITECTURE1 architecture = {};
-            if ( SUCCEEDED( d->CheckFeatureSupport( D3D12_FEATURE_ARCHITECTURE1, &architecture, sizeof( architecture ) ) ) ) {
+            if ( SUCCEEDED( D3D12CheckFeature( d, D3D12_FEATURE_ARCHITECTURE1, architecture ) ) ) {
                 m_Caps.Integrated = architecture.UMA == TRUE;
                 m_Caps.CacheCoherentUma = architecture.UMA == TRUE && architecture.CacheCoherentUMA == TRUE;
             }
@@ -745,10 +745,10 @@ namespace {
             m_Caps.TearingSupported = tearing == TRUE;
             if ( m_Caps.EnhancedBarriers ) d->QueryInterface( IID_PPV_ARGS( m_Device10.GetAddressOf() ) );
             D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
-            if ( SUCCEEDED( d->CheckFeatureSupport( D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof( options ) ) ) )
+            if ( SUCCEEDED( D3D12CheckFeature( d, D3D12_FEATURE_D3D12_OPTIONS, options ) ) )
                 m_Caps.TiledResourcesTier = static_cast<UINT>( options.TiledResourcesTier );
             D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
-            if ( SUCCEEDED( d->CheckFeatureSupport( D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof( options5 ) ) )
+            if ( SUCCEEDED( D3D12CheckFeature( d, D3D12_FEATURE_D3D12_OPTIONS5, options5 ) )
                 && options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1
                 && SUCCEEDED( d->QueryInterface( IID_PPV_ARGS( m_Device5.GetAddressOf() ) ) ) ) {
                 m_Caps.RayQuery = true;

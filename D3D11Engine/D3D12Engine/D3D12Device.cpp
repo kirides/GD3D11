@@ -89,6 +89,16 @@ namespace {
         }
     }
 
+    // Runtime SDK version per device; the SDK version argument may not exceed it (E_INVALIDARG).
+    UINT FeatureQuerySdkVersion( ID3D12Device* device ) {
+        ComPtr<ID3D12DeviceConfiguration> config;
+        if ( SUCCEEDED( device->QueryInterface( IID_PPV_ARGS( config.GetAddressOf() ) ) ) ) {
+            const UINT runtime = config->GetDesc().SDKVersion;
+            if ( runtime != 0 ) return std::min<UINT>( D3D12_SDK_VERSION, runtime );
+        }
+        return D3D12_SDK_VERSION;
+    }
+
     // Called from both IsAvailable() and Init(); the SDK may only be activated once per process
     // (a second CreateDeviceFactory would leak the first factory, and ApplyToGlobalState would fail
     // once a device exists).
@@ -155,16 +165,16 @@ namespace {
     // middle of PSO creation, so the engine falls back to D3D11 with a readable reason.
     bool DeviceSupportsBindless( ID3D12Device* device, std::string* outReason ) {
         D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
-        if ( FAILED( device->CheckFeatureSupport( D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof( options ) ) )
+        if ( FAILED( D3D12CheckFeature( device, D3D12_FEATURE_D3D12_OPTIONS, options ) )
             || options.ResourceBindingTier < D3D12_RESOURCE_BINDING_TIER_3 ) {
             if ( outReason ) *outReason = "the GPU does not support resource binding tier 3 (required for bindless)";
             return false;
         }
 
-        // CheckFeatureSupport clamps HighestShaderModel down to what is supported, and fails outright
+        // The query clamps HighestShaderModel down to what is supported, and fails outright
         // on a runtime that doesn't even know the 6_6 enumerant — both mean "no dynamic resources".
         D3D12_FEATURE_DATA_SHADER_MODEL shaderModel = { D3D_SHADER_MODEL_6_6 };
-        if ( FAILED( device->CheckFeatureSupport( D3D12_FEATURE_SHADER_MODEL, &shaderModel, sizeof( shaderModel ) ) )
+        if ( FAILED( D3D12CheckFeature( device, D3D12_FEATURE_SHADER_MODEL, shaderModel ) )
             || shaderModel.HighestShaderModel < D3D_SHADER_MODEL_6_6 ) {
             if ( outReason ) *outReason = "the driver does not support shader model 6.6 (required for bindless resources)";
             return false;
@@ -176,13 +186,13 @@ namespace {
     // layered instead of once per cascade.
     bool DeviceSupportsLayeredRendering( ID3D12Device* device ) {
         D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
-        return SUCCEEDED( device->CheckFeatureSupport( D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof( options ) ) )
+        return SUCCEEDED( D3D12CheckFeature( device, D3D12_FEATURE_D3D12_OPTIONS, options ) )
             && options.VPAndRTArrayIndexFromAnyShaderFeedingRasterizerSupportedWithoutGSEmulation;
     }
 
     bool DeviceSupportsEnhancedBarriers( ID3D12Device* device, std::string* outReason ) {
         D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12 = {};
-        if ( FAILED( device->CheckFeatureSupport( D3D12_FEATURE_D3D12_OPTIONS12, &options12, sizeof( options12 ) ) )
+        if ( FAILED( D3D12CheckFeature( device, D3D12_FEATURE_D3D12_OPTIONS12, options12 ) )
             || !options12.EnhancedBarriersSupported ) {
             if ( outReason ) *outReason = "the driver/runtime does not report D3D12_OPTIONS12.EnhancedBarriersSupported";
             return false;
@@ -441,12 +451,12 @@ bool D3D12Device::Init() {
     m_LayeredRenderingSupported = DeviceSupportsLayeredRendering( m_Device.Get() );
 
     D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
-    if ( SUCCEEDED( m_Device->CheckFeatureSupport( D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof( options ) ) ) ) {
+    if ( SUCCEEDED( D3D12CheckFeature( m_Device.Get(), D3D12_FEATURE_D3D12_OPTIONS, options ) ) ) {
         m_TypedUAVLoadAdditionalFormats = options.TypedUAVLoadAdditionalFormats != FALSE;
     }
 
     D3D12_FEATURE_DATA_D3D12_OPTIONS4 options4 = {};
-    if ( SUCCEEDED( m_Device->CheckFeatureSupport( D3D12_FEATURE_D3D12_OPTIONS4, &options4, sizeof( options4 ) ) ) )
+    if ( SUCCEEDED( D3D12CheckFeature( m_Device.Get(), D3D12_FEATURE_D3D12_OPTIONS4, options4 ) ) )
         m_Native16BitShaderOps = options4.Native16BitShaderOpsSupported != FALSE;
     else
         m_Native16BitShaderOps = false;
@@ -492,4 +502,19 @@ D3D12Device::~D3D12Device() {
         TracyD3D12Destroy( s_tracyD3D12Ctx );
         s_tracyD3D12Ctx = nullptr;
     }
+}
+
+HRESULT D3D12CheckFeature( ID3D12Device* device, D3D12_FEATURE feature, void* data, UINT size ) {
+    ComPtr<ID3D12Device16> device16;
+    static bool s_logged = false;
+    if ( SUCCEEDED( device->QueryInterface( IID_PPV_ARGS( device16.GetAddressOf() ) ) ) ) {
+        const UINT sdkVersion = FeatureQuerySdkVersion( device );
+        if ( !s_logged ) { s_logged = true; Logging::Inf( "D3D12: feature queries use CheckFeatureSupport1 at SDK version {}.", sdkVersion ); }
+        const HRESULT hr = device16->CheckFeatureSupport1( feature, data, size, sdkVersion );
+        if ( hr != E_INVALIDARG ) return hr;
+    } else if ( !s_logged ) {
+        s_logged = true;
+        Logging::Inf( "D3D12: runtime has no ID3D12Device16; feature queries use CheckFeatureSupport." );
+    }
+    return device->CheckFeatureSupport( feature, data, size );
 }
