@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <magic_enum/magic_enum.hpp>
 
 enum class VShaderID : size_t {
     VS_Ex,
@@ -176,3 +177,17 @@ enum class CShaderID : size_t {
     CS_OceanMip,
     COUNT
 };
+
+// ShaderRegistry names shaders via magic_enum, which only sees values inside an enum's range. Bound each ID
+// enum by its COUNT so the names stay complete however many shaders are added (pch.h keeps the default small).
+#define GD3D11_SHADER_ID_RANGE( E ) \
+    template <> struct magic_enum::customize::enum_range<E> { \
+        static constexpr int min = 0; \
+        static constexpr int max = static_cast<int>( E::COUNT ); \
+    };
+GD3D11_SHADER_ID_RANGE( VShaderID )
+GD3D11_SHADER_ID_RANGE( PShaderID )
+GD3D11_SHADER_ID_RANGE( GShaderID )
+GD3D11_SHADER_ID_RANGE( HDShaderID )
+GD3D11_SHADER_ID_RANGE( CShaderID )
+#undef GD3D11_SHADER_ID_RANGE

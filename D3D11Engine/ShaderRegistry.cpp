@@ -7,6 +7,14 @@
 
 #include <filesystem>
 
+// Shaders are registered under their magic_enum name, which is empty for a value outside the enum's range
+// (ShaderIDs.h bounds each ID enum by COUNT). Every enumerator must be reflected.
+static_assert( magic_enum::enum_count<VShaderID>() == static_cast<size_t>( VShaderID::COUNT ) + 1 );
+static_assert( magic_enum::enum_count<PShaderID>() == static_cast<size_t>( PShaderID::COUNT ) + 1 );
+static_assert( magic_enum::enum_count<GShaderID>() == static_cast<size_t>( GShaderID::COUNT ) + 1 );
+static_assert( magic_enum::enum_count<HDShaderID>() == static_cast<size_t>( HDShaderID::COUNT ) + 1 );
+static_assert( magic_enum::enum_count<CShaderID>() == static_cast<size_t>( CShaderID::COUNT ) + 1 );
+
 // Feature flags that gate which shader variants get declared / which macros they carry.
 // Owned elsewhere (graphics engine / DLLMain); the declaration table only reads them.
 extern bool FeatureLevel10Compatibility;

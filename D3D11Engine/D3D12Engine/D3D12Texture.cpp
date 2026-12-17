@@ -11,6 +11,12 @@
 #include <cstdint>
 #include "D3D12TilePool.h"
 
+// The failure log names the format; pch.h keeps magic_enum's default range small, so cover every DXGI_FORMAT.
+template <> struct magic_enum::customize::enum_range<DXGI_FORMAT> {
+    static constexpr int min = 0;
+    static constexpr int max = DXGI_FORMAT_A4B4G4R4_UNORM;
+};
+
 using Microsoft::WRL::ComPtr;
 
 namespace {

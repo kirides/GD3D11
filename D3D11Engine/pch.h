@@ -22,6 +22,12 @@
 #include <Windows.h>
 #include <wrl/client.h>
 #include <chrono>
+// magic_enum finds enum names by instantiating a template for every value in [MIN, MAX]; with its default
+// [-128, 127] each reflected enum cost ~0.5 s of compile time per TU (the settings windows reflect ~20).
+// Our reflected enums are small; a larger enum must declare its own range (see ShaderIDs.h, D3D12Texture.cpp),
+// otherwise values outside this window get an empty name.
+#define MAGIC_ENUM_RANGE_MIN -8
+#define MAGIC_ENUM_RANGE_MAX 31
 #include <magic_enum/magic_enum.hpp>
 #include <d3d11_4.h>
 #include <d3d12.h> // declarations only; d3d12.dll is still loaded dynamically
