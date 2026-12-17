@@ -4,6 +4,7 @@
 #include <sstream>
 #include "pch.h"
 #include "GothicAPI.h"
+#include "FogZones.h"
 #include "AddressSpace.h"
 #include "GothicAPIState.h"
 #include "FloatingVobs.h"
@@ -1436,6 +1437,7 @@ void GothicAPI::ResetVobs() {
     // Characters of the old world: their collision objects are freed below, the ripple field starts over
     WaterWakes::Clear();
     SnowTracks::Clear();   // characters and prints of the old world
+    FogZones::Reset();     // zone snapshot of the old world
 
     // Pending UI item previews hold raw mesh pointers into what gets deleted below.
     if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->FlushUI2D();
@@ -1654,6 +1656,7 @@ void GothicAPI::OnWorldLoaded() {
     // Get all VOBs
     zCTree<zCVob>* vobTree = oCGame::GetGame()->_zCSession_world->GetGlobalVobTree();
     TraverseVobTree( vobTree );
+    FogZones::Collect( vobTree, State->WorldSections );
 
     // Build instancing cache for the static vobs for each section
     BuildStaticMeshInstancingCache();
@@ -4816,7 +4819,15 @@ float GothicAPI::GetFogOverride() {
     float veclenght;
     const XMFLOAT3 overrideColor = sc->GetOverrideColor();
     XMStoreFloat( &veclenght, XMVector3Length( XMLoadFloat3( &overrideColor ) ) );
-    return sc->GetOverrideFlag() ? std::min( veclenght, 0.5f ) * 2.0f : 0.0f;
+    float weight = sc->GetOverrideFlag() ? std::min( veclenght, 0.5f ) * 2.0f : 0.0f;
+#ifndef BUILD_GOTHIC_1_08k
+    // With zone volumes the override eases in across the zone's ellipsoid, like Gothic's own colour blend
+    if ( weight > 0.0f && RendererState.RendererSettings.EnableFogZoneVolumes && Engine::IsModernBackend() ) {
+        const float entry = FogZones::OverrideEntryWeight( GetCameraPosition() );
+        if ( entry >= 0.0f ) weight *= entry;
+    }
+#endif
+    return weight;
 }
 
 /** Draws the inventory */
@@ -6792,6 +6803,10 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "General", "LowCloudDistance", float_to_string( s.LowCloudDistance, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "LowCloudSpeed", float_to_string( s.LowCloudSpeed, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "LowCloudSunLight", float_to_string( s.LowCloudSunLight, 2 ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "General", "EnableFogZoneVolumes", to_string_locale_independent( s.EnableFogZoneVolumes ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "General", "FogZoneDensity", float_to_string( s.FogZoneDensity, 2 ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "General", "FogZoneSpeed", float_to_string( s.FogZoneSpeed, 2 ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "General", "FogZoneDistance", float_to_string( s.FogZoneDistance, 0 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "DynamicWeather", to_string_locale_independent( s.DynamicWeather ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "WeatherVariety", float_to_string( s.WeatherVariety, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "WeatherBias", float_to_string( s.WeatherBias, 2 ).c_str(), ini.c_str() );
@@ -7089,6 +7104,10 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.LowCloudDistance = std::clamp( GetPrivateProfileFloatA( "General", "LowCloudDistance", ds.LowCloudDistance, ini.c_str() ), 0.45f, 4.0f );
         s.LowCloudSpeed = std::clamp( GetPrivateProfileFloatA( "General", "LowCloudSpeed", ds.LowCloudSpeed, ini.c_str() ), 0.0f, 10.0f );
         s.LowCloudSunLight = std::clamp( GetPrivateProfileFloatA( "General", "LowCloudSunLight", ds.LowCloudSunLight, ini.c_str() ), 0.0f, 4.0f );
+        s.EnableFogZoneVolumes = GetPrivateProfileBoolA( "General", "EnableFogZoneVolumes", ds.EnableFogZoneVolumes, ini );
+        s.FogZoneDensity = std::clamp( GetPrivateProfileFloatA( "General", "FogZoneDensity", ds.FogZoneDensity, ini.c_str() ), 0.0f, 4.0f );
+        s.FogZoneSpeed = std::clamp( GetPrivateProfileFloatA( "General", "FogZoneSpeed", ds.FogZoneSpeed, ini.c_str() ), 0.0f, 10.0f );
+        s.FogZoneDistance = std::clamp( GetPrivateProfileFloatA( "General", "FogZoneDistance", ds.FogZoneDistance, ini.c_str() ), 5000.0f, 150000.0f );
         s.DynamicWeather = GetPrivateProfileBoolA( "General", "DynamicWeather", ds.DynamicWeather, ini );
         s.WeatherVariety = std::clamp( GetPrivateProfileFloatA( "General", "WeatherVariety", ds.WeatherVariety, ini.c_str() ), 0.0f, 1.0f );
         s.WeatherBias = std::clamp( GetPrivateProfileFloatA( "General", "WeatherBias", ds.WeatherBias, ini.c_str() ), -1.0f, 1.0f );

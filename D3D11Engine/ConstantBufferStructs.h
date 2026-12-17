@@ -551,6 +551,24 @@ struct LowCloudConstantBuffer {
 };
 static_assert( sizeof( LowCloudConstantBuffer ) == 256 );
 
+/** D3D12/Vulkan fog zone volumes (Shaders/D3D12/FogZones.hlsl b2); filled by D3D12GraphicsEngine::GenerateFogZones. */
+constexpr uint32_t kFogZoneMaxVolumes = 16;
+struct FogZoneVolume {
+    XMFLOAT4 CenterSigma;         // xyz = ellipsoid centre, w = extinction per world unit at density 1
+    XMFLOAT4 RadiusInner;         // xyz = ellipsoid radii (the box's half extents), w = innerRangePerc
+    XMFLOAT4 ColorFade;           // rgb = fog colour, w = distance fade
+    XMFLOAT4 Ground;              // x = ground height, y = 1 / the mist's scale height above it
+};
+struct FogZoneConstantBuffer {
+    XMFLOAT4X4 FZ_InvView;
+    XMFLOAT2 FZ_InvProj;          float FZ_Time;           float FZ_Frame;
+    XMFLOAT3 FZ_CameraPos;        uint32_t FZ_Count;
+    uint32_t FZ_NoiseIndex;       float FZ_Speed;          float FZ_InsideFade;     float FZ_Pad0;
+    XMFLOAT3 FZ_NightFog;         float FZ_Pad1;
+    FogZoneVolume FZ_Zones[kFogZoneMaxVolumes];
+};
+static_assert( sizeof( FogZoneConstantBuffer ) == 1152 );
+
 /** OceanTess.hlsl b0 (hull + domain) and PS_Water b4: the tessellated FFT ocean. Mirror of include/OceanTessCB.hlsl. */
 struct OceanTessConstants {
     XMFLOAT4X4 ViewProj;

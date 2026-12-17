@@ -829,6 +829,10 @@ struct GothicRendererSettings {
         LowCloudDistance = 1.0f;
         LowCloudSpeed = 1.0f;
         LowCloudSunLight = 1.0f;
+        EnableFogZoneVolumes = true;
+        FogZoneDensity = 1.0f;
+        FogZoneSpeed = 1.0f;
+        FogZoneDistance = 40000.0f;
         LowCloudDayColor = SwitchG1G2( XMFLOAT3( 0.90f, 0.80f, 0.65f ), XMFLOAT3( 1.05f, 1.15f, 1.15f ) );
         DynamicWeather = true;
         TimeOfDayColor = 1.0f;
@@ -1318,6 +1322,10 @@ struct GothicRendererSettings {
     float LowCloudDistance;     // how far out the clouds start and end
     float LowCloudSpeed;
     float LowCloudSunLight;     // sun glow on cloud tops and through thin cloud
+    bool EnableFogZoneVolumes;  // D3D12/Vulkan: Gothic's fog zones as drifting volumetric mist, visible from outside
+    float FogZoneDensity;
+    float FogZoneSpeed;         // drift and churn of the mist clumps
+    float FogZoneDistance;      // world units: how far away a zone is still drawn
     XMFLOAT3 LowCloudDayColor;  // per world, not persisted (SetupXWorldSpecificValues)
     bool DynamicWeather;        // each day gets clear, cloudy or overcast weather (needs AtmosphericScattering)
     float WeatherVariety;       // 0..1: how far the daily weather can range

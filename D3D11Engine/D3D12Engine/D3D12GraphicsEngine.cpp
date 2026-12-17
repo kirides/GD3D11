@@ -653,6 +653,11 @@ bool D3D12GraphicsEngine::InitScene() {
     } else if ( !CreateLowCloudConstantBuffers() ) {
         Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the low cloud constant buffers (low clouds unavailable)." );
     }
+    if ( !m_Pipelines.CreateFogZones() ) {
+        Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the fog zone pipelines (fog zone volumes unavailable)." );
+    } else if ( !CreateFogZoneConstantBuffers() ) {
+        Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the fog zone constant buffers (fog zone volumes unavailable)." );
+    }
     if ( !m_Pipelines.CreateAdvanceRain() ) {
         // Non-fatal: rain/snow is an opt-in weather effect (RendererSettings.EnableRain). AdvanceRain() guards
         // on the PSO existing and just skips advancing/drawing particles if this failed.

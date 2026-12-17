@@ -4931,6 +4931,79 @@ bool D3D12PipelineState::CreateLowClouds() {
 }
 
 
+bool D3D12PipelineState::CreateFogZones() {
+    // Non-fatal: GenerateFogZones()/AddFogZoneCompositePass() guard on every PSO below.
+    Rhi::Device* device = m_Device;
+    if ( !device ) return false;
+
+    // Same parameters for both: b0 4 pass constants (bindless indices), b2 FogZoneCB, b1 atmosphere, s0 noise sampler.
+    auto buildLayout = [&]( const char* name, D3D12_SHADER_VISIBILITY vis ) -> D3D12RootLayout* {
+        D3D12RootLayout& rs = Layout( name );
+        rs.AddConstants( 0, 4, vis );
+        rs.AddCBV( 2, vis, 0, D3D12RootLayout::RootDataStatic );
+        rs.AddCBV( 1, vis, 0, D3D12RootLayout::RootDataStatic );
+        rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 0, vis, D3D12_TEXTURE_ADDRESS_MODE_WRAP ) );
+        return rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) ? &rs : nullptr;
+    };
+    D3D12RootLayout* generateRs = buildLayout( "FogZoneGenerate", D3D12_SHADER_VISIBILITY_ALL );
+    D3D12RootLayout* compositeRs = buildLayout( "FogZoneComposite", D3D12_SHADER_VISIBILITY_PIXEL );
+    if ( !generateRs || !compositeRs ) return false;
+    ZoneFog.GenerateRootSig = generateRs->RootSig();
+    ZoneFog.CompositeRootSig = compositeRs->RootSig();
+
+    if ( !m_Shaders->CompileFromFile( "FogZones.hlsl", "CSGenerate", Shadermodel_CS, ZoneFog.GenerateCsBlob.ReleaseAndGetAddressOf() )
+        || !m_Shaders->CompileFromFile( "FogZones.hlsl", "VSFullscreen", Shadermodel_VS, ZoneFog.CompositeVsBlob.ReleaseAndGetAddressOf() )
+        || !m_Shaders->CompileFromFile( "FogZones.hlsl", "PSComposite", Shadermodel_PS, ZoneFog.CompositePsBlob.ReleaseAndGetAddressOf() ) )
+        return false;
+    generateRs->ValidateShaders( {
+        { ZoneFog.GenerateCsBlob.Get(), "FogZones.hlsl:CSGenerate", D3D12_SHADER_VISIBILITY_ALL },
+    } );
+    compositeRs->ValidateShaders( {
+        { ZoneFog.CompositeVsBlob.Get(), "FogZones.hlsl:VSFullscreen", D3D12_SHADER_VISIBILITY_VERTEX },
+        { ZoneFog.CompositePsBlob.Get(), "FogZones.hlsl:PSComposite",  D3D12_SHADER_VISIBILITY_PIXEL  },
+    } );
+
+    Rhi::ComputePipelineStateDesc generatePso = {};
+    generatePso.pRootSignature = ZoneFog.GenerateRootSig.Get();
+    generatePso.CS = { ZoneFog.GenerateCsBlob->GetBufferPointer(), ZoneFog.GenerateCsBlob->GetBufferSize() };
+    if ( FAILED( device->CreateComputePipelineState( &generatePso, ZoneFog.GeneratePSO.ReleaseAndGetAddressOf() ) ) ) {
+        Logging::Wrn( "D3D12: CreateComputePipelineState failed (fog zones)." );
+        return false;
+    }
+
+    // Fullscreen triangle, premultiplied ONE / INV_SRC_ALPHA onto the HDR scene, alpha channel untouched.
+    Rhi::GraphicsPipelineStateDesc pso = {};
+    pso.pRootSignature = ZoneFog.CompositeRootSig.Get();
+    pso.VS = { ZoneFog.CompositeVsBlob->GetBufferPointer(), ZoneFog.CompositeVsBlob->GetBufferSize() };
+    pso.PS = { ZoneFog.CompositePsBlob->GetBufferPointer(), ZoneFog.CompositePsBlob->GetBufferSize() };
+    pso.InputLayout = { nullptr, 0 };
+    pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pso.NumRenderTargets = 1;
+    pso.RTVFormats[0] = kSceneColorFormat;
+    pso.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    pso.SampleDesc.Count = 1;
+    pso.SampleMask = UINT_MAX;
+    pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pso.RasterizerState.DepthClipEnable = TRUE;
+    pso.DepthStencilState.DepthEnable = FALSE;
+    pso.DepthStencilState.StencilEnable = FALSE;
+    auto& rt = pso.BlendState.RenderTarget[0];
+    rt.BlendEnable = TRUE;
+    rt.SrcBlend = D3D12_BLEND_ONE;
+    rt.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    rt.BlendOp = D3D12_BLEND_OP_ADD;
+    rt.SrcBlendAlpha = D3D12_BLEND_ONE;
+    rt.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+    if ( FAILED( device->CreateGraphicsPipelineState( &pso, ZoneFog.CompositePSO.ReleaseAndGetAddressOf() ) ) ) {
+        Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (fog zone composite)." );
+        return false;
+    }
+    return true;
+}
+
 bool D3D12PipelineState::CreateCull() {
     // GPU-driven VOB culling (Shaders/D3D12/HiZ.hlsl + Shaders/D3D12/VobCull.hlsl). Non-fatal on failure:
     // BuildHiZ()/CullVobsGPU() guard on every PSO below and the engine falls back to the CPU frustum cull
@@ -5348,6 +5421,7 @@ bool D3D12PipelineState::ReloadAll( bool hdrEncodeActive, bool sceneEnabled, std
         optional( "Sky", &D3D12PipelineState::CreateSky );
         optional( "Fog", &D3D12PipelineState::CreateFog );
         optional( "LowClouds", &D3D12PipelineState::CreateLowClouds );
+        optional( "FogZones", &D3D12PipelineState::CreateFogZones );
         optional( "AdvanceRain", &D3D12PipelineState::CreateAdvanceRain );
         optional( "RainDraw", &D3D12PipelineState::CreateRainDraw );
         optional( "Lines", &D3D12PipelineState::CreateLines );

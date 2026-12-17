@@ -1,4 +1,5 @@
 #include "ImGuiShim.h"
+#include "FogZones.h"
 #include "OceanSpectrum.h"
 #include "StaticLightFarField.h"
 #include "GSky.h"
@@ -1668,6 +1669,21 @@ void RenderAdvancedColumn1( GothicRendererSettings& settings, GothicAPI* gapi ) 
             ImGui::PopID();
         }
 
+        ImGui::SeparatorText( "Fog Zones" );
+        {
+            ImGui::PushID( "FogZoneSettings" );
+            // Switched on and off with "Render FogZones" next to Draw Fog.
+            ImGui::BeginDisabled( !settings.EnableFogZoneVolumes || !settings.DrawFog );
+            ImGui::SliderFloat( "Density", &settings.FogZoneDensity, 0.0f, 4.0f );
+            ImGui::SliderFloat( "Speed", &settings.FogZoneSpeed, 0.0f, 10.0f );
+            ImGui::SetItemTooltip( "Drift and churn of the mist clumps." );
+            ImGui::SliderFloat( "Distance", &settings.FogZoneDistance, 5000.0f, 150000.0f, "%.0f" );
+            ImGui::SetItemTooltip( "How far away a zone is still drawn, in world units." );
+            ImGui::Text( "%u zones in this world", static_cast<unsigned>( FogZones::All().size() ) );
+            ImGui::EndDisabled();
+            ImGui::PopID();
+        }
+
         ImGui::SeparatorText( "Dynamic Weather" );
         {
             ImGui::PushID( "DynamicWeatherSettings" );
@@ -1998,6 +2014,13 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
 
         ImGui::BeginDisabled( !settings.DrawFog );
         {
+            ImGui::SameLine();
+            ImGui::BeginDisabled( !Engine::IsModernBackend() );
+            ImGui::Checkbox( "Render FogZones", &settings.EnableFogZoneVolumes );
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip( "D3D12/Vulkan: Gothic's fog zones drawn as drifting mist, visible from outside the zone.\n"
+                "Density, speed and distance: Sky window, Fog Zones." );
+
             // caution, FogRange is reduced by 0.5f (secScale - 0.5f) in D3D11PFX_HeightFog
             ImGui::SliderFloat( "Fog Range", &settings.FogRange, 0.50f, 10.0f, "%.2f", ImGuiSliderFlags_::ImGuiSliderFlags_ClampOnInput );
             ImGui::EndDisabled();

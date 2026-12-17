@@ -2212,6 +2212,20 @@ private:
     bool CreateLowCloudConstantBuffers();
     void GenerateLowClouds();                                      // before water, which reflects the layer
     void AddLowCloudCompositePass( class D3D12RenderGraph& graph );   // after the fog composition
+    bool EnsureLowCloudNoise();                                    // fills the noise on first use (low clouds, fog zones)
+
+    // --- Fog zone volumes (D3D12FogZones.cpp) ----------------------------------------------------------------
+    // [0,1280) FogZoneConstantBuffer (b2), [1280,1792) the atmosphere (b1); filled once per frame by GenerateFogZones.
+    static constexpr UINT kFogZoneAtmosphereCbOffset = 1280;
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_FogZoneCB[kBackBufferMax];
+    uint8_t* m_FogZoneCBMapped[kBackBufferMax] = {};
+    D3D12_GPU_VIRTUAL_ADDRESS m_FogZoneCBGpu[kBackBufferMax] = {};
+    // This frame's half-resolution layer (arena textures), UINT_MAX while no zone is drawn
+    UINT m_FogZoneLayerSrvSlot = UINT_MAX;
+    UINT m_FogZoneDepthSrvSlot = UINT_MAX;
+    bool CreateFogZoneConstantBuffers();
+    void GenerateFogZones();                                       // after the low clouds, same half-res scheme
+    void AddFogZoneCompositePass( class D3D12RenderGraph& graph );   // after the low cloud composite
 
     // ---- Water refraction / reflection (D3D12Water.cpp) — port of D3D11's DrawWaterSurfaces + PS_Water ----
     // Water is drawn OPAQUE and does its own see-through compositing from copies of the finished opaque

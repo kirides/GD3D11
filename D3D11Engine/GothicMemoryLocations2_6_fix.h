@@ -466,6 +466,15 @@ struct GothicMemoryLocations {
         static const unsigned int DoAnimation = 0x006081C0;
     };
 
+    // zCZone : zCVob (0x120) + world ptr; zZone.h: fogRangeCenter, innerRangePerc, fogColor, bFadeOutSky, bOverrideColor
+    struct zCZoneZFog {
+        static const unsigned int Offset_FogRangeCenter = 0x124;
+        static const unsigned int Offset_InnerRangePerc = 0x128;
+        static const unsigned int Offset_FogColor = 0x12C;
+        static const unsigned int Offset_FadeOutSky = 0x130;
+        static const unsigned int Offset_OverrideColor = 0x134;
+    };
+
     struct zFILE {
         static const unsigned int Open = 0x00448D30;
     };

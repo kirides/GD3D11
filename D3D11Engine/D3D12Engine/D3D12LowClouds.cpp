@@ -83,6 +83,23 @@ bool D3D12GraphicsEngine::CreateLowCloudConstantBuffers() {
 }
 
 
+bool D3D12GraphicsEngine::EnsureLowCloudNoise() {
+    if ( m_LowCloudNoiseReady ) return true;
+    if ( !m_CmdList || !m_Pipelines.LowClouds.NoisePSO || !m_LowCloudNoise || !m_LowCloudCBMapped[m_FrameIndex] ) return false;
+    DX_ZONE( m_CmdList.Get(), "Low cloud noise" );
+    // CSNoise reads no constants; the CBVs only have to be valid addresses
+    const UINT consts[4] = { m_LowCloudNoiseUavSlot, 0, 0, 0 };
+    m_CmdList->SetComputeRootSignature( m_Pipelines.LowClouds.GenerateRootSig.Get() );
+    m_CmdList->SetPipelineState( m_Pipelines.LowClouds.NoisePSO.Get() );
+    m_CmdList->SetComputeRoot32BitConstants( 0, 4, consts, 0 );
+    m_CmdList->SetComputeRootConstantBufferView( 1, m_LowCloudCBGpu[m_FrameIndex] );
+    m_CmdList->SetComputeRootConstantBufferView( 2, m_LowCloudCBGpu[m_FrameIndex] + kLowCloudAtmosphereCbOffset );
+    m_CmdList->Dispatch( 64 / 4, 64 / 4, 64 / 4 );
+    m_CmdList->TransitionBarriers( { { m_LowCloudNoise.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE } } );
+    m_LowCloudNoiseReady = true;
+    return true;
+}
+
 void D3D12GraphicsEngine::GenerateLowClouds() {
     m_LowCloudLayerSrvSlot = UINT_MAX;
     m_LowCloudDepthSrvSlot = UINT_MAX;
@@ -101,18 +118,7 @@ void D3D12GraphicsEngine::GenerateLowClouds() {
     const auto& atmo = sky->GetAtmosphereCB();
     memcpy( m_LowCloudCBMapped[m_FrameIndex] + kLowCloudAtmosphereCbOffset, &atmo, sizeof( atmo ) );
 
-    if ( !m_LowCloudNoiseReady ) {
-        DX_ZONE( m_CmdList.Get(), "Low cloud noise" );
-        const UINT consts[4] = { m_LowCloudNoiseUavSlot, 0, 0, 0 };
-        m_CmdList->SetComputeRootSignature( m_Pipelines.LowClouds.GenerateRootSig.Get() );
-        m_CmdList->SetPipelineState( m_Pipelines.LowClouds.NoisePSO.Get() );
-        m_CmdList->SetComputeRoot32BitConstants( 0, 4, consts, 0 );
-        m_CmdList->SetComputeRootConstantBufferView( 1, m_LowCloudCBGpu[m_FrameIndex] );
-        m_CmdList->SetComputeRootConstantBufferView( 2, m_LowCloudCBGpu[m_FrameIndex] + kLowCloudAtmosphereCbOffset );
-        m_CmdList->Dispatch( 64 / 4, 64 / 4, 64 / 4 );
-        m_CmdList->TransitionBarriers( { { m_LowCloudNoise.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE } } );
-        m_LowCloudNoiseReady = true;
-    }
+    if ( !EnsureLowCloudNoise() ) return;
 
     const uint32_t width = static_cast<uint32_t>( std::max( 1, ( m_Resolution.x + 1 ) / 2 ) );
     const uint32_t height = static_cast<uint32_t>( std::max( 1, ( m_Resolution.y + 1 ) / 2 ) );

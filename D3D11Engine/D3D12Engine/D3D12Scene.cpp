@@ -3310,6 +3310,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 
 	// Low clouds are marched before water, which reflects them, and blended in after the fog.
 	GenerateLowClouds();
+	GenerateFogZones();
 
 	// Water stays out of the queue: it samples the scene behind it, so it cannot be re-ordered freely.
 	DrawWaterSurfaces();
@@ -3320,6 +3321,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		D3D12RenderGraph fogGraph( &m_AliasArena );
 		RenderFogAndGodRays( fogGraph );
 		AddLowCloudCompositePass( fogGraph );
+		AddFogZoneCompositePass( fogGraph );
 		fogGraph.Compile();
 		fogGraph.Execute( m_CmdList );
 	}

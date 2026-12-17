@@ -680,6 +680,13 @@ struct GothicMemoryLocations {
         static const unsigned int DoAnimation = 0x005DB820;
     };
 
+    // zCZone : zCVob (0x100) + world ptr; G1 has no bFadeOutSky/bOverrideColor (unverified against G1 source)
+    struct zCZoneZFog {
+        static const unsigned int Offset_FogRangeCenter = 0x104;
+        static const unsigned int Offset_InnerRangePerc = 0x108;
+        static const unsigned int Offset_FogColor = 0x10C;
+    };
+
     struct zCMorphMesh {
         static const unsigned int Offset_MorphMesh = 0x38;
         static const unsigned int Offset_TexAniState = 0x40;

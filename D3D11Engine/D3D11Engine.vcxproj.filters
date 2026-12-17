@@ -984,6 +984,9 @@
     <ClInclude Include="GdxSettings.h">
       <Filter>Engine</Filter>
     </ClInclude>
+    <ClInclude Include="FogZones.h">
+      <Filter>Engine</Filter>
+    </ClInclude>
     <ClInclude Include="D3D12Engine\D3D12Device.h">
       <Filter>Engine\D3D12</Filter>
     </ClInclude>
@@ -1432,6 +1435,12 @@
     </ClCompile>
     <ClCompile Include="GdxSettings.cpp">
       <Filter>Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="FogZones.cpp">
+      <Filter>Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="D3D12Engine\D3D12FogZones.cpp">
+      <Filter>Engine\D3D12</Filter>
     </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12Device.cpp">
       <Filter>Engine\D3D12</Filter>

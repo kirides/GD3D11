@@ -1233,6 +1233,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="ZTexFile.h" />
     <ClInclude Include="AdditionalTextures.h" />
     <ClInclude Include="GdxSettings.h" />
+    <ClInclude Include="FogZones.h" />
     <ClInclude Include="D3D12Engine\D3D12Device.h" />
     <ClInclude Include="D3D12Engine\D3D12GraphicsEngine.h" />
     <ClInclude Include="D3D12Engine\D3D12EngineCommon.h" />
@@ -1505,6 +1506,8 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="TextureLoadPriority.cpp" />
     <ClCompile Include="TextureHeaders.cpp" />
     <ClCompile Include="GdxSettings.cpp" />
+    <ClCompile Include="FogZones.cpp" />
+    <ClCompile Include="D3D12Engine\D3D12FogZones.cpp" />
     <ClCompile Include="D3D12Engine\D3D12Device.cpp" />
     <ClCompile Include="HookedFunctions.cpp" />
     <ClCompile Include="include\meshoptimizer\src\indexgenerator.cpp">
