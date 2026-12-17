@@ -2370,11 +2370,16 @@ private:
     void RenderDDGI();                  // after TraceRtShadows; publishes the DDGI CB block every frame
     void UploadDdgiConstants();
     void ResetDdgiHistory() { m_DdgiHistoryValid = false; }
-    // The probes' own light list: every registered light that reaches the box, not just the visible ones, so a
-    // torch behind the camera keeps bouncing. Moving lights (spells, carried torches) first, then nearest.
-    Microsoft::WRL::ComPtr<Rhi::Resource> m_DdgiLightBuffer[kBackBufferMax];   // GPULight[kDdgiMaxLights]
-    uint8_t* m_DdgiLightPtr[kBackBufferMax] = {};
-    UINT GatherDdgiLights( const DirectX::XMFLOAT3& center, float halfDiagonal );
+    // Lights for ray hits (DDGI probes, RT water reflections): every registered non-static light around the camera,
+    // not just the visible ones, so a torch behind it still lights what rays hit. Moving ones first, then nearest.
+    static constexpr UINT kRtMaxLights = 64;
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_RtLightBuffer[kBackBufferMax];   // GPULight[kRtMaxLights]
+    uint8_t* m_RtLightPtr[kBackBufferMax] = {};
+    UINT m_RtLightSrv[kBackBufferMax] = { UINT_MAX, UINT_MAX, UINT_MAX };
+    UINT m_RtLightCount = 0;
+    bool m_RtLightOverflowLogged = false;
+    float DdgiLightReach() const;       // how far from the camera a light may still light a probe hit, 0 = off
+    void GatherRtLights();              // once per world frame, before RenderDDGI
     // Glowing spell effects as lights (GothicAPI::GetFrameEffectLights), kept from the particle pass for the
     // next frame's light buffer and probes: the particles are collected after both are built.
     std::vector<EffectLightInfo> m_EffectLights;

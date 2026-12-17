@@ -3240,6 +3240,8 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	RenderSkyIBL();
 	// Ray-traced sun / point-light shadow mask, from the prepass depth; builds the frame's ray-traced scene.
 	TraceRtShadows();
+	// Lights for ray hits, read by DDGI below and the RT water reflections later in the frame.
+	GatherRtLights();
 	// Ray-traced probe-volume GI; reuses (or builds) the frame's ray-traced scene.
 	RenderDDGI();
 	// SSAO and the RT trace leave the depth readable; the sky and lit passes below write it.

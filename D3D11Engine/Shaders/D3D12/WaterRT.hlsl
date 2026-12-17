@@ -3,6 +3,7 @@
 // TLAS (world mesh, static VOBs, node attachments, posed NPCs) and writes the hit for Water.hlsl's
 // WaterTraceSSR hook: rgb = linear color * coverage, a = coverage; the distance target holds distance * coverage.
 // Misses leave coverage 0, so the water falls back to its sky sources exactly as an SSR miss does.
+// Off-screen hits are lit by the sun, sky and the dynamic point lights around them (include/RtHitLights.hlsl).
 
 #include "include/ForwardPlusTypes.hlsl"   // NUM_CSM_CASCADES for ShadowCB
 #define SHADOWCB_REGISTER b1
@@ -19,10 +20,12 @@ cbuffer RtCB : register( b0 )
     uint     OutColorIndex; uint  OutDistanceIndex; uint Textured;     float MaxDistance;
     float    PixelAngle;    float LodBias;        float ProjA;         float ProjB;
     float3   FogColor;      float FogNear;        // FogColor is sRGB, like World.hlsl's FogCB
-    float    FogFar;        uint  ShadowRays;     uint AlphaShadows;   uint ScreenReuse;
+    float    FogFar;        uint  Flags;          uint LightsIndex;    uint LightCount;   // kFlag*; LightsIndex: GPULight[]
 };
+static const uint kFlagShadowRays = 1u, kFlagAlphaShadows = 2u, kFlagScreenReuse = 4u;
 
 #include "include/RtScene.hlsl"
+#include "include/RtHitLights.hlsl"
 SamplerState smpClamp : register( s1 );
 
 static const float PI = 3.14159265;
@@ -143,7 +146,7 @@ float TraceSunShadow( float3 origin, float3 dir )
     ray.Direction = dir;
     ray.TMin = 2.0;
     ray.TMax = 60000.0;
-    return TraceVisibility( ray, 0xFF, AlphaShadows != 0u, 8.0 );
+    return TraceVisibility( ray, 0xFF, ( Flags & kFlagAlphaShadows ) != 0u, 8.0 );
 }
 
 // --- Shading ---
@@ -151,6 +154,29 @@ float3 ApplyFog( float3 rgb, float distance )
 {
     float f = saturate( ( distance - FogNear ) / max( 1.0, FogFar - FogNear ) );
     return lerp( rgb, SrgbToLinear( FogColor ), f );
+}
+
+// Torches, spells and PFX lights near the hit (GatherRtLights' list, no static fill lights): what a reflection
+// shows of lights off screen. Each light in reach costs a shadow ray, so only the first few (moving first) count.
+static const uint kMaxShadowedHitLights = 4u;
+float3 HitPointLights( float3 albedo, float3 N, float3 wpos )
+{
+    StructuredBuffer<GPULight> lights = GD_HEAP( LightsIndex );
+    float3 shadowOrigin = wpos + N * 4.0;
+    float3 light = 0.0;
+    uint traced = 0u;
+    [loop]
+    for ( uint i = 0; i < LightCount && traced < kMaxShadowedHitLights; ++i )
+    {
+        GPULight L = lights[i];
+        float3 l;
+        float dist;
+        float w = RtLightWeight( L, wpos, N, l, dist );
+        if ( w <= 0.0 ) continue;
+        ++traced;
+        light += L.Color.rgb * ( w * TraceVisibility( RtLightShadowRay( shadowOrigin, l, dist ), kRtLightTraceMask, false, 8.0 ) );
+    }
+    return albedo * ( 1.0 / PI ) * light;
 }
 
 // Sun + sky + night fill, a reduced ComputeSunLightingPBR (Lambert only, no specular)
@@ -178,7 +204,9 @@ float3 LightSurface( float3 albedo, float3 N, float3 wpos, float vertLighting, b
     }
     float3 direct = albedo * ( 1.0 / PI ) * sunCol * SunIntensity * NdotL * shadow * worldAO;
     float3 night = albedo * SrgbToLinear( NightFill ) * worldAO;
-    return ambient + direct + night;
+    float3 points = 0.0;
+    [branch] if ( LightCount != 0u ) points = HitPointLights( albedo, N, wpos );
+    return ambient + direct + night + points;
 }
 
 // Linear color of what the reflection ray hit, before coverage weighting
@@ -188,7 +216,7 @@ float3 ShadeHit( Hit h, float3 origin, float3 dir, float coneWidth )
     float distance = length( wpos - CamPos );
 
     // Hits the camera can see reuse the fully lit scene color, point lights included
-    [branch] if ( ScreenReuse != 0u )
+    [branch] if ( ( Flags & kFlagScreenReuse ) != 0u )
     {
         float4 clip = mul( float4( wpos - CamPos, 1.0 ), ViewProjRel );
         if ( clip.w > 1.0 )
@@ -230,7 +258,7 @@ float3 ShadeHit( Hit h, float3 origin, float3 dir, float coneWidth )
         albedo = DelightDiffuse( SrgbToLinear( tex.SampleLevel( smpWrap, InterpUV( t, h.bary ), lod ).rgb ) );
     }
 
-    float3 rgb = LightSurface( albedo, N, wpos, vertLighting, ShadowRays != 0u );
+    float3 rgb = LightSurface( albedo, N, wpos, vertLighting, ( Flags & kFlagShadowRays ) != 0u );
     return ApplyFog( rgb, distance );
 }
 

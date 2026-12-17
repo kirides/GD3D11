@@ -26,7 +26,6 @@ namespace {
     constexpr DXGI_FORMAT kDdgiAtlasFormat[] = { DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16_FLOAT };
     constexpr UINT kDdgiTile[] = { 8, 16 };   // DDGISample.hlsl's kDdgiIrrTile / kDdgiDistTile
     constexpr float kDdgiMaxRayDistance = 6000.0f;
-    constexpr UINT kDdgiMaxLights = 64;       // lights a hit may be lit by (DDGI.hlsl shadows the first kDdgiMaxShadowedLights in reach)
     constexpr UINT kDdgiMaxRays = 128;        // DDGI.hlsl's kDdgiMaxRays
 
     struct DdgiQuality { int Counts[3]; UINT Rays; float Hysteresis; };
@@ -184,12 +183,28 @@ void D3D12GraphicsEngine::UploadDdgiConstants() {
     memcpy( m_ShadowCBMapped[m_FrameIndex] + kDdgiCbOffset, &cb, sizeof( cb ) );
 }
 
-UINT D3D12GraphicsEngine::GatherDdgiLights( const XMFLOAT3& center, float halfDiagonal ) {
+float D3D12GraphicsEngine::DdgiLightReach() const {
+    if ( !IsDdgiEnabled() ) return 0.0f;
+    const DDGISettings& s = Engine::GAPI->GetRendererState().RendererSettings.DdgiSettings;
+    const DdgiQuality q = DdgiQualityFor( s.Quality );
+    const float halfExtent = 0.5f * static_cast<float>( std::max( { q.Counts[0], q.Counts[1], q.Counts[2] } ) ) * DdgiSpacingOf( s );
+    return halfExtent * 1.733f + kDdgiMaxRayDistance * 0.25f;
+}
+
+void D3D12GraphicsEngine::GatherRtLights() {
+    m_RtLightCount = 0;
+    // Reflections only need the lights around what they hit; past this a light's spill is fogged and tiny
+    constexpr float kReflectionLightReach = 12000.0f;
+    const bool waterRt = m_RayTracing && m_Pipelines.WaterRT.PSO
+        && Engine::GAPI->GetRendererState().RendererSettings.WaterRayTracing != GothicRendererSettings::WATER_RT_OFF;
+    const float reach = std::max( DdgiLightReach(), waterRt ? kReflectionLightReach : 0.0f );
+    if ( reach <= 0.0f ) return;
+
     const UINT frame = m_FrameIndex;
-    if ( !m_DdgiLightBuffer[frame] ) {
+    if ( !m_RtLightBuffer[frame] ) {
         D3D12_RESOURCE_DESC bd = {};
         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        bd.Width = static_cast<UINT64>( kDdgiMaxLights ) * sizeof( GPULight );
+        bd.Width = static_cast<UINT64>( kRtMaxLights ) * sizeof( GPULight );
         bd.Height = 1;
         bd.DepthOrArraySize = 1;
         bd.MipLevels = 1;
@@ -197,22 +212,36 @@ UINT D3D12GraphicsEngine::GatherDdgiLights( const XMFLOAT3& center, float halfDi
         bd.SampleDesc.Count = 1;
         bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         D3D12_RANGE noRead = { 0, 0 };
-        if ( FAILED( CreateGpuReadRing( bd, m_DdgiLightBuffer[frame] ) )
-            || FAILED( m_DdgiLightBuffer[frame]->Map( 0, &noRead, reinterpret_cast<void**>( &m_DdgiLightPtr[frame] ) ) ) ) {
-            m_DdgiLightBuffer[frame].Reset();
-            m_DdgiLightPtr[frame] = nullptr;
-            return 0;
+        if ( FAILED( CreateGpuReadRing( bd, m_RtLightBuffer[frame] ) )
+            || FAILED( m_RtLightBuffer[frame]->Map( 0, &noRead, reinterpret_cast<void**>( &m_RtLightPtr[frame] ) ) ) ) {
+            m_RtLightBuffer[frame].Reset();
+            m_RtLightPtr[frame] = nullptr;
+            return;
         }
-        m_DdgiLightBuffer[frame]->SetName( L"DdgiLights" );
+        m_RtLightBuffer[frame]->SetName( L"RtLights" );
+    }
+    // Heap view for the passes that read it bindless (WaterRT.hlsl)
+    if ( m_RtLightSrv[frame] == UINT_MAX ) {
+        const UINT slot = AllocateSrvSlot();
+        if ( slot != UINT_MAX ) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+            srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            srv.Buffer.NumElements = kRtMaxLights;
+            srv.Buffer.StructureByteStride = sizeof( GPULight );
+            m_Rhi->CreateShaderResourceView( m_RtLightBuffer[frame].Get(), &srv, GetSrvCpuHandle( slot ) );
+            m_RtLightSrv[frame] = slot;
+        }
     }
 
     struct Pick { uintptr_t id; XMFLOAT3 pos; XMFLOAT3 color; float range; float distSq; bool moving; };
     static std::vector<Pick> s_picks;
     s_picks.clear();
     const bool dropStatic = Engine::GAPI->GetRendererState().RendererSettings.DisableStaticPointlights;
-    // Static level lights are already in Gothic's baked lighting: the probes take only dynamic ones (torches,
-    // spells, PFX), as SSGI does. -GISTATICLIGHTS keeps them, the old look, for A/B.
+    // Static level lights are Gothic's ambient fill, already in the baked lighting: only dynamic ones (torches,
+    // spells, PFX) light ray hits, as SSGI does. -GISTATICLIGHTS keeps them, the old look, for A/B.
     static const bool s_keepStatic = GpuDebug::CommandLineHas( "-GISTATICLIGHTS" );
+    const XMFLOAT3 center = Engine::GAPI->GetCameraPosition();
     const XMVECTOR c = XMLoadFloat3( &center );
     for ( const auto& [vob, info] : Engine::GAPI->GetVobLightMap() ) {
         if ( !info || !info->Vob || !info->Vob->IsEnabled() ) continue;
@@ -223,8 +252,8 @@ UINT D3D12GraphicsEngine::GatherDdgiLights( const XMFLOAT3& center, float halfDi
         if ( range <= 0.0f ) continue;
         const XMFLOAT3 pos = info->Vob->GetPositionWorld();
         const float distSq = XMVectorGetX( XMVector3LengthSq( XMVectorSubtract( XMLoadFloat3( &pos ), c ) ) );
-        const float reach = halfDiagonal + range;
-        if ( distSq > reach * reach ) continue;
+        const float r = reach + range;
+        if ( distSq > r * r ) continue;
         // Colour as last animated: visible lights ran DoAnimation this frame, the rest keep their last frame
         constexpr float lightFactor = 1.2f;   // as BuildFrameLightBuffer, and the same linear conversion
         const XMFLOAT3 color = GothicLightColorToLinear( info->Vob->GetLightColor(), lightFactor );
@@ -233,8 +262,8 @@ UINT D3D12GraphicsEngine::GatherDdgiLights( const XMFLOAT3& center, float halfDi
     if ( Engine::GAPI->GetRendererState().RendererSettings.GiLook.EffectLights ) {
         for ( const EffectLightInfo& e : m_EffectLights ) {
             const float distSq = XMVectorGetX( XMVector3LengthSq( XMVectorSubtract( XMLoadFloat3( &e.Position ), c ) ) );
-            const float reach = halfDiagonal + e.Radius;
-            if ( distSq > reach * reach ) continue;
+            const float r = reach + e.Radius;
+            if ( distSq > r * r ) continue;
             s_picks.push_back( { reinterpret_cast<uintptr_t>( &e ), e.Position, e.Color, e.Radius, distSq, true } );
         }
     }
@@ -245,8 +274,12 @@ UINT D3D12GraphicsEngine::GatherDdgiLights( const XMFLOAT3& center, float halfDi
         return a.id < b.id;
     } );
 
-    const UINT count = std::min( static_cast<UINT>( s_picks.size() ), kDdgiMaxLights );
-    std::array<GPULight, kDdgiMaxLights> stage = {};
+    const UINT count = std::min( static_cast<UINT>( s_picks.size() ), kRtMaxLights );
+    if ( count < s_picks.size() && !m_RtLightOverflowLogged ) {
+        Logging::Wrn( "D3D12: {} lights reach the ray-traced scene; only the first {} light ray hits.", s_picks.size(), kRtMaxLights );
+        m_RtLightOverflowLogged = true;
+    }
+    std::array<GPULight, kRtMaxLights> stage = {};
     for ( UINT i = 0; i < count; ++i ) {
         GPULight& L = stage[i];
         L.Range = s_picks[i].range;
@@ -256,8 +289,8 @@ UINT D3D12GraphicsEngine::GatherDdgiLights( const XMFLOAT3& center, float halfDi
         L.ShadowOrigin = s_picks[i].pos;
         L.ShadowRange = s_picks[i].range;
     }
-    if ( count ) memcpy( m_DdgiLightPtr[frame], stage.data(), count * sizeof( GPULight ) );
-    return count;
+    if ( count ) memcpy( m_RtLightPtr[frame], stage.data(), count * sizeof( GPULight ) );
+    m_RtLightCount = count;
 }
 
 void D3D12GraphicsEngine::RenderDDGI() {
@@ -293,8 +326,7 @@ void D3D12GraphicsEngine::RenderDDGI() {
             rc.SceneBase = sceneBase;
             rc.IrradiancePrev = m_DdgiSrvSlots[read][DDGI_IRRADIANCE];
             rc.DistancePrev = m_DdgiSrvSlots[read][DDGI_DISTANCE];
-            const float halfExtent = 0.5f * spacing * static_cast<float>( std::max( { m_DdgiCounts[0], m_DdgiCounts[1], m_DdgiCounts[2] } ) );
-            rc.LightCount = GatherDdgiLights( cam, halfExtent * 1.733f + kDdgiMaxRayDistance * 0.25f );
+            rc.LightCount = m_RtLightCount;
             rc.RaysPerProbe = std::min( m_DdgiRays, kDdgiMaxRays );
             for ( int i = 0; i < 3; ++i ) rc.PrevOrigin[i] = history ? m_DdgiOrigin[i] : origin[i];
             rc.Flags = history ? 2u : 1u;
@@ -327,7 +359,7 @@ void D3D12GraphicsEngine::RenderDDGI() {
             m_CmdList->SetComputeRoot32BitConstants( 1, sizeof( rc ) / 4, &rc, 0 );
             // A bound root SRV must be valid even with no lights; the frame's light buffer stands in
             m_CmdList->SetComputeRootShaderResourceView( 2, rc.LightCount
-                ? m_DdgiLightBuffer[m_FrameIndex]->GetGPUVirtualAddress() : m_LightBuffer[m_FrameIndex]->GetGPUVirtualAddress() );
+                ? m_RtLightBuffer[m_FrameIndex]->GetGPUVirtualAddress() : m_LightBuffer[m_FrameIndex]->GetGPUVirtualAddress() );
 
             m_CmdList->SetPipelineState( m_Pipelines.Ddgi.TracePSO.Get() );
             m_CmdList->Dispatch( ( rc.RaysPerProbe + 31 ) / 32, probes, 1 );

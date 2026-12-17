@@ -72,8 +72,9 @@ namespace {
         UINT OutColorIndex, OutDistanceIndex, Textured; float MaxDistance;
         float PixelAngle, LodBias, ProjA, ProjB;
         XMFLOAT3 FogColor; float FogNear;
-        float FogFar; UINT ShadowRays, AlphaShadows, ScreenReuse;
+        float FogFar; UINT Flags, LightsIndex, LightCount;
     };
+    constexpr UINT kRtFlagShadowRays = 1u, kRtFlagAlphaShadows = 2u, kRtFlagScreenReuse = 4u;   // WaterRT.hlsl
     static_assert( sizeof( RtCBData ) == 256, "RtCBData must match WaterRT.hlsl's RtCB" );
     // Mirror RtShadows.hlsl
     struct RtShadowCBData {
@@ -1589,9 +1590,11 @@ struct D3D12RayTracing::Impl {
         cb.FogColor = XMFLOAT3( fog.FogColor[0], fog.FogColor[1], fog.FogColor[2] );
         cb.FogNear = fog.FogNear;
         cb.FogFar = fog.FogFar;
-        cb.ShadowRays = tier.ShadowRays ? 1u : 0u;
-        cb.AlphaShadows = tier.AlphaShadows ? 1u : 0u;
-        cb.ScreenReuse = tier.ScreenReuse && in.ScreenSpace ? 1u : 0u;
+        cb.Flags = ( tier.ShadowRays ? kRtFlagShadowRays : 0u ) | ( tier.AlphaShadows ? kRtFlagAlphaShadows : 0u )
+            | ( tier.ScreenReuse && in.ScreenSpace ? kRtFlagScreenReuse : 0u );
+        // Point lights need shadow rays: unshadowed they would light through walls
+        cb.LightsIndex = in.LightsSlot;
+        cb.LightCount = tier.ShadowRays ? in.LightCount : 0u;
         memcpy( s.RingPtr + kOffCb, &cb, sizeof( cb ) );
 
         if ( OutState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS ) {
