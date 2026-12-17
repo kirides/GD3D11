@@ -63,9 +63,12 @@ SamplerState PointSampler  : register(s1);
 #define SMAASampleLevelZero(tex, coord) tex.SampleLevel(LinearSampler, coord, 0)
 #define SMAASampleLevelZeroPoint(tex, coord) tex.SampleLevel(PointSampler, coord, 0)
 #define SMAASampleLevelZeroOffset(tex, coord, offset) tex.SampleLevel(LinearSampler, coord, 0, offset)
-#define SMAASample(tex, coord) tex.Sample(LinearSampler, coord)
-#define SMAASamplePoint(tex, coord) tex.Sample(PointSampler, coord)
-#define SMAASampleOffset(tex, coord, offset) tex.Sample(LinearSampler, coord, offset)
+// Every SMAA input has one mip: explicit LOD 0 is the same fetch without derivatives or helper lanes.
+#define SMAASample(tex, coord) tex.SampleLevel(LinearSampler, coord, 0)
+#define SMAASamplePoint(tex, coord) tex.SampleLevel(PointSampler, coord, 0)
+#define SMAASampleOffset(tex, coord, offset) tex.SampleLevel(LinearSampler, coord, 0, offset)
+// No stencil here: the edge pass writes "no edge" instead of discarding, so neither target needs a clear.
+#define SMAA_EDGE_NO_DISCARD 1
 #define SMAA_FLATTEN [flatten]
 #define SMAA_BRANCH [branch]
 #define SMAATexture2DMS2(tex) Texture2DMS<float4, 2> tex

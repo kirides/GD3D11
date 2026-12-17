@@ -213,6 +213,14 @@ namespace GpuDebug {
         const int o = BloomInTonemapOverride().load( std::memory_order_relaxed );
         return o < 0 ? s : o == 1;
     }
+    /** SMAA's edge and blend-weight targets are written in full (SMAA_EDGE_NO_DISCARD), so they are not cleared first.
+        -GPUSMAACLEAR or `igpufixes smaaclear=on` clears them anyway (A/B; on Vulkan each clear is its own render pass). */
+    inline std::atomic<int>& SmaaClearOverride() { static std::atomic<int> s{ -1 }; return s; }
+    inline bool SmaaClear() {
+        static const bool s = CommandLineHas( "-GPUSMAACLEAR" );
+        const int o = SmaaClearOverride().load( std::memory_order_relaxed );
+        return o < 0 ? s : o == 1;
+    }
     inline bool ClipOpaqueGBuf() { static const bool s = CommandLineHas( "-GPUCLIPOPAQUEGBUF" ); return s; }
     /** Timing experiment for the point-light shadow lookups in the lit shaders (PBRLighting.hlsl GPU_EXP_POINT_SHADOW):
         -GPUEXPPOINTSHADOW:1 no cube lookups (lit), :2 static tier only (no dynamic overlay), :3 two taps per tier,

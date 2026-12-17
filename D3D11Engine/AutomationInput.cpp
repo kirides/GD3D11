@@ -655,7 +655,11 @@ namespace AutomationInput {
                         const int v = val == "on" ? 1 : val == "off" ? 0 : val == "default" ? -1 : -2;
                         r = v == -2 ? "ERR bloomfold on|off|default" : "OK";
                         if ( v != -2 ) GpuDebug::BloomInTonemapOverride().store( v );
-                    } else r = "ERR unknown " + key + " (fog, smaa, rows, fogedge, skyvis, lum, bloom, bloomfold)";
+                    } else if ( key == "smaaclear" ) {   // clear SMAA's edge/blend targets first (on, old) or not (off)
+                        const int v = val == "on" ? 1 : val == "off" ? 0 : val == "default" ? -1 : -2;
+                        r = v == -2 ? "ERR smaaclear on|off|default" : "OK";
+                        if ( v != -2 ) GpuDebug::SmaaClearOverride().store( v );
+                    } else r = "ERR unknown " + key + " (fog, smaa, rows, fogedge, skyvis, lum, bloom, bloomfold, smaaclear)";
                     if ( r != "OK" ) return r;
                 }
                 return "OK";

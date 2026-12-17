@@ -712,9 +712,13 @@ float2 SMAALumaEdgeDetectionPS(float2 texcoord,
     delta.xy = abs(L - float2(Lleft, Ltop));
     float2 edges = step(threshold, delta.xy);
 
-    // Then discard if there is no edge:
+    // Then discard if there is no edge (without a stencil, write "no edge" instead, so no clear is needed):
     if (dot(edges, float2(1.0, 1.0)) == 0.0)
+    #if SMAA_EDGE_NO_DISCARD
+        return float2(0.0, 0.0);
+    #else
         discard;
+    #endif
 
     // Calculate right and bottom deltas:
     float Lright = dot(SMAASamplePoint(colorTex, offset[1].xy).rgb, weights);
@@ -774,9 +778,13 @@ float2 SMAAColorEdgeDetectionPS(float2 texcoord,
     // We do the usual threshold:
     float2 edges = step(threshold, delta.xy);
 
-    // Then discard if there is no edge:
+    // Then discard if there is no edge (without a stencil, write "no edge" instead, so no clear is needed):
     if (dot(edges, float2(1.0, 1.0)) == 0.0)
+    #if SMAA_EDGE_NO_DISCARD
+        return float2(0.0, 0.0);
+    #else
         discard;
+    #endif
 
     // Calculate right and bottom deltas:
     float3 Cright = SMAASamplePoint(colorTex, offset[1].xy).rgb;

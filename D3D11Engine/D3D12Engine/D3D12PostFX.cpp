@@ -652,7 +652,9 @@ void D3D12GraphicsEngine::AddSmaaPasses( D3D12RenderGraph& graph, INT2 size, std
 			cmdList.SetGraphicsRoot32BitConstants( 0, 9, consts.get(), 0 );
 			const D3D12_CPU_DESCRIPTOR_HANDLE rtv = edges->GetRTV();
 			cmdList.OMSetRenderTargets( 1, &rtv, FALSE, nullptr );
-			cmdList.ClearRenderTargetView( rtv, kSmaaClearZero, 0, nullptr );
+			// The edge pass writes every pixel (SMAA_EDGE_NO_DISCARD), so no clear; on Vulkan a clear before the draw
+			// costs its own render pass. -GPUSMAACLEAR / `igpufixes smaaclear=on` clears anyway (A/B).
+			if ( GpuDebug::SmaaClear() ) cmdList.ClearRenderTargetView( rtv, kSmaaClearZero, 0, nullptr );
 			cmdList.DrawInstanced( 3, 1, 0, 0 );
 			};
 		} );
@@ -685,7 +687,7 @@ void D3D12GraphicsEngine::AddSmaaPasses( D3D12RenderGraph& graph, INT2 size, std
 			cmdList.SetGraphicsRoot32BitConstants( 0, 9, consts.get(), 0 );
 			const D3D12_CPU_DESCRIPTOR_HANDLE rtv = blend->GetRTV();
 			cmdList.OMSetRenderTargets( 1, &rtv, FALSE, nullptr );
-			cmdList.ClearRenderTargetView( rtv, kSmaaClearZero, 0, nullptr );
+			if ( GpuDebug::SmaaClear() ) cmdList.ClearRenderTargetView( rtv, kSmaaClearZero, 0, nullptr );   // writes every pixel
 			cmdList.DrawInstanced( 3, 1, 0, 0 );
 
 			cmdList.TransitionBarrier( blend->GetResource(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
