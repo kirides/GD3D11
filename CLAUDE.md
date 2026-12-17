@@ -167,6 +167,9 @@ cap (top-N, overflow drop) rather than truncating quietly.
 - Experimental features that are not ready for players (world/water tessellation, ground snow, footprints,
   actor snow, water wakes; snow on both renderers) are forced off under `PUBLIC_RELEASE` in `LoadMenuSettings` unless
   `AutomationInput::IsActive()`; follow that pattern for new ones.
+- Never keep a raw `zC*`/`oC*` pointer or a GothicAPI wrapper pointer (`VobInfo*`, `MeshInfo*`, ...) across frames:
+  wrappers are freed on every world load. Keep an `EngineLifetime::Handle` or a `VobWrapperRef` / `WorldMeshRef`
+  (`WrapperRef.h`); `tools/check_engine_pointers.py` (CI) fails on new raw ones.
 - `#ifndef BUILD_SPACER` guards code that must not run in the Spacer (world editor) build.
 - Use `#if DEBUG_D3D11` instead of `#if _DEBUG`; `_DEBUG` is never defined.
 - Some world-load paths (`LoadWorldMeshFromFile`, `CreatezCPolygonsForSections`) are dead code — keep them
