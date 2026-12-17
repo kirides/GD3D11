@@ -543,6 +543,17 @@ struct VobInfo : public BaseVobInfo {
     /** Baked static-light far field in the instance color's spare bytes (StaticLightFarField::PackVob); 0 = none */
     DWORD FarFieldColor = 0;
 
+    /** How much ambient light (sun, sky, GI, baked far field) the original renderer gives this vob, 0 = none ..
+        255 = as GD3D11 lights it anyway (GP_Slot bits, see GpSlotEngineLightBits). Point lights are not scaled, so
+        a torch or light spell still lights it per pixel. Only movers in lightmapped rooms go below 255, see
+        UpdateEngineLight. */
+    uint8_t EngineLight = 255;
+    /** Recomputes EngineLight (main thread: traces rays for indoor movers). */
+    void UpdateEngineLight();
+    /** UpdateEngineLight totals since the last reset (main thread), for the world-load log line. */
+    struct EngineLightStats { size_t Sampled = 0, Limited = 0, Black = 0; double Seconds = 0.0; };
+    static EngineLightStats s_EngineLightStats;
+
     void StorePreviousTransform() {
         PrevWorldMatrix = WorldMatrix;
         HasValidPrevMatrix = true;

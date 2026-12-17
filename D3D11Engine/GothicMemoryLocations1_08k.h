@@ -296,6 +296,7 @@ struct GothicMemoryLocations {
         static const unsigned int Offset_GroundPoly = 0x0AC;
         static const unsigned int DoFrameActivity = 0x006DCC80;
         static const unsigned int GetBBoxLocal = 0x005EDCF0;
+        static const unsigned int CalcStaticLight = 0x005D51E0; // int __fastcall (const zCVob*, zVEC3&)
         static const unsigned int Offset_HomeWorld = 0x0A8;
         static const unsigned int Offset_Type = 0x0A0;
 

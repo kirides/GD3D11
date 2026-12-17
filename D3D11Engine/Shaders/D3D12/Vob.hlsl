@@ -111,10 +111,18 @@ struct VS_IN
     // VobInstanceInfo::{windStrenth, canBeAffectedByPlayer} (@132/@136) — 0 for non-wind-flagged vobs, so the
     // branches below are no-ops for ordinary instances (matches D3D11's per-instance InstanceWind.x/y > 0 gate).
     float2   iwind    : INSTANCE_WINDFLUENCE;
-    // VobInstanceInfo::GP_Slot (@140) — bit 31 is the focus-highlight flag.
+    // VobInstanceInfo::GP_Slot (@140) — bit 31 is the focus-highlight flag, bits 19..27 the engine light (below).
     uint     igpslot  : INSTANCE_GP_SLOT;
 };
-struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; float3 wpos : TEXCOORD3; float3 wnrm : TEXCOORD4; float focus : TEXCOORD5; };
+// light: the original renderer's ambient level for this vob (EngineLightScale); scales everything but point lights.
+struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; float3 wpos : TEXCOORD3; float3 wnrm : TEXCOORD4; float focus : TEXCOORD5; float light : TEXCOORD6; };
+
+// GP_Slot bits 19..27 (kGpSlotEngineLightFlag in ConstantBufferStructs.h): the ambient of an indoor mover the DX7
+// renderer took from its own static-light sample, 0 where no static light reaches it (the Adanos temple trap plates).
+float EngineLightScale( uint gpSlot )
+{
+    return ( gpSlot & ( 1u << 27 ) ) ? ( ( gpSlot >> 19 ) & 0xFFu ) / 255.0 : 1.0;
+}
 
 // VERTEX_PULL: the VS entry points take only the vertex/instance ids and read the arena vertex and the instance record
 // (include/VobVertexPull.hlsl); the body below each entry is shared with the input-assembler variant.
@@ -151,6 +159,7 @@ VS_OUT VSMain( VS_ENTRY_IN e )
     o.wnrm = mul( (float3x3)i.iworld, ApplyVobWindNormal( i.pos, i.nrm, i.iwind, i.iworld, WindGlobalTime ) );
     o.fogDist = distance(worldPos, CamPosWS);
     o.focus = ( i.igpslot >> 31u ) ? 2.0f : 0.0f;
+    o.light = EngineLightScale( i.igpslot );
     return o;
 }
 
@@ -182,6 +191,7 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
     rgb += albedo * ( ( 1.0 - orm.b ) * orm.r * ssao ) * SampleScreenSpaceGI( i.clip.xyz );   // screen-space GI bounce
     rgb *= mad(wet.wetness, 0.8 - 1.0, 1.0);
     rgb = ApplyWetCoat( rgb, wet, i.wpos, shadow, vertLighting, orm.r, ssao );
+    rgb *= i.light;   // the original renderer's ambient level (EngineLightScale); point lights below stay per pixel
     rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask );
     // Opaque-surface SSR (temporal, D3D12 only) — see World.hlsl's PSMain for the full explanation. The
     // weight MUST be PBR_FresnelSchlick, not an ad hoc curve (see EvaluateOpaqueSSR's header comment).
@@ -190,7 +200,7 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
         float3 ssrColor = EvaluateOpaqueSSR( i.wpos, N, V, orm.g, ssrConfidence );
         float3 ssrF0 = lerp( float3( 0.04, 0.04, 0.04 ), albedo, orm.b );
         float3 ssrFresnel = PBR_FresnelSchlick( saturate( dot( N, V ) ), ssrF0 );
-        rgb += ssrColor * ssrConfidence * ssrFresnel;
+        rgb += ssrColor * ssrConfidence * ssrFresnel * i.light;
     }
     rgb *= 1.0f + step( 1.5f, i.focus );   // focus highlight
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
@@ -270,6 +280,7 @@ VS_OUT VSMainAttach( VS_ENTRY_IN e )
     o.wnrm = mul( (float3x3)i.iworld, i.nrm );
     o.fogDist = distance(worldPos, CamPosWS);
     o.focus = ( i.igpslot >> 31u ) ? 2.0f : 0.0f;
+    o.light = 1.0;
     return o;
 }
 
@@ -352,6 +363,7 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     // Static VOB instances carry the static-light far field in their color's spare bytes
     const float4 farField = DecodeVobFarField( i.col );
     const float farFieldWeight = FarFieldWeight( i.wpos, farField.w );
+    rgb *= i.light;   // the original renderer's ambient level (EngineLightScale); point lights below stay per pixel
     rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask, farFieldWeight );
     rgb += FarFieldDiffuse( albedo, orm.b, farField.rgb ) * farFieldWeight;
     // Opaque-surface SSR (temporal, D3D12 only) — see World.hlsl's PSMain for the full explanation. The
@@ -361,7 +373,7 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
         float3 ssrColor = EvaluateOpaqueSSR( i.wpos, N, V, orm.g, ssrConfidence );
         float3 ssrF0 = lerp( float3( 0.04, 0.04, 0.04 ), albedo, orm.b );
         float3 ssrFresnel = PBR_FresnelSchlick( saturate( dot( N, V ) ), ssrF0 );
-        rgb += ssrColor * ssrConfidence * ssrFresnel;
+        rgb += ssrColor * ssrConfidence * ssrFresnel * i.light;
     }
     float3 rDx, rDy;
     ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
@@ -417,6 +429,7 @@ float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
     float shadow = ComputeSunShadowTraced( i.wpos, geomN, i.col.g );
     float ssao = SampleScreenSpaceAO( i.clip.xy );
     float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, i.col.g, shadow, orm.g, orm.b, orm.r, ssao );
+    rgb *= i.light;   // the original renderer's ambient level (EngineLightScale); point lights below stay per pixel
     rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b );
     float3 rDx, rDy;
     ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );

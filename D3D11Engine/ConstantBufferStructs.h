@@ -26,6 +26,15 @@ struct VobInstanceInfo {
     Affine3x4 prevWorld;         // @64
 };
 
+/** GP_Slot bits 19..27 (D3D12/Vulkan): the original renderer's ambient level for an indoor mover, which ZenGin
+    took from its own static-light sample (VobInfo::EngineLight), 0 = none .. 255 = full; point lights stay unscaled. Bit 27 says the level is present;
+    without it the vob is lit as before. Vob.hlsl / VisResolveVob.hlsl decode it (EngineLightScale). */
+inline constexpr DWORD kGpSlotEngineLightFlag = 1u << 27;
+inline constexpr DWORD kGpSlotEngineLightShift = 19;
+inline DWORD GpSlotEngineLightBits( uint8_t level ) {
+    return level == 255 ? 0u : kGpSlotEngineLightFlag | ( DWORD( level ) << kGpSlotEngineLightShift );
+}
+
 /** Upload stride when nothing downstream reads velocity. */
 inline constexpr size_t kVobInstanceStrideNoMotion = offsetof( VobInstanceInfo, prevWorld );
 static_assert( sizeof( VobInstanceInfo ) == 112, "instance layouts + VobCull.hlsl mirror this" );

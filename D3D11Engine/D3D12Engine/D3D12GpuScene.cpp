@@ -271,7 +271,7 @@ void D3D12GpuScene::WriteInstance( uint32_t slot, uint8_t* dst ) const {
             GothicAPI::ProcessVobAnimation( vi->Vob, aniMode, vii );
         }
         gp = ( vi->Vob->GetFlags().StaticVob ? kGpSlotStatic : 0u ) | ( vi->IsIndoorVob ? kGpSlotIndoor : 0u )
-            | ( m_SlotState[slot] == kSlotLive ? 0u : kGpSlotHidden );
+            | ( m_SlotState[slot] == kSlotLive ? 0u : kGpSlotHidden ) | GpSlotEngineLightBits( vi->EngineLight );
     }
     vii.GP_Slot = gp;
     memcpy( dst, &vii, kInstanceBytes );

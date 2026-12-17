@@ -71,6 +71,13 @@ concept HasGetStaticClassDef = requires {
     { T::GetStaticClassDef() } -> std::same_as<const zCClassDef*>;
 };
 
+/** zCVob::CalcStaticLight is known for these builds (G2 2.6 incl. Spacer.NET, G1 1.08k) */
+#if ( defined(BUILD_GOTHIC_2_6_fix) && !defined(BUILD_SPACER) ) || ( defined(BUILD_GOTHIC_1_08k) && !defined(BUILD_1_12F) )
+#define GD_HAVE_VOB_CALC_STATIC_LIGHT 1
+#else
+#define GD_HAVE_VOB_CALC_STATIC_LIGHT 0
+#endif
+
 class zCVob {
 public:
     /** Hooks the functions of this Class */
@@ -283,6 +290,18 @@ public:
         return GetGroundPoly()->GetLightmap() != nullptr;
     }
 
+#if GD_HAVE_VOB_CALC_STATIC_LIGHT
+    /** zCVob::CalcStaticLight: the static light (0..255 per channel) the original renderer lights this vob
+        with. For a static vob or mover in a lightmapped room it sums the static zCVobLights that reach the
+        bbox center, with an occlusion ray per light; otherwise it samples the ground poly. Traces rays:
+        main thread only, and not every frame for many vobs. */
+    float3 CalcStaticLight() const {
+        float3 color = {};
+        reinterpret_cast<int( __fastcall* )( const zCVob*, float3* )>( GothicMemoryLocations::zCVob::CalcStaticLight )( this, &color );
+        return color;
+    }
+#endif
+
     /** Returns the world this vob resists in */
     zCWorld* GetHomeWorld() const {
         return *reinterpret_cast<zCWorld**>(THISPTR_OFFSET( GothicMemoryLocations::zCVob::Offset_HomeWorld ));
@@ -452,3 +471,12 @@ public:
         return reinterpret_cast<zSTRING&( __fastcall* )( const zCVob* )>( GothicMemoryLocations::zCObject::GetObjectName )( this );
     }
 };
+
+#if GD_HAVE_VOB_CALC_STATIC_LIGHT
+class zCMover : public zCVob {
+public:
+    static const zCClassDef* GetStaticClassDef() {
+        return reinterpret_cast<const zCClassDef*>(GothicMemoryLocations::zCClassDef::zCMover);
+    }
+};
+#endif

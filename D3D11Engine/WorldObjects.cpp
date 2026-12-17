@@ -81,6 +81,36 @@ void VobInfo::UpdateState() {
     }
 }
 
+VobInfo::EngineLightStats VobInfo::s_EngineLightStats;
+
+void VobInfo::UpdateEngineLight() {
+    EngineLight = 255;
+#if GD_HAVE_VOB_CALC_STATIC_LIGHT
+    // -GNODX7VOBLIGHT: light every vob as before (A/B of this rule)
+    static const bool disabled = GpuDebug::CommandLineHas( "-GNODX7VOBLIGHT" );
+    if ( disabled ) return;
+    // How the DX7 renderer lights a mover in a lightmapped room (zCRenderLightContainer::CollectLights): the lights
+    // in the BSP leaves it touches whose sphere reaches its bbox become D3D point lights, and its ambient is
+    // 0.15 x zCVob::CalcStaticLight, which sums the static lights in range of the bbox center that a ray reaches.
+    // With a sample of 0 it gets no ambient: the plates of the trap-plate puzzle in the Adanos temple stay black
+    // unless a light spell is near. GD3D11 gave them the full sun/sky/GI ambient. Its point lights already stand
+    // in for DX7's, so only the ambient is scaled. Static vobs take the same CalcStaticLight path, but cellar props
+    // and lightmapped firs then turn into black silhouettes in GD3D11's lighting, so they are left out.
+    if ( IsIndoorVob && Vob && Vob->GetHomeWorld() && Vob->As<zCMover>() ) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const float3 c = Vob->CalcStaticLight();
+        s_EngineLightStats.Seconds += std::chrono::duration<double>( std::chrono::steady_clock::now() - t0 ).count();
+        ++s_EngineLightStats.Sampled;
+        const float lum = 0.299f * c.x + 0.587f * c.y + 0.114f * c.z;
+        constexpr float kFullLightLum = 40.0f;   // full light from about 40 of 255 up, darker below
+        if ( lum < kFullLightLum )
+            EngineLight = static_cast<uint8_t>( std::max( lum, 0.0f ) / kFullLightLum * 254.0f + 0.5f );
+    }
+#endif
+    if ( EngineLight != 255 ) ++s_EngineLightStats.Limited;
+    if ( EngineLight == 0 ) ++s_EngineLightStats.Black;
+}
+
 /** Updates the vobs constantbuffer */
 void SkeletalVobInfo::UpdateVobConstantBuffer(VS_ExConstantBuffer_PerInstance& cb) {
     UpdateState();

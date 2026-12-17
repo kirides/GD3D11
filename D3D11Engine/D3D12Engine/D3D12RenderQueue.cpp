@@ -23,6 +23,7 @@ void D3D12RenderQueue::PushStaticVob(VobInfo* vobInfo)
     vii.color = StaticLightFarField::ComposeInstanceColor( it->GroundColor, it->FarFieldColor, GetStaticLightFarField().IsActive() );
     vii.windStrenth = 0.0f;
     vii.canBeAffectedByPlayer = 0;
+    vii.GP_Slot = GpSlotEngineLightBits( it->EngineLight );
 
     zTAnimationMode aniMode = it->Vob->GetVisualAniMode();
     if ( aniMode != zVISUAL_ANIMODE_NONE ) {

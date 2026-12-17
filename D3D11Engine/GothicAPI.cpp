@@ -2579,6 +2579,7 @@ void GothicAPI::OnVobMoved( zCVob* vob ) {
         vi->LastMovedFrame = FrameNumber;
         vi->FarFieldColor = 0;   // baked at the old position: real lights only from now on
         vi->UpdateState();
+        vi->UpdateEngineLight();   // a trap plate sinking into its pit goes dark, as in the DX7 renderer
         Engine::GraphicsEngine->OnVobMoved( vob );
         Engine::GAPI->GetRendererState().RendererInfo.FrameVobUpdates++;
     } else {
@@ -5268,6 +5269,7 @@ void GothicAPI::CollectVisibleVobs(
             vii.GP_Slot |= playerFocusVob == it->Vob ? 1 << 31 : 0;
             // Bit 30: StaticVob flag, read by the D3D12 point-shadow static-VOB gather (CPU-only, no shader use).
             vii.GP_Slot |= it->Vob->GetFlags().StaticVob ? 1u << 30 : 0;
+            vii.GP_Slot |= GpSlotEngineLightBits( it->EngineLight );
 
             zTAnimationMode aniMode = it->Vob->GetVisualAniMode();
             if ( aniMode != zVISUAL_ANIMODE_NONE ) {
@@ -6018,7 +6020,9 @@ void GothicAPI::BuildBspVobMapCacheHelper( zCBspBase* base ) {
                         if (std::ranges::find_if(bvi.IndoorVobs, sameVob ) == bvi.IndoorVobs.end() ) {
                             v->ParentBSPNodes.push_back( &bvi );
                             bvi.IndoorVobs.push_back( entry );
+                            const bool firstLeaf = !v->IsIndoorVob;
                             v->IsIndoorVob = true;
+                            if ( firstLeaf ) v->UpdateEngineLight();   // traces rays: once per vob, not per leaf
                         }
                     } else if ( v->VisualInfo->MeshSize < vobSmallSize ) {
                         // Only add once
@@ -6216,7 +6220,13 @@ void BspLeafLinearCache::Clear() {
 /** Builds our BspTreeVobMap */
 void GothicAPI::BuildBspVobMapCache() {
     ZoneScopedN( "GothicAPI::BuildBspVobMapCache" );
+    VobInfo::s_EngineLightStats = {};
     BuildBspVobMapCacheHelper( LoadedWorldInfo->BspTree->GetRootNode() );
+    {
+        const VobInfo::EngineLightStats& st = VobInfo::s_EngineLightStats;
+        Logging::Inf( "DX7 vob light: {} indoor movers sampled in {:.1f} ms; {} get less ambient, {} none",
+            st.Sampled, st.Seconds * 1000.0, st.Limited, st.Black );
+    }
     BuildBspLeafLinearCache();
 
     // Needs the BspInfo mirror tree above to exist - it tags the leafs with their sector ids.
