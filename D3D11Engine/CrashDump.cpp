@@ -133,7 +133,7 @@ namespace CrashDump {
 
         /** Filters set after ours (the game's CRT sets one at startup) run after the dump instead of replacing it. */
         LPTOP_LEVEL_EXCEPTION_FILTER WINAPI HookedSetFilter( LPTOP_LEVEL_EXCEPTION_FILTER filter ) {
-            return static_cast<LPTOP_LEVEL_EXCEPTION_FILTER>(
+            return reinterpret_cast<LPTOP_LEVEL_EXCEPTION_FILTER>(
                 InterlockedExchangePointer( reinterpret_cast<void* volatile*>( &g_next ), reinterpret_cast<void*>( filter ) ) );
         }
 
