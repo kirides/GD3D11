@@ -41,6 +41,8 @@ public:
     /** False when nothing ran (no size yet, or Init failed) - outputRTV is then untouched. */
     bool Render(ID3D11ShaderResourceView* inputSRV, ID3D11RenderTargetView* outputRTV, TexturePool* pool);
     void ReleaseResources();
+    /** SMAA preset, 0 low .. 3 ultra (GothicRendererSettings::SmaaQuality); a change recompiles the shaders. */
+    void SetQuality( int quality );
 
 private:
     struct SMAAConstants {
@@ -53,7 +55,7 @@ private:
 
     // Shaders
     Microsoft::WRL::ComPtr<ID3D11VertexShader> m_vsEdge;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader>  m_psLumaEdge; // Or ColorEdge
+    Microsoft::WRL::ComPtr<ID3D11PixelShader>  m_psEdge; // colour edge detection
 
     Microsoft::WRL::ComPtr<ID3D11VertexShader> m_vsBlend;
     Microsoft::WRL::ComPtr<ID3D11PixelShader>  m_psBlend;
@@ -76,6 +78,7 @@ private:
     int m_width;
     int m_height;
     bool m_recreate = true;
+    int m_quality = 3;   // SMAA_QUALITY, see SetQuality
     std::wstring m_shaderPath;
     std::wstring m_areaTexPath;
     std::wstring m_searchTexPath;

@@ -647,7 +647,7 @@ struct GothicRendererSettings {
         _AA_NUM_MODES
     };
 
-    // D3D12/Vulkan SMAA quality: selects SMAA_PRESET_* in Shaders/D3D12/SMAA.hlsl (D3D11 keeps its own HIGH).
+    // SMAA quality: selects SMAA_PRESET_* in Shaders/SMAA_Wrapper.hlsl (D3D11) and Shaders/D3D12/SMAA.hlsl.
     enum E_SmaaQuality {
         SMAA_QUALITY_LOW = 0,
         SMAA_QUALITY_MEDIUM = 1,

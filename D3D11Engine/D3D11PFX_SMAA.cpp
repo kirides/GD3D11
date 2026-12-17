@@ -6,6 +6,7 @@
 #include "D3D11GraphicsEngine.h"
 #include "D3D11PfxRenderer.h"
 #include "GothicAPI.h"
+#include "GothicGraphicsState.h"
 
 D3D11PFX_SMAA::D3D11PFX_SMAA( D3D11PfxRenderer* rnd ) : D3D11PFX_Effect( rnd ) {
     Init();
@@ -38,6 +39,8 @@ bool D3D11PFX_SMAA::RenderPostFX( const Microsoft::WRL::ComPtr<ID3D11ShaderResou
     Microsoft::WRL::ComPtr<ID3D11DepthStencilView> OldDSV;
 
     pContext->OMGetRenderTargets( 1, OldRTV.GetAddressOf(), OldDSV.GetAddressOf() );
+
+    m_Native->SetQuality( static_cast<int>( Engine::GAPI->GetRendererState().RendererSettings.SmaaQuality ) );
 
     // No pre-fill in either path: SMAA's neighbourhood-blending pass writes every pixel of its target
     // with blending off.

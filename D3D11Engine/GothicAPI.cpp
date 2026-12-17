@@ -7363,7 +7363,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         }
 
         s.SharpenFactor = GetPrivateProfileFloatA( "SMAA", "SharpenFactor", 0.30f, ini );
-        // 0 low .. 3 ultra (D3D12/Vulkan only); anything else falls back to the default
+        // 0 low .. 3 ultra; anything else falls back to the default
         {
             const int q = GetPrivateProfileIntA( "SMAA", "Quality", (int)ds.SmaaQuality, ini.c_str() );
             s.SmaaQuality = ( q >= 0 && q <= 3 ) ? (GothicRendererSettings::E_SmaaQuality)q : ds.SmaaQuality;

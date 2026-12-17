@@ -15,25 +15,26 @@ bool D3D11SMAA::Init()
 
     // 1. Compile Shaders
     // Edge Detection
-    std::vector<D3D_SHADER_MACRO> noMacros{};
-    if (FAILED(D3D11ShaderManager::CompileShaderFromFile(m_shaderPath.c_str(), "EdgeDetectionVS", "vs_5_0", &blob, noMacros))) return false;
+    static const char* const sQuality[] = { "0", "1", "2", "3" };
+    std::vector<D3D_SHADER_MACRO> macros{ { "SMAA_QUALITY", sQuality[std::clamp( m_quality, 0, 3 )] } };
+    if (FAILED(D3D11ShaderManager::CompileShaderFromFile(m_shaderPath.c_str(), "EdgeDetectionVS", "vs_5_0", &blob, macros))) return false;
     m_device->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, m_vsEdge.GetAddressOf());
 
-    if (FAILED(D3D11ShaderManager::CompileShaderFromFile(m_shaderPath.c_str(), "LumaEdgeDetectionPS", "ps_5_0", &blob, noMacros))) return false;
-    m_device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, m_psLumaEdge.GetAddressOf());
+    if (FAILED(D3D11ShaderManager::CompileShaderFromFile(m_shaderPath.c_str(), "ColorEdgeDetectionPS", "ps_5_0", &blob, macros))) return false;
+    m_device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, m_psEdge.GetAddressOf());
 
     // Blending Weight
-    if (FAILED(D3D11ShaderManager::CompileShaderFromFile(m_shaderPath.c_str(), "BlendingWeightCalculationVS", "vs_5_0", &blob, noMacros))) return false;
+    if (FAILED(D3D11ShaderManager::CompileShaderFromFile(m_shaderPath.c_str(), "BlendingWeightCalculationVS", "vs_5_0", &blob, macros))) return false;
     m_device->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, m_vsBlend.GetAddressOf());
 
-    if (FAILED(D3D11ShaderManager::CompileShaderFromFile(m_shaderPath.c_str(), "BlendingWeightCalculationPS", "ps_5_0", &blob, noMacros))) return false;
+    if (FAILED(D3D11ShaderManager::CompileShaderFromFile(m_shaderPath.c_str(), "BlendingWeightCalculationPS", "ps_5_0", &blob, macros))) return false;
     m_device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, m_psBlend.GetAddressOf());
 
     // Neighborhood Blending
-    if (FAILED(D3D11ShaderManager::CompileShaderFromFile(m_shaderPath.c_str(), "NeighborhoodBlendingVS", "vs_5_0", &blob, noMacros))) return false;
+    if (FAILED(D3D11ShaderManager::CompileShaderFromFile(m_shaderPath.c_str(), "NeighborhoodBlendingVS", "vs_5_0", &blob, macros))) return false;
     m_device->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, m_vsNeighbor.GetAddressOf());
 
-    if (FAILED(D3D11ShaderManager::CompileShaderFromFile(m_shaderPath.c_str(), "NeighborhoodBlendingPS", "ps_5_0", &blob, noMacros))) return false;
+    if (FAILED(D3D11ShaderManager::CompileShaderFromFile(m_shaderPath.c_str(), "NeighborhoodBlendingPS", "ps_5_0", &blob, macros))) return false;
     m_device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, m_psNeighbor.GetAddressOf());
 
     // 2. Load Textures
@@ -153,7 +154,7 @@ bool D3D11SMAA::Render(ID3D11ShaderResourceView* inputSRV,
     m_context->OMSetRenderTargets(1, edgesTex->GetRenderTargetView().GetAddressOf(), nullptr);
     
     m_context->VSSetShader(m_vsEdge.Get(), nullptr, 0);
-    m_context->PSSetShader(m_psLumaEdge.Get(), nullptr, 0);
+    m_context->PSSetShader(m_psEdge.Get(), nullptr, 0);
     
     // Bind Input Color to Slot t0
     m_context->PSSetShaderResources(0, 1, &inputSRV);
@@ -203,10 +204,16 @@ bool D3D11SMAA::Render(ID3D11ShaderResourceView* inputSRV,
     m_context->PSSetShaderResources(0, 3, nullSRVs);
 
     // This class binds IA/VS/PS directly on the shared context, not through D3D11PipelineStateCache
-    // (it owns its own m_vsEdge/m_psLumaEdge/... rather than the engine's ShaderManager shaders), so
+    // (it owns its own m_vsEdge/m_psEdge/... rather than the engine's ShaderManager shaders), so
     // the cache has no idea any of this happened. Forget what it believed was bound.
     D3D11PipelineStateCache::InvalidateAll();
     return true;
+}
+
+void D3D11SMAA::SetQuality( int quality ) {
+    if ( quality == m_quality ) return;
+    m_quality = quality;
+    ReleaseResources();   // the next Render compiles the shaders with the new preset
 }
 
 void D3D11SMAA::ReleaseResources() {
@@ -217,7 +224,7 @@ void D3D11SMAA::ReleaseResources() {
     
     // clear any resource used by this
     m_vsEdge.Reset();
-    m_psLumaEdge.Reset();
+    m_psEdge.Reset();
     m_vsBlend.Reset();
     m_psBlend.Reset();
     m_vsNeighbor.Reset();

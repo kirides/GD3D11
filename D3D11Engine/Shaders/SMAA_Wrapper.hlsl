@@ -4,8 +4,21 @@
 // using SMAA_CUSTOM_SL to avoid sampler redefinition conflicts.
 // ---------------------------------------------------
 
-// 1. Configuration
-#define SMAA_PRESET_HIGH // Adjust: LOW, MEDIUM, HIGH, ULTRA
+// 1. Configuration. SMAA_QUALITY (0 low, 1 medium, 2 high, 3 ultra) is the renderer's SmaaQuality setting,
+// passed by D3D11SMAA::Init (D3D12: D3D12ShaderBackend, Shaders/D3D12/SMAA.hlsl). Default ULTRA: threshold
+// 0.05, 32 orthogonal / 16 diagonal search steps, so long shallow edges (roof lines, fences) resolve fully.
+#ifndef SMAA_QUALITY
+#define SMAA_QUALITY 3
+#endif
+#if SMAA_QUALITY == 0
+#define SMAA_PRESET_LOW
+#elif SMAA_QUALITY == 1
+#define SMAA_PRESET_MEDIUM
+#elif SMAA_QUALITY == 2
+#define SMAA_PRESET_HIGH
+#else
+#define SMAA_PRESET_ULTRA
+#endif
 #define SMAA_CUSTOM_SL    // We will define the macros manually below
 
 // ---------------------------------------------------
@@ -110,8 +123,10 @@ VS_NeighborOut NeighborhoodBlendingVS(uint id : SV_VertexID) {
 // 6. Entry Points (Pixel Shaders)
 // ---------------------------------------------------
 
-float4 LumaEdgeDetectionPS(VS_EdgeOut input) : SV_TARGET {
-    return float4(SMAALumaEdgeDetectionPS(input.Tex, input.Offsets, colorTex), 0, 0);
+// Colour edge detection: max per-channel delta instead of luma, so edges between colours of equal
+// luma (foliage against sky, coloured cloth) are detected too.
+float4 ColorEdgeDetectionPS(VS_EdgeOut input) : SV_TARGET {
+    return float4(SMAAColorEdgeDetectionPS(input.Tex, input.Offsets, colorTex), 0, 0);
 }
 
 float4 BlendingWeightCalculationPS(VS_BlendOut input) : SV_TARGET {

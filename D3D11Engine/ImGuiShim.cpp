@@ -3001,9 +3001,9 @@ void RenderAdvancedColumn4( GothicRendererSettings& settings, GothicAPI* gapi ) 
                 } ) ) {
                 ImGui::EndCombo();
             }
-            if ( Engine::GraphicsEngine->GetBackendAPI() != EGraphicsEngineBackend::D3D11 ) {
-                // Compiled into the SMAA shaders: the D3D12 engine sees the shader settings key change and reloads
-                // (only SMAA.hlsl takes the macro, every other shader comes back from the cache).
+            {
+                // Compiled into the SMAA shaders: D3D11's SMAA recompiles its own three passes on the next frame, the
+                // D3D12 engine sees the shader settings key change and reloads (only SMAA.hlsl takes the macro).
                 constexpr ListItem<GothicRendererSettings::E_SmaaQuality> smaaQuality[] = {
                     {"Low", GothicRendererSettings::E_SmaaQuality::SMAA_QUALITY_LOW, "Threshold 0.15, 4 search steps, no diagonal/corner detection"},
                     {"Medium", GothicRendererSettings::E_SmaaQuality::SMAA_QUALITY_MEDIUM, "Threshold 0.1, 8 search steps, no diagonal/corner detection"},
