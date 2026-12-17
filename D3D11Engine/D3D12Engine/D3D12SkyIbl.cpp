@@ -214,6 +214,8 @@ void D3D12GraphicsEngine::UploadSkyIblConstants() {
     cb.Intensity = set.SkyIblIntensity * kSkyIblNormalize * set.ShadowStrength;
 
     memcpy( m_ShadowCBMapped[m_FrameIndex] + kSkyIblCbOffset, &cb, sizeof( cb ) );
+    m_FrameSkyIrradianceIndex = cb.IrradianceIndex;
+    m_FrameSkyIblIntensity = cb.Intensity;
 }
 
 void D3D12GraphicsEngine::RenderSkyIBL() {

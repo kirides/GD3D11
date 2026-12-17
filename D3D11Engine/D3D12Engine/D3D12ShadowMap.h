@@ -116,6 +116,9 @@ public:
     // it already holds and its matrices stay frozen so the lit pass keeps sampling it correctly.
     bool ShouldUpdateCascade( UINT cascade ) const { return m_ShouldUpdateCascade[cascade]; }    // World-space direction TOWARD the sun (this frame, temporally smoothed). Read by the sky-IBL pass.
     const DirectX::XMFLOAT3& GetSunDirWS() const { return m_SunDirWS; }
+    // This frame's directional light as the ShadowCB holds it (sun or moon), for passes without that CB
+    struct SunLight { DirectX::XMFLOAT3 Color = { 1.0f, 1.0f, 1.0f }; float Intensity = 0.0f; float Ambient = 0.0f; };
+    const SunLight& GetSunLight() const { return m_SunLight; }
     const Frustum* CascadeFrusta() const { return m_CascadeFrustum; }
     // The rain shadowmap (D3D12Rain.cpp) renders its own single-slice depth map with the same normal-Z
     // caster state, so it reuses these PSOs rather than duplicating them — the VOB one likewise submits
@@ -218,6 +221,7 @@ private:
     float               m_CascadeTexelWorld[kShadowCascades] = {};  // world units / shadow texel (sampling normal bias)
 
     DirectX::XMFLOAT3 m_SunDirWS = { 0.0f, 1.0f, 0.0f };
+    SunLight m_SunLight;   // sRGB color, intensity and flat ambient strength written to the ShadowCB
     // Light direction after SmoothShadowCameraUpdate's lerp + quantize
     DirectX::XMFLOAT3 m_SmoothedSunDir = { 0.0f, 1.0f, 0.0f };
     bool m_SunDirInitialized = false;

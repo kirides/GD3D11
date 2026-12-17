@@ -971,6 +971,7 @@ void D3D12ShadowMap::UploadSamplingConstants( bool sunUp ) {
 	cb.SkyOccStrength = std::clamp( set.SkyOcclusionStrength, 0.0f, 1.0f );
 	cb.SunSpecularEnabled = ( set.SpecularHighlightsFlags & GothicRendererSettings::SH_SUN ) ? 1.0f : 0.0f;
 	memcpy( mapped, &cb, sizeof( cb ) );
+	m_SunLight = { cb.SunColor, cb.SunIntensity, cb.AmbientStrength };
 }
 
 

@@ -20,6 +20,11 @@ struct TransparentReflectionFrame {
     float ProjA;
     float ProjB;
     float2 ViewportSize;
+    uint RtScene;
+    float3 SunDir;
+    float Ambient;
+    float3 SunRadiance;
+    uint IrradianceIndex;
 };
 
 TransparentReflectionFrame LoadTransparentReflectionFrame( uint index )
@@ -36,6 +41,11 @@ TransparentReflectionFrame LoadTransparentReflectionFrame( uint index )
     f.ProjA = cb.ReflProjA;
     f.ProjB = cb.ReflProjB;
     f.ViewportSize = cb.ReflViewportSize;
+    f.RtScene = cb.ReflRtScene;
+    f.SunDir = cb.ReflSunDir;
+    f.Ambient = cb.ReflAmbient;
+    f.SunRadiance = cb.ReflSunRadiance;
+    f.IrradianceIndex = cb.ReflIrradianceIndex;
     return f;
 }
 
@@ -146,6 +156,7 @@ float3 TraceTransparentReflection( TransparentReflectionFrame f, uint sceneIndex
 #define TREFL_COLD_TINT     float3( 0.80, 0.90, 1.0 )
 #define TREFL_DARKEN        0.75
 #define TREFL_MIN_WEIGHT    0.10
+#define TREFL_RT_ROUGHNESS  0.06      // radius of the ray-traced reflection cone
 #define TREFL_MAX_WEIGHT    0.85
 
 float3 TReflSky( TransparentReflectionFrame f, float3 dir, float mip, uint legacyCube, SamplerState smpWrap )
@@ -163,6 +174,97 @@ float3 TReflSky( TransparentReflectionFrame f, float3 dir, float mip, uint legac
     return 0.0;
 }
 
+#if RT_TRANSPARENT_REFLECT
+// Ray-traced reflections against the frame's scene (D3D12RayTracing::PixelScene; NPCs included). Hits the camera
+// sees take the lit backdrop, so point lights reach them; the rest get sun + sky. Needs World.hlsl's smp.
+static uint g_TReflRtScene;
+#define RT_SCENE_HEAP_BASE ( g_TReflRtScene - 1u )
+#define RT_SCENE_SAMPLER smp
+#include "RtScene.hlsl"
+#undef RT_SCENE_HEAP_BASE
+#undef RT_SCENE_SAMPLER
+
+#define TREFL_RT_CONE 0.0015   // radians per unit of travel for texture LOD, about a pixel at 1080p
+
+float3 TReflShadeRtHit( TransparentReflectionFrame f, uint sceneIndex, float3 origin, float3 dir, float t, uint instanceId,
+    uint instanceIndex, uint geometry, uint primitive, float2 bary, float3x4 objectToWorld, float viewDistance, float2 pixel )
+{
+    const float3 wpos = origin + dir * t;
+    float2 uv;
+    float hitZ;
+    if ( TReflProject( f, wpos, uv, hitZ ) && all( uv > 0.002 ) && all( uv < 0.998 ) )
+    {
+        if ( abs( TReflSceneZ( f, uv ) - hitZ ) < max( 30.0, hitZ * 0.015 ) )
+            return TReflBlurredScene( f, sceneIndex, uv, TREFL_BLUR * t / max( viewDistance + t, 1.0 ), pixel );
+    }
+
+    Tri tri = FetchTri( instanceId, instanceIndex, geometry, primitive );
+    float3 N = normalize( mul( (float3x3)objectToWorld, cross( tri.p[1] - tri.p[0], tri.p[2] - tri.p[0] ) ) );
+    if ( dot( N, dir ) > 0.0 ) N = -N;
+    const float light = tri.light[0] + bary.x * ( tri.light[1] - tri.light[0] ) + bary.y * ( tri.light[2] - tri.light[0] );
+
+    float3 albedo = float3( 0.10, 0.075, 0.05 );
+    [branch] if ( ( tri.material & kMatNoTexture ) == 0u )
+    {
+        Texture2D tex = GD_HEAP_NONUNIFORM( tri.material & kMatSlotMask );
+        const float lod = max( TextureLod( tri, tex, TREFL_RT_CONE * ( viewDistance + t ), abs( dot( N, dir ) ) ), 0.0 );
+        albedo = SrgbToLinear( tex.SampleLevel( smp, InterpUV( tri, bary ), lod ).rgb );
+        const float lum = dot( albedo, float3( 0.2126, 0.7152, 0.0722 ) );
+        albedo = saturate( albedo * lerp( 1.0, 1.0 / max( sqrt( lum + 1e-4 ), 0.2 ), 0.5 ) );   // the lit passes' de-lighting
+    }
+
+    float3 ambient = albedo * f.Ambient * light;
+    [branch] if ( f.IrradianceIndex != 0xFFFFFFFFu )
+    {
+        TextureCube irr = GD_HEAP( f.IrradianceIndex );
+        ambient = irr.SampleLevel( smp, N, 0 ).rgb * albedo * f.Ambient * lerp( 1.0, light, 0.5 );
+    }
+    float3 direct = 0.0;
+    const float NdotL = saturate( dot( N, f.SunDir ) );
+    [branch] if ( NdotL > 0.0 && any( f.SunRadiance > 0.0 ) )
+    {
+        RayDesc sunRay;
+        sunRay.Origin = wpos + N * 4.0;
+        sunRay.Direction = f.SunDir;
+        sunRay.TMin = 0.0;
+        sunRay.TMax = 60000.0;
+        direct = albedo * ( 1.0 / 3.14159265 ) * f.SunRadiance * NdotL * TraceVisibility( sunRay, 0xFF, false, 1.0 );
+    }
+    return ambient + direct;
+}
+
+// Nearest hit along the reflection ray, alpha-tested foliage included; confidence 0 on a miss.
+float3 TraceTransparentReflectionRt( TransparentReflectionFrame f, uint sceneIndex, float3 wpos, float3 N, float3 dir,
+    float viewDistance, float2 pixel, out float confidence, out float hitDistance )
+{
+    confidence = 0.0;
+    hitDistance = TREFL_MAX_DISTANCE;
+    g_TReflRtScene = f.RtScene;
+
+    RayDesc ray;
+    ray.Origin = wpos + N * 2.0;
+    ray.Direction = dir;
+    ray.TMin = 1.0;
+    ray.TMax = TREFL_MAX_DISTANCE;
+    RayQuery<RAY_FLAG_NONE> q;
+    q.TraceRayInline( Scene, RAY_FLAG_NONE, 0xFF, ray );
+    while ( q.Proceed() )
+    {
+        if ( q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE ) continue;
+        Tri t = FetchTri( q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex() );
+        if ( PassesAlphaThreshold( t, q.CandidateTriangleBarycentrics(), TREFL_RT_CONE * ( viewDistance + q.CandidateTriangleRayT() ), 0.0, 0.5 ) )
+            q.CommitNonOpaqueTriangleHit();
+    }
+    if ( q.CommittedStatus() != COMMITTED_TRIANGLE_HIT ) return 0.0;
+
+    hitDistance = q.CommittedRayT();
+    confidence = saturate( ( TREFL_MAX_DISTANCE - hitDistance ) / ( TREFL_MAX_DISTANCE * 0.15 ) );
+    return min( TReflShadeRtHit( f, sceneIndex, ray.Origin, dir, hitDistance, q.CommittedInstanceID(), q.CommittedInstanceIndex(),
+        q.CommittedGeometryIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(), q.CommittedObjectToWorld3x4(),
+        viewDistance, pixel ), TREFL_MAX_RADIANCE );
+}
+#endif
+
 // Linear reflected radiance and its blend weight. iceColor: the surface texel, linear. legacyCube (sRGB,
 // 0xFFFFFFFF = none) stands in for the sky cube when that is unavailable.
 float4 TransparentReflection( uint frameIndex, float3 wpos, float3 N, float3 iceColor, float2 pixel,
@@ -178,7 +280,25 @@ float4 TransparentReflection( uint frameIndex, float3 wpos, float3 N, float3 ice
     const float3 sky = TReflSky( f, R, f.SkyMip + TREFL_SKY_MIP, legacyCube, smpWrap );
     float3 rgb = sky;
     float hitDistance = TREFL_MAX_DISTANCE;
-    [branch] if ( f.Steps > 0 && f.DepthIndex != 0xFFFFFFFFu && tf.OpaqueSceneIndex != 0xFFFFFFFFu )
+    bool traced = false;
+#if RT_TRANSPARENT_REFLECT
+    [branch] if ( f.RtScene != 0u && f.DepthIndex != 0xFFFFFFFFu && tf.OpaqueSceneIndex != 0xFFFFFFFFu )
+    {
+        // A small per-pixel cone: the frosted blur for hits the backdrop can't blur (TAA smooths the grain)
+        const float a = 6.2831853 * frac( 52.9829189 * frac( dot( pixel, float2( 0.06711056, 0.00583715 ) ) ) );
+        const float r = TREFL_RT_ROUGHNESS * sqrt( frac( dot( pixel, float2( 0.7548777, 0.5698403 ) ) ) );
+        const float3 T = normalize( abs( R.y ) < 0.99 ? cross( R, float3( 0.0, 1.0, 0.0 ) ) : cross( R, float3( 1.0, 0.0, 0.0 ) ) );
+        float3 rough = normalize( R + ( T * cos( a ) + cross( R, T ) * sin( a ) ) * r );
+        if ( dot( rough, N ) < 0.02 ) rough = R;
+        float confidence;
+        const float3 hit = TraceTransparentReflectionRt( f, tf.OpaqueSceneIndex, wpos, N, rough, length( f.CameraPos - wpos ), pixel,
+            confidence, hitDistance );
+        rgb = lerp( sky, hit, confidence );
+        hitDistance = lerp( TREFL_MAX_DISTANCE, hitDistance, confidence );
+        traced = true;
+    }
+#endif
+    [branch] if ( !traced && f.Steps > 0 && f.DepthIndex != 0xFFFFFFFFu && tf.OpaqueSceneIndex != 0xFFFFFFFFu )
     {
         float confidence;
         const float3 hit = TraceTransparentReflection( f, tf.OpaqueSceneIndex, wpos, R, TREFL_BLUR, pixel, confidence, hitDistance );

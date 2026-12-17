@@ -39,7 +39,11 @@ struct TransparencyFrameData {
     float ReflProjA;         // linear depth = ReflProjB / ( raw - ReflProjA )
     float2 ReflViewportSize;
     float ReflProjB;
-    float ReflPad;
+    uint ReflRtScene;        // D3D12RayTracing::PixelScene + 1, 0 = screen space only
+    float3 ReflSunDir;       // toward the sun (or moon), for ray-traced hits off screen
+    float ReflAmbient;       // the sky irradiance's scale, or the flat ambient without it
+    float3 ReflSunRadiance;  // linear color * intensity
+    uint ReflIrradianceIndex;   // sky-IBL irradiance cube, 0xFFFFFFFF = flat ambient
 };
 
 struct TransparencyWeather {

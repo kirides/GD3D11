@@ -740,6 +740,7 @@ public:
         Microsoft::WRL::ComPtr<ID3DBlob>            FoamPsBlob;     // PSTransparentFoam
         Microsoft::WRL::ComPtr<ID3DBlob>            PortalPsBlob;   // PSTransparentPortal
         Microsoft::WRL::ComPtr<ID3DBlob>            EnvPsBlob;      // PSTransparentEnv
+        bool EnvRayQuery = false;   // EnvPsBlob traces reflections inline (RT_TRANSPARENT_REFLECT)
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthFillPSO;
         std::unordered_map<uint32_t, Microsoft::WRL::ComPtr<Rhi::PipelineState>> BlendPipelines; // key = BlendKey | kind<<29 | depthWrite<<31
         // [Debug] VertexPulling A/B twins, same keys (see WorldPipeline::PullRootParam).
