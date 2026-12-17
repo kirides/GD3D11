@@ -907,6 +907,16 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
       <AdditionalOptions>/Zc:inline /Zc:throwingNew /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
   </ItemDefinitionGroup>
+  <!-- Headers included with <angle brackets> (SDK, STL, vcpkg, include/, vendor/) are external: /analyze skips them.
+       Their warnings stay at the project level (/external:W3), so only analysis findings in code we don't own go away.
+       Every TU re-analyzed the inline code of the SDK/STL/vcpkg headers it pulled in (~4% of an /analyze build's compile CPU). -->
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <TreatAngleIncludeAsExternal>true</TreatAngleIncludeAsExternal>
+      <ExternalWarningLevel>Level3</ExternalWarningLevel>
+      <DisableAnalyzeExternal>true</DisableAnalyzeExternal>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <!-- Third-party sources (the PrecompiledHeader=NotUsing items) are never analyzed: nobody acts on /analyze findings in
        vendored code, and that batch runs alone between pch.cpp and the main batch, so its analysis was pure wall time. -->
   <!-- /p:GD3D11_DISABLE_ANALYZE=true (or the same env var) skips /analyze in every config; roughly halves release build time. -->
