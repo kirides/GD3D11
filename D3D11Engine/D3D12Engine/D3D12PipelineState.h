@@ -618,6 +618,9 @@ public:
         Microsoft::WRL::ComPtr<ID3DBlob>            UpsamplePsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> HalfPSO;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> UpsamplePSO;
+        // The viewer's sky visibility once per frame (PSViewerSkyVis -> 1x1 R32F). Same root signature.
+        Microsoft::WRL::ComPtr<ID3DBlob>            SkyVisPsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> SkyVisPSO;
     };
 
     // Low clouds (Shaders/D3D12/LowClouds.hlsl): half-res compute march + fullscreen premultiplied composite.

@@ -640,7 +640,11 @@ namespace AutomationInput {
                         const int v = val == "on" ? 0 : val == "off" ? 1 : val == "default" ? -1 : -2;
                         r = v == -2 ? "ERR fogedge on|off|default" : "OK";
                         if ( v != -2 ) GpuDebug::FogEdgeFullOverride().store( v );
-                    } else r = "ERR unknown " + key + " (fog, smaa, rows, fogedge)";
+                    } else if ( key == "skyvis" ) {   // fog viewer sky visibility once per frame (on) or per pixel (off)
+                        const int v = val == "on" ? 1 : val == "off" ? 0 : val == "default" ? -1 : -2;
+                        r = v == -2 ? "ERR skyvis on|off|default" : "OK";
+                        if ( v != -2 ) GpuDebug::FogSkyVisOnceOverride().store( v );
+                    } else r = "ERR unknown " + key + " (fog, smaa, rows, fogedge, skyvis)";
                     if ( r != "OK" ) return r;
                 }
                 return "OK";

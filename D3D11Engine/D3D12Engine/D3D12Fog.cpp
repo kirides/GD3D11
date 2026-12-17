@@ -34,11 +34,13 @@ namespace {
         UINT Flags;
         UINT HalfIndex;        // PSUpsample: the half-resolution fog's SRV
         UINT HalfDepthIndex;   // PSUpsample: the half-resolution log2 view distance
-        UINT Pad[3];
+        UINT SkyVisIndex;      // kFogFlagSkyVisTex: this frame's viewer sky visibility (1x1 R32F)
+        UINT Pad[2];
     };
     constexpr UINT kFogFlagHeightFog = 1u;
     constexpr UINT kFogFlagGodRays = 2u;
     constexpr UINT kFogFlagEdgeFull = 4u;
+    constexpr UINT kFogFlagSkyVisTex = 8u;
 
     // TransparencyFrameData in Shaders/D3D12/include/TransparencyFog.hlsl, field for field.
     struct TransparencyFrameCB {
@@ -519,6 +521,38 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
     // onto the scene and adds the god rays at full resolution (HeightFog.hlsl PSFogHalf / PSUpsample).
     const bool halfRes = heightFog && settings.DebugSettings.FeatureSet.HalfResFog
         && m_Pipelines.Fog.HalfPSO && m_Pipelines.Fog.UpsamplePSO && m_Resolution.x >= 4 && m_Resolution.y >= 4;
+    // The viewer's sky visibility (9 rain-map lookups) is the same for every pixel: one 1x1 draw per frame, read by
+    // the fog passes as a constant (HeightFog.hlsl PSViewerSkyVis). -GPUNOFOGSKYVIS / `igpufixes skyvis=off` = per pixel.
+    RGResourceHandle skyVisHandle = RG_INVALID_HANDLE;
+    if ( heightFog && m_Pipelines.Fog.SkyVisPSO && GpuDebug::FogSkyVisOnce() ) {
+        graph.AddPass( RG_PASS_NAME( "Fog Sky Visibility" ), [&]( D3D12RGBuilder& builder, D3D12RenderPass& pass ) {
+            skyVisHandle = builder.CreateTexture( { 1u, 1u, static_cast<int>( DXGI_FORMAT_R32_FLOAT ), L"FogSkyVis", 0u },
+                D3D12_RESOURCE_STATE_RENDER_TARGET );
+            pass.m_executeCallback = [this, skyVisHandle]( const D3D12RenderGraph& g, D3D12CmdList& cmdList ) {
+                D3D12RenderTarget* target = g.GetPhysicalTexture( skyVisHandle );
+                if ( !target ) return;
+                const D3D12_VIEWPORT vp = { 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f };
+                const D3D12_RECT     sc = { 0, 0, 1, 1 };
+                cmdList.RSSetViewports( 1, &vp );
+                cmdList.RSSetScissorRects( 1, &sc );
+                const D3D12_CPU_DESCRIPTOR_HANDLE rtv = target->GetRTV();
+                cmdList.OMSetRenderTargets( 1, &rtv, FALSE, nullptr );
+                cmdList.IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+                cmdList.IASetVertexBuffers( 0, 0, nullptr );
+                FogCompositeConsts consts = {};
+                consts.DepthIndex = m_DepthSrvSlot;
+                consts.Flags = kFogFlagHeightFog;
+                cmdList.SetPipelineState( m_Pipelines.Fog.SkyVisPSO.Get() );
+                cmdList.SetGraphicsRootSignature( m_Pipelines.Fog.CompositeRootSig.Get() );
+                cmdList.SetGraphicsRootConstantBufferView( 0, m_FogCBGpu[m_FrameIndex] );
+                cmdList.SetGraphicsRootConstantBufferView( 1, m_FogCBGpu[m_FrameIndex] + kFogAtmosphereCbOffset );
+                cmdList.SetGraphicsRoot32BitConstants( 2, 8, &consts, 0 );
+                cmdList.SetGraphicsRootConstantBufferView( 3, m_ShadowCBGpu[m_FrameIndex] );
+                cmdList.DrawInstanced( 3, 1, 0, 0 );
+                };
+            } );
+    }
+
     RGResourceHandle halfHandle = RG_INVALID_HANDLE;
     RGResourceHandle halfDepthHandle = RG_INVALID_HANDLE;
     if ( halfRes ) {
@@ -529,7 +563,8 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
             halfDepthHandle = builder.CreateTexture( { static_cast<uint32_t>( halfSize.x ), static_cast<uint32_t>( halfSize.y ),
                 static_cast<int>( DXGI_FORMAT_R16_FLOAT ), L"FogHalfDepth", 0u }, D3D12_RESOURCE_STATE_RENDER_TARGET );
             builder.Read( ImportSceneDepth( graph ), kDepthRead );
-            pass.m_executeCallback = [this, halfHandle, halfDepthHandle, halfSize]( const D3D12RenderGraph& g, D3D12CmdList& cmdList ) {
+            if ( skyVisHandle != RG_INVALID_HANDLE ) builder.Read( skyVisHandle, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+            pass.m_executeCallback = [this, halfHandle, halfDepthHandle, halfSize, skyVisHandle]( const D3D12RenderGraph& g, D3D12CmdList& cmdList ) {
                 D3D12RenderTarget* half = g.GetPhysicalTexture( halfHandle );
                 D3D12RenderTarget* halfDepth = g.GetPhysicalTexture( halfDepthHandle );
                 if ( !half || !halfDepth ) return;
@@ -545,6 +580,10 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
                 FogCompositeConsts consts = {};
                 consts.DepthIndex = m_DepthSrvSlot;
                 consts.Flags = kFogFlagHeightFog;
+                if ( D3D12RenderTarget* skyVis = skyVisHandle != RG_INVALID_HANDLE ? g.GetPhysicalTexture( skyVisHandle ) : nullptr ) {
+                    consts.Flags |= kFogFlagSkyVisTex;
+                    consts.SkyVisIndex = skyVis->GetSrvSlot();
+                }
                 cmdList.SetPipelineState( m_Pipelines.Fog.HalfPSO.Get() );
                 cmdList.SetGraphicsRootSignature( m_Pipelines.Fog.CompositeRootSig.Get() );
                 cmdList.SetGraphicsRootConstantBufferView( 0, m_FogCBGpu[m_FrameIndex] );
@@ -562,7 +601,8 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
             builder.Read( halfHandle, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
             builder.Read( halfDepthHandle, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
         }
-        pass.m_executeCallback = [this, heightFog, godRays, godRayZoomSrvSlot, halfHandle, halfDepthHandle]( const D3D12RenderGraph& g, D3D12CmdList& cmdList ) {
+        if ( skyVisHandle != RG_INVALID_HANDLE ) builder.Read( skyVisHandle, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+        pass.m_executeCallback = [this, heightFog, godRays, godRayZoomSrvSlot, halfHandle, halfDepthHandle, skyVisHandle]( const D3D12RenderGraph& g, D3D12CmdList& cmdList ) {
             D3D12RenderTarget* half = halfHandle != RG_INVALID_HANDLE ? g.GetPhysicalTexture( halfHandle ) : nullptr;
             D3D12RenderTarget* halfDepth = halfDepthHandle != RG_INVALID_HANDLE ? g.GetPhysicalTexture( halfDepthHandle ) : nullptr;
             if ( !halfDepth ) half = nullptr;
@@ -581,6 +621,10 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
             consts.HalfIndex = half ? half->GetSrvSlot() : 0u;
             consts.HalfDepthIndex = half ? halfDepth->GetSrvSlot() : 0u;
             if ( GpuDebug::FogEdgeFull() ) consts.Flags |= kFogFlagEdgeFull;
+            if ( D3D12RenderTarget* skyVis = skyVisHandle != RG_INVALID_HANDLE ? g.GetPhysicalTexture( skyVisHandle ) : nullptr ) {
+                consts.Flags |= kFogFlagSkyVisTex;
+                consts.SkyVisIndex = skyVis->GetSrvSlot();
+            }
 
             cmdList.SetPipelineState( half ? m_Pipelines.Fog.UpsamplePSO.Get() : m_Pipelines.Fog.CompositePSO.Get() );
             cmdList.SetGraphicsRootSignature( m_Pipelines.Fog.CompositeRootSig.Get() );

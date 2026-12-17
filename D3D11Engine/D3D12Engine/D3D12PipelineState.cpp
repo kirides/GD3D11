@@ -4809,6 +4809,7 @@ bool D3D12PipelineState::CreateFog() {
     // Half-resolution path: optional, the full-resolution composite stays the fallback.
     const bool halfShaders = m_Shaders->CompileFromFile( "HeightFog.hlsl", "PSFogHalf", Shadermodel_PS, Fog.HalfPsBlob.ReleaseAndGetAddressOf() )
         && m_Shaders->CompileFromFile( "HeightFog.hlsl", "PSUpsample", Shadermodel_PS, Fog.UpsamplePsBlob.ReleaseAndGetAddressOf() );
+    const bool skyVisShader = m_Shaders->CompileFromFile( "HeightFog.hlsl", "PSViewerSkyVis", Shadermodel_PS, Fog.SkyVisPsBlob.ReleaseAndGetAddressOf() );
 
     godRayRs.ValidateShaders( {
         { Fog.MaskCsBlob.Get(), "GodRays.hlsl:CSMask", D3D12_SHADER_VISIBILITY_ALL },
@@ -4818,6 +4819,8 @@ bool D3D12PipelineState::CreateFog() {
         { Fog.CompositeVsBlob.Get(), "HeightFog.hlsl:VSFullscreen", D3D12_SHADER_VISIBILITY_VERTEX },
         { Fog.CompositePsBlob.Get(), "HeightFog.hlsl:PSComposite",  D3D12_SHADER_VISIBILITY_PIXEL  },
     } );
+    if ( skyVisShader )
+        compositeRs.ValidateShaders( { { Fog.SkyVisPsBlob.Get(), "HeightFog.hlsl:PSViewerSkyVis", D3D12_SHADER_VISIBILITY_PIXEL } } );
     if ( halfShaders ) {
         compositeRs.ValidateShaders( {
             { Fog.HalfPsBlob.Get(),     "HeightFog.hlsl:PSFogHalf",  D3D12_SHADER_VISIBILITY_PIXEL },
@@ -4894,6 +4897,22 @@ bool D3D12PipelineState::CreateFog() {
                 Logging::Wrn( "D3D12: half-resolution fog pipelines failed; the fog stays full resolution." );
                 Fog.HalfPSO.Reset();
                 Fog.UpsamplePSO.Reset();
+            }
+        }
+
+        // Viewer sky visibility, once per frame into a 1x1 R32F target. Non-fatal: the fog then evaluates it per pixel.
+        Fog.SkyVisPSO.Reset();
+        if ( skyVisShader ) {
+            pso.PS = { Fog.SkyVisPsBlob->GetBufferPointer(), Fog.SkyVisPsBlob->GetBufferSize() };
+            pso.NumRenderTargets = 1;
+            pso.RTVFormats[0] = DXGI_FORMAT_R32_FLOAT;
+            pso.RTVFormats[1] = DXGI_FORMAT_UNKNOWN;
+            pso.BlendState.RenderTarget[0].BlendEnable = FALSE;
+            pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+            pso.BlendState.RenderTarget[1] = {};
+            if ( FAILED( device->CreateGraphicsPipelineState( &pso, Fog.SkyVisPSO.ReleaseAndGetAddressOf() ) ) ) {
+                Logging::Wrn( "D3D12: fog sky-visibility pipeline failed; the fog evaluates it per pixel." );
+                Fog.SkyVisPSO.Reset();
             }
         }
     }

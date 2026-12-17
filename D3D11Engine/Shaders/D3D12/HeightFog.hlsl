@@ -57,12 +57,14 @@ cbuffer FogCompositeCB : register( b2 )
     uint HFC_Flags;           // bit0 = height fog enabled, bit1 = god rays enabled
     uint HFC_HalfIndex;       // PSUpsample: the half-resolution fog (PSFogHalf output), heap index
     uint HFC_HalfDepthIndex;  // PSUpsample: PSFogHalf's log2 view distance per half-res pixel (R16F), heap index
-    uint3 HFC_Pad;
+    uint HFC_SkyVisIndex;     // with FOGFLAG_SKYVIS_TEX: PSViewerSkyVis's 1x1 result, heap index
+    uint2 HFC_Pad;
 };
 
 #define FOGFLAG_HEIGHTFOG 1u
 #define FOGFLAG_GODRAYS   2u
 #define FOGFLAG_EDGE_FULL 4u   // PSUpsample: unmatched pixels always evaluate the fog themselves (A/B of the old path)
+#define FOGFLAG_SKYVIS_TEX 8u  // the viewer's sky visibility was computed once this frame (HFC_SkyVisIndex)
 
 SamplerState SS_LinearClamp : register( s0 );   // god-ray upscale (quarter -> full res)
 SamplerState SS_PointClamp  : register( s1 );   // depth (1:1, never filtered across silhouettes)
@@ -161,6 +163,17 @@ float FogViewerSkyVisibility( float3 cameraPos )
     return open / 9.0;
 }
 
+// Frame-uniform: read the value PSViewerSkyVis wrote this frame, else evaluate it here.
+float ViewerSkyVisibility()
+{
+    [branch] if ( HFC_Flags & FOGFLAG_SKYVIS_TEX )
+    {
+        Texture2D<float> skyVis = GD_HEAP( HFC_SkyVisIndex );
+        return skyVis.Load( int3( 0, 0, 0 ) );
+    }
+    return FogViewerSkyVisibility( HF_CameraPosition );
+}
+
 // How much of the air between the eye and a surface lies under open sky: six soft tests in the air along the
 // view ray. Only consulted while the viewer is under cover (see ComputeHeightFog), where it keeps a long
 // corridor covered to its end and lets a doorway's view of the valley have its outdoor haze.
@@ -214,7 +227,7 @@ float4 ComputeHeightFog( float2 texcoord, out float3 glaze )
     // look (dim, blue-grey) at any hour. Fog Glow below still adds the probes' local light (torches) to it.
     // A viewer under open sky always sees outdoor haze: testing the coarse map out in the scene turned every
     // tree canopy and overhang into blocks of night colour. Only a covered viewer consults the view ray.
-    float viewerVis = FogViewerSkyVisibility( HF_CameraPosition );
+    float viewerVis = ViewerSkyVisibility();
     float skyVis = viewerVis;
     [branch]
     if ( viewerVis < 0.999 )
@@ -268,6 +281,12 @@ VS_OUT VSFullscreen( uint vid : SV_VertexID )
     o.uv = float2( ( vid << 1 ) & 2, vid & 2 );
     o.pos = float4( o.uv * float2( 2, -2 ) + float2( -1, 1 ), 0, 1 );
     return o;
+}
+
+// The viewer's sky visibility, once per frame into a 1x1 R32F target (the fog passes read it as HFC_SkyVisIndex).
+float PSViewerSkyVis( VS_OUT i ) : SV_TARGET
+{
+    return FogViewerSkyVisibility( HF_CameraPosition );
 }
 
 // Height fog, glaze and fog glow at one pixel, premultiplied (rgb = fog * alpha + added light, a = alpha), and the
