@@ -496,8 +496,11 @@ XRESULT D3D11TiledDeferredShading::DrawPointlightLights(
             static bool s_dynSrvReported = false;
             LightingLog::RequireOnce( staticSRV, s_staticSrvReported,
                 "Point-light static cube array SRV at t13 (shadowed lights bound this frame)" );
-            LightingLog::RequireOnce( dynSRV, s_dynSrvReported,
-                "Point-light dynamic overlay SRV at t12 (shadowed lights bound this frame)" );
+            // The overlay array is created on the first dynamic slot claim; until a light carries an overlay index
+            // the shader never samples t12 (PLS_SampleShadowCubeArray: dynSlot < 0), so a null SRV is fine then.
+            if ( cullResult.HasOverlayTiledLights )
+                LightingLog::RequireOnce( dynSRV, s_dynSrvReported,
+                    "Point-light dynamic overlay SRV at t12 (lights with an overlay cube bound this frame)" );
         }
 
         // Bind HDR UAV
@@ -550,6 +553,7 @@ D3D11TiledDeferredShading::CullResult D3D11TiledDeferredShading::CullLights(
     const PointLightSlotSelector& pointSlots = graphicsEngine->GetShadowMaps()->GetPointSlots();
 
     bool hasShadowedTiledLights = false;
+    bool hasOverlayTiledLights = false;
 
     // Map light buffer
     static bool s_lightBufferReported = false;
@@ -658,6 +662,7 @@ D3D11TiledDeferredShading::CullResult D3D11TiledDeferredShading::CullLights(
 
         tl.ShadowCubeIndex = shadowIndex;
         if ( hasShadow ) hasShadowedTiledLights = true;
+        if ( ( shadowIndex >> PointLightSlotSelector::kSlotShift ) & PointLightSlotSelector::kSlotMask ) hasOverlayTiledLights = true;
 
         result.TiledLightCount++;
         Engine::GAPI->GetRendererState().RendererInfo.FrameDrawnLights++;
@@ -713,5 +718,6 @@ D3D11TiledDeferredShading::CullResult D3D11TiledDeferredShading::CullLights(
     }
 
     result.HasShadowedTiledLights = hasShadowedTiledLights;
+    result.HasOverlayTiledLights = hasOverlayTiledLights;
     return result;
 }

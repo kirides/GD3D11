@@ -97,6 +97,7 @@ public:
     struct CullResult {
         uint32_t TiledLightCount = 0;
         bool HasShadowedTiledLights = false;
+        bool HasOverlayTiledLights = false;   // some light carries a dynamic overlay slot (samples t12)
         std::vector<VobLightInfo*> LegacyLights;
     };
     /** Frustum-only cluster cull - takes no depth input, see the comment at its dispatch. */
