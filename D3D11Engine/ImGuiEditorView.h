@@ -5,6 +5,7 @@
 
 #include "D3D11GraphicsEngine.h"
 #include "oCGame.h"
+#include "WrapperRef.h"
 
 class GVegetationBox;
 struct MeshInfo;
@@ -60,10 +61,11 @@ struct ImGuiSelectionInfo {
         else AddVegetationBox(b);
     }
 
-    MeshInfo* SelectedMesh;
+    // Kept across frames, so not raw pointers: a world load or the vob leaving the world turns them null (WrapperRef.h).
+    WorldMeshRef SelectedMesh;
     zCMaterial* SelectedMaterial;
-    VobInfo* SelectedVobInfo;
-    SkeletalVobInfo* SelectedSkeletalVob;
+    VobWrapperRef<VobInfo> SelectedVobInfo;
+    VobWrapperRef<SkeletalVobInfo> SelectedSkeletalVob;
     /** Primary (most recently picked) selected box, or nullptr. Mirrors the back of SelectedVegetationBoxes. */
     GVegetationBox* SelectedVegetationBox;
     /** All currently selected vegetation boxes (multi-selection) */
@@ -222,12 +224,19 @@ protected:
     bool SelectedSomething;
     XMFLOAT3 SelectedTriangle[3];
     XMFLOAT3 TracedPosition;
-    MeshInfo* TracedMesh;
+    WorldMeshRef TracedMesh;
     GVegetationBox* TracedVegetationBox;
     zCMaterial* TracedMaterial;
-    VobInfo* TracedVobInfo;
-    SkeletalVobInfo* TracedSkeletalVobInfo;
-    EditorHighlight::Item HoverItem;   // what DoSelection found under the cursor, outlined next frame
+    VobWrapperRef<VobInfo> TracedVobInfo;
+    VobWrapperRef<SkeletalVobInfo> TracedSkeletalVobInfo;
+    /** What DoSelection found under the cursor, outlined next frame. */
+    struct HoverRefs {
+        WorldMeshRef WorldMesh;
+        VobWrapperRef<VobInfo> Vob;
+        VobWrapperRef<SkeletalVobInfo> SkeletalVob;
+    } HoverItem;
+    /** GothicAPI::GetWorldGeneration the vegetation pointers above were taken in; Update drops them on a change. */
+    uint32_t VegetationGeneration = 0;
     bool GpuOutline = false;           // the backend outlines the selection (visibility buffer)
     ImGuiSelectionInfo Selection;
 

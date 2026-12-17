@@ -530,6 +530,17 @@ void ImGuiEditorView::RenderVobSettingsDialog() {
 }
 
 void ImGuiEditorView::Update(float deltaTime) {
+    // Vegetation boxes have no handle; GothicAPI frees them all at once (ResetVegetation, also on every world load).
+    const uint32_t generation = Engine::GAPI->GetWorldGeneration();
+    if (VegetationGeneration != generation) {
+        VegetationGeneration = generation;
+        Selection.SelectedVegetationBox = nullptr;
+        Selection.SelectedVegetationBoxes.clear();
+        TracedVegetationBox = nullptr;
+        StrokeBoxes.clear();
+        VegBrushActive = false;
+    }
+
     if (!IsEnabled/* || Engine::AntTweakBar->GetActive()*/)
         return;
 
@@ -880,7 +891,9 @@ bool ImGuiEditorView::UpdateHighlight() {
     h.Selected.WorldMesh = Selection.SelectedMesh;
     h.Selected.Vob = Selection.SelectedVobInfo;
     h.Selected.SkeletalVob = Selection.SelectedSkeletalVob;
-    h.Hovered = HoverItem;
+    h.Hovered.WorldMesh = HoverItem.WorldMesh;
+    h.Hovered.Vob = HoverItem.Vob;
+    h.Hovered.SkeletalVob = HoverItem.SkeletalVob;
     HoverItem = {};   // DoSelection finds it again while the cursor rests
     return Engine::GraphicsEngine->SetEditorHighlight(h);
 }
@@ -1062,7 +1075,7 @@ void ImGuiEditorView::UpdateSelectionPanel() {
 
     // World tessellation overrides of the selected mesh (looked up once per selection, not per frame)
     SelectedTessMesh = UINT_MAX;
-    if (auto* worldMesh = dynamic_cast<WorldMeshInfo*>(Selection.SelectedMesh)) {
+    if (auto* worldMesh = dynamic_cast<WorldMeshInfo*>(Selection.SelectedMesh.Get())) {
         auto& overrides = GetWorldTessOverrides();
         if (worldMesh->TessMeshIndex < overrides.GetMeshCount()
             && overrides.GetMeshInfo(worldMesh->TessMeshIndex, SelectedTessSectionX, SelectedTessSectionY, SelectedTessKey)) {
@@ -1470,34 +1483,27 @@ void ImGuiEditorView::OnMaterialDeleted(const zCMaterial* mat) {
     }
 }
 
+// The selection, trace and hover are refs (WrapperRef.h): a freed wrapper reads as null without any notice. The
+// handlers below only close what was open for the object (the selection's material, the vob dialog), and compare
+// addresses without dereferencing anything.
 void ImGuiEditorView::OnMeshInfoDestroyed(const MeshInfo* mesh) {
-    if (mesh && Selection.SelectedMesh == mesh) {
+    if (Selection.SelectedMesh.Names(mesh)) {
         Selection.Reset();
         ShowVobSettingsDialog = false;
     }
+    // A world mesh dies only with its world, which the ref's generation already covers; a mesh freed on its own
+    // must not stay hovered or traced either.
+    if (HoverItem.WorldMesh.Names(mesh)) HoverItem.WorldMesh.Reset();
+    if (TracedMesh.Names(mesh)) TracedMesh.Reset();
 }
 
-// GothicAPI::ResetVobs deletes every VobInfo/SkeletalVobInfo without a per-vob removal notification, so the
-// selection and traced pointers would dangle: the next OnVobRemovedFromWorld (DisposeWorld on a savegame load)
-// read ->Vob through freed memory.
 void ImGuiEditorView::OnVobsReset() {
-    TracedVobInfo = nullptr;
-    TracedSkeletalVobInfo = nullptr;
     Selection.Reset();
     ShowVobSettingsDialog = false;
 }
 
 XRESULT ImGuiEditorView::OnVobRemovedFromWorld(zCVob* vob) {
-    if (TracedSkeletalVobInfo && TracedSkeletalVobInfo->Vob == vob) {
-        TracedSkeletalVobInfo = nullptr;
-    }
-
-    if (TracedVobInfo && TracedVobInfo->Vob == vob) {
-        TracedVobInfo = nullptr;
-    }
-
-    if ((Selection.SelectedSkeletalVob && Selection.SelectedSkeletalVob->Vob == vob) ||
-        (Selection.SelectedVobInfo && Selection.SelectedVobInfo->Vob == vob)) {
+    if (Selection.SelectedSkeletalVob.Names(vob) || Selection.SelectedVobInfo.Names(vob)) {
         Selection.Reset();
         ShowVobSettingsDialog = false;
     }

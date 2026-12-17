@@ -20,7 +20,10 @@ void WidgetContainer::Render() {
 
 /** Adds a selectiontarget */
 void WidgetContainer::AddSelection( BaseVobInfo* vob ) {
-    Selection.insert( vob );
+    if ( !vob || !vob->Vob ) return;
+    for ( const auto& ref : Selection )
+        if ( ref.Names( vob->Vob ) ) return;
+    Selection.emplace_back( vob );
 
     for ( auto it = Widgets.cbegin(); it != Widgets.cend(); ++it ) {
         (*it)->OnSelectionAdded( vob->Vob );
@@ -34,12 +37,15 @@ void WidgetContainer::ClearSelection() {
 
 /** Removes a single object from the selection */
 void WidgetContainer::RemoveSelection( BaseVobInfo* vob ) {
-    Selection.erase( vob );
+    if ( !vob ) return;
+    std::erase_if( Selection, [vob]( const VobWrapperRef<BaseVobInfo>& ref ) { return ref.Names( vob->Vob ); } );
 }
 
-/** Returns the current selection-set */
-std::set<BaseVobInfo*>& WidgetContainer::GetSelection() {
-    return Selection;
+std::vector<BaseVobInfo*> WidgetContainer::GetSelection() const {
+    std::vector<BaseVobInfo*> live;
+    for ( const auto& ref : Selection )
+        if ( BaseVobInfo* info = ref.Get() ) live.push_back( info );
+    return live;
 }
 
 /** Returns if one of the widgets is currently clicked */

@@ -1434,6 +1434,7 @@ void GothicAPI::ReloadPlayerVob() {
 }
 /** Resets only the vobs */
 void GothicAPI::ResetVobs() {
+    ++WorldGeneration;   // every wrapper below is deleted at once, not retired
     // Characters of the old world: their collision objects are freed below, the ripple field starts over
     WaterWakes::Clear();
     SnowTracks::Clear();   // characters and prints of the old world
@@ -6611,6 +6612,7 @@ void GothicAPI::ResetSupressedTextures() {
 
 /** Resets the vegetation */
 void GothicAPI::ResetVegetation() {
+    ++WorldGeneration;
     for ( auto&& it : State->VegetationBoxes ) {
         delete it;
     }

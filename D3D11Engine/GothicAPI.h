@@ -1140,6 +1140,11 @@ public:
         OnRemovedVob erases the entry, so a hit means the vob is still in the world and safe to read. */
     VobInfo* GetVobByVob( zCVob* vob );
 
+    /** Bumped whenever wrappers are freed wholesale rather than retired one by one: ResetVobs (every VobInfo,
+        SkeletalVobInfo and light), ResetWorld (the world meshes) and ResetVegetation. A wrapper pointer kept
+        across frames is only valid in the generation it was taken in (WrapperRef.h). Starts at 1. */
+    uint32_t GetWorldGeneration() const { return WorldGeneration; }
+
     /** Returns the frame particle info collected from all DrawParticleFX-Calls */
     std::map<zCTexture*, ParticleRenderInfo>& GetFrameParticleInfo();
 
@@ -1265,6 +1270,7 @@ private:
 
     /** Container members, see GothicAPIState.h */
     std::unique_ptr<GothicAPIState> State;
+    uint32_t WorldGeneration = 1;   // GetWorldGeneration
 
     std::vector<WorldSectionBVHNode> WorldSectionBVHNodes;
     std::vector<WorldMeshSectionInfo*> WorldSectionBVHSections;

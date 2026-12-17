@@ -1,5 +1,6 @@
 #pragma once
 #include "pch.h"
+#include "WrapperRef.h"
 
 struct BaseVobInfo;
 class BaseWidget;
@@ -27,11 +28,11 @@ public:
     /** Called when the owning window got a message */
     void OnWindowMessage( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam );
 
-    /** Returns the current selection-set */
-    std::set<BaseVobInfo*>& GetSelection();
+    /** The selection's wrappers that are still alive now (resolved on every call: use them this frame only). */
+    std::vector<BaseVobInfo*> GetSelection() const;
 
 protected:
-    std::set<BaseVobInfo*> Selection;
+    std::vector<VobWrapperRef<BaseVobInfo>> Selection;   // kept across frames: refs, not wrapper pointers
 
     std::vector<BaseWidget*> Widgets;
 };
