@@ -64,7 +64,8 @@ the engine call into it.
   `StartInstanceLocation`; the command buffer is bound as a per-instance vertex stream with bindless material
   indices + draw key. No per-draw root constants (AMD pays per constant argument). See the DECIDED note in
   `include/WorldCmdStream.hlsl`; `VobCmdStream.hlsl` / `SkelCmdStream.hlsl` follow it, and so do the lit and tessellated
-  world passes (`WORLD_CMD_FULL`, `WORLD_CMD_CP`) and the GPU-built point-light cubes (`CUBE_CMD_STREAM` in PointShadow.hlsl).
+  world passes (`WORLD_CMD_FULL`, `WORLD_CMD_CP`) and all point-light cube casters (`CUBE_CMD_STREAM` in PointShadow.hlsl, GPU-built and the CPU ring of skinned/attachment
+  casters). In-launch A/B: automation `worldstream` / `casterstream` on|off|default (-GPUNOWORLDSTREAM, -GPUNOCASTERSTREAM).
 - Visibility buffer (`[Display] VisibilityBuffer`, restart): R32G32_UINT draw key (`kind<<28 | cmd index`) +
   primitive. The resolve (`VisBufferResolve`) is opt-in. Tessellated world, grass, decals, water and blended
   geometry stay forward. Editor picking reads the vis buffer back.

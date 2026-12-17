@@ -556,9 +556,11 @@ namespace {
 		D3D12_GPU_VIRTUAL_ADDRESS instGpu = 0;
 		PointShadowCasterCommand* casterCmds = nullptr; // this frame's caster command ring
 		UINT casterCount = 0, casterCapacity = 0;
+		bool casterStream = false;                      // the ring's commands carry their own index (CUBE_CMD_STREAM)
 		bool gpuVobs = false, gpuWorld = false;         // ScheduleGpuBakes recorded the GPU culls
 	};
 	PrepareInputs g_In;
+	bool g_PsCasterStream = false;   // g_In.casterStream for Record(): the caster ring draws through the draw-only signature
 
 	// PrepareFrameSkeletals' own pivot-distance pre-filter is range + this; the candidate lists below match it.
 	constexpr float kSkeletalCullPad = 6.0f;
@@ -646,6 +648,10 @@ namespace {
 			Logging::Wrn( "D3D12: point-shadow caster command ring overflow ({} commands/frame); some skeletal cube casters dropped.",
 				g_In.casterCapacity );
 			g_CasterArgsOverflowLogged = true;
+		}
+		if ( g_In.casterStream ) {   // StartInstanceLocation = the command's ring index; the pulled VSs walk InstanceBase instead
+			for ( UINT i = 0; i < opaque; ++i ) s_opaqueCmds[i].Draw.StartInstanceLocation = run.first + i;
+			for ( UINT i = 0; i < alpha; ++i ) s_alphaCmds[i].Draw.StartInstanceLocation = run.first + opaque + i;
 		}
 		if ( opaque ) memcpy( g_In.casterCmds + run.first, s_opaqueCmds.data(), opaque * sizeof( PointShadowCasterCommand ) );
 		if ( alpha ) memcpy( g_In.casterCmds + run.first + opaque, s_alphaCmds.data(), alpha * sizeof( PointShadowCasterCommand ) );
@@ -903,6 +909,11 @@ bool D3D12PointShadows::BeginPrepare() {
 	g_In.instGpu = g_In.instBase ? m_VobInstGpu[g_In.frame] : 0;
 	g_In.casterCmds = reinterpret_cast<PointShadowCasterCommand*>( m_CasterArgsPtr[g_In.frame] );
 	g_In.casterCapacity = kMaxCasterCommands;
+	// The skinned and attachment casters draw through the draw-only signature when their CUBE_CMD_STREAM twins exist
+	// (pulled frames only: the IA attachment caster fetches its instances from StartInstanceLocation).
+	g_In.casterStream = m_CasterStreamCmdSig && m_E->m_VertexPullWorld && !GpuDebug::NoCasterCmdStream()
+		&& pipe.CasterSkeletalPSOStream && pipe.CasterVobPSOStream;
+	g_PsCasterStream = g_In.casterStream;
 	s_diffuseSlots.clear();
 	s_casterMaterials.clear();
 	return true;
@@ -1517,10 +1528,15 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 	// A light's skinned/attachment run: one ExecuteIndirect per alpha partition. The commands only write b1, so
 	// the face CBV and the IA binds set here hold for the whole run.
 	Rhi::Resource* const casterArgs = m_CasterArgs[m_E->m_FrameIndex].Get();
+	// CUBE_CMD_STREAM (g_PsCasterStream): the whole ring is vertex slot 1, and the draw-only signature reads each Draw @12.
+	const D3D12_VERTEX_BUFFER_VIEW casterStreamVbv = casterArgs ? D3D12_VERTEX_BUFFER_VIEW{ casterArgs->GetGPUVirtualAddress(),
+		static_cast<UINT>( kMaxCasterCommands * sizeof( PointShadowCasterCommand ) ), sizeof( PointShadowCasterCommand ) } : D3D12_VERTEX_BUFFER_VIEW{};
 	auto submitRun = [&]( const CasterRun& run, Rhi::PipelineState* clip, Rhi::PipelineState* noAlpha ) {
-		ExecuteIndirectAlphaSplit( cmdList, m_CasterCmdSig.Get(), casterArgs,
-			static_cast<UINT64>( run.first ) * sizeof( PointShadowCasterCommand ), sizeof( PointShadowCasterCommand ),
-			run.count, run.opaque, clip, noAlpha );
+		const bool stream = g_PsCasterStream;
+		if ( stream ) cmdList->IASetVertexBuffers( 1, 1, &casterStreamVbv );
+		ExecuteIndirectAlphaSplit( cmdList, stream ? m_CasterStreamCmdSig.Get() : m_CasterCmdSig.Get(), casterArgs,
+			static_cast<UINT64>( run.first ) * sizeof( PointShadowCasterCommand ) + ( stream ? offsetof( PointShadowCasterCommand, Draw ) : 0u ),
+			sizeof( PointShadowCasterCommand ), run.count, run.opaque, clip, noAlpha );
 		boundPso = nullptr;   // the split set the PSO behind bindCasterPso's back
 		resetBindCache();     // ...and left b1 and the IA views to the command stream
 		};
@@ -1534,7 +1550,8 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 		if ( m_E->m_VertexPullWorld ) m_E->BindWorldPull( cmdList, psPipe.PullRootParam );   // b9 = stream base; b10.x = each command's posed vertex base
 		else                          cmdList->IASetVertexBuffers( 0, 1, &g_PsPosedVbv );
 		cmdList->IASetIndexBuffer( &g_PsSkelIbv );
-		submitRun( run, m_E->PullPick( psPipe.CasterSkeletalPSO.Get(), psPipe.CasterSkeletalPSOPull.Get() ),
+		if ( g_PsCasterStream ) submitRun( run, psPipe.CasterSkeletalPSOStream.Get(), psPipe.CasterSkeletalNoAlphaPSOStream.Get() );
+		else submitRun( run, m_E->PullPick( psPipe.CasterSkeletalPSO.Get(), psPipe.CasterSkeletalPSOPull.Get() ),
 			m_E->PullPick( psPipe.CasterSkeletalNoAlphaPSO.Get(), psPipe.CasterSkeletalNoAlphaPSOPull.Get() ) );
 		};
 	auto drawAttachments = [&]( const PointShadowLightRecord& L, const CasterRun& run ) {
@@ -1542,7 +1559,8 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 		beginRun( L );
 		// Attachment arena + the whole VOB ring; StartInstanceLocation picks the attachment's world matrix.
 		if ( !m_E->BindAttachArenaIA( cmdList, &psPipe.VobPull ) ) return;
-		submitRun( run, m_E->PullPick( psPipe.CasterVobPSO.Get(), psPipe.CasterVobPSOPull.Get() ),
+		if ( g_PsCasterStream ) submitRun( run, psPipe.CasterVobPSOStream.Get(), psPipe.CasterVobNoAlphaPSOStream.Get() );
+		else submitRun( run, m_E->PullPick( psPipe.CasterVobPSO.Get(), psPipe.CasterVobPSOPull.Get() ),
 			m_E->PullPick( psPipe.CasterVobNoAlphaPSO.Get(), psPipe.CasterVobNoAlphaPSOPull.Get() ) );
 		};
 

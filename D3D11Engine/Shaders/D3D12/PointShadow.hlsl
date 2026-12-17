@@ -89,8 +89,9 @@ VS_OUT VSCubeVobPull( uint vid : SV_VertexID, uint iid : SV_InstanceID CUBE_CMD_
 
 // Skinned casters pulling the {pos, uv} stream SkinVertices.hlsl posed in world space; b10.x = the posed vertex base, b9.x = the stream-table base.
 #include "include/SkinnedVertexPull.hlsl"
-VS_OUT VSCubeSkinnedPull( uint vid : SV_VertexID, uint iid : SV_InstanceID )
+VS_OUT VSCubeSkinnedPull( uint vid : SV_VertexID, uint iid : SV_InstanceID CUBE_CMD_PARAM )
 {
+    CUBE_CMD_VS_LOAD();
     float3 pos; float2 uv;
     LoadPosUv( PosedPosUvVb( WorldVbIndex ), VF_POSED, vid + VobVertexBase, pos, uv );
     VS_IN i;

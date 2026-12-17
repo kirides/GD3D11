@@ -2742,6 +2742,8 @@ bool D3D12PipelineState::CreatePointShadow() {
     PointShadow.CasterWorldNoAlphaPSOStream.Reset();
     PointShadow.CasterVobPSOStream.Reset();
     PointShadow.CasterVobNoAlphaPSOStream.Reset();
+    PointShadow.CasterSkeletalPSOStream.Reset();
+    PointShadow.CasterSkeletalNoAlphaPSOStream.Reset();
     auto compileCube = [&]( const char* entry, const char* model, Microsoft::WRL::ComPtr<ID3DBlob>& out, D3D12_SHADER_VISIBILITY vis ) {
         if ( !m_Shaders->CompileFromFile( "PointShadow.hlsl", entry, model, out.ReleaseAndGetAddressOf(), kCubeStreamDefines ) ) {
             Logging::Wrn( "D3D12: PointShadow.hlsl {} (command stream) failed to compile; GPU-built cube casters keep their per-draw constants.", entry );
@@ -2769,6 +2771,10 @@ bool D3D12PipelineState::CreatePointShadow() {
         if ( compileCube( "VSCubeVobPull", Shadermodel_VS, PointShadow.StreamVobVsBlob, D3D12_SHADER_VISIBILITY_VERTEX ) ) {
             cubeTwin( PointShadow.StreamVobVsBlob.Get(), true, PointShadow.CasterVobPSOStream, "VOB caster" );
             cubeTwin( PointShadow.StreamVobVsBlob.Get(), false, PointShadow.CasterVobNoAlphaPSOStream, "VOB caster no-alpha" );
+        }
+        if ( compileCube( "VSCubeSkinnedPull", Shadermodel_VS, PointShadow.StreamSkinnedVsBlob, D3D12_SHADER_VISIBILITY_VERTEX ) ) {
+            cubeTwin( PointShadow.StreamSkinnedVsBlob.Get(), true, PointShadow.CasterSkeletalPSOStream, "skeletal caster" );
+            cubeTwin( PointShadow.StreamSkinnedVsBlob.Get(), false, PointShadow.CasterSkeletalNoAlphaPSOStream, "skeletal caster no-alpha" );
         }
     }
     return true;

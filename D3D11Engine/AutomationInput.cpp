@@ -578,6 +578,12 @@ namespace AutomationInput {
                 GpuDebug::SkelInstancingOverride().store( v );
                 return "OK";
             }
+            if ( cmd == "worldstream" || cmd == "casterstream" ) {   // in-launch A/B of the command-stream draws
+                const int v = arg == "on" ? 1 : arg == "off" ? 0 : arg == "default" ? -1 : -2;
+                if ( v == -2 ) return "ERR " + cmd + " on|off|default";
+                ( cmd == "worldstream" ? GpuDebug::WorldCmdStreamOverride() : GpuDebug::CasterCmdStreamOverride() ).store( v );
+                return "OK";
+            }
             if ( cmd == "vismatloop" ) {   // in-launch A/B of the resolves' material loop (-GPUNOVISMATLOOP)
                 const int v = arg == "on" ? 1 : arg == "off" ? 0 : arg == "default" ? -1 : -2;
                 if ( v == -2 ) return "ERR vismatloop on|off|default";

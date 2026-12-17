@@ -354,8 +354,10 @@ public:
         Microsoft::WRL::ComPtr<Rhi::PipelineState> CasterVobPSOPull, CasterVobNoAlphaPSOPull;
         // CUBE_CMD_STREAM twins of the pulled world / VOB casters (PointShadow.hlsl): the GPU-built cube commands draw
         // through the draw-only signature with the command buffer as vertex slot 1. Optional: null keeps b1 / b10.
-        Microsoft::WRL::ComPtr<ID3DBlob>            StreamWorldVsBlob, StreamVobVsBlob, StreamPsBlob;
-        Microsoft::WRL::ComPtr<Rhi::PipelineState> CasterWorldPSOStream, CasterWorldNoAlphaPSOStream, CasterVobPSOStream, CasterVobNoAlphaPSOStream;
+        // The skinned twins serve the CPU-written skinned-body casters (D3D12PointShadows' caster ring).
+        Microsoft::WRL::ComPtr<ID3DBlob>            StreamWorldVsBlob, StreamVobVsBlob, StreamSkinnedVsBlob, StreamPsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> CasterWorldPSOStream, CasterWorldNoAlphaPSOStream, CasterVobPSOStream, CasterVobNoAlphaPSOStream,
+                                                   CasterSkeletalPSOStream, CasterSkeletalNoAlphaPSOStream;
     };
 
     // Bink video playback (zBinkPlayer): own root sig (b0 viewport consts, t0-t2 YUV planes SRV table, static

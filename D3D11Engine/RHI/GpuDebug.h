@@ -126,7 +126,20 @@ namespace GpuDebug {
     inline bool ExpVobPrepassNoConstants() { static const bool s = CommandLineHas( "-GPUEXPVOBNOCONST" ); return s; }
     /** A/B switch: the GPU world's prepass and cascade draws keep their per-draw b6 root constants instead of the
         WORLD_CMD_STREAM pipelines (material from the command buffer as an instance stream, draw-only signature). */
-    inline bool NoWorldCmdStream() { static const bool s = CommandLineHas( "-GPUNOWORLDSTREAM" ); return s; }
+    inline std::atomic<int>& WorldCmdStreamOverride() { static std::atomic<int> s{ -1 }; return s; }   // automation `worldstream on|off|default`
+    inline bool NoWorldCmdStream() {
+        static const bool s = CommandLineHas( "-GPUNOWORLDSTREAM" );
+        const int o = WorldCmdStreamOverride().load( std::memory_order_relaxed );
+        return o < 0 ? s : o == 0;
+    }
+    /** A/B switch for the CPU-written point-light casters (skinned bodies, node attachments): their per-draw b1 / b10
+        constants instead of CUBE_CMD_STREAM. -GPUNOCASTERSTREAM, automation `casterstream on|off|default` at runtime. */
+    inline std::atomic<int>& CasterCmdStreamOverride() { static std::atomic<int> s{ -1 }; return s; }
+    inline bool NoCasterCmdStream() {
+        static const bool s = CommandLineHas( "-GPUNOCASTERSTREAM" );
+        const int o = CasterCmdStreamOverride().load( std::memory_order_relaxed );
+        return o < 0 ? s : o == 0;
+    }
     /** -GPUNOSKELINST: skinned bodies go back to one draw per NPC sub-mesh (A/B for the skinned instancing).
         -GPUSKELINSTLOG: logs skeletal command, draw and attachment batch counts every 5 s. */
     /** Runtime override of -GPUNOSKELINST for in-launch A/B (automation `skelinst on|off|default`):
