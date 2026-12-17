@@ -205,6 +205,16 @@ XRESULT D3D12GraphicsEngine::Init() {
     m_DeviceCapabilities.UAVOverlap = true;
     m_DeviceCapabilities.Native16BitTextures = true;
     D3D12ShaderBackend::SetNative16Bit( caps.Native16BitShaderOps );
+    // A GTX 1060 (Pascal, driver 582.66) hangs the device ~1 s into every world when a frame is submitted while the
+    // previous one is still on the GPU: the new frame's first graphics op after the back buffer's PRESENT -> RENDER_TARGET
+    // barrier never finishes, whatever that op is. A CPU wait for the previous frame before the submit avoids it (a GPU
+    // queue Wait does not); recording still overlaps. Turing and later have native 16-bit ops and are not affected,
+    // so that is the line. -D3D12SERIALIZESUBMIT / -D3D12NOSERIALIZESUBMIT force it either way.
+    m_SerializeSubmits = m_Api == Rhi::Backend::D3D12 && caps.VendorId == 0x10DE && !caps.Native16BitShaderOps;
+    if ( GpuDebug::CommandLineHas( "-D3D12SERIALIZESUBMIT" ) ) m_SerializeSubmits = true;
+    if ( GpuDebug::CommandLineHas( "-D3D12NOSERIALIZESUBMIT" ) ) m_SerializeSubmits = false;
+    if ( m_SerializeSubmits )
+        Logging::Inf( "D3D12: each frame is submitted after the previous one finished on the GPU (pre-Turing NVIDIA; -D3D12NOSERIALIZESUBMIT turns it off)." );
     D3D12ShaderBackend::SetPushLayouts( caps.PushLayouts );
     D3D12ShaderBackend::SetNativeDescriptorHeap( caps.NativeDescriptorHeapStride );
     m_DeviceCapabilities.LayeredRendering = caps.LayeredRendering;
@@ -3157,6 +3167,7 @@ XRESULT D3D12GraphicsEngine::Present() {
     // Signalled with the execute (one submit on Vulkan) rather than after Present, which queues no GPU work of ours.
     Rhi::CommandList* lists[] = { m_CmdList.Get() };
     NoteGpuHeadroom();   // before the signal below, so it still asks about the PREVIOUS frame
+    if ( m_SerializeSubmits ) WaitOnFrameFence( m_LastDirectSignal.load(), "previous frame before submit" );
     m_Rhi->GetDirectQueue()->ExecuteCommandListsAndSignal( 1, lists, m_Fence.Get(), frameFenceValue );
     m_LastDirectSignal.store( frameFenceValue );
 

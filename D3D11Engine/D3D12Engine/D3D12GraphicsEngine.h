@@ -683,6 +683,8 @@ private:
     UINT64 m_CopyFenceValue = 0;
     HANDLE m_CopyFenceEvent = nullptr;
     std::atomic<UINT64> m_LastDirectSignal{ 0 };     // latest m_Fence value signalled on the direct queue
+    // Pascal-and-older NVIDIA (D3D12): the previous frame must be done before the next is submitted (see Init).
+    bool m_SerializeSubmits = false;
     std::atomic<bool>   m_CopyWaitsForDirect{ false };
     // Fixed at Init: integrated device + GPU_UPLOAD heap + UseUmaDirectBufferWrites. See CreateStaticBuffer.
     bool                m_UmaDirectBufferWrites = false;
