@@ -4,10 +4,11 @@
 // Permutation macros: COMPOSE_SAO, COMPOSE_HEIGHTFOG, COMPOSE_GODRAYS
 //--------------------------------------------------------------------------------------
 
+#include <include/SceneColorDither.hlsl>   // R11G11B10 scene colour: fog and god-ray gradients band without it
+
 #if COMPOSE_HEIGHTFOG
 #include "DepthReconstruction.h"
 #include "HeightfogColor.h"
-#include <include/SceneColorDither.hlsl>   // R11G11B10 scene colour: fog and god-ray gradients band without it
 #endif
 
 //--------------------------------------------------------------------------------------
