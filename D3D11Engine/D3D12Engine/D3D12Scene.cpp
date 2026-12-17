@@ -1086,6 +1086,7 @@ namespace {
 		float       range;
 		float       distSq;
 		bool        isStatic;         // Gothic's true IsStatic() — governs specular scale / DisableStaticPointlights
+		bool        baked;            // static and not a PFX light: already in the baked lighting, so SSGI skips it
 		bool        isIndoor;
 		uint32_t    rtMask;           // GPULight::RtShadowMask before the carrier exclusion
 		XMFLOAT3    shadowOrigin;   // the CUBE's centre — the light's own, or its cluster's
@@ -1587,7 +1588,7 @@ void D3D12GraphicsEngine::BuildFrameLightBuffer() {
 		const PointLightSlotSelector::Candidate* sc = candIt == s_candByVob.end() ? nullptr : candIt->second;
 		const uint32_t rtMask = !rtPoints ? 0u
 			: ( rtStaticOnly || ( sc && sc->restrictToWorld ) ) ? rtStaticMask : D3D12RayTracing::kMaskAll;
-		s_cands.push_back( { vob, pw, range, distSq, isStatic, li->IsIndoorVob, rtMask,
+		s_cands.push_back( { vob, pw, range, distSq, isStatic, isStatic && !li->IsPFXVobLight, li->IsIndoorVob, rtMask,
 			sc ? sc->shadowOrigin : pw, sc ? sc->shadowRange : range,
 			( pointShadowsOn && sc ) ? sc->key : 0ull, farFieldActive && li->FarFieldBaked } );
 	}
@@ -1642,7 +1643,8 @@ void D3D12GraphicsEngine::BuildFrameLightBuffer() {
 		L.RtShadowMask = static_cast<int>( cand.rtMask );
 		L.RtFallbackRange = 1.0f;   // the clamp below shrinks it for static and indoor lights
 		L.FarFieldFade = cand.farField ? 1 : 0;
-		L._ffPad0 = L._ffPad1 = L._ffPad2 = 0;
+		L.BakedLight = cand.baked ? 1 : 0;
+		L._ffPad1 = L._ffPad2 = 0;
 		// A carried light (torch in hand) must not be shadowed by its carrier; carriers get their own instance mask
 		if ( cand.rtMask && vob->GetVobParent() ) {
 			static std::vector<const zCVob*> s_exclude;

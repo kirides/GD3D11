@@ -29,7 +29,8 @@ struct GPULight {
     float  RtFallbackRange; // 72  Range scale while ray traced but without a visibility (no mask, past the cap)
     int    RtGroup;         // 76  index of the first light of this light's run at one position with one RtShadowMask
     int    FarFieldFade;    // 80  1 = in the static-light bake: fades out where the far field fades in
-    int    _ffPad0;         // 84
+    int    BakedLight;      // 84  1 = static level light (not a PFX light): already in the baked lighting, so
+                            //     screen-space GI does not bounce it (PBRLighting.hlsl GiBounceWeight)
     int    _ffPad1;         // 88
     int    _ffPad2;         // 92
 };

@@ -852,12 +852,26 @@ float WetBaseSpecularScale( WetSurface wet )
 
 #include "FarField.hlsl"
 
+// What the last AccumTiledPointLights call added from static level lights (GPULight::BakedLight). Their light is
+// already in Gothic's baked lighting, so screen-space GI must not bounce it again: the opaque passes write
+// GiBounceWeight into the scene colour's alpha, and SSGI.hlsl scales each hit's radiance by it. The passes that
+// draw the far field (a bake of the same static lights) add it here too. Alpha left at 1.0 bounces everything.
+static float3 g_BakedPointLight = 0.0;
+
+// Share of the final (fogged) colour SSGI may bounce: 1 minus what the static lights put there.
+float GiBounceWeight( float3 finalRgb, float fogFactor )
+{
+    const float3 kLuma = float3( 0.2126, 0.7152, 0.0722 );
+    const float baked = dot( g_BakedPointLight, kLuma ) * ( 1.0 - fogFactor );
+    return saturate( 1.0 - baked / max( dot( finalRgb, kLuma ), 1e-4 ) );
+}
+
 // Applies one light's contribution (direct BRDF + its shadow, if any) and folds it into `total`/`maxLit`.
 // rtVisibility >= 0 is the light's ray-traced visibility and replaces the cube lookup; rangeScale shrinks a
 // ray-traced light that has none, as the CPU clamps an unshadowed one. farFieldWeight fades a baked light out.
 void ApplyTiledLight( uint lightIndex, float3 wpos, float3 N, float3 V, float3 albedo, float roughness,
                        float metallic, WetSurface wet, float rtVisibility, float rangeScale, float farFieldWeight,
-                       inout float3 total, inout float3 maxLit )
+                       inout float3 total, inout float3 maxLit, inout float3 bakedTotal )
 {
     GPULight L = Lights[lightIndex];
     const float realShare = L.FarFieldFade != 0 ? 1.0 - farFieldWeight : 1.0;
@@ -905,6 +919,7 @@ void ApplyTiledLight( uint lightIndex, float3 wpos, float3 N, float3 V, float3 a
     lit *= realShare;
     total += lit;
     maxLit = max( maxLit, lit );
+    if ( L.BakedLight != 0 ) bakedTotal += lit;
 }
 
 // Accumulate dynamic point lights at a world-space surface point using the CLUSTERED Forward+ grid: derive the
@@ -928,6 +943,7 @@ float3 AccumTiledPointLights( float3 svpos, float3 wpos, float3 N, float3 albedo
     float3 V = normalize( CamPosWS - wpos );
     float3 total = 0;
     float3 maxLit = 0;
+    float3 bakedTotal = 0;
     // Ray-traced lights find their slot by this walk's order (RtShadowMask.hlsl); another slice is another walk
     const bool rtPoints = ( rtMask.x & kRtMaskTraced ) != 0u && RtMaskSlice( rtMask ) == slice;
     int rtGroup = -1;
@@ -961,13 +977,21 @@ float3 AccumTiledPointLights( float3 svpos, float3 wpos, float3 N, float3 albedo
                 if ( rtPoints && rtGroup < (int)kRtMaxPointLights ) rtVisibility = RtMaskPointVisibility( rtMask, (uint)rtGroup );
                 else rangeScale = Lights[lightIndex].RtFallbackRange;   // no mask or past the cap: keep it out of the next room
             }
-            ApplyTiledLight( lightIndex, wpos, N, V, albedo, roughness, metallic, wet, rtVisibility, rangeScale, farFieldWeight, total, maxLit );
+            ApplyTiledLight( lightIndex, wpos, N, V, albedo, roughness, metallic, wet, rtVisibility, rangeScale, farFieldWeight, total, maxLit, bakedTotal );
         }
     }
     // LimitLightIntensity: swap "sum of every light" for "brightest single light" (mirrors D3D11's
     // ForwardPlusLighting.hlsl / CS_TiledShading.hlsl MAX-blend mode) to avoid overexposure where many
     // point lights overlap.
-    return LimitLightIntensity != 0 ? maxLit : total;
+    if ( LimitLightIntensity != 0 )
+    {
+        // The brightest light stands in for the sum: keep the static lights' share of the sum
+        const float3 kLuma = float3( 0.2126, 0.7152, 0.0722 );
+        g_BakedPointLight = maxLit * saturate( dot( bakedTotal, kLuma ) / max( dot( total, kLuma ), 1e-6 ) );
+        return maxLit;
+    }
+    g_BakedPointLight = bakedTotal;
+    return total;
 }
 
 float3 AccumTiledPointLights( float3 svpos, float3 wpos, float3 N, float3 albedo, float roughness, float metallic, WetSurface wet )

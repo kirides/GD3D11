@@ -213,7 +213,8 @@ float4 ShadeSkeletal( VS_OUT i, SurfGrad g )
     rgb = ApplyEnvMap( rgb, N, V, rDx, rDy, fx, i.col.g, smp );
     rgb *= 1.0f + step( 1.5f, i.col.a );   // focus highlight
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
-    return float4( lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f ), 1.0 );
+    rgb = lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f );
+    return float4( rgb, GiBounceWeight( rgb, f ) );   // alpha: what SSGI may bounce (no static lights)
 }
 
 // Mip feedback writes a UAV, which would otherwise move the depth test after the shader. The color PSOs that use

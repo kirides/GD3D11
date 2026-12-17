@@ -204,7 +204,8 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
     }
     rgb *= 1.0f + step( 1.5f, i.focus );   // focus highlight
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
-    return float4( lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f ), 1.0 );
+    rgb = lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f );
+    return float4( rgb, GiBounceWeight( rgb, f ) );   // alpha: what SSGI may bounce (no static lights)
 }
 
 // Same per-instance wind fields as VS_IN (see ApplyVobWind) — the depth prepass must sway identically to VSMain,
@@ -365,7 +366,9 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     const float farFieldWeight = FarFieldWeight( i.wpos, farField.w );
     rgb *= i.light;   // the original renderer's ambient level (EngineLightScale); point lights below stay per pixel
     rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask, farFieldWeight );
-    rgb += FarFieldDiffuse( albedo, orm.b, farField.rgb ) * farFieldWeight;
+    const float3 farFieldLit = FarFieldDiffuse( albedo, orm.b, farField.rgb ) * farFieldWeight;
+    rgb += farFieldLit;
+    g_BakedPointLight += farFieldLit;   // the far field is a bake of the static lights
     // Opaque-surface SSR (temporal, D3D12 only) — see World.hlsl's PSMain for the full explanation. The
     // weight MUST be PBR_FresnelSchlick, not an ad hoc curve (see EvaluateOpaqueSSR's header comment).
     {
@@ -380,7 +383,8 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     rgb = ApplyEnvMap( rgb, N, V, rDx, rDy, fx, i.col.g, smp );
     rgb *= 1.0f + step( 1.5f, i.focus );   // focus highlight
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
-    return float4( lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f ), 1.0 );
+    rgb = lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f );
+    return float4( rgb, GiBounceWeight( rgb, f ) );   // alpha: what SSGI may bounce (no static lights)
 }
 
 // Mip feedback writes a UAV, which would otherwise move the depth test after the shader. The color PSOs that use
