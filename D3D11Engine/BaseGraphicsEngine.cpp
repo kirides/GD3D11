@@ -21,6 +21,9 @@ void BaseGraphicsEngine::FlushUI2D() { m_UIRenderer2D->Flush(); }
 
 void BaseGraphicsEngine::DrawUI2D( std::span<const UIVertex2D>, std::span<const UIBatch2D>, const UIItemFrame& ) {}
 
+XRESULT BaseGraphicsEngine::DrawSkeletalMesh( SkeletalVobInfo*, const std::span<XMFLOAT4X4>, float4, const XMFLOAT4X4&, float ) { return XR_SUCCESS; }
+XRESULT BaseGraphicsEngine::DrawSkeletalVertexNormals( SkeletalVobInfo*, const XMFLOAT4X4&, const std::span<XMFLOAT4X4>, float4, float ) { return XR_SUCCESS; }
+
 bool BaseGraphicsEngine::UseUIRenderer2D() const {
     return SupportsUI2D() && (Engine::GAPI->GetRendererState().RendererSettings.NativeUIRenderer || m_UI2DScopeDepth > 0);
 }
