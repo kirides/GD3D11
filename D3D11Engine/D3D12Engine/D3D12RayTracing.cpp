@@ -85,7 +85,7 @@ namespace {
         float ProjA, ProjB, NearZ, FarZ;
         UINT RawIndex; UINT Filter; float MaxPenumbraPx; UINT ContactShadows;
         XMFLOAT4X4 ViewProjRel;
-        UINT ContactIndex; UINT Pad1[3];
+        UINT ContactIndex; UINT DebugFlags; UINT Pad1[2];
     };
     static_assert( sizeof( RtShadowCBData ) == 240, "RtShadowCBData must match RtShadows.hlsl's RtShadowCB" );
     // Mirror RtSceneInstances.hlsl
@@ -1663,6 +1663,7 @@ struct D3D12RayTracing::Impl {
         cb.ContactIndex = filter && contact ? ContactMaskUav : 0;
         cb.MaxPenumbraPx = std::max( 6.0f * h / 1080.0f, 3.0f );   // widest blur radius, from 1080p
         cb.ContactShadows = in.ContactShadows ? 1u : 0u;
+        cb.DebugFlags = static_cast<UINT>( Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.RtShadowDebugFlags );
         memcpy( s.RingPtr + kOffShadowCb, &cb, sizeof( cb ) );
 
         if ( ShadowMaskState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS ) {
@@ -1694,8 +1695,12 @@ struct D3D12RayTracing::Impl {
         Cmd()->SetComputeRootUnorderedAccessView( 17, StatsGpu->GetGPUVirtualAddress() );
         // Unread without filtered point lights, but the root parameter still needs an address
         Cmd()->SetComputeRootUnorderedAccessView( 18, ( ClusterGroups ? ClusterGroups : StatsGpu )->GetGPUVirtualAddress() );
-        Cmd()->Dispatch( ( w + 7 ) / 8, ( h + 7 ) / 8, 1 );
+        {
+            DXMarker traceZone = DXMarker::Create( Cmd().Get(), L"RT shadow trace", "RT shadow trace" );
+            Cmd()->Dispatch( ( w + 7 ) / 8, ( h + 7 ) / 8, 1 );
+        }
         if ( filter ) {
+            DXMarker filterZone = DXMarker::Create( Cmd().Get(), L"RT shadow filter", "RT shadow filter" );
             Rhi::Resource* written[3] = { RawMask.Get() };
             UINT count = 1;
             if ( ClusterGroups ) written[count++] = ClusterGroups.Get();

@@ -19,7 +19,7 @@ cbuffer RtShadowCB : register( b0 )
     float    ProjA;         float ProjB;          float NearZ;         float FarZ;   // as LightCB
     uint     RawIndex;      uint  Filter;         float MaxPenumbraPx; uint  ContactShadows;
     float4x4 ViewProjRel;        // camera-relative world -> clip
-    uint     ContactIndex;  uint3 Pad1;           // contact flags UAV (kFilterContact)
+    uint     ContactIndex;  uint  DebugFlags;     uint2 Pad1;   // contact flags UAV (kFilterContact); kDebug*
 };
 
 #include "include/RtScene.hlsl"
@@ -143,6 +143,24 @@ float ContactBlocker( float3 start, float3 N, float3 dir, float length, uint ste
     return -1.0;
 }
 
+// [Debug] RtShadowDebugFlags cost probes
+static const uint kDebugOpaque = 1u, kDebugShortSun = 2u;
+
+// TraceBlocker, or with kDebugOpaque the first hit of any kind
+float ShadowBlocker( RayDesc ray, uint mask, float cone )
+{
+    [branch] if ( DebugFlags & kDebugOpaque )
+    {
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+        q.TraceRayInline( Scene, RAY_FLAG_NONE, mask, ray );
+        q.Proceed();
+        return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? q.CommittedRayT() : -1.0;
+    }
+    return TraceBlocker( ray, mask, cone );
+}
+float ShadowVisibility( RayDesc ray, uint mask, float cone ) { return ShadowBlocker( ray, mask, cone ) < 0.0 ? 1.0 : 0.0; }
+float SunRayLength() { return ( DebugFlags & kDebugShortSun ) ? SunDistance : kSunRayLength; }
+
 // Nearer of a ray's blocker distance and the contact march's; -1 when both are clear
 float NearestBlocker( float rayT, float contactT )
 {
@@ -155,11 +173,11 @@ float SunVisibility( float3 origin, float rot, float jitter, float cone )
     RayDesc ray;
     ray.Origin = origin;
     ray.TMin = 0.0;
-    ray.TMax = kSunRayLength;
+    ray.TMax = SunRayLength();
     if ( SunRays <= 1u )
     {
         ray.Direction = SunDirWS;
-        return TraceVisibility( ray, 0xFF, true, cone );
+        return ShadowVisibility( ray, 0xFF, cone );
     }
     float3 t, b;
     Basis( SunDirWS, t, b );
@@ -168,7 +186,7 @@ float SunVisibility( float3 origin, float rot, float jitter, float cone )
     {
         float2 d = DiskSample( i, SunRays, rot, jitter ) * SunConeTan;
         ray.Direction = normalize( SunDirWS + t * d.x + b * d.y );
-        vis += TraceVisibility( ray, 0xFF, true, cone );
+        vis += ShadowVisibility( ray, 0xFF, cone );
     }
     return vis / float( SunRays );
 }
@@ -183,8 +201,8 @@ uint SunBits( float3 origin, float3 originRel, float3 N, bool contact, float rot
         ray.Origin = origin;
         ray.Direction = SunDirWS;
         ray.TMin = 0.0;
-        ray.TMax = kSunRayLength;
-        float t = TraceBlocker( ray, 0xFF, cone );
+        ray.TMax = SunRayLength();
+        float t = ShadowBlocker( ray, 0xFF, cone );
         if ( contact ) t = NearestBlocker( t, ContactBlocker( originRel, N, SunDirWS, kContactSunLength, kContactSunSteps, jitter ) );
         return t < 0.0 ? 255u : min( PenumbraCode( SunConeTan * t, footprint, kSunCodes ), 254u );
     }
@@ -222,7 +240,7 @@ float PointVisibility( float3 lightPos, uint mask, float3 origin, float rot, flo
         ray.Direction = dir / len;
         ray.TMin = 0.0;
         ray.TMax = max( len - kLightNearClip, 0.0 );
-        vis += ray.TMax > 0.0 ? TraceVisibility( ray, mask, true, cone ) : 1.0;
+        vis += ray.TMax > 0.0 ? ShadowVisibility( ray, mask, cone ) : 1.0;
     }
     return vis / float( rays );
 }
@@ -242,7 +260,7 @@ uint PointBits( float3 lightPos, uint mask, float3 origin, float3 originRel, flo
         ray.Direction = dir;
         ray.TMin = 0.0;
         ray.TMax = max( len - kLightNearClip, 0.0 );
-        float t = ray.TMax > 0.0 ? TraceBlocker( ray, mask, cone ) : -1.0;
+        float t = ray.TMax > 0.0 ? ShadowBlocker( ray, mask, cone ) : -1.0;
         if ( contact ) t = NearestBlocker( t, ContactBlocker( originRel, N, dir, contactLength, kContactPointSteps, jitter ) );
         // Similar triangles: a source of PointSourceRadius, a blocker t from the receiver, the light len away
         return t < 0.0 ? 7u : min( PenumbraCode( PointSourceRadius * t / max( len - t, 1.0 ), footprint, kPointCodes ), 6u );
