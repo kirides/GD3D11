@@ -256,7 +256,8 @@ namespace Rhi {
         bool EnhancedBarriers = false;
         bool LayeredRendering = false;
         bool TypedUAVLoadAdditionalFormats = false;
-        /** Native 16-bit shader ops (D3D12_OPTIONS4); Polaris lacks them and rejects such DXIL. */
+        /** Native 16-bit shader ops (D3D12_OPTIONS4; Vulkan shaderFloat16); Polaris lacks them and rejects such DXIL,
+            Pascal has no shaderFloat16. */
         bool Native16BitShaderOps = true;
         /** Root signature 1.1 (per-parameter data-static promises reach the driver). */
         bool RootSignature11 = false;

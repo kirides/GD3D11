@@ -143,7 +143,7 @@ namespace {
     bool g_HeapCheck = false;
     bool g_MipFeedback = false;
     bool g_SceneColor11 = false;   // scene colour is R11G11B10_FLOAT: the gradient passes dither (SetSceneColorR11G11B10)
-    bool g_Native16Bit = true;   // DXIL only; false on Polaris-class GPUs
+    bool g_Native16Bit = true;   // false on Polaris-class GPUs (DXIL) and without shaderFloat16 (SPIR-V: Pascal)
     bool g_PushLayouts = true;   // SPIR-V only: Rhi::Caps::PushLayouts
     std::mutex g_ShaderIdMutex;
     std::unordered_map<uint32_t, std::string> g_ShaderIds;
@@ -424,7 +424,7 @@ namespace {
         arguments.push_back( DXC_ARG_OPTIMIZATION_LEVEL3 );   // -O3 (Maximum optimization for release)
         if ( il == ShaderIL::SPIRV && GpuDebug::VkAftermath() ) arguments.push_back( DXC_ARG_DEBUG );   // source lines in crash dumps
 #endif
-        if ( il == ShaderIL::SPIRV || g_Native16Bit )
+        if ( g_Native16Bit )
             arguments.push_back( L"-enable-16bit-types" ); // Enable 16-bit types for SM6+ (half, min16float, etc.)
         if ( il == ShaderIL::SPIRV ) {
             AppendSpirvArguments( arguments );
@@ -878,7 +878,7 @@ bool D3D12ShaderBackend::CompileImpl( const std::string& fileName, const char* e
             macros.push_back( *m );
     }
     AppendGlobalMacros( macros, fileName, target );
-    if ( il == ShaderIL::DXIL && !g_Native16Bit ) macros.push_back( { "USE_FP16_LIGHTING", "0" } );   // also keys the cache
+    if ( !g_Native16Bit ) macros.push_back( { "USE_FP16_LIGHTING", "0" } );   // also keys the cache
     // The root signatures ignore their fixed push offsets then: every block a uniform buffer, so the cbuffers stay (PushLayout.hlsli).
     if ( il == ShaderIL::SPIRV && !g_PushLayouts ) macros.push_back( { "GD_PUSH_LAYOUT_OFF", "1" } );
     // Native descriptor heaps (also keys the cache, stride included: it is baked into the SPIR-V).

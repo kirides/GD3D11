@@ -77,7 +77,7 @@ public:
     // The scene colour is R11G11B10_FLOAT: compiles the gradient passes with SCENE_COLOR_R11G11B10 (they dither their
     // writes, include/SceneColorDither.hlsl). Set before the first compile, precompile included.
     static void SetSceneColorR11G11B10( bool enabled );
-    // false: DXIL compiles without -enable-16bit-types and with USE_FP16_LIGHTING=0. Set before the first compile.
+    // false: DXIL and SPIR-V compile without -enable-16bit-types and with USE_FP16_LIGHTING=0. Set before the first compile.
     static void SetNative16Bit( bool enabled );
     // false: SPIR-V compiles with GD_PUSH_LAYOUT_OFF (include/PushLayout.hlsli), as Rhi::Caps::PushLayouts says. Set before the first compile.
     static void SetPushLayouts( bool enabled );

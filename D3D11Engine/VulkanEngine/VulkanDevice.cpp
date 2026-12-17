@@ -478,8 +478,8 @@ namespace {
         require( info.GraphicsFamily != UINT32_MAX, "a graphics+compute queue that can present to a window" );
         require( info.Has( VK_KHR_SWAPCHAIN_EXTENSION_NAME ), VK_KHR_SWAPCHAIN_EXTENSION_NAME );
         require( info.PushDescriptors(), "push descriptors (Vulkan 1.4 or " VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME ")" );
-        // Mutable descriptors (VK_EXT_mutable_descriptor_type) are optional: without them the bindless heap is one array
-        // per descriptor type (GTX 10xx and older).
+        // Mutable descriptors (VK_EXT_mutable_descriptor_type) and shaderFloat16 are optional: without them the bindless
+        // heap is one array per descriptor type and shaders compile without 16-bit types (GTX 10xx and older).
 
         const VkPhysicalDeviceFeatures& f = info.Features.features;
         require( f.multiDrawIndirect, "multiDrawIndirect" );
@@ -506,7 +506,6 @@ namespace {
         require( f12.descriptorBindingStorageImageUpdateAfterBind, "descriptorBindingStorageImageUpdateAfterBind" );
         require( f12.shaderSampledImageArrayNonUniformIndexing, "shaderSampledImageArrayNonUniformIndexing" );
         require( f12.scalarBlockLayout, "scalarBlockLayout" );
-        require( f12.shaderFloat16, "shaderFloat16" );
         require( f12.drawIndirectCount, "drawIndirectCount" );
         require( f12.shaderOutputLayer, "shaderOutputLayer" );
         require( f12.separateDepthStencilLayouts, "separateDepthStencilLayouts" );
@@ -599,7 +598,8 @@ namespace {
             "per-stage resources {}.", info.Props12.maxDescriptorSetUpdateAfterBindSampledImages,
             info.Props12.maxDescriptorSetUpdateAfterBindStorageImages, info.Props12.maxDescriptorSetUpdateAfterBindUniformBuffers,
             info.Props12.maxDescriptorSetUpdateAfterBindStorageBuffers, info.Props12.maxPerStageUpdateAfterBindResources );
-        Logging::Inf( "Vulkan: optional: mutable descriptors {}.", yn( MutableDescriptorsSupported( info ) ) );
+        Logging::Inf( "Vulkan: optional: mutable descriptors {}, shaderFloat16 {}, shaderInt16 {}.",
+            yn( MutableDescriptorsSupported( info ) ), yn( info.Features12.shaderFloat16 ), yn( info.Features.features.shaderInt16 ) );
         Logging::Inf( "Vulkan: optional: heap UBOs {}, nullDescriptor {}, storageBuffer16BitAccess {}, fragmentStoresAndAtomics {}, "
             "depthBiasClamp {}, fillModeNonSolid {}.", yn( HeapUniformBuffersSupported( info ) ),
             yn( info.Robustness2Extension && info.Robustness2.nullDescriptor ), yn( info.Features11.storageBuffer16BitAccess ),
@@ -795,15 +795,23 @@ bool VulkanDevice::Init() {
             if ( condition ) extensions.push_back( ext );
             return condition;
         };
-        // Mutable descriptors are used when present; -VKNOMUTABLE / GD3D11_VULKAN_NO_MUTABLE=1 force the typed heap of
-        // GPUs without them (GTX 10xx) on any GPU.
-        const bool noMutable = CommandLineHas( "-VKNOMUTABLE", "-vknomutable" )
+        // Mutable descriptors and fp16 are used when present; -VKNOMUTABLE / GD3D11_VULKAN_NO_MUTABLE=1 and
+        // -VKNOFP16 / GD3D11_VULKAN_NO_FP16=1 force the paths for GPUs without them (GTX 10xx) on any GPU.
+        // -VKPASCAL forces both.
+        const bool forcePascal = CommandLineHas( "-VKPASCAL", "-vkpascal" );
+        const bool noMutable = forcePascal || CommandLineHas( "-VKNOMUTABLE", "-vknomutable" )
             || GetEnvironmentVariableA( "GD3D11_VULKAN_NO_MUTABLE", nullptr, 0 ) > 0;
+        const bool noFp16 = forcePascal || CommandLineHas( "-VKNOFP16", "-vknofp16" )
+            || GetEnvironmentVariableA( "GD3D11_VULKAN_NO_FP16", nullptr, 0 ) > 0;
         m_Caps.MutableDescriptors = enableIf( !noMutable && MutableDescriptorsSupported( *info ), info->MutableExtension );
+        m_Caps.ShaderFloat16 = !noFp16 && info->Features12.shaderFloat16;
         m_Caps.HeapStorageBuffers = !m_Caps.MutableDescriptors && HeapStorageBuffersSupported( *info );
         if ( !m_Caps.MutableDescriptors )
             Logging::Inf( "Vulkan: bindless heap uses one array per descriptor type ({}).",
                 noMutable ? "forced from the command line" : "no VK_EXT_mutable_descriptor_type" );
+        if ( !m_Caps.ShaderFloat16 )
+            Logging::Inf( "Vulkan: shaders compile without 16-bit types ({}).",
+                noFp16 ? "forced from the command line" : "no shaderFloat16" );
         // 1.4 core features are enabled through VkPhysicalDeviceVulkan14Features instead of their extensions.
         const bool core14 = info->Core14();
         const bool pushDescriptorCore = info->PushDescriptorCore();
@@ -999,7 +1007,7 @@ bool VulkanDevice::Init() {
         f12.descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
         f12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
         f12.scalarBlockLayout = VK_TRUE;
-        f12.shaderFloat16 = VK_TRUE;
+        f12.shaderFloat16 = m_Caps.ShaderFloat16;
         f12.drawIndirectCount = VK_TRUE;
         f12.shaderOutputLayer = VK_TRUE;
         f12.separateDepthStencilLayouts = VK_TRUE;

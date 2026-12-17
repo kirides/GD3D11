@@ -167,7 +167,13 @@ def main():
     ap.add_argument("--debug", action="store_true", help="-Zi -O1 like DEBUG_D3D11 builds instead of -O3")
     ap.add_argument("--descriptor-heap", action="store_true",
                     help="native VK_EXT_descriptor_heap lowering (-fspv-use-descriptor-heap) instead of the emulated heap")
+    ap.add_argument("--no-16bit", action="store_true",
+                    help="the path for GPUs without shaderFloat16 (Pascal): no -enable-16bit-types, USE_FP16_LIGHTING=0")
     opts = ap.parse_args()
+    if opts.no_16bit:
+        SPIRV_ARGS.remove("-enable-16bit-types")
+        for g in GLOBAL_MACRO_SETS:
+            g.append(("USE_FP16_LIGHTING", "0"))
     if opts.descriptor_heap:
         i = SPIRV_ARGS.index("-fvk-bind-resource-heap")
         SPIRV_ARGS[i:i + 3] = ["-fspv-use-descriptor-heap", "-D", "GD_NATIVE_HEAP=1"]

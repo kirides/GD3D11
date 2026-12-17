@@ -44,6 +44,8 @@ struct VulkanDeviceCaps {
     bool MutableDescriptors = false;
     /** Typed heap only: storage buffers get an array of their own (update-after-bind feature + limits). */
     bool HeapStorageBuffers = false;
+    /** shaderFloat16: SPIR-V may use 16-bit floats. Off (Pascal, or -VKNOFP16): shaders compile with FP32 lighting. */
+    bool ShaderFloat16 = false;
     /** Heap-indexed ConstantBuffers can live in the mutable heap (feature + limits); else they need regular bindings. */
     bool HeapUniformBuffers = false;
     bool TimestampQueries = false;

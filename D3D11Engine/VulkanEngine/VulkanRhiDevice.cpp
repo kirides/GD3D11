@@ -303,6 +303,7 @@ namespace VulkanRhi {
         vkGetPhysicalDeviceFormatProperties( m_Vk.GetPhysicalDevice(), VK_FORMAT_B10G11R11_UFLOAT_PACK32, &r11g11b10 );
         m_Caps.TypedUAVLoadAdditionalFormats = ( r11g11b10.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT ) != 0;
         m_Caps.RootSignature11 = true;
+        m_Caps.Native16BitShaderOps = vk.ShaderFloat16;
         m_Caps.ShaderStoresAllStages = vk.VertexStoresAndAtomics && vk.FragmentStoresAndAtomics;
         m_Caps.PushLayouts = vk.MaxPushConstantsSize >= 256;
         if ( !m_Caps.PushLayouts )
