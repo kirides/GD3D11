@@ -3087,6 +3087,33 @@ bool D3D12PipelineState::CreateSsrGate() {
     return true;
 }
 
+bool D3D12PipelineState::CreateSspr() {
+    Rhi::Device* device = m_Device;
+    if ( !device ) return false;
+    Sspr = {};
+    D3D12RootLayout& rs = Layout( "Sspr" );
+    rs.AddConstants( 0, 24, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 SsprCB
+    if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )
+        return false;
+    Sspr.RootSig = rs.RootSig();
+
+    auto make = [&]( const char* entry, Microsoft::WRL::ComPtr<Rhi::PipelineState>& out ) -> bool {
+        Microsoft::WRL::ComPtr<ID3DBlob> cs;
+        if ( !m_Shaders->CompileFromFile( "Sspr.hlsl", entry, Shadermodel_CS, cs.ReleaseAndGetAddressOf() ) ) return false;
+        const std::string name = std::string( "Sspr.hlsl:" ) + entry;
+        rs.ValidateShaders( { { cs.Get(), name.c_str(), D3D12_SHADER_VISIBILITY_ALL } } );
+        Rhi::ComputePipelineStateDesc pso = {};
+        pso.pRootSignature = Sspr.RootSig.Get();
+        pso.CS = { cs->GetBufferPointer(), cs->GetBufferSize() };
+        return SUCCEEDED( device->CreateComputePipelineState( &pso, out.ReleaseAndGetAddressOf() ) );
+        };
+    if ( !make( "CSClear", Sspr.ClearPSO ) || !make( "CSProject", Sspr.ProjectPSO ) || !make( "CSResolve", Sspr.ResolvePSO ) ) {
+        Sspr = {};
+        return false;
+    }
+    return true;
+}
+
 bool D3D12PipelineState::CreateWaterSkyAverage() {
     Rhi::Device* device = m_Device;
     if ( !device ) return false;

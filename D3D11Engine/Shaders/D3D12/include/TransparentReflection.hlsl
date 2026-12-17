@@ -21,6 +21,7 @@
 #define TREFL_COLD_TINT     float3( 0.80, 0.90, 1.0 )
 #define TREFL_DARKEN        0.75
 #define TREFL_MIN_WEIGHT    0.10
+#define TREFL_SSPR_WAVER    0.04      // screen uv the bumped normal shifts the planar lookup
 #define TREFL_MAX_WEIGHT    0.85
 
 float TReflBlurRadius( float travelled, float originZ )
@@ -46,6 +47,8 @@ struct TransparentReflectionFrame {
     uint Refine;
     uint SkyIndex;
     float SkyMip;
+    uint SsprIndex;
+    float SsprPlaneY;
     float3 CameraPos;
     float ProjA;
     float ProjB;
@@ -66,11 +69,13 @@ TransparentReflectionFrame LoadTransparentReflectionFrame( uint index )
     f.Steps = cb.ReflSteps & 0xFFFFu;
     f.Refine = cb.ReflSteps >> 16;
     f.SkyIndex = cb.ReflSkyIndex;
-    f.SkyMip = cb.ReflSkyMip;
+    f.SkyMip = 1.0;
+    f.SsprIndex = cb.ReflSsprIndex;
+    f.SsprPlaneY = cb.ReflSsprPlaneY;
     f.CameraPos = cb.ReflCameraPos;
     f.ProjA = cb.ReflProjA;
     f.ProjB = cb.ReflProjB;
-    f.ViewportSize = cb.ReflViewportSize;
+    f.ViewportSize = float2( cb.ReflViewport & 0xFFFFu, cb.ReflViewport >> 16 );
     f.RtScene = cb.ReflRtScene;
     f.SunDir = cb.ReflSunDir;
     f.Ambient = cb.ReflAmbient;
@@ -117,6 +122,43 @@ float3 TReflBlurredScene( TransparentReflectionFrame f, uint sceneIndex, float2 
         if ( all( isfinite( c ) ) ) { sum += min( c, TREFL_MAX_RADIANCE ); weight += 1.0; }
     }
     return weight > 0.0 ? sum / weight : 0.0;
+}
+
+// The planar reflection (Sspr.hlsl) around uv, blurred like the march's hits; empty texels don't count.
+float3 TReflPlanar( TransparentReflectionFrame f, float2 uv, float viewZ, float reflectY, float2 pixel,
+    out float coverage, out float travelled )
+{
+    Texture2D<float4> tex = GD_HEAP( f.SsprIndex );
+    uint w, h;
+    tex.GetDimensions( w, h );
+    const float2 size = float2( w, h );
+    const float centerH = tex.Load( int3( clamp( int2( uv * size ), int2( 0, 0 ), int2( size ) - 1 ), 0 ) ).a;
+    // The reflected path to a point centerH above the plane; a miss in the centre blurs as if far away
+    travelled = centerH > 0.0 ? centerH / max( reflectY, 0.05 ) : TREFL_MAX_DISTANCE * 0.25;
+    const float radius = TReflBlurRadius( travelled, viewZ );
+
+    static const float2 kDisc[8] = {
+        float2( 0.0, 0.0 ), float2( 0.53, 0.18 ), float2( -0.30, 0.62 ), float2( -0.70, -0.12 ),
+        float2( 0.14, -0.72 ), float2( 0.86, -0.45 ), float2( -0.52, -0.82 ), float2( 0.25, 0.96 ) };
+    const float angle = 6.2831853 * frac( 52.9829189 * frac( dot( pixel, float2( 0.06711056, 0.00583715 ) ) ) );
+    const float2x2 rot = float2x2( cos( angle ), -sin( angle ), sin( angle ), cos( angle ) );
+    const float2 aspect = float2( size.y / size.x, 1.0 );
+    float3 sum = 0.0;
+    float heights = 0.0, count = 0.0;
+    [unroll]
+    for ( uint k = 0; k < 8; ++k )
+    {
+        const float2 tapUV = uv + mul( kDisc[k], rot ) * radius * aspect;
+        const float4 c = tex.Load( int3( clamp( int2( tapUV * size ), int2( 0, 0 ), int2( size ) - 1 ), 0 ) );
+        if ( c.a > 0.0 ) { sum += c.rgb; heights += c.a; count += 1.0; }
+    }
+    coverage = count / 8.0;
+    if ( count == 0.0 ) return 0.0;
+    travelled = ( heights / count ) / max( reflectY, 0.05 );
+    // Toward the screen edges the mirrored content runs out
+    const float2 edge = smoothstep( 0.0, 0.03, uv ) * smoothstep( 0.0, 0.03, 1.0 - uv );
+    coverage *= edge.x * edge.y;
+    return sum / count;
 }
 
 // Scene color where the reflected ray meets the backdrop, blurred by distance; confidence 0 on a miss.
@@ -310,6 +352,16 @@ float4 TransparentReflection( uint frameIndex, float3 wpos, float3 N, float3 ice
         traced = true;
     }
 #endif
+    // Flat ice: the planar reflection replaces the march (no stepping, no smearing under creatures)
+    [branch] if ( !traced && f.SsprIndex != 0xFFFFFFFFu && abs( wpos.y - f.SsprPlaneY ) < 8.0 )
+    {
+        float coverage, travelled;
+        const float2 uv = pixel / f.ViewportSize + N.xz * TREFL_SSPR_WAVER;
+        const float3 planar = TReflPlanar( f, uv, length( f.CameraPos - wpos ), R.y, pixel, coverage, travelled );
+        rgb = lerp( sky, planar, coverage );
+        hitDistance = lerp( TREFL_MAX_DISTANCE, travelled, coverage );
+        traced = true;
+    }
     [branch] if ( !traced && f.Steps > 0 && f.DepthIndex != 0xFFFFFFFFu && tf.OpaqueSceneIndex != 0xFFFFFFFFu )
     {
         float confidence;

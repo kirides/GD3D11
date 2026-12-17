@@ -496,6 +496,9 @@ bool D3D12GraphicsEngine::InitScene() {
     if ( !m_Pipelines.CreateSsrGate() ) {
         Logging::Wrn( "D3D12GraphicsEngine::Init: SSR copy gate unavailable (SsrGate.hlsl); the opaque snapshot is copied every frame while SSR is on." );
     }
+    if ( !m_Pipelines.CreateSspr() ) {
+        Logging::Wrn( "D3D12GraphicsEngine::Init: planar reflections unavailable (Sspr.hlsl); reflective ice marches the screen instead." );
+    }
     if ( !m_Pipelines.CreateWaterSkyAverage() || !CreateWaterSkyAverage() ) {
         Logging::Wrn( "D3D12GraphicsEngine::Init: water sky average unavailable; missed sky reflections use the cube." );
     }
@@ -2323,6 +2326,8 @@ bool D3D12GraphicsEngine::CreateRenderResolutionTargets( INT2 renderSize ) {
     if ( m_TransparencyBackdrop ) CreateTransparencyBackdrop( renderSize );
     m_TransparencyBackdropDepthAttempted = false;
     if ( m_TransparencyBackdropDepth ) CreateTransparencyBackdropDepth( renderSize );
+    m_SsprAttempted = false;
+    if ( m_SsprColor ) CreateSsprResources( renderSize );
     // DoF textures are built lazily (~20 MB of VA, off by default), so only re-size them if they exist.
     // Clearing the attempted flag lets a previous failure retry.
     m_DoFCreateAttempted = false;

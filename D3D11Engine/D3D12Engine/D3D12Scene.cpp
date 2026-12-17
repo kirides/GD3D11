@@ -3329,7 +3329,10 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// Reflective blended surfaces (frozen lakes) march the backdrop and its depth, so both are copied when one draws
 	m_FrameTransparentReflections = TransparentReflectionsActive();
 	const bool backdrop = m_TransparencyFogActive || !m_OpaqueSceneCapturedThisFrame || m_FrameTransparentReflections;
-	PrepareTransparencyFrame( backdrop ? CaptureTransparencyBackdrop( m_FrameTransparentReflections ) : UINT_MAX );
+	const UINT backdropSlot = backdrop ? CaptureTransparencyBackdrop( m_FrameTransparentReflections ) : UINT_MAX;
+	PickSsprPlane();
+	PrepareTransparencyFrame( backdropSlot );
+	RenderSspr( backdropSlot );
 	// Fog leaves the depth readable; Gothic's transparency state machine can write it again.
 	TransitionSceneDepth( m_CmdList, D3D12_RESOURCE_STATE_DEPTH_WRITE );
 	BindSceneColorTarget();   // the fog composite and the backdrop copy leave no DSV bound

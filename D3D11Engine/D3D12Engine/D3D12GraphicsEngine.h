@@ -2405,6 +2405,17 @@ private:
     bool CreateTransparencyBackdropDepth( INT2 size );
     bool TransparentReflectionsActive() const;       // the reflective overlay replaces the env cube this frame
     static bool IsReflectiveTransparency( zCMaterial* mat );
+    // Screen-space planar reflections for the flat reflective ice (D3D12Sspr.cpp, Shaders/D3D12/Sspr.hlsl). Lazy.
+    Microsoft::WRL::ComPtr<Rhi::Resource>      m_SsprHash, m_SsprColor;   // half res: R32_UINT keys, RGBA16F result
+    UINT m_SsprHashUavSlot = UINT_MAX, m_SsprColorUavSlot = UINT_MAX, m_SsprColorSrvSlot = UINT_MAX;
+    INT2 m_SsprSize = INT2( 0, 0 );
+    bool m_SsprAttempted = false;
+    bool m_SsprThisFrame = false;   // RenderSspr filled m_SsprColor for the plane below
+    float m_SsprPlaneY = 0.0f;
+    bool CreateSsprResources( INT2 fullSize );
+    bool PickSsprPlane();           // the nearest flat reflective sheet this frame; creates the resources
+    bool SsprReady() const { return m_SsprThisFrame; }
+    void RenderSspr( UINT backdropSlot );
     void PrepareTransparencyFrame( UINT backdropSlot );   // after the fog pass, before any transparent draw
     // TF_MODE_* for a Gothic alpha func, as D3D11's TransparencyFogModeForAlphaFunc.
     static uint32_t TransparencyFogModeForAlphaFunc( int alphaFunc );
