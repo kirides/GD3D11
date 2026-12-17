@@ -7463,7 +7463,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.GpuWorld = GetPrivateProfileBoolA( "Debug", "GpuWorld", ds.GpuWorld, ini );
         s.GpuWorldOcclusion = GetPrivateProfileBoolA( "Debug", "GpuWorldOcclusion", ds.GpuWorldOcclusion, ini );
         s.GpuWorldConeCulling = GetPrivateProfileBoolA( "Debug", "GpuWorldConeCulling", ds.GpuWorldConeCulling, ini );
-        s.DebugSettings.RtShadowDebugFlags = std::clamp<INT>( GetPrivateProfileIntA( "Debug", "RtShadowDebugFlags", 0, ini.c_str() ), 0, 3 );
+        s.DebugSettings.RtShadowDebugFlags = std::clamp<INT>( GetPrivateProfileIntA( "Debug", "RtShadowDebugFlags", 0, ini.c_str() ), 0, 7 );
         s.ShadowTriangleCulling = GetPrivateProfileBoolA( "Debug", "ShadowTriangleCulling", ds.ShadowTriangleCulling, ini );
         s.UseGpuMorphFold = GetPrivateProfileBoolA( "Debug", "GpuMorphFold", ds.UseGpuMorphFold, ini );
         s.UseGpuUploadRings = GetPrivateProfileBoolA( "Debug", "GpuUploadRings", ds.UseGpuUploadRings, ini );
