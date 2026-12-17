@@ -2022,7 +2022,9 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
                 "Density, speed and distance: Sky window, Fog Zones." );
 
             // caution, FogRange is reduced by 0.5f (secScale - 0.5f) in D3D11PFX_HeightFog
-            ImGui::SliderFloat( "Fog Range", &settings.FogRange, 0.50f, 10.0f, "%.2f", ImGuiSliderFlags_::ImGuiSliderFlags_ClampOnInput );
+            ImGui::SliderFloat( "Fog Range", &settings.FogRange, 0.50f, 50.0f, "%.2f", ImGuiSliderFlags_::ImGuiSliderFlags_ClampOnInput );
+            ImGui::SetItemTooltip( "Distance of the height fog, as a multiple of Gothic's fog range.\n"
+                "Capped by the section draw radius: the fog never ends beyond the drawn world." );
             ImGui::EndDisabled();
         }
 

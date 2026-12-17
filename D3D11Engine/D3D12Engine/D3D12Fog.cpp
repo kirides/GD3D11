@@ -442,10 +442,8 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
         cb.HF_WeightZNear = std::max( 0.0f, WORLD_SECTION_SIZE * ( ( secScale - 0.5f ) * 0.7f ) - ( ffar - fnear ) );
         cb.HF_WeightZFar = WORLD_SECTION_SIZE * ( ( secScale - 0.5f ) * 0.8f );
 
-        const float atmoMax = 83200.0f;
-        const float atmoMin = 27799.9922f;
-        cb.HF_WeightZFar = std::min( cb.HF_WeightZFar, atmoMax );
-        cb.HF_WeightZNear = std::min( cb.HF_WeightZNear, atmoMin );
+        // No fixed far limit: the old 83200 / 27800 caps were these formulas at 7 sections. The fog now
+        // follows min(SectionDrawRadius, FogRange) however far the player draws the world.
 
 #if !defined(BUILD_GOTHIC_1_08k) && !defined(BUILD_1_12F)
         const float fogDensityFactor = 2;
