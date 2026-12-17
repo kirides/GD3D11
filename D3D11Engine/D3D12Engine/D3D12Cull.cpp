@@ -21,30 +21,30 @@
 
 using Microsoft::WRL::ComPtr;
 #include "D3D12EngineCommon.h"
+#include "../Shaders/D3D12/include/RootLayout_Passes.hlsli"   // CullVob
+#include "../Shaders/include/PackedSize.h"
 
 namespace {
-    // Mirrors VobCull.hlsl's VobCullCB, field for field (36 root constants).
+    // Mirrors VobCull.hlsl's VobCullCB, field for field (32 root constants).
     struct VobCullCB {
         XMFLOAT4X4 ViewProj;
         uint32_t VisualCount;
         uint32_t HiZIndex;
-        uint32_t HiZWidth;
-        uint32_t HiZHeight;
+        uint32_t HiZSize;        // PackSize( width, height )
         uint32_t HiZMipCount;
+        XMFLOAT3 CamPosWS;
+        uint32_t OutputOffset;   // 0: the ring's survivors land at their own element index
         uint32_t EnableOcclusion;
         float    LodDistance;
         float    MinMeshSize;    // GPU scene casters only
-        XMFLOAT3 CamPosWS;
-        uint32_t OutputOffset;   // 0: the ring's survivors land at their own element index
         float    IndoorRadius;   // GPU scene only, from here on
         float    OutdoorRadius;
         float    SmallRadius;
         uint32_t FocusSlot;
         float    MobRadius;
-        float    Pad[3];
     };
     constexpr UINT kVobCullConstants = sizeof( VobCullCB ) / sizeof( uint32_t );
-    static_assert( kVobCullConstants == 36, "VobCullCB must match the 36 root constants in CreateCull()" );
+    static_assert( kVobCullConstants == GdLayout_CullVob::CB.Dwords, "VobCullCB must match CULLVOB_SLOT_CB" );
 
     // Mirrors VobCull.hlsl's SceneArgsCB.
     struct SceneArgsCB {
@@ -422,8 +422,7 @@ void D3D12GraphicsEngine::CullVobsGPU() {
     cb.ViewProj = viewProj;
     cb.VisualCount = m_VobCullVisualCount;
     cb.HiZIndex = occlusion ? m_HiZSrvSlot : 0u;
-    cb.HiZWidth = m_HiZWidth;
-    cb.HiZHeight = m_HiZHeight;
+    cb.HiZSize = PackSize( m_HiZWidth, m_HiZHeight );
     cb.HiZMipCount = occlusion ? m_HiZMipCount : 0u;
     cb.EnableOcclusion = occlusion ? 1u : 0u;
     // Must be the SAME value BuildVobDrawCommands used, or a far run ends up with no command to draw it.

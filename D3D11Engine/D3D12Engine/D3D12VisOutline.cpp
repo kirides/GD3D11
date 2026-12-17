@@ -9,13 +9,14 @@
 #include "D3D12ShaderBackend.h"
 #include "../GothicAPI.h"
 #include "../zCVob.h"
+#include "../Shaders/include/PackedSize.h"
 
 using Microsoft::WRL::ComPtr;
 
 namespace {
     // The editor sets the highlight every frame it is open; half a second without and the outline goes.
     constexpr ULONGLONG kHighlightTimeoutMs = 500;
-    constexpr UINT kConstCount = 8;   // VisOutline.hlsl VisOutlineCB
+    constexpr UINT kConstCount = 6;   // VisOutline.hlsl VisOutlineCB
     enum : UINT { kCsConsts, kCsSrv0 };   // t0..t11 the visibility-buffer sources, t12 the entries
     constexpr uint32_t kKindWorld = 1, kKindVob = 2, kKindSkel = 3;
 }
@@ -260,8 +261,8 @@ void D3D12VisOutline::Dispatch() {
         src.Pre.push_back( { m_Ids.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS } );
     if ( !src.Pre.empty() ) cmd->TransitionBarriers( src.Pre.data(), static_cast<UINT>( src.Pre.size() ) );
 
-    const uint32_t consts[kConstCount] = { E.m_VisBufferSrvSlot, m_IdsUav, m_Width, m_Height, src.Flags,
-        E.VobInstanceStride(), 0u, 0u };
+    const uint32_t consts[kConstCount] = { E.m_VisBufferSrvSlot, m_IdsUav, PackSize( m_Width, m_Height ), src.Flags,
+        E.VobInstanceStride(), 0u };
     cmd->SetPipelineState( m_CsPso.Get() );
     cmd->SetComputeRootSignature( m_CsRootSig.Get() );
     cmd->SetComputeRoot32BitConstants( kCsConsts, kConstCount, consts, 0 );
@@ -286,8 +287,8 @@ void D3D12VisOutline::DrawOverlay() {
     const D3D12_RECT sc = { 0, 0, bb.x, bb.y };
     cmd->RSSetViewports( 1, &vp );
     cmd->RSSetScissorRects( 1, &sc );
-    const uint32_t consts[kConstCount] = { 0u, m_IdsSrv, m_Width, m_Height, 0u, 0u,
-        static_cast<uint32_t>( bb.x ), static_cast<uint32_t>( bb.y ) };
+    const uint32_t consts[kConstCount] = { 0u, m_IdsSrv, PackSize( m_Width, m_Height ), 0u, 0u,
+        PackSize( static_cast<uint32_t>( bb.x ), static_cast<uint32_t>( bb.y ) ) };
     cmd->SetPipelineState( m_PsPso.Get() );
     cmd->SetGraphicsRootSignature( m_PsRootSig.Get() );
     cmd->SetGraphicsRoot32BitConstants( 0, kConstCount, consts, 0 );

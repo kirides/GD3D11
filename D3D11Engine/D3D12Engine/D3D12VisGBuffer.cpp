@@ -10,13 +10,14 @@
 #include "D3D12ShaderBackend.h"
 #include "D3D12VertexBuffer.h"
 #include "../GothicAPI.h"
+#include "../Shaders/include/PackedSize.h"
 
 using Microsoft::WRL::ComPtr;
 
 namespace {
     // Root parameters of the G-buffer signature.
     enum : UINT { kRootConsts, kRootMotion, kRootWind, kRootSrv0 };
-    constexpr UINT kConstCount = 17;   // VisGBuffer.hlsl VisGBufferCB
+    constexpr UINT kConstCount = 16;   // VisGBuffer.hlsl VisGBufferCB
     constexpr UINT kWindCount = sizeof( VS_ExConstantBuffer_Wind ) / 4;   // VisGBuffer.hlsl WindCB
     static_assert( kWindCount == 12, "VisGBuffer.hlsl WindCB is VS_ExConstantBuffer_Wind" );
     // VisGBufferCB::Flags above the VIS_SRC_* bits: what this dispatch writes.
@@ -206,7 +207,7 @@ void D3D12VisGBuffer::Dispatch() {
         | ( debug ? kWriteDebug | ( debugMode == 2 ? kDebugTriangles : 0u ) : 0u );
     const uint32_t consts[kConstCount] = {
         E.m_VisBufferSrvSlot, E.m_DepthSrvSlot, E.m_NormalUavSlot,
-        static_cast<uint32_t>( E.m_Resolution.x ), static_cast<uint32_t>( E.m_Resolution.y ), flags,
+        PackSize( static_cast<uint32_t>( E.m_Resolution.x ), static_cast<uint32_t>( E.m_Resolution.y ) ), flags,
         gs.Slot( S::WorldVB ), gs.Slot( S::VobVB ), gs.Slot( S::VobIB ), gs.Slot( S::AttachVB ), gs.Slot( S::AttachIB ),
         gs.Slot( S::SkelIB ), gs.Slot( S::SkinnedPosUv ), gs.Slot( S::SkinnedNrmPrev ), E.VobInstanceStride(),
         E.m_VelocityUavSlot, debug ? m_DebugUav : 0u,

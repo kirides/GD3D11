@@ -17,7 +17,7 @@
 #define MORPHFOLD_SLOTS( X ) X( MORPHFOLD, CB )
 #define CULLWORLD_SLOT_CB      (     0, 31,  0, CS )    // b0 WorldCullCB (WorldCull.hlsl)
 #define CULLWORLD_SLOTS( X ) X( CULLWORLD, CB )
-#define VISCLASSIFY_SLOT_CB    (     0,  6,  0, CS )    // b0 VisClassifyCB (VisClassify.hlsl)
+#define VISCLASSIFY_SLOT_CB    (     0,  5,  0, CS )    // b0 VisClassifyCB (VisClassify.hlsl)
 #define VISCLASSIFY_SLOTS( X ) X( VISCLASSIFY, CB )
 #define INVITEM_SLOT_DRAW      (     0,  2,  0, VS )    // b0 DrawCB (InventoryItem.hlsl), an ExecuteIndirect token
 #define INVITEM_SLOTS( X ) X( INVITEM, DRAW )
@@ -35,7 +35,7 @@
 #define FX_SLOTS( X ) X( FX, WORLD ) X( FX, MATERIAL )
 #define CULLHIZ_SLOT_CB        (     0,  4,  0, CS )    // b0 HiZCopyCB / HiZReduceCB (HiZ.hlsl), per mip
 #define CULLHIZ_SLOTS( X ) X( CULLHIZ, CB )
-#define CULLVOB_SLOT_CB        (     0, 36,  0, CS )    // b0 VobCullCB (VobCull.hlsl), per view
+#define CULLVOB_SLOT_CB        (     0, 32,  0, CS )    // b0 VobCullCB (VobCull.hlsl), per view
 #define CULLVOB_SLOTS( X ) X( CULLVOB, CB )
 #define CULLSCENE_SLOT_CB      (     0,  7,  0, CS )    // b0 SceneArgsCB (VobCull.hlsl, VOBCULL_SCENE_ARGS), per view
 #define CULLSCENE_SLOTS( X ) X( CULLSCENE, CB )

@@ -20,14 +20,14 @@
 #include "include/VertexFetch.hlsl"
 #include "include/MaterialFx.hlsl"
 #include "include/VobWind.hlsl"
+#include "../include/PackedSize.h"
 
 cbuffer VisGBufferCB : register( b0 )
 {
     uint VisIndex;        // SRV heap slot of the visibility buffer
     uint DepthIndex;      // SRV heap slot of the depth buffer (R32_FLOAT)
     uint NormalIndex;     // UAV heap slot of the normal target
-    uint Width;
-    uint Height;
+    uint TargetSize;      // render resolution (PackSize)
     uint Flags;           // VIS_SRC_* (include/VisTriangle.hlsl) | VIS_GB_*
     uint WorldVbSlot;     // D3D12GeometryStreams: raw SRVs of the vertex/index streams
     uint VobVbSlot;
@@ -117,7 +117,7 @@ uint DebugId( uint kind, uint index, uint2 v )
 float3 WorldAt( Texture2D<float> depthTex, int2 px, out float depth )
 {
     depth = depthTex.Load( int3( px, 0 ) );
-    const float2 uv = ( float2( px ) + 0.5 ) / float2( Width, Height );
+    const float2 uv = ( float2( px ) + 0.5 ) / float2( UnpackSize( TargetSize ) );
     const float2 ndc = float2( uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0 );
     const float4 world = mul( float4( ndc, depth, 1.0 ), InvUnjitteredViewProj );
     return world.xyz / world.w;
@@ -126,10 +126,11 @@ float3 WorldAt( Texture2D<float> depthTex, int2 px, out float depth )
 // The face normal of the depth around px, from the neighbours the same draw covered (either side), facing the eye.
 float3 DepthNormal( Texture2D<uint2> vis, Texture2D<float> depthTex, int2 px, uint key, float3 P )
 {
-    int2 ox = int2( px.x + 1 < int( Width ) ? 1 : -1, 0 );
-    int2 oy = int2( 0, px.y + 1 < int( Height ) ? 1 : -1 );
-    if ( vis.Load( int3( px + ox, 0 ) ).x != key && px.x - ox.x >= 0 && px.x - ox.x < int( Width ) ) ox = -ox;
-    if ( vis.Load( int3( px + oy, 0 ) ).x != key && px.y - oy.y >= 0 && px.y - oy.y < int( Height ) ) oy = -oy;
+    const int2 size = int2( UnpackSize( TargetSize ) );
+    int2 ox = int2( px.x + 1 < size.x ? 1 : -1, 0 );
+    int2 oy = int2( 0, px.y + 1 < size.y ? 1 : -1 );
+    if ( vis.Load( int3( px + ox, 0 ) ).x != key && px.x - ox.x >= 0 && px.x - ox.x < size.x ) ox = -ox;
+    if ( vis.Load( int3( px + oy, 0 ) ).x != key && px.y - oy.y >= 0 && px.y - oy.y < size.y ) oy = -oy;
     float d;
     const float3 dx = ( WorldAt( depthTex, px + ox, d ) - P ) * float( ox.x );
     const float3 dy = ( WorldAt( depthTex, px + oy, d ) - P ) * float( oy.y );
@@ -278,7 +279,7 @@ VisVerts SkeletalVerts( uint index, uint prim )
 [numthreads( 8, 8, 1 )]
 void CSVisGBuffer( uint3 tid : SV_DispatchThreadID )
 {
-    if ( tid.x >= Width || tid.y >= Height ) return;
+    if ( any( tid.xy >= UnpackSize( TargetSize ) ) ) return;
     Texture2D<uint2> vis = GD_HEAP( VisIndex );
     Texture2D<float> depthTex = GD_HEAP( DepthIndex );
     const int2 px = int2( tid.xy );

@@ -6,10 +6,11 @@
 // Buffer (u0): DrawInstanced arguments { 6, tile count, 0, 0 }, then one uint per tile (x | y << 16).
 //--------------------------------------------------------------------------------------
 #include "include/VisResolveCommon.hlsl"
+#include "../include/PackedSize.h"
 
 // b0 VisClassifyCB, pushed (include/RootLayout_Passes.hlsli): VisIndex = SRV heap slot of the visibility buffer,
-// Width, Height, Flags = VIS_RS_*, WorldOpaqueCount, GpuOpaqueCapacity.
-#define VISCLASSIFY_FIELDS_CB( F, S ) F( S, uint, VisIndex ) F( S, uint, Width ) F( S, uint, Height ) F( S, uint, Flags ) \
+// TargetSize (PackSize), Flags = VIS_RS_*, WorldOpaqueCount, GpuOpaqueCapacity.
+#define VISCLASSIFY_FIELDS_CB( F, S ) F( S, uint, VisIndex ) F( S, uint, TargetSize ) F( S, uint, Flags ) \
     F( S, uint, WorldOpaqueCount ) F( S, uint, GpuOpaqueCapacity )
 #include "include/RootLayout_Passes.hlsli"
 GD_SLOT_CBUFFER( VISCLASSIFY, CB, VisClassifyCB )
@@ -29,7 +30,7 @@ void CSClassify( uint3 dt : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi
 {
     if ( gi == 0u ) gsResolve = 0u;
     GroupMemoryBarrierWithGroupSync();
-    if ( all( dt.xy < uint2( Width, Height ) ) )
+    if ( all( dt.xy < UnpackSize( TargetSize ) ) )
     {
         const Texture2D<uint2> vis = GD_HEAP( VisIndex );
         VisResolveParams p;

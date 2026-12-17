@@ -21,6 +21,7 @@
 #include "../oCGame.h"
 #include "../zCCamera.h"
 #include "../RHI/GpuDebug.h"
+#include "../Shaders/include/PackedSize.h"
 
 #include <D3D12MemAlloc.h>
 #include <mutex>
@@ -66,16 +67,16 @@ namespace {
         XMFLOAT4X4 InvViewProjRel;
         XMFLOAT4X4 ViewProjRel;
         XMFLOAT3 CamPos; float Time;
-        UINT RtSize[2]; UINT FullSize[2];
-        float InvFullSize[2]; UINT Scale; UINT SampleMode;
-        UINT SurfaceDepthIndex, SceneDepthIndex, SceneColorIndex, WaveDistortionIndex;
-        UINT OutColorIndex, OutDistanceIndex; float LightGain, MaxDistance;
-        float PixelAngle, LodBias, ProjA, ProjB;
-        XMFLOAT3 FogColor; float FogNear;
-        float FogFar; UINT Flags, LightsIndex, LightCount;
+        UINT RtSize, FullSize; float InvFullSize[2];   // sizes: PackSize
+        UINT Scale, SampleMode, SurfaceDepthIndex, SceneDepthIndex;
+        UINT SceneColorIndex, WaveDistortionIndex, OutColorIndex, OutDistanceIndex;
+        float LightGain, MaxDistance, PixelAngle, LodBias;
+        float ProjA, ProjB, FogNear, FogFar;
+        XMFLOAT3 FogColor; UINT Flags;
+        UINT LightsIndex, LightCount;
     };
     constexpr UINT kRtFlagShadowRays = 1u, kRtFlagAlphaShadows = 2u, kRtFlagScreenReuse = 4u, kRtFlagTextured = 8u;   // WaterRT.hlsl
-    static_assert( sizeof( RtCBData ) == 256, "RtCBData must match WaterRT.hlsl's RtCB" );
+    static_assert( sizeof( RtCBData ) == 248, "RtCBData must match WaterRT.hlsl's RtCB" );
     // Mirror RtShadows.hlsl
     struct RtShadowCBData {
         XMFLOAT4X4 InvViewProjRel;
@@ -1577,8 +1578,8 @@ struct D3D12RayTracing::Impl {
         ViewProjRel( in.View, in.Projection, cb.ViewProjRel, cb.InvViewProjRel );
         cb.CamPos = in.CameraPosition;
         cb.Time = in.Time;
-        cb.RtSize[0] = rtW; cb.RtSize[1] = rtH;
-        cb.FullSize[0] = fullW; cb.FullSize[1] = fullH;
+        cb.RtSize = PackSize( rtW, rtH );
+        cb.FullSize = PackSize( fullW, fullH );
         cb.InvFullSize[0] = 1.0f / fullW; cb.InvFullSize[1] = 1.0f / fullH;
         cb.Scale = scale;
         cb.SampleMode = tier.SampleMode;

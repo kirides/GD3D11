@@ -5125,11 +5125,11 @@ bool D3D12PipelineState::CreateCull() {
     if ( !makeComputePSO( "HiZ.hlsl", "CSReduce", hiZRs,
         Cull.HiZReduceCsBlob.ReleaseAndGetAddressOf(), Cull.HiZReducePSO.ReleaseAndGetAddressOf(), reduceDefines ) ) return false;
 
-    // --- VOB cull root sig: b0 36 consts (ViewProj + Hi-Z params + LOD + scene), t0/t1 root SRVs, u0/u1 root UAVs ---
+    // --- VOB cull root sig: b0 32 consts (ViewProj + Hi-Z params + LOD + scene), t0/t1 root SRVs, u0/u1 root UAVs ---
     // The visual records + instance streams are plain structured buffers, so they ride as root descriptors
     // (no heap slots). Only the Hi-Z pyramid is a texture and it comes in bindlessly by heap index.
     D3D12RootLayout& vobCullRs = Layout( "CullVob" );
-    vobCullRs.AddPerDrawConstants( GdLayout_CullVob::CB, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 VobCullCB — float4x4 ViewProj + 20
+    vobCullRs.AddPerDrawConstants( GdLayout_CullVob::CB, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 VobCullCB — float4x4 ViewProj + 16
     // Volatile: the GPU-scene variants bind its records/table, which in-frame copies patch.
     vobCullRs.AddSRV( 0, D3D12_SHADER_VISIBILITY_ALL );   // 1: t0 Visuals
     vobCullRs.AddSRV( 1, D3D12_SHADER_VISIBILITY_ALL );   // 2: t1 InInstances

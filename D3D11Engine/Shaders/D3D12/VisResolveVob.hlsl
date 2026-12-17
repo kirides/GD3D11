@@ -27,8 +27,7 @@
 cbuffer VisResolveVobCB : register( b6 )
 {
     uint VisIndex;           // SRV heap slot of the visibility buffer
-    uint Width;
-    uint Height;
+    uint TargetSize;         // render resolution (PackSize)
     uint Flags;              // VIS_RS_*
     uint VobVbSlot;          // D3D12GeometryStreams: the VOB arena's vertices and indices
     uint VobIbSlot;

@@ -12,6 +12,7 @@
 //--------------------------------------------------------------------------------------
 #include "include/VisTriangle.hlsl"
 #include "include/VertexFetch.hlsl"
+#include "../include/PackedSize.h"
 
 // One entry per class, D3D12VisOutline::Entry: Kind, WorldLo, WorldHi, SkelCount, AttachCount, PosCount @0;
 // Pos[16] (float4) @32; Skel[32] @288; Attach[32] (index << 16 | instance) @416.
@@ -24,12 +25,10 @@ cbuffer VisOutlineCB : register( b0 )
 {
     uint VisIndex;         // SRV heap slot of the visibility buffer
     uint OutIndex;         // UAV heap slot of the outline IDs (R32_UINT)
-    uint Width;            // render resolution
-    uint Height;
+    uint TargetSize;       // render resolution (PackSize)
     uint Flags;            // VIS_SRC_* (include/VisTriangle.hlsl)
     uint InstanceStride;   // VobInstanceInfo bytes in the instance streams
-    uint BackWidth;        // PSOutline: the display resolution
-    uint BackHeight;
+    uint BackSize;         // PSOutline: the display resolution (PackSize)
 };
 
 ByteAddressBuffer Entries : register( t12 );
@@ -93,7 +92,7 @@ uint TriangleId( uint2 v )
 [numthreads( 8, 8, 1 )]
 void CSVisOutline( uint3 tid : SV_DispatchThreadID )
 {
-    if ( tid.x >= Width || tid.y >= Height ) return;
+    if ( any( tid.xy >= UnpackSize( TargetSize ) ) ) return;
     Texture2D<uint2> vis = GD_HEAP( VisIndex );
     RWTexture2D<uint> ids = GD_HEAP( OutIndex );
     const uint2 v = vis.Load( int3( tid.xy, 0 ) );
@@ -120,9 +119,9 @@ VS_OUT VSFullscreen( uint vid : SV_VertexID )
 
 uint IdAt( Texture2D<uint> ids, int2 bb )
 {
-    bb = clamp( bb, int2( 0, 0 ), int2( BackWidth - 1, BackHeight - 1 ) );
-    const uint2 px = min( uint2( ( float2( bb ) + 0.5 ) * float2( Width, Height ) / float2( BackWidth, BackHeight ) ),
-        uint2( Width - 1u, Height - 1u ) );
+    const uint2 size = UnpackSize( TargetSize ), back = UnpackSize( BackSize );
+    bb = clamp( bb, int2( 0, 0 ), int2( back ) - 1 );
+    const uint2 px = min( uint2( ( float2( bb ) + 0.5 ) * float2( size ) / float2( back ) ), size - 1u );
     return ids.Load( int3( px, 0 ) );
 }
 

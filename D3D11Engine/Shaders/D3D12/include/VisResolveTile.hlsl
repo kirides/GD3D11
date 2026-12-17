@@ -1,8 +1,9 @@
 #ifndef D3D12_VISRESOLVETILE_HLSL
 #define D3D12_VISRESOLVETILE_HLSL
 // The vertex half of a visibility-buffer resolve pass: one quad per tile of VisClassify.hlsl's list. Include after
-// the pass's cbuffer, which names the target size Width and Height.
+// the pass's cbuffer, which names the packed target size TargetSize.
 #include "VisResolveCommon.hlsl"
+#include "../../include/PackedSize.h"
 
 ByteAddressBuffer VisTiles : register( t12 );   // VisClassify.hlsl's list
 
@@ -13,9 +14,10 @@ VS_RESOLVE_OUT VSResolveTile( uint vid : SV_VertexID, uint iid : SV_InstanceID )
 {
     const uint packed = VisTiles.Load( kVisTileListOffset + iid * 4u );
     const uint2 corner = uint2( ( 0x32u >> vid ) & 1u, ( 0x2Cu >> vid ) & 1u );
-    const uint2 px = min( ( uint2( packed & 0xFFFFu, packed >> 16 ) + corner ) * kVisTileSize, uint2( Width, Height ) );
+    const uint2 size = UnpackSize( TargetSize );
+    const uint2 px = min( ( UnpackSize( packed ) + corner ) * kVisTileSize, size );
     VS_RESOLVE_OUT o;
-    o.pos = float4( float2( px ) / float2( Width, Height ) * float2( 2.0, -2.0 ) + float2( -1.0, 1.0 ), 0.0, 1.0 );
+    o.pos = float4( float2( px ) / float2( size ) * float2( 2.0, -2.0 ) + float2( -1.0, 1.0 ), 0.0, 1.0 );
     return o;
 }
 
@@ -24,14 +26,15 @@ VS_RESOLVE_OUT VSResolveTile( uint vid : SV_VertexID, uint iid : SV_InstanceID )
 // products, which stays exact for triangles that cross the camera plane; f is linear in ndc.
 void VisBarycentrics( float2 pixel, float3 hc0, float3 hc1, float3 hc2, out float3 b, out float3 bdx, out float3 bdy )
 {
-    const float2 ndc = pixel / float2( Width, Height ) * float2( 2.0, -2.0 ) + float2( -1.0, 1.0 );
+    const float2 size = float2( UnpackSize( TargetSize ) );
+    const float2 ndc = pixel / size * float2( 2.0, -2.0 ) + float2( -1.0, 1.0 );
     const float3 r0 = cross( hc1, hc2 ), r1 = cross( hc2, hc0 ), r2 = cross( hc0, hc1 );
     const float3 p = float3( ndc, 1.0 );
     const float3 f = float3( dot( r0, p ), dot( r1, p ), dot( r2, p ) );
     const float invS = 1.0 / ( f.x + f.y + f.z );
     b = f * invS;
-    const float3 fdx = float3( r0.x, r1.x, r2.x ) * ( 2.0 / float( Width ) );    // per pixel step right
-    const float3 fdy = float3( r0.y, r1.y, r2.y ) * ( -2.0 / float( Height ) );  // per pixel step down
+    const float3 fdx = float3( r0.x, r1.x, r2.x ) * ( 2.0 / size.x );    // per pixel step right
+    const float3 fdy = float3( r0.y, r1.y, r2.y ) * ( -2.0 / size.y );  // per pixel step down
     bdx = ( fdx - b * ( fdx.x + fdx.y + fdx.z ) ) * invS;
     bdy = ( fdy - b * ( fdy.x + fdy.y + fdy.z ) ) * invS;
 }

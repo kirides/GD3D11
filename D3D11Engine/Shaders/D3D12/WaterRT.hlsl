@@ -8,19 +8,21 @@
 #include "include/ForwardPlusTypes.hlsl"   // NUM_CSM_CASCADES for ShadowCB
 #define SHADOWCB_REGISTER b1
 #include "include/ShadowCB.hlsl"
+#include "../include/PackedSize.h"
 
 cbuffer RtCB : register( b0 )
 {
     float4x4 InvViewProjRel;     // clip -> camera-relative world
     float4x4 ViewProjRel;        // camera-relative world -> clip
     float3   CamPos;        float Time;
-    uint2    RtSize;        uint2 FullSize;
-    float2   InvFullSize;   uint  Scale;          uint SampleMode;     // 0 one ray, 1 one per full-res pixel, 2 four jittered
-    uint     SurfaceDepthIndex; uint SceneDepthIndex; uint SceneColorIndex; uint WaveDistortionIndex;
-    uint     OutColorIndex; uint  OutDistanceIndex; float LightGain;   float MaxDistance;
-    float    PixelAngle;    float LodBias;        float ProjA;         float ProjB;
-    float3   FogColor;      float FogNear;        // FogColor is sRGB, like World.hlsl's FogCB
-    float    FogFar;        uint  Flags;          uint LightsIndex;    uint LightCount;   // kFlag*; LightsIndex: GPULight[]
+    uint     RtSize;        uint  FullSize;       float2 InvFullSize;  // sizes: PackSize
+    uint     Scale;         uint  SampleMode;     // SampleMode: 0 one ray, 1 one per full-res pixel, 2 four jittered
+    uint     SurfaceDepthIndex; uint SceneDepthIndex;
+    uint     SceneColorIndex; uint WaveDistortionIndex; uint OutColorIndex; uint OutDistanceIndex;
+    float    LightGain;     float MaxDistance;    float PixelAngle;    float LodBias;
+    float    ProjA;         float ProjB;          float FogNear;       float FogFar;
+    float3   FogColor;      uint  Flags;          // FogColor is sRGB, like World.hlsl's FogCB; kFlag*
+    uint     LightsIndex;   uint  LightCount;     // LightsIndex: GPULight[]
 };
 static const uint kFlagShadowRays = 1u, kFlagAlphaShadows = 2u, kFlagScreenReuse = 4u, kFlagTextured = 8u;
 
@@ -224,7 +226,7 @@ float3 ShadeHit( Hit h, float3 origin, float3 dir, float coneWidth )
             float2 uv = clip.xy / clip.w * float2( 0.5, -0.5 ) + 0.5;
             if ( all( uv > 0.002 ) && all( uv < 0.998 ) )
             {
-                int2 px = int2( uv * float2( FullSize ) );
+                int2 px = int2( uv * float2( UnpackSize( FullSize ) ) );
                 Texture2D<float> depthTex = GD_HEAP( SceneDepthIndex );
                 float raw = depthTex.Load( int3( px, 0 ) );
                 if ( raw > 0.0 )
@@ -308,13 +310,13 @@ bool TraceSample( int2 px, uint sampleIndex, float2 subPixel, inout float4 color
 [numthreads( 8, 8, 1 )]
 void CSMain( uint3 id : SV_DispatchThreadID )
 {
-    if ( any( id.xy >= RtSize ) ) return;
+    if ( any( id.xy >= UnpackSize( RtSize ) ) ) return;
 
     float4 color = 0.0;
     float distance = 0.0;
     float samples = 0.0;
     int2 base = int2( id.xy * Scale );
-    int2 maxPx = int2( FullSize ) - 1;
+    int2 maxPx = int2( UnpackSize( FullSize ) ) - 1;
 
     [branch] if ( SampleMode == 2u )
     {

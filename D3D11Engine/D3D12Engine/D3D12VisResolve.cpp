@@ -8,6 +8,7 @@
 #include "D3D12GpuWorld.h"
 #include "D3D12RootLayout.h"
 #include "../Shaders/D3D12/include/RootLayout_Passes.hlsli"   // VisClassify
+#include "../Shaders/include/PackedSize.h"
 #include "D3D12ShaderBackend.h"
 #include "D3D12VisGBuffer.h"
 #include "../GothicAPI.h"
@@ -21,12 +22,12 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
-    // VisClassifyCB, and VisResolveCB of the world pass: { VisIndex, Width, Height, Flags, WorldOpaqueCount, GpuOpaqueCapacity }
-    constexpr UINT kConstCount = 6;
-    // VisResolveVobCB: { VisIndex, Width, Height, Flags, VobVbSlot, VobIbSlot, InstanceStride, AttachVbSlot, AttachIbSlot }
-    constexpr UINT kVobConstCount = 9;
-    // VisResolveSkelCB: { VisIndex, Width, Height, Flags, PosUvSlot, NrmPrevSlot, SkelIbSlot }
-    constexpr UINT kSkelConstCount = 7;
+    // VisClassifyCB, and VisResolveCB of the world pass: { VisIndex, TargetSize, Flags, WorldOpaqueCount, GpuOpaqueCapacity }
+    constexpr UINT kConstCount = 5;
+    // VisResolveVobCB: { VisIndex, TargetSize, Flags, VobVbSlot, VobIbSlot, InstanceStride, AttachVbSlot, AttachIbSlot }
+    constexpr UINT kVobConstCount = 8;
+    // VisResolveSkelCB: { VisIndex, TargetSize, Flags, PosUvSlot, NrmPrevSlot, SkelIbSlot }
+    constexpr UINT kSkelConstCount = 6;
     // include/VisResolveCommon.hlsl VIS_RS_*
     constexpr uint32_t kRsEarly = 1u, kRsLate = 2u, kRsCpu = 4u, kRsVobs = 8u, kRsScene = 16u, kRsAttach = 32u, kRsSkel = 64u,
         kRsPassVob = 1u << 8, kRsPassSkel = 1u << 9;
@@ -345,7 +346,7 @@ void D3D12VisResolve::Classify( const uint32_t* consts, D3D12VisSources& src ) {
     cmd->Dispatch( 1, 1, 1 );
     cmd->UAVBarrier( m_Tiles.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING );
     cmd->SetPipelineState( m_ClassifyPso.Get() );
-    cmd->Dispatch( ( consts[1] + kTileSize - 1 ) / kTileSize, ( consts[2] + kTileSize - 1 ) / kTileSize, 1 );
+    cmd->Dispatch( ( ( consts[1] & 0xFFFFu ) + kTileSize - 1 ) / kTileSize, ( ( consts[1] >> 16 ) + kTileSize - 1 ) / kTileSize, 1 );
     src.Pre.push_back( { m_Tiles.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE } );
     m_TilesInUav = false;
@@ -397,11 +398,11 @@ bool D3D12VisResolve::ResolveWorld( const DirectX::XMFLOAT4X4& viewProj ) {
     TracyD3D12ZoneCGX( cmd.Get(), "Visibility buffer world resolve" );
     const D3D12GpuTimerScope timer( E.m_GpuTimers.get(), cmd, "resolve" );
 
-    const uint32_t clsConsts[kConstCount] = { E.m_VisBufferSrvSlot, static_cast<uint32_t>( E.m_Resolution.x ),
-        static_cast<uint32_t>( E.m_Resolution.y ), flags, opaqueCount, gpuCapacity };
+    const uint32_t clsConsts[kConstCount] = { E.m_VisBufferSrvSlot, PackSize( static_cast<uint32_t>( E.m_Resolution.x ),
+        static_cast<uint32_t>( E.m_Resolution.y ) ), flags, opaqueCount, gpuCapacity };
     uint32_t consts[kConstCount];
     std::copy( std::begin( clsConsts ), std::end( clsConsts ), consts );
-    consts[3] |= StatsFlags();
+    consts[2] |= StatsFlags();
     Classify( clsConsts, src );
     BeginTiles( m_World );
     const FogConstants fog = MakeSceneFogConstants();
@@ -452,9 +453,9 @@ bool D3D12VisResolve::ResolveVobs( const DirectX::XMFLOAT4X4& viewProj, bool att
     TracyD3D12ZoneCGX( cmd.Get(), "Visibility buffer VOB resolve" );
     const D3D12GpuTimerScope timer( E.m_GpuTimers.get(), cmd, attachments ? "attach resolve" : "vob resolve" );
 
-    const uint32_t width = static_cast<uint32_t>( E.m_Resolution.x ), height = static_cast<uint32_t>( E.m_Resolution.y );
-    const uint32_t clsConsts[kConstCount] = { E.m_VisBufferSrvSlot, width, height, flags, 0u, 0u };
-    const uint32_t consts[kVobConstCount] = { E.m_VisBufferSrvSlot, width, height, flags | StatsFlags(),
+    const uint32_t size = PackSize( static_cast<uint32_t>( E.m_Resolution.x ), static_cast<uint32_t>( E.m_Resolution.y ) );
+    const uint32_t clsConsts[kConstCount] = { E.m_VisBufferSrvSlot, size, flags, 0u, 0u };
+    const uint32_t consts[kVobConstCount] = { E.m_VisBufferSrvSlot, size, flags | StatsFlags(),
         gs.Slot( S::VobVB ), gs.Slot( S::VobIB ), E.VobInstanceStride(), gs.Slot( S::AttachVB ), gs.Slot( S::AttachIB ) };
     Classify( clsConsts, src );
     BeginTiles( m_Vob );
@@ -490,10 +491,10 @@ bool D3D12VisResolve::ResolveSkeletal( const DirectX::XMFLOAT4X4& viewProj ) {
     TracyD3D12ZoneCGX( cmd.Get(), "Visibility buffer skeletal resolve" );
     const D3D12GpuTimerScope timer( E.m_GpuTimers.get(), cmd, "skel resolve" );
 
-    const uint32_t width = static_cast<uint32_t>( E.m_Resolution.x ), height = static_cast<uint32_t>( E.m_Resolution.y );
+    const uint32_t size = PackSize( static_cast<uint32_t>( E.m_Resolution.x ), static_cast<uint32_t>( E.m_Resolution.y ) );
     const uint32_t flags = kRsPassSkel | kRsSkel;
-    const uint32_t clsConsts[kConstCount] = { E.m_VisBufferSrvSlot, width, height, flags, 0u, 0u };
-    const uint32_t consts[kSkelConstCount] = { E.m_VisBufferSrvSlot, width, height, flags | StatsFlags(),
+    const uint32_t clsConsts[kConstCount] = { E.m_VisBufferSrvSlot, size, flags, 0u, 0u };
+    const uint32_t consts[kSkelConstCount] = { E.m_VisBufferSrvSlot, size, flags | StatsFlags(),
         gs.Slot( S::SkinnedPosUv ), gs.Slot( S::SkinnedNrmPrev ), gs.Slot( S::SkelIB ) };
     Classify( clsConsts, src );
     BeginTiles( m_Skel );

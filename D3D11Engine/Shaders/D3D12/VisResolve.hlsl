@@ -30,8 +30,7 @@
 cbuffer VisResolveCB : register( b6 )
 {
     uint VisIndex;           // SRV heap slot of the visibility buffer
-    uint Width;
-    uint Height;
+    uint TargetSize;         // render resolution (PackSize)
     uint Flags;              // VIS_RS_*
     uint WorldOpaqueCount;
     uint GpuOpaqueCapacity;

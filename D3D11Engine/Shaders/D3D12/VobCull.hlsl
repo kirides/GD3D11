@@ -15,26 +15,26 @@
 // the one texture and it comes in bindlessly (SM6.6 ResourceDescriptorHeap) as a full-mip-chain SRV.
 
 #include "include/HiZTest.hlsl"
+#include "../include/PackedSize.h"
 
 // Root constants (include/RootLayout_Passes.hlsli). On Vulkan VobCullCB (CullVob) and SceneArgsCB (CullSceneArgs)
 // are pushed and VobPatchCB (CullPatch, once per frame) stays a uniform buffer. A module has one push block: the
 // CullSceneArgs entry points (CSClearCounts, CSBuild*Args) compile with VOBCULL_SCENE_ARGS, which switches the
 // CullVob layout off; the others switch CullSceneArgs off.
 //   VobCullCB: CullViewProj = the reversed-Z ViewProj the VOB passes use; HiZIndex = SRV heap slot of the Hi-Z
-//   pyramid (full mip chain), HiZWidth/Height its mip 0 (half the render resolution); EnableOcclusion 0 = frustum
-//   only (debug toggle / no Hi-Z). LodDistance @88, 0 = no LOD split (bucketing is per INSTANCE: Gothic reuses a
+//   pyramid (full mip chain), HiZSize its mip 0 (half the render resolution, PackSize); EnableOcclusion 0 = frustum
+//   only (debug toggle / no Hi-Z). CullCamPosWS @80. OutputOffset @92: added to InstanceBase for the output
+//   element, 0 for the ring. LodDistance @100, 0 = no LOD split (bucketing is per INSTANCE: Gothic reuses a
 //   few hundred visuals map-wide, so a per-visual decision would let one nearby barrel force full detail on every
-//   barrel in the world). MinMeshSize @92: GPU scene casters skip visuals with a smaller bbox diagonal.
-//   CullCamPosWS @96. OutputOffset @108: added to InstanceBase for the output element, 0 for the ring.
-//   Indoor/Outdoor/SmallRadius @112..120: GPU scene draw distances (pivot to camera). FocusSlot @124: GPU scene
-//   table index of the focused vob, 0xFFFFFFFF = none. MobRadius @128: GPU scene MOB snapshots, 0 = none.
-//   -> 144 B == 36 root constants.
+//   barrel in the world). MinMeshSize @104: GPU scene casters skip visuals with a smaller bbox diagonal.
+//   Indoor/Outdoor/SmallRadius @108..116: GPU scene draw distances (pivot to camera). FocusSlot @120: GPU scene
+//   table index of the focused vob, 0xFFFFFFFF = none. MobRadius @124: GPU scene MOB snapshots, 0 = none.
+//   -> 128 B == 32 root constants, Vulkan's guaranteed push size.
 #define CULLVOB_FIELDS_CB( F, S ) F( S, float4x4, CullViewProj ) F( S, uint, VisualCount ) \
-    F( S, uint, HiZIndex ) F( S, uint, HiZWidth ) F( S, uint, HiZHeight ) F( S, uint, HiZMipCount ) \
-    F( S, uint, EnableOcclusion ) F( S, float, LodDistance ) F( S, float, MinMeshSize ) \
-    F( S, float3, CullCamPosWS ) F( S, uint, OutputOffset ) F( S, float, IndoorRadius ) \
-    F( S, float, OutdoorRadius ) F( S, float, SmallRadius ) F( S, uint, FocusSlot ) F( S, float, MobRadius ) \
-    F( S, float3, CullPad )
+    F( S, uint, HiZIndex ) F( S, uint, HiZSize ) F( S, uint, HiZMipCount ) \
+    F( S, float3, CullCamPosWS ) F( S, uint, OutputOffset ) \
+    F( S, uint, EnableOcclusion ) F( S, float, LodDistance ) F( S, float, MinMeshSize ) F( S, float, IndoorRadius ) \
+    F( S, float, OutdoorRadius ) F( S, float, SmallRadius ) F( S, uint, FocusSlot ) F( S, float, MobRadius )
 //   SceneArgsCB: Opaque/AlphaCapacity = commands in the opaque list (from command 0) / the alpha list (from
 //   OpaqueCapacity); SceneOutputOffset = the cull's OutputOffset; UseLodIndices: casters draw the LOD range (outer
 //   cascades); FillCounter / InstanceCapacity: cube commands, CSCullSphere's fill counter in SceneCounts / the
@@ -101,7 +101,7 @@ struct SceneInstanceGpu
 //--------------------------------------------------------------------------------------
 // Pass 1 — cull + compact
 //--------------------------------------------------------------------------------------
-GD_SLOT_CBUFFER( CULLVOB, CB, VobCullCB )                              // -> 144 B == 36 root constants
+GD_SLOT_CBUFFER( CULLVOB, CB, VobCullCB )                              // -> 128 B == 32 root constants
 
 StructuredBuffer<VobCullVisual>    Visuals       : register( t0 );
 #if VOB_SCENE
@@ -238,7 +238,7 @@ bool IsInstanceVisible( VobCullVisual v, VobInstanceGpu inst )
     if ( EnableOcclusion == 0 || HiZMipCount == 0 || !allInFront )
         return true;
 
-    return !HiZRectOccluded( uvMin, uvMax, closestDepth, HiZIndex, uint2( HiZWidth, HiZHeight ), HiZMipCount );
+    return !HiZRectOccluded( uvMin, uvMax, closestDepth, HiZIndex, UnpackSize( HiZSize ), HiZMipCount );
 }
 #endif
 
