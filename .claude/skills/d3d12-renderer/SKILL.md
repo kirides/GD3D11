@@ -1,0 +1,102 @@
+---
+name: d3d12-renderer
+description: How the D3D12/Vulkan renderer (D3D12GraphicsEngine over the RHI) is built and what rules it follows — RHI-only code, root layouts shared with Vulkan push constants, runtime DXC shaders, GPU-driven indirect draws, bindless materials, visibility buffer, upload rings, debug switches. Use whenever adding, porting, refactoring, or reviewing anything in D3D12Engine/, VulkanEngine/, RHI/ or Shaders/D3D12/.
+---
+
+# D3D12/Vulkan renderer
+
+Read [CLAUDE.md](../../../CLAUDE.md) first (build, 32-bit constraints, allocation rule). This skill is the
+D3D12/Vulkan detail.
+
+## Doctrine
+
+1. **Additive, never regress D3D11.** D3D11 stays the default and the fallback. A D3D12/Vulkan init failure must
+   cleanly fall back to `new D3D11GraphicsEngine`. Shared code (`GothicAPI`, `ShaderRegistry`, `Shaders/*.hlsl`,
+   `WorldObjects`) changes must stay backend-neutral; re-check D3D11 compiles.
+2. **D3D11 is the behavioural spec.** For a feature D3D11 has, mirror the equally named D3D11 method's state, math
+   and order. When a value looks arbitrary (alpha ref, blend, cull), it almost always matches D3D11 — check first.
+   Structure may differ: D3D12 is Forward+ on a GPU-driven scene, there is no D3D11-style deferred G-buffer.
+3. **One renderer, two APIs.** Renderer code uses only `Rhi::` objects and `D3D12CmdList` (`RHI/Rhi.h`,
+   `RHI/RhiCmdList.h`). Native calls (`D3D12Rhi::Native*()`, `VulkanRhi::*`) are for third-party glue (FFX, ImGui,
+   DRED) and need a backend check (`m_Api == Rhi::Backend::Vulkan`). Every change must work on both; test both.
+4. **Offload the single-threaded engine.** Prefer GPU-driven paths that cut per-draw CPU cost, but land them as an
+   optimisation of a working path, not as a prerequisite.
+
+## Where things live
+
+| Area | Files |
+|---|---|
+| Device, frame loop, present, upload rings | `D3D12GraphicsEngine.{h,cpp}`, `D3D12Device.*` |
+| Scene passes (world/VOB/skeletal/water/particles/decals/sky/shadows/light cull) | `D3D12Scene.cpp` |
+| PSOs + root signatures | `D3D12PipelineState.*`, `D3D12RootLayout.*` (builder + shader-reflection validator) |
+| Shader compile/cache | `D3D12ShaderBackend.*` → `system\GD3D11\cache\` (hash covers the source and every include) |
+| GPU scene, culling, indirect streams | `D3D12GpuScene.*`, `D3D12GpuWorld.*`, `D3D12Cull.cpp`, `D3D12MeshArena.*`, `D3D12VobArena.*`, `D3D12GeometryStreams.*` |
+| Visibility buffer | `D3D12VisGBuffer.*` (prepass + normals/velocity CS), `D3D12VisResolve.*`, `D3D12VisPick.*`, `D3D12VisOutline.*` |
+| Lighting/shadows/GI | `D3D12ShadowMap.*`, `D3D12PointShadows.*`, `D3D12RayTracing.*`, `D3D12SSGI.cpp`, `D3D12DDGI.cpp`, `D3D12AO.cpp`, `D3D12GTAO.cpp` |
+| Post | `D3D12PostFX.cpp`, `D3D12Taa.cpp`, `D3D12Fsr.cpp` (FSR 1/2/3, D3D12 and Vulkan), `D3D12DoF.cpp` |
+| Textures | `D3D12Texture.*`, `D3D12TexturePool.*`, `D3D12TilePool.*`, `D3D12MipFeedback.*` |
+| Vulkan RHI | `VulkanEngine/VulkanRhi*.cpp` (`VulkanRhiPipeline.cpp` builds pipeline layouts), `VulkanSpirvReflect.h` (read-only) |
+| Shaders | `Shaders/D3D12/*.hlsl`, shared includes in `Shaders/D3D12/include/` |
+
+`D3D12GraphicsEngine.cpp` and `D3D12Scene.cpp` are already large: put a new subsystem in its own file pair and let
+the engine call into it.
+
+## Shaders and root layouts
+
+- Shaders compile **at runtime** with the DXC COM API (SM 6.6 DXIL, or SPIR-V for Vulkan), so `.hlsl` edits reload
+  live (NUMPAD0). For quick experiments edit the deployed copies in `System\GD3D11\Shaders\D3D12`; the next build's
+  post-step overwrites them.
+- Bindless: `ResourceDescriptorHeap[index]` with `NonUniformResourceIndex` wherever the index can differ per lane.
+- **Root constants are declared once** in `include/PushLayout.hlsli` + `include/RootLayout_{World,Skeletal,PointShadow,Passes}.hlsli`
+  (`GD_SLOT_CBUFFER`, slot tuples `(register, dwords, push offset | GD_UBO, stages)`), and the C++ root signature
+  includes the same header (`AddConstantsAt`, `AddPerDrawConstants`). On D3D12 they are plain cbuffers (DXIL stays
+  byte-identical); on Vulkan each block is a push constant at a fixed offset or a deduplicated UBO. All root
+  signatures must fit 64 DWORDs / 256 B of push data. Change both sides together.
+- After shader edits: `python tools/validate_spirv.py`, and `python tools/dxil_identity.py` when a change should not
+  alter DXIL (baseline from `git archive <rev> D3D11Engine tools`). They skip `PSResolveWorld/Vob/Skel` (entry name is
+  a variable); compile those separately.
+- AMD Vulkan pitfall: in a `WaveReadLaneFirst` material loop, don't `break` after the fetch (the compiler sinks the
+  fetch out of the loop); use a `done` flag.
+
+## GPU-driven drawing
+
+- **Indirect draw rule (settled, measured):** command signature = draw args only; the command index rides in
+  `StartInstanceLocation`; the command buffer is bound as a per-instance vertex stream with bindless material
+  indices + draw key. No per-draw root constants (AMD pays per constant argument). See the DECIDED note in
+  `include/WorldCmdStream.hlsl`; `VobCmdStream.hlsl` / `SkelCmdStream.hlsl` follow it.
+- Visibility buffer (`[Display] VisibilityBuffer`, restart): R32G32_UINT draw key (`kind<<28 | cmd index`) +
+  primitive. The resolve (`VisBufferResolve`) is opt-in. Tessellated world, grass, decals, water and blended
+  geometry stay forward. Editor picking reads the vis buffer back.
+- Keep the per-visual `Instances` clear-after-draw contract (mirrors D3D11). A VOB snapshot for later passes must be
+  taken right after the main command build, before the instance lists are cleared.
+
+## Memory and frame resources
+
+- Per-frame dynamic data comes from `UploadRing`s (`D3D12GraphicsEngine.h`): they grow on demand and shrink after a
+  quiet window; `-TINYUPLOADRINGS` starts them at 4 KiB to test growth. Textures go through the staging pool.
+- D3D7 Lock vertex buffers (`D3D12VertexBuffer` dynamic FF buffers) must stay CPU-readable: Gothic reads them back.
+- Never read write-combined/ReBAR memory on the CPU.
+- Frame fences: after `WaitForGpuIdle` the open frame needs a fresh fence value, never one already signalled, or a
+  later `MoveToNextFrame` returns early and rings get overwritten under the GPU.
+- Under RenderDoc (`GpuDebug::CaptureFriendly()`, or `-CAPTUREFRIENDLY`) staging chunks are unmapped between
+  batches and rings shrink faster.
+
+## Debug and measurement switches
+
+| Switch | Effect |
+|---|---|
+| `-GPUTIMERS` | per-pass GPU timers in Log.txt (D3D12 and Vulkan) |
+| `-D3D12GBV`, `-D3D12GBVPASSES`, `-D3D12MEMLOG` | GPU-based validation (full GBV can TDR; PASSES limits it to named GPU scopes), memory log |
+| `-VKVALIDATION` / `-VKNOVALIDATION` | Vulkan validation (needs a registered **32-bit** layer; check Log.txt says it loaded) |
+| `-VKNODGC`, `-VKDESCHEAP`, `-VKMEMLOG`, `-VKAFTERMATH` | CPU indirect replay, native descriptor heaps, memory log, Aftermath |
+| `-GPUNOWORLDSTREAM`, `-GPUNOSKELINST`, `-GPUNOVISMATLOOP` | A/B switches for the world stream, skinned instancing, resolve material loop |
+
+Never quote timers from validation runs. For small A/Bs prefer in-launch toggles (automation `skelinst`,
+`vismatloop`) over separate launches; launch-to-launch noise is larger than most effects.
+
+## Verifying a change
+
+1. Compile `Release_NoOpt` (CLAUDE.md). New `.cpp`: `python tools/vcxproj_add.py --filter "..." <files>`.
+2. Run it on **D3D12 and Vulkan** with the `game-automation` skill: screenshots at a few spots, Log.txt free of new
+   warnings and validation messages. Compare against D3D11 when the feature exists there.
+3. Performance claims need `-GPUTIMERS` numbers from both builds on the same spots, with nothing else loading the GPU.

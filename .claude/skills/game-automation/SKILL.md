@@ -1,0 +1,84 @@
+---
+name: game-automation
+description: Launch real Gothic with GD3D11 in the background, load a save, teleport, move a free camera, change settings live, take screenshots and read Log.txt with tools/gothic_auto.py. Use to verify a rendering change at runtime instead of only compile-checking, to compare D3D11/D3D12/Vulkan, to A/B a setting, or to measure GPU timers.
+---
+
+# Running the game yourself
+
+`python tools/gothic_auto.py run|sweep ...` (needs `G2_SYSTEM_PATH`; `--game g1` uses `G1_SYSTEM_PATH`). The
+`Release_NoOpt` build deploys `ddraw.dll` + shaders into that folder, so **build first, then run**. The script's
+docstring is the full reference; this page is the working summary.
+
+**Background only.** The tool always launches with `-GAUTOMATION`: the window stays behind everything and never takes
+focus, keys go straight into Gothic's DirectInput through `System\auto_keys.bin`, screenshots come from the window
+itself (PrintWindow), sound is off, and Bink videos are skipped. Never launch Gothic without it on a machine someone
+is using, never send real input (SendInput), and kill your own process at once if it ever becomes the foreground
+window. `-GAUTOMATIONFG` (game may take the foreground; menus like inventory then open) is for attended runs only.
+
+```
+python tools/gothic_auto.py run --api D3D12 --load-save 1 --steps "tp:market;shot:market;set:Display.VisibilityBuffer=1;shot:vis"
+python tools/gothic_auto.py sweep --api D3D11,D3D12,Vulkan --load-save 1 --steps "tp:lake;shot:lake"
+python tools/gothic_auto.py sweep --api D3D12 --set-each "Shadows.EnableShadows=0|Shadows.EnableShadows=1" --load-save 1 --steps "shot:x"
+```
+
+- **Start:** `--load-save N` (`-nomenu -GLOADSAVE:N`: the new-game start loads savegame slot N, ~10 s) or
+  `--new-game [--world NewWorld\NewWorld.zen] [--time 12:00]`. Both wait for the game state `ingame` instead of `--wait`.
+  Without them the run starts in the main menu (use `--wait`, ~25-45 s with a cold shader cache).
+- **Launch settings:** `--set Section.Key=Value` (repeatable) is written to `UserSettings.ini` before launch and
+  restored afterwards, `Gothic.ini` too. Needed for restart-only settings (GraphicsAPI, MSAA, resolution,
+  VisibilityBuffer, AccurateNormals). Extra command line: `--args "-GPUTIMERS -VKNODGC"`.
+- **Output:** `tools/auto_out/<run>/` (gitignored): screenshots, the run's slice of `Log.txt`, `events.txt`. Read PNGs
+  with Read; downscale first when you only need layout.
+- Public-build-hidden features (world tessellation, snow, wakes) keep their ini values under `-GAUTOMATION`, so a
+  test can switch them on with `--set` or `set:`.
+
+## Steps (`;`-separated)
+
+| Step | What |
+|---|---|
+| `wait:SEC`, `log:TEXT`, `waitfor:COND[,SEC]` | sleep; wait for Log.txt text; wait for a game state (`ingame`, `dialog`, `nodialog`, `choices`, `changed`, `key=value&...`) |
+| `key:NAME[+NAME]`, `hold:NAME:SEC`, `text:STR` | game input via DirectInput |
+| `wmkey:NAME` | posted WM_KEYDOWN for GD3D11's own hotkeys (`f11` settings, `num0` reload shaders) |
+| `click:X,Y` | client pixels (in the main menu a click activates the highlighted entry) |
+| `shot:LABEL` / `eshot:LABEL` | window capture PNG (includes ImGui) / engine NUMPAD7 JPEG (no overlays) |
+| `tp:ALIAS` / `beam:NAME` | teleport the hero (`oCNpc::BeamTo`) to an alias from `tools/gothic_waypoints.json`, any waypoint, freepoint or named vob; then parks him |
+| `park:on|off`, `pos`, `waypoints` | park (asleep, immortal) or release the hero; print position; dump every waypoint |
+| `freecam:on|off`, `freecam_pos:x,y,z[,yaw,pitch]`, `freecam_lookat:x,y,z[,dist]` or `NAME[,dist]`, `camget` | Gothic's free camera; units are cm, yaw 0 = +Z, pitch > 0 looks down |
+| `set:Sec.Key=V[,...]`, `setfast:...`, `reset`, `reload` | live settings (with/without shader reload), back to launch settings, reload shaders only |
+| `state`, `pick:N`, `dlgkey:NAME` | game state line; choose dialog option N; keys into the dialog list |
+| `quit` | end the run |
+
+- `set:` writes a separate `GD3D11\auto_settings.ini` that the DLL loads over the live settings; the real ini is never
+  touched and the game never saves. Key names are the ini ones (`GothicAPI.cpp` Load/SaveMenuSettings). The
+  "Reloading shaders..." text stays a few seconds: wait before a `shot`.
+- After a teleport the tool waits 2.5 s for streaming. With `freecam_lookat` + `dist` the camera flies along its line of
+  sight and can end up inside a wall; pick another approach with `freecam_pos`. `tp:` the hero near the target first
+  so the area is simulated and streamed in.
+
+## Raw DLL commands
+
+Custom Python drivers can `import gothic_auto` and call `Game.cmd("<command> [args]")` (answer `OK ...`/`ERR ...`
+through `System\auto_cmd.txt` / `auto_result.txt`). Commands without a step of their own:
+
+`pick X Y` (vis-buffer pick at a client pixel vs. the old ray pick: object, texture, material, world position),
+`matlayers reload`, `zstartsnow [STRENGTH]` (snow weather) / `weather` (report), Gothic 2 only, `script FUNC`
+(parameterless Daedalus function), `frametimes`, `uploadpeaks`, `skelinst|vismatloop on|off|default`, `applyini [reload]`,
+`rdoccapture` / `rdocstatus` (with `-RENDERDOCLOAD`), `loadsave` (lifetime stress).
+
+## Gothic 1
+
+Build `Release_NoOpt_G1` (deploys to `G1_SYSTEM_PATH`), then `--game g1`. Teleports support G2 NotR 2.6 and
+G1 1.08k (not 1.12f, not Spacer).
+
+## Gotchas
+
+- Several runs must not share one game folder at the same time (they overwrite `ddraw.dll`, ini files and the command
+  files). Serialize runs, or use a private copy of the game's `System` folder.
+- Under `-GAUTOMATION` Tab/Esc open no in-game menus (the window is never active). With `-nomenu`, Esc **quits** Gothic.
+- The tool ends a run by terminating the process. A normal G2 2.6 exit (to test shutdown code) needs `exitGame` set:
+  write 1 to `[*(0x8C2958)+0x14]` with WriteProcessMemory; WM_CLOSE and `script` on the `ExitGame` external don't work.
+- `Log.txt` is in `System\` (not `GD3D11\`), flushed lazily, and truncated on launch; a killed game loses the tail.
+- The first launch of a fresh game copy may show a "First start" dialog: kill it and relaunch.
+- Timing runs: check that no other process is loading the GPU (`Get-Counter '\GPU Engine(*)\Utilization Percentage'`),
+  and compare A-vs-A first; launch-to-launch noise is often larger than the effect.
+- D3D11 sometimes never reaches `ingame` from `--new-game`; use `--load-save`.
