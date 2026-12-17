@@ -4,8 +4,8 @@
 Runs in the background: the game is launched with -GAUTOMATION, which makes GD3D11 keep its window behind
 everything, never activate it or take focus, never touch the real keyboard and mouse (keys go straight into
 Gothic's DirectInput through <System>/auto_keys.bin) and keep the game silent (-znosound -znomusic as well, unless
---sound). Window messages (engine hotkeys, clicks) are posted, screenshots are taken from the window itself
-(PrintWindow), so nothing here needs focus or moves your mouse. Without the DLL's key block it falls back to SendInput,
+--sound) and skip every Bink video (startup logos, the new-game intro; --videos plays them). Window messages
+(engine hotkeys, clicks) are posted, screenshots are taken from the window itself (PrintWindow), so nothing here needs focus or moves your mouse. Without the DLL's key block it falls back to SendInput,
 which does need the foreground. Settings are applied by editing UserSettings.ini before launch (and restored
 afterwards, Gothic.ini too), so a launch-only setting change = one relaunch.
 
@@ -16,7 +16,7 @@ Examples (from the repo root):
 
 Fast start: --load-save N (-nomenu -GLOADSAVE:N; the DLL turns the new-game start into loading savegame slot N, which
 skips the intro and the new-game setup), or --new-game (-nomenu) [--world W.zen] [--time HH:MM]: skips the main menu,
-plays the intro (Esc skips), starts a new game. Either way the run waits for the game state "ingame" instead of --wait.
+starts a new game (its intro videos are skipped). Either way the run waits for the game state "ingame" instead of --wait.
 
 Runtime changes, no restart, nothing saved (the game never writes UserSettings.ini; the tool loads a separate ini):
   set:Sec.Key=V[,Sec.Key=V]  (apply + reload shaders)  setfast:... (no reload)  reset (back to the launch settings)  reload (shaders)
@@ -593,6 +593,8 @@ def main():
     p.add_argument('--load-save', type=int, default=None, metavar='SLOT',
                    help='-nomenu -GLOADSAVE:SLOT: load savegame slot SLOT (Saves/savegameSLOT) instead of a new game')
     p.add_argument('--sound', action='store_true', help='keep sound and music (default: silent)')
+    p.add_argument('--videos', action='store_true',
+                   help='-GAUTOMATIONVIDEOS: play Bink videos (logos, intro) instead of skipping them')
     p.add_argument('--wait', type=float, default=None,
                    help='seconds after the window appears before steps run (default: wait until in game with '
                         '--new-game/--load-save, else 30)')
@@ -608,6 +610,7 @@ def main():
         extra.append('-nomenu')
     if a.world: extra.append('-3D:' + a.world)
     if a.time: extra.append('-time:' + a.time)
+    if a.videos: extra.append('-GAUTOMATIONVIDEOS')
     a.args = ' '.join(extra)
     if a.mode == 'run':
         run_once(a, a.api, a.set)

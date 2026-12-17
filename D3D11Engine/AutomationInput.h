@@ -7,7 +7,7 @@
 
     An automation run stays in the background: the game window never activates or takes focus, the real
     keyboard and mouse are never acquired (so nothing is grabbed or clipped), sound and music are off, and
-    the frame rate isn't cut while the window is inactive. -GLOADSAVE:<slot> (with -nomenu) loads that
+    the frame rate isn't cut while the window is inactive, and videos are skipped. -GLOADSAVE:<slot> (with -nomenu) loads that
     savegame instead of starting a new game.
 
     Without -GAUTOMATION none of this runs: IsActive() is false and nothing here hooks or touches the game. */
@@ -17,6 +17,10 @@ namespace AutomationInput {
 
     /** -GAUTOMATION is on the command line (never on spacer builds). Cheap; safe to call from DllMain on. */
     bool IsActive();
+
+    /** Automation run without -GAUTOMATIONVIDEOS: Bink videos (logos at startup, the new-game intro, script videos)
+        are not opened, which Gothic handles like a missing video file, so the run doesn't sit through them. */
+    bool SkipVideos();
 
     /** Main thread, at DLL init (inside a Detours transaction): window activation block, savegame redirect. */
     void InstallEarly();

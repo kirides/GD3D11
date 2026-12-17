@@ -7,6 +7,7 @@
 #include "GothicAPI.h"
 #include "D3D11Texture.h"
 #include "BaseGraphicsEngine.h"
+#include "AutomationInput.h"
 
 #include <ddraw.h>
 #include <d3d.h>
@@ -472,6 +473,12 @@ int __fastcall BinkPlayerPlayDeinit(DWORD BinkPlayer)
 
 int __fastcall BinkPlayerOpenVideo(DWORD BinkPlayer, DWORD _EDX, zSTRING videoName)
 {
+    // Automation runs: fail the open, the path Gothic already takes for a missing video file. Play() then never
+    // starts (IsPlaying needs the handle), CloseVideo is a no-op and PlayVideoEx still exits the session if asked.
+    if ( AutomationInput::SkipVideos() ) {
+        Logging::Inf( "Automation: skipping video {}", videoName.ToChar() );
+        return 0;
+    }
     DWORD zCOption = *reinterpret_cast<DWORD*>(GothicMemoryLocations::GlobalObjects::zCOption);
 #if defined(BUILD_GOTHIC_1_CLASSIC)
 	zSTRING& directoryRoot = reinterpret_cast<zSTRING&(__thiscall*)(DWORD, int)>(GothicMemoryLocations::zCOption::GetDirectory)(zCOption, 23);

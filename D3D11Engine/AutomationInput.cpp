@@ -827,6 +827,16 @@ namespace AutomationInput {
 #endif
     }
 
+    bool SkipVideos() {
+        if ( !IsActive() ) return false;
+        static const bool skip = [] {
+            std::string cmd = GetCommandLineA();
+            for ( auto& c : cmd ) c = static_cast<char>(toupper( static_cast<unsigned char>(c) ));
+            return cmd.find( "-GAUTOMATIONVIDEOS" ) == std::string::npos;
+        }();
+        return skip;
+    }
+
     void InstallEarly() {
         if ( !IsActive() ) return;
         // Every window of this (Gothic's main) thread is refused activation, from its splash on: the game never
