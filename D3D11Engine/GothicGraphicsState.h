@@ -1259,6 +1259,8 @@ struct GothicRendererSettings {
         DebugSettings.FeatureSet.HalfResFog = false;
         DebugSettings.FeatureSet.ReducedSmaaOverride = FEATURE_AUTO;
         DebugSettings.FeatureSet.ReducedSmaa = false;
+        DebugSettings.FeatureSet.QuarterResBloomOverride = FEATURE_AUTO;
+        DebugSettings.FeatureSet.QuarterResBloom = false;
         DebugSettings.FeatureSet.EnableDriverExtensions = true;
         DebugSettings.FeatureSet.UseWorldSectionBVH = true;
         DebugSettings.FeatureSet.UseScreenSpaceShadowMask = false;
@@ -1848,10 +1850,14 @@ struct GothicRendererSettings {
             // D3D12/Vulkan: SMAA's edge and blend-weight passes capped at the MEDIUM preset (D3D12PostFX.cpp
             // UseReducedSmaa). Auto follows IntegratedGpuTuning; SmaaQuality itself is not changed.
             bool ReducedSmaa;
+            // D3D12/Vulkan: the bloom pyramid starts at quarter resolution (D3D12PostFX.cpp RenderBloom). Auto follows
+            // IntegratedGpuTuning.
+            bool QuarterResBloom;
 
             E_FeatureOverride IntegratedGpuTuningOverride;
             E_FeatureOverride HalfResFogOverride;
             E_FeatureOverride ReducedSmaaOverride;
+            E_FeatureOverride QuarterResBloomOverride;
             E_FeatureOverride EnableDriverExtensionsOverride;
             E_FeatureOverride UseMDIOverride;
             E_FeatureOverride UseLayeredRenderingOverride;

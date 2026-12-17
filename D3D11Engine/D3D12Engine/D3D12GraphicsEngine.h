@@ -1658,6 +1658,8 @@ private:
     static constexpr int kBloomMaxMips = 6;
     static constexpr int kBloomMinMipSize = 8;
     int m_BloomMipCount = 0;
+    // RGBA16F, or R11G11B10 with integrated-GPU tuning where it is a typed-UAV format; picked at (re)creation.
+    DXGI_FORMAT m_BloomFormat = kPostFxDownsampledFormat;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_BloomDown[kBloomMaxMips];
     Microsoft::WRL::ComPtr<Rhi::Resource> m_BloomUp[kBloomMaxMips];
     INT2 m_BloomMipSize[kBloomMaxMips] = {};

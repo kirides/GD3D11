@@ -620,6 +620,8 @@ namespace AutomationInput {
                 return SetFeatureOverride( Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.HalfResFogOverride, cmd, arg );
             if ( cmd == "reducedsmaa" )   // SMAA capped at the MEDIUM preset ([Debug] ReducedSmaaOverride)
                 return SetFeatureOverride( Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.ReducedSmaaOverride, cmd, arg );
+            if ( cmd == "quarterbloom" )   // bloom pyramid from quarter resolution ([Debug] QuarterResBloomOverride)
+                return SetFeatureOverride( Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.QuarterResBloomOverride, cmd, arg );
             if ( cmd == "igpufixes" ) {
                 // One step that sets every integrated-GPU switch, so an A/B toggle list never inherits the previous
                 // step's state: "igpufixes fog=on smaa=off rows=default" (each on|off|default; missing ones unchanged).
@@ -632,6 +634,7 @@ namespace AutomationInput {
                     std::string r;
                     if ( key == "fog" ) r = SetFeatureOverride( fs.HalfResFogOverride, key, val );
                     else if ( key == "smaa" ) r = SetFeatureOverride( fs.ReducedSmaaOverride, key, val );
+                    else if ( key == "bloom" ) r = SetFeatureOverride( fs.QuarterResBloomOverride, key, val );
                     else if ( key == "rows" ) {
                         const int v = val == "on" ? 1 : val == "off" ? 0 : val == "default" ? -1 : -2;
                         r = v == -2 ? "ERR rows on|off|default" : "OK";
@@ -648,7 +651,7 @@ namespace AutomationInput {
                         const int v = val == "on" ? 1 : val == "off" ? 0 : val == "default" ? -1 : -2;
                         r = v == -2 ? "ERR lum on|off|default" : "OK";
                         if ( v != -2 ) GpuDebug::LumReduceBlock4Override().store( v );
-                    } else r = "ERR unknown " + key + " (fog, smaa, rows, fogedge, skyvis, lum)";
+                    } else r = "ERR unknown " + key + " (fog, smaa, rows, fogedge, skyvis, lum, bloom)";
                     if ( r != "OK" ) return r;
                 }
                 return "OK";

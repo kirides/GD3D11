@@ -203,6 +203,8 @@ namespace GpuDebug {
         const int o = LumReduceBlock4Override().load( std::memory_order_relaxed );
         return o < 0 ? s : o == 1;
     }
+    /** -GPUNOBLOOMR11: keep the bloom pyramid in RGBA16F under integrated-GPU tuning (A/B; read at pyramid creation). */
+    inline bool NoBloomR11() { static const bool s = CommandLineHas( "-GPUNOBLOOMR11" ); return s; }
     inline bool ClipOpaqueGBuf() { static const bool s = CommandLineHas( "-GPUCLIPOPAQUEGBUF" ); return s; }
     /** Timing experiment for the point-light shadow lookups in the lit shaders (PBRLighting.hlsl GPU_EXP_POINT_SHADOW):
         -GPUEXPPOINTSHADOW:1 no cube lookups (lit), :2 static tier only (no dynamic overlay), :3 two taps per tier,

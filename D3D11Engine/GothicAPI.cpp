@@ -7095,6 +7095,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Debug", "IntegratedGpuTuningOverride", to_string_locale_independent( static_cast<int>( s.DebugSettings.FeatureSet.IntegratedGpuTuningOverride ) ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "HalfResFogOverride", to_string_locale_independent( static_cast<int>( s.DebugSettings.FeatureSet.HalfResFogOverride ) ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "ReducedSmaaOverride", to_string_locale_independent( static_cast<int>( s.DebugSettings.FeatureSet.ReducedSmaaOverride ) ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Debug", "QuarterResBloomOverride", to_string_locale_independent( static_cast<int>( s.DebugSettings.FeatureSet.QuarterResBloomOverride ) ).c_str(), ini.c_str() );
 
     return XR_SUCCESS;
 }
@@ -7522,6 +7523,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.DebugSettings.FeatureSet.IntegratedGpuTuningOverride = readFeatureOverride( "IntegratedGpuTuningOverride", ds.DebugSettings.FeatureSet.IntegratedGpuTuningOverride );
         s.DebugSettings.FeatureSet.HalfResFogOverride = readFeatureOverride( "HalfResFogOverride", ds.DebugSettings.FeatureSet.HalfResFogOverride );
         s.DebugSettings.FeatureSet.ReducedSmaaOverride = readFeatureOverride( "ReducedSmaaOverride", ds.DebugSettings.FeatureSet.ReducedSmaaOverride );
+        s.DebugSettings.FeatureSet.QuarterResBloomOverride = readFeatureOverride( "QuarterResBloomOverride", ds.DebugSettings.FeatureSet.QuarterResBloomOverride );
 
         // Fix the resolution if the players maximum resolution got lower
         /*RECT r;

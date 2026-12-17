@@ -73,6 +73,11 @@ bool D3D12GraphicsEngine::CreateBloomResources( INT2 size ) {
 	}
 	if ( mipCount < 1 ) return false;
 
+	// Integrated GPUs: half the bandwidth of the whole pyramid. Applies at the next resize or restart.
+	m_BloomFormat = Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.IntegratedGpuTuning
+		&& m_DeviceCapabilities.TypedUAVLoadAdditionalFormats && !GpuDebug::NoBloomR11()
+		? DXGI_FORMAT_R11G11B10_FLOAT : kPostFxDownsampledFormat;
+
 	D3D12MA::ALLOCATION_DESC heapDefault = {};
 	heapDefault.HeapType = D3D12_HEAP_TYPE_DEFAULT;
 
@@ -83,7 +88,7 @@ bool D3D12GraphicsEngine::CreateBloomResources( INT2 size ) {
 		dd.Height = static_cast<UINT>( h );
 		dd.DepthOrArraySize = 1;
 		dd.MipLevels = 1;
-		dd.Format = kPostFxDownsampledFormat;
+		dd.Format = m_BloomFormat;
 		dd.SampleDesc.Count = 1;
 		dd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 		dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -101,12 +106,12 @@ bool D3D12GraphicsEngine::CreateBloomResources( INT2 size ) {
 		};
 
 	D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
-	srvDesc.Format = kPostFxDownsampledFormat;
+	srvDesc.Format = m_BloomFormat;
 	srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 	srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 	srvDesc.Texture2D.MipLevels = 1;
 	D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
-	uavDesc.Format = kPostFxDownsampledFormat;
+	uavDesc.Format = m_BloomFormat;
 	uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 
 	for ( int i = 0; i < mipCount; ++i ) {
@@ -172,9 +177,14 @@ void D3D12GraphicsEngine::RenderBloom() {
 
 	DX_ZONE( m_CmdList.Get(), "Bloom" );
 	const int mipCount = m_BloomMipCount;
+	// Quarter-resolution start ([Debug] QuarterResBloomOverride): the bright-pass reads the full image with its taps
+	// spread 2x (the inner four cover the 4x4 block exactly) and writes level 1; level 0 is skipped.
+	const int first = ( settings.DebugSettings.FeatureSet.QuarterResBloom && mipCount >= 2 ) ? 1 : 0;
+	// Every level carries about the same energy, so the composite makes up for the one skipped.
+	const float strength = settings.BloomStrength * ( first ? static_cast<float>( mipCount ) / ( mipCount - 1 ) : 1.0f );
 
 	struct BloomCB { float texelSizeX, texelSizeY, threshold, knee, intensity, filterRadius, padX, padY; };
-	BloomCB cb = { 0, 0, settings.BloomThreshold, settings.BloomKnee, settings.BloomStrength, settings.BloomRadius, 0, 0 };
+	BloomCB cb = { 0, 0, settings.BloomThreshold, settings.BloomKnee, strength, settings.BloomRadius, 0, 0 };
 
 	// Scene color is still RENDER_TARGET (bound by BindSceneColorTarget for the world pass) — flip it to a
 	// shader-resource state so the prefilter can sample it, then unbind it as an RTV (compute can't run with it
@@ -201,23 +211,23 @@ void D3D12GraphicsEngine::RenderBloom() {
 		m_CmdList->TransitionBarrier( res, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kBloomRead );
 		};
 
-	// --- Prefilter: scene color -> down[0] ---
+	// --- Prefilter: scene color -> down[first] ---
 	{
 		m_CmdList->SetPipelineState( m_Pipelines.Bloom.PrefilterPSO.Get() );
 		m_CmdList->SetComputeRootSignature( m_Pipelines.Bloom.DownRootSig.Get() );
-		cb.texelSizeX = 1.0f / m_Resolution.x;
-		cb.texelSizeY = 1.0f / m_Resolution.y;
+		cb.texelSizeX = ( first ? 2.0f : 1.0f ) / m_Resolution.x;
+		cb.texelSizeY = ( first ? 2.0f : 1.0f ) / m_Resolution.y;
 		m_CmdList->SetComputeRoot32BitConstants( 0, 8, &cb, 0 );
 		m_CmdList->SetComputeRootDescriptorTable( 1, GetSrvGpuHandle( m_SceneColorSrvSlot ) );
-		m_CmdList->SetComputeRootDescriptorTable( 2, GetSrvGpuHandle( m_BloomDownUavSlot[0] ) );
-		const UINT gx = (m_BloomMipSize[0].x + 7) / 8, gy = (m_BloomMipSize[0].y + 7) / 8;
+		m_CmdList->SetComputeRootDescriptorTable( 2, GetSrvGpuHandle( m_BloomDownUavSlot[first] ) );
+		const UINT gx = (m_BloomMipSize[first].x + 7) / 8, gy = (m_BloomMipSize[first].y + 7) / 8;
 		m_CmdList->Dispatch( gx, gy, 1 );
-		toBloomRead( m_BloomDown[0].Get() );
+		toBloomRead( m_BloomDown[first].Get() );
 	}
 
 	// --- Downsample chain: down[i-1] -> down[i] ---
 	m_CmdList->SetPipelineState( m_Pipelines.Bloom.DownsamplePSO.Get() );
-	for ( int i = 1; i < mipCount; ++i ) {
+	for ( int i = first + 1; i < mipCount; ++i ) {
 		cb.texelSizeX = 1.0f / m_BloomMipSize[i - 1].x;
 		cb.texelSizeY = 1.0f / m_BloomMipSize[i - 1].y;
 		m_CmdList->SetComputeRoot32BitConstants( 0, 8, &cb, 0 );
@@ -231,11 +241,11 @@ void D3D12GraphicsEngine::RenderBloom() {
 	// --- Upsample chain: current = down[mipCount-1]; for i = mipCount-2..0: up[i] = down[i] + tent(current) ---
 	// Both halves of each level's SRV pair (t0 = source, t1 = down[i]) and up[i]'s own SRV are written once at
 	// creation (CreateBloomResources); nothing is written to the descriptor heap here.
-	UINT finalBloomSrvSlot = m_BloomDownSrvSlot[0];
-	if ( mipCount >= 2 ) {
+	UINT finalBloomSrvSlot = m_BloomDownSrvSlot[first];
+	if ( mipCount - first >= 2 ) {
 		m_CmdList->SetPipelineState( m_Pipelines.Bloom.UpsamplePSO.Get() );
 		m_CmdList->SetComputeRootSignature( m_Pipelines.Bloom.UpRootSig.Get() );
-		for ( int i = mipCount - 2; i >= 0; --i ) {
+		for ( int i = mipCount - 2; i >= first; --i ) {
 			const bool firstStep = (i == mipCount - 2);
 			const UINT pairSlot = m_BloomUpSrvPairSlot[m_FrameIndex][i];
 
@@ -250,14 +260,14 @@ void D3D12GraphicsEngine::RenderBloom() {
 			m_CmdList->Dispatch( gx, gy, 1 );
 			toBloomRead( m_BloomUp[i].Get() );
 		}
-		finalBloomSrvSlot = m_BloomUpSrvSlot[0];
+		finalBloomSrvSlot = m_BloomUpSrvSlot[first];
 	}
 
 	// --- Composite: additively blend the (upsampled) bloom onto the HDR scene color ---
 	m_CmdList->SetPipelineState( m_Pipelines.Bloom.CompositePSO.Get() );
 	m_CmdList->SetGraphicsRootSignature( m_Pipelines.Bloom.CompositeRootSig.Get() );
 	m_CmdList->SetGraphicsRootDescriptorTable( 0, GetSrvGpuHandle( finalBloomSrvSlot ) );
-	m_CmdList->SetGraphicsRoot32BitConstant( 1, *reinterpret_cast<const UINT*>( &settings.BloomStrength ), 0 );
+	m_CmdList->SetGraphicsRoot32BitConstant( 1, *reinterpret_cast<const UINT*>( &strength ), 0 );
 
 	TransitionSceneColor( m_CmdList, D3D12_RESOURCE_STATE_RENDER_TARGET );
 
@@ -276,9 +286,9 @@ void D3D12GraphicsEngine::RenderBloom() {
 	{
 		D3D12ResourceTransition resets[2 * kBloomMaxMips];
 		UINT n = 0;
-		for ( int i = 0; i < mipCount; ++i )
+		for ( int i = first; i < mipCount; ++i )
 			resets[n++] = { m_BloomDown[i].Get(), kBloomRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
-		for ( int i = 0; i < mipCount - 1; ++i )
+		for ( int i = first; i < mipCount - 1; ++i )
 			resets[n++] = { m_BloomUp[i].Get(), kBloomRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
 		m_CmdList->TransitionBarriers( resets, n );
 	}
