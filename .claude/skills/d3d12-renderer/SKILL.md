@@ -90,6 +90,7 @@ the engine call into it.
 | `-VKVALIDATION` / `-VKNOVALIDATION` | Vulkan validation (needs a registered **32-bit** layer; check Log.txt says it loaded) |
 | `-VKNODGC`, `-VKDESCHEAP`, `-VKMEMLOG`, `-VKAFTERMATH` | CPU indirect replay, native descriptor heaps, memory log, Aftermath |
 | `-VKNOMUTABLE`, `-VKNOFP16`, `-VKNOHEAPUBO`, `-VKPASCAL` | force the GTX 10xx paths on any GPU: typed bindless heap (one array per descriptor type, `VulkanSpirvHeapSplit.h` rewrites heap bindings), SPIR-V without 16-bit types, no heap UBO array (`GD_HEAP_CB` reads heap CBVs as `StructuredBuffer<T>`, macro `GD_HEAP_CB_STRUCTURED`; never declare `ConstantBuffer<T> x = GD_HEAP(i)` directly); `-VKPASCAL` = all three |
+| `-VKOFF=name[,name]` | pretend optional Vulkan features are missing: safe, mutable, fp16, heapubo, nulldesc, sparse, eds3, divisor, m5, swapm1, dgc, budget, fault, timestamps, push128. Permutation runner: `pascalvk-tmp/permute.py` pattern (one gothic_auto run per set, -VKVALIDATION, shot diff vs base) |
 | `-GPUNOWORLDSTREAM`, `-GPUNOSKELINST`, `-GPUNOVISMATLOOP` | A/B switches for the world stream, skinned instancing, resolve material loop |
 
 Never quote timers from validation runs. For small A/Bs prefer in-launch toggles (automation `skelinst`,

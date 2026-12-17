@@ -84,6 +84,22 @@ namespace {
         return strstr( cmd, upper ) || strstr( cmd, lower );
     }
 
+    /** -VKOFF=name[,name...]: pretend an optional feature is missing, to test the fallbacks on any GPU. Names:
+        safe (only required extensions), mutable, fp16, heapubo, nulldesc, sparse, eds3, divisor, m5, swapm1,
+        dgc, budget, fault, timestamps, push128 (128 push-constant bytes, the spec minimum). */
+    bool FeatureOff( const char* name ) {
+        static const std::string list = [] {
+            std::string cmd = GetCommandLineA();
+            for ( char& c : cmd ) c = static_cast<char>( tolower( static_cast<unsigned char>( c ) ) );
+            const size_t at = cmd.find( "-vkoff=" );
+            if ( at == std::string::npos ) return std::string();
+            const size_t start = at + 7;
+            const size_t end = cmd.find_first_of( " \t\"", start );
+            return "," + cmd.substr( start, end == std::string::npos ? std::string::npos : end - start ) + ",";
+        }();
+        return !list.empty() && list.find( std::string( "," ) + name + "," ) != std::string::npos;
+    }
+
     /** Dev builds validate by default; -VKVALIDATION / -VKNOVALIDATION or GD3D11_VULKAN_VALIDATION=1|0 override that. */
     bool ValidationRequested() {
         if ( CommandLineHas( "-VKNOVALIDATION", "-vknovalidation" ) ) return false;
@@ -468,6 +484,8 @@ namespace {
 
     /** Records every missing requirement (plan 5.2, cross-checked against the SPIR-V capabilities the
         D3D12 shaders actually emit). An empty list means the device is usable. */
+    bool HeapStorageBuffersSupported( const DeviceInfo& info );
+
     void CheckRequirements( DeviceInfo& info ) {
         auto require = [&info]( bool ok, const char* what ) { if ( !ok ) info.Missing.emplace_back( what ); };
 
@@ -504,6 +522,8 @@ namespace {
         require( f12.descriptorBindingUpdateUnusedWhilePending, "descriptorBindingUpdateUnusedWhilePending" );
         require( f12.descriptorBindingSampledImageUpdateAfterBind, "descriptorBindingSampledImageUpdateAfterBind" );
         require( f12.descriptorBindingStorageImageUpdateAfterBind, "descriptorBindingStorageImageUpdateAfterBind" );
+        // The shaders read raw and structured buffers from the heap; there is no fallback for that.
+        require( HeapStorageBuffersSupported( info ), "65536 update-after-bind storage buffers (descriptor heap)" );
         require( f12.shaderSampledImageArrayNonUniformIndexing, "shaderSampledImageArrayNonUniformIndexing" );
         require( f12.scalarBlockLayout, "scalarBlockLayout" );
         require( f12.drawIndirectCount, "drawIndirectCount" );
@@ -799,13 +819,13 @@ bool VulkanDevice::Init() {
         // -VKNOFP16 / GD3D11_VULKAN_NO_FP16=1 force the paths for GPUs without them (GTX 10xx) on any GPU.
         // -VKPASCAL forces both.
         const bool forcePascal = CommandLineHas( "-VKPASCAL", "-vkpascal" );
-        const bool noMutable = forcePascal || CommandLineHas( "-VKNOMUTABLE", "-vknomutable" )
+        const bool noMutable = forcePascal || FeatureOff( "mutable" ) || CommandLineHas( "-VKNOMUTABLE", "-vknomutable" )
             || GetEnvironmentVariableA( "GD3D11_VULKAN_NO_MUTABLE", nullptr, 0 ) > 0;
-        const bool noFp16 = forcePascal || CommandLineHas( "-VKNOFP16", "-vknofp16" )
+        const bool noFp16 = forcePascal || FeatureOff( "fp16" ) || CommandLineHas( "-VKNOFP16", "-vknofp16" )
             || GetEnvironmentVariableA( "GD3D11_VULKAN_NO_FP16", nullptr, 0 ) > 0;
         m_Caps.MutableDescriptors = enableIf( !noMutable && MutableDescriptorsSupported( *info ), info->MutableExtension );
         m_Caps.ShaderFloat16 = !noFp16 && info->Features12.shaderFloat16;
-        m_Caps.HeapStorageBuffers = !m_Caps.MutableDescriptors && HeapStorageBuffersSupported( *info );
+        m_Caps.HeapStorageBuffers = !m_Caps.MutableDescriptors;   // required (CheckRequirements)
         if ( !m_Caps.MutableDescriptors )
             Logging::Inf( "Vulkan: bindless heap uses one array per descriptor type ({}).",
                 noMutable ? "forced from the command line" : "no VK_EXT_mutable_descriptor_type" );
@@ -818,13 +838,13 @@ bool VulkanDevice::Init() {
         const bool maintenance5Core = info->Maintenance5Core();
         const bool divisorCore = info->DivisorCore();
         enableIf( !pushDescriptorCore, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME );
-        m_Caps.NullDescriptor = enableIf( !safe && info->Robustness2Extension && info->Robustness2.nullDescriptor, info->Robustness2Extension );
-        m_Caps.MemoryBudget = enableIf( !safe && info->Has( VK_EXT_MEMORY_BUDGET_EXTENSION_NAME ), VK_EXT_MEMORY_BUDGET_EXTENSION_NAME );
+        m_Caps.NullDescriptor = enableIf( !safe && !FeatureOff( "nulldesc" ) && info->Robustness2Extension && info->Robustness2.nullDescriptor, info->Robustness2Extension );
+        m_Caps.MemoryBudget = enableIf( !safe && !FeatureOff( "budget" ) && info->Has( VK_EXT_MEMORY_BUDGET_EXTENSION_NAME ), VK_EXT_MEMORY_BUDGET_EXTENSION_NAME );
         m_Caps.MemoryPriority = enableIf( !safe && info->Has( VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME ) && info->MemoryPriority.memoryPriority,
             VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME );
         m_Caps.PageableMemory = enableIf( m_Caps.MemoryPriority && info->Has( VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME )
             && info->Pageable.pageableDeviceLocalMemory, VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME );
-        if ( !safe && info->Has( VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME ) ) {
+        if ( !safe && !FeatureOff( "eds3" ) && info->Has( VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME ) ) {
             const VkPhysicalDeviceExtendedDynamicState3FeaturesEXT& e = info->Eds3;
             m_Caps.DynamicBlend = e.extendedDynamicState3ColorBlendEnable && e.extendedDynamicState3ColorBlendEquation
                 && e.extendedDynamicState3ColorWriteMask;
@@ -834,7 +854,7 @@ bool VulkanDevice::Init() {
             enableIf( m_Caps.DynamicBlend || m_Caps.DynamicDepthClamp || m_Caps.DynamicPolygonMode || m_Caps.DynamicAlphaToCoverage,
                 VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME );
         }
-        m_Caps.DeviceFault = enableIf( !safe && info->Has( VK_EXT_DEVICE_FAULT_EXTENSION_NAME ) && info->Fault.deviceFault, VK_EXT_DEVICE_FAULT_EXTENSION_NAME );
+        m_Caps.DeviceFault = enableIf( !safe && !FeatureOff( "fault" ) && info->Has( VK_EXT_DEVICE_FAULT_EXTENSION_NAME ) && info->Fault.deviceFault, VK_EXT_DEVICE_FAULT_EXTENSION_NAME );
         m_Caps.AddressBindingReport = enableIf( !safe && m_Messenger && info->Has( VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME )
             && info->AddressBinding.reportAddressBinding, VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME );
         if ( m_Caps.AddressBindingReport ) {
@@ -885,14 +905,15 @@ bool VulkanDevice::Init() {
             ? VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME
             : setup.SurfaceMaintenance1Ext && info->Has( VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME ) ? VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME : nullptr;
         m_Caps.SwapchainMaintenance1 = enableIf( !safe && swapchainM1 && info->SwapchainMaintenance1.swapchainMaintenance1
-            && !CommandLineHas( "-VKNOSWAPCHAINM1", "-vknoswapchainm1" ), swapchainM1 );
+            && !FeatureOff( "swapm1" ) && !CommandLineHas( "-VKNOSWAPCHAINM1", "-vknoswapchainm1" ), swapchainM1 );
         if ( m_Caps.SwapchainMaintenance1 ) Logging::Inf( "Vulkan: {} enabled (present fences).", swapchainM1 );
-        m_Caps.Maintenance5 = ( !safe && maintenance5Core ) || enableIf( !safe && info->Has( VK_KHR_MAINTENANCE_5_EXTENSION_NAME )
-            && info->Maintenance5.maintenance5, VK_KHR_MAINTENANCE_5_EXTENSION_NAME );
+        const bool noM5 = FeatureOff( "m5" );
+        m_Caps.Maintenance5 = !noM5 && ( ( !safe && maintenance5Core ) || enableIf( !safe && info->Has( VK_KHR_MAINTENANCE_5_EXTENSION_NAME )
+            && info->Maintenance5.maintenance5, VK_KHR_MAINTENANCE_5_EXTENSION_NAME ) );
         // Device-generated commands draw the D3D12 command signatures without CPU replay; optional.
         constexpr VkShaderStageFlags kDgcStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         // -VKNODGC / GD3D11_VULKAN_NO_DGC=1 fall back to CPU replay, for A/B tests and driver trouble.
-        const bool dgcDisabled = safe || CommandLineHas( "-VKNODGC", "-vknodgc" )
+        const bool dgcDisabled = safe || FeatureOff( "dgc" ) || CommandLineHas( "-VKNODGC", "-vknodgc" )
             || GetEnvironmentVariableA( "GD3D11_VULKAN_NO_DGC", nullptr, 0 ) > 0;
         m_Caps.DeviceGeneratedCommands = !dgcDisabled && info->Has( VK_EXT_DEVICE_GENERATED_COMMANDS_EXTENSION_NAME ) && info->Dgc.deviceGeneratedCommands
             && m_Caps.Maintenance5 && info->Features12.bufferDeviceAddress
@@ -982,7 +1003,7 @@ bool VulkanDevice::Init() {
         m_Caps.DepthBiasClamp = sup.depthBiasClamp;
         m_Caps.FillModeNonSolid = sup.fillModeNonSolid;
         m_Caps.TessellationShader = sup.tessellationShader;
-        m_Caps.SparseResidency = !safe && info->GraphicsSparse && sup.sparseBinding && sup.sparseResidencyImage2D;
+        m_Caps.SparseResidency = !safe && !FeatureOff( "sparse" ) && info->GraphicsSparse && sup.sparseBinding && sup.sparseResidencyImage2D;
         m_Caps.SparseNonResidentStrict = info->Props.properties.sparseProperties.residencyNonResidentStrict == VK_TRUE;
         f.sparseBinding = m_Caps.SparseResidency ? VK_TRUE : VK_FALSE;
         f.sparseResidencyImage2D = m_Caps.SparseResidency ? VK_TRUE : VK_FALSE;
@@ -1020,9 +1041,9 @@ bool VulkanDevice::Init() {
         f12.samplerMirrorClampToEdge = sup12.samplerMirrorClampToEdge;
         f12.bufferDeviceAddress = m_Caps.DeviceGeneratedCommands || m_Caps.DescriptorHeap;
         // -VKNOHEAPUBO (part of -VKPASCAL): no uniform buffers in the bindless heap, as on GTX 10xx (90 update-after-bind UBOs).
-        m_Caps.HeapUniformBuffers = HeapUniformBuffersSupported( *info ) && !CommandLineHas( "-VKPASCAL", "-vkpascal" )
+        m_Caps.HeapUniformBuffers = HeapUniformBuffersSupported( *info ) && !FeatureOff( "heapubo" ) && !CommandLineHas( "-VKPASCAL", "-vkpascal" )
             && !CommandLineHas( "-VKNOHEAPUBO", "-vknoheapubo" );
-        m_Caps.TimestampQueries = info->TimestampQueries && !CommandLineHas( "-VKNOTIMESTAMPS", "-vknotimestamps" );
+        m_Caps.TimestampQueries = info->TimestampQueries && !FeatureOff( "timestamps" ) && !CommandLineHas( "-VKNOTIMESTAMPS", "-vknotimestamps" );
 
         VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
         f13.dynamicRendering = VK_TRUE;
@@ -1072,8 +1093,9 @@ bool VulkanDevice::Init() {
         heapFeatures.descriptorHeap = VK_TRUE;
         VkPhysicalDeviceShaderUntypedPointersFeaturesKHR untypedPointers = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_UNTYPED_POINTERS_FEATURES_KHR };
         untypedPointers.shaderUntypedPointers = VK_TRUE;
-        m_Caps.InstanceDivisor = ( !safe && divisorCore )
-            || enableIf( !safe && info->DivisorExtension && info->Divisor.vertexAttributeInstanceRateDivisor, info->DivisorExtension );
+        const bool noDivisor = FeatureOff( "divisor" );
+        m_Caps.InstanceDivisor = !noDivisor && ( ( !safe && divisorCore )
+            || enableIf( !safe && info->DivisorExtension && info->Divisor.vertexAttributeInstanceRateDivisor, info->DivisorExtension ) );
         m_Caps.InstanceDivisorZero = m_Caps.InstanceDivisor && ( ( !safe && divisorCore ) ? info->Features14.vertexAttributeInstanceRateZeroDivisor
             : info->Divisor.vertexAttributeInstanceRateZeroDivisor );
         VkPhysicalDeviceVertexAttributeDivisorFeaturesKHR divisor = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_KHR };
@@ -1161,7 +1183,8 @@ bool VulkanDevice::Init() {
         vkGetDeviceQueue( m_Device, m_TransferQueueFamily, 0, &m_TransferQueue );
         return true;
     };
-    if ( !createDevice( false ) && !createDevice( true ) ) return false;
+    if ( FeatureOff( "safe" ) ) Logging::Inf( "Vulkan: -VKOFF=safe, only the required extensions." );
+    if ( ( FeatureOff( "safe" ) || !createDevice( false ) ) && !createDevice( true ) ) return false;
 
     const VkPhysicalDeviceProperties& props = info->Props.properties;
     m_DeviceDescription = props.deviceName;
@@ -1173,7 +1196,7 @@ bool VulkanDevice::Init() {
     if ( m_Caps.HasLuid ) memcpy( &m_Caps.Luid, info->Props11.deviceLUID, sizeof( LUID ) );
     m_Caps.DeviceLocalBytes = info->DeviceLocalBytes;
     m_Caps.MaxPushDescriptors = info->MaxPushDescriptors();
-    m_Caps.MaxPushConstantsSize = props.limits.maxPushConstantsSize;
+    m_Caps.MaxPushConstantsSize = FeatureOff( "push128" ) ? 128u : props.limits.maxPushConstantsSize;
     m_Caps.MinUniformBufferOffsetAlignment = props.limits.minUniformBufferOffsetAlignment;
     m_Caps.MinStorageBufferOffsetAlignment = props.limits.minStorageBufferOffsetAlignment;
     m_Caps.OptimalBufferCopyOffsetAlignment = props.limits.optimalBufferCopyOffsetAlignment;
