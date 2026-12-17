@@ -19,7 +19,8 @@ cbuffer RtShadowCB : register( b0 )
     float    ProjA;         float ProjB;          float NearZ;         float FarZ;   // as LightCB
     uint     RawIndex;      uint  Filter;         float MaxPenumbraPx; uint  ContactShadows;
     float4x4 ViewProjRel;        // camera-relative world -> clip
-    uint     ContactIndex;  uint  DebugFlags;     uint2 Pad1;   // contact flags UAV (kFilterContact); kDebug*
+    uint     ContactIndex;  uint  DebugFlags;     uint  TileIndex;     uint TileStamp;   // contact flags UAV (kFilterContact); kDebug*
+    // TileIndex: R32_UINT per 8x8 tile, TileStamp where CSMain left a shadow or contact hit (filtered modes, else 0)
 };
 
 #include "include/RtScene.hlsl"
@@ -144,7 +145,7 @@ float ContactBlocker( float3 start, float3 N, float3 dir, float length, uint ste
 }
 
 // [Debug] RtShadowDebugFlags cost probes
-static const uint kDebugOpaque = 1u, kDebugShortSun = 2u;
+static const uint kDebugOpaque = 1u, kDebugShortSun = 2u, kDebugNoTileSkip = 4u;
 
 // TraceBlocker, or with kDebugOpaque the first hit of any kind
 float ShadowBlocker( RayDesc ray, uint mask, float cone )
@@ -333,6 +334,7 @@ void CSMain( uint3 id : SV_DispatchThreadID )
 
     uint2 m = kRtMaskAllLit;
     m.x |= kRtMaskTraced | ( slice << 12 );
+    bool dark = false;   // anything for CSFilter to blur here
 
     [branch] if ( SunRays > 0u && viewDist < SunDistance )
     {
@@ -340,10 +342,12 @@ void CSMain( uint3 id : SV_DispatchThreadID )
         uint sun = SunBits( origin, originRel, N, merge, rot, jitter, cone, footprint );
         m.x |= sun | ( (uint)round( weight * 15.0 ) << 8 );
         bool blocked = ( Filter & kFilterSun ) ? sun != 255u : sun == 0u;
+        dark = dark || blocked;
         [branch] if ( contact && separate && SunIntensity > 0.0 && !blocked )
         {
             bool hit = ContactBlocker( originRel, N, SunDirWS, kContactSunLength, kContactSunSteps, jitter ) >= 0.0;
             contactBits |= kContactSunMarched | ( hit ? kContactSunHit : 0u );
+            dark = dark || hit;
         }
     }
 
@@ -387,10 +391,12 @@ void CSMain( uint3 id : SV_DispatchThreadID )
                     m = RtMaskSetPointBits( m, (uint)k, b );
                     groupTraced = true;
                     bool blocked = ( Filter & kFilterPoints ) ? b != 7u : b == 0u;
+                    dark = dark || blocked;
                     [branch] if ( contact && separate && !blocked )
                     {
                         bool hit = PointContact( L.PositionWorld, origin, originRel, N, jitter ) >= 0.0;
                         contactBits |= ( 0x10000u | ( hit ? 1u : 0u ) ) << (uint)k;
+                        dark = dark || hit;
                     }
                 }
             }
@@ -411,6 +417,15 @@ void CSMain( uint3 id : SV_DispatchThreadID )
     {
         RWTexture2D<uint> contactOut = GD_HEAP( ContactIndex );
         contactOut[px] = contactBits;
+    }
+    // A group is one 8x8 tile, so any lane may mark it
+    [branch] if ( TileIndex != 0u && WaveActiveAnyTrue( dark ) )
+    {
+        if ( WaveIsFirstLane() )
+        {
+            RWTexture2D<uint> tiles = GD_HEAP( TileIndex );
+            tiles[id.xy / 8u] = TileStamp;
+        }
     }
 
     // Overflow statistics for the stats panel, one atomic per wave
@@ -492,15 +507,31 @@ float ContactVisibility( bool centreMarched, bool centreHit, uint counts )
     return total > 0.0 ? 1.0 - hit / total : 1.0;
 }
 
+groupshared uint gTileDark;
+
 [numthreads( 8, 8, 1 )]
-void CSFilter( uint3 id : SV_DispatchThreadID )
+void CSFilter( uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex )
 {
+    // A tile with no shadow within the blur's reach filters to its own input: the group copies it through
+    const int reach = (int)ceil( ( MaxPenumbraPx + 1.0 ) / 8.0 );
+    const uint side = uint( 2 * reach + 1 );
+    if ( gi == 0u ) gTileDark = side * side > 64u || ( DebugFlags & kDebugNoTileSkip ) ? 1u : 0u;
+    GroupMemoryBarrierWithGroupSync();
+    if ( gi < side * side && side * side <= 64u )
+    {
+        RWTexture2D<uint> tiles = GD_HEAP( TileIndex );
+        int2 last = int2( ( Size + 7u ) / 8u ) - 1;
+        int2 t = clamp( int2( gid.xy ) + int2( gi % side, gi / side ) - reach, int2( 0, 0 ), last );
+        if ( tiles[t] == TileStamp ) gTileDark = 1u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
     if ( any( id.xy >= Size ) ) return;
     RWTexture2D<uint2> rawMask = GD_HEAP( RawIndex );
     RWTexture2D<uint2> outMask = GD_HEAP( OutIndex );
     int2 px = int2( id.xy );
     uint2 c = rawMask[px];
-    if ( ( c.x & kRtMaskTraced ) == 0u )
+    if ( ( c.x & kRtMaskTraced ) == 0u || gTileDark == 0u )
     {
         outMask[px] = c;
         return;

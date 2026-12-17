@@ -85,7 +85,7 @@ namespace {
         float ProjA, ProjB, NearZ, FarZ;
         UINT RawIndex; UINT Filter; float MaxPenumbraPx; UINT ContactShadows;
         XMFLOAT4X4 ViewProjRel;
-        UINT ContactIndex; UINT DebugFlags; UINT Pad1[2];
+        UINT ContactIndex; UINT DebugFlags; UINT TileIndex; UINT TileStamp;
     };
     static_assert( sizeof( RtShadowCBData ) == 240, "RtShadowCBData must match RtShadows.hlsl's RtShadowCB" );
     // Mirror RtSceneInstances.hlsl
@@ -377,6 +377,9 @@ struct D3D12RayTracing::Impl {
     UINT RawMaskSrv = UINT_MAX, RawMaskUav = UINT_MAX;
     ComPtr<Rhi::Resource> ContactMask;   // contact-shadow flags while CSFilter blurs them
     UINT ContactMaskSrv = UINT_MAX, ContactMaskUav = UINT_MAX;
+    ComPtr<Rhi::Resource> ShadowTiles;   // per 8x8 tile: the TileStamp of the last trace that left a shadow in it
+    UINT ShadowTilesSrv = UINT_MAX, ShadowTilesUav = UINT_MAX;
+    UINT TileStamp = 0;
     UINT64 ClusterGroupsBytes = 0;
 
     // This frame's scene
@@ -1045,6 +1048,11 @@ struct D3D12RayTracing::Impl {
             DropTarget( RawMask, RawMaskSrv, RawMaskUav );
             return false;
         }
+        if ( !ShadowTiles && !MakeTarget( ( width + 7 ) / 8, ( height + 7 ) / 8, DXGI_FORMAT_R32_UINT, L"RtShadowTiles",
+                ShadowTiles, ShadowTilesSrv, ShadowTilesUav ) ) {
+            DropTarget( ShadowTiles, ShadowTilesSrv, ShadowTilesUav );
+            return false;
+        }
         if ( !contact && ContactMask ) DropTarget( ContactMask, ContactMaskSrv, ContactMaskUav );
         if ( contact && !ContactMask
             && !MakeTarget( width, height, DXGI_FORMAT_R32_UINT, L"RtContactShadows", ContactMask, ContactMaskSrv, ContactMaskUav ) ) {
@@ -1064,6 +1072,7 @@ struct D3D12RayTracing::Impl {
     void ReleaseFilterTargets() {
         DropTarget( RawMask, RawMaskSrv, RawMaskUav );
         DropTarget( ContactMask, ContactMaskSrv, ContactMaskUav );
+        DropTarget( ShadowTiles, ShadowTilesSrv, ShadowTilesUav );
         if ( ClusterGroups ) E.QueueResourceForRelease( std::move( ClusterGroups ) );
         ClusterGroupsBytes = 0;
     }
@@ -1663,6 +1672,10 @@ struct D3D12RayTracing::Impl {
         cb.ContactIndex = filter && contact ? ContactMaskUav : 0;
         cb.MaxPenumbraPx = std::max( 6.0f * h / 1080.0f, 3.0f );   // widest blur radius, from 1080p
         cb.ContactShadows = in.ContactShadows ? 1u : 0u;
+        // A stamp no tile holds from an earlier trace, so the tiles need no clear
+        if ( ++TileStamp == 0 ) TileStamp = 1;
+        cb.TileIndex = filter ? ShadowTilesUav : 0;
+        cb.TileStamp = TileStamp;
         cb.DebugFlags = static_cast<UINT>( Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.RtShadowDebugFlags );
         memcpy( s.RingPtr + kOffShadowCb, &cb, sizeof( cb ) );
 
@@ -1701,8 +1714,8 @@ struct D3D12RayTracing::Impl {
         }
         if ( filter ) {
             DXMarker filterZone = DXMarker::Create( Cmd().Get(), L"RT shadow filter", "RT shadow filter" );
-            Rhi::Resource* written[3] = { RawMask.Get() };
-            UINT count = 1;
+            Rhi::Resource* written[4] = { RawMask.Get(), ShadowTiles.Get() };
+            UINT count = 2;
             if ( ClusterGroups ) written[count++] = ClusterGroups.Get();
             if ( ContactMask ) written[count++] = ContactMask.Get();
             Cmd()->UAVBarriers( written, count );

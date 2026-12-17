@@ -1813,7 +1813,7 @@ struct GothicRendererSettings {
             bool CullBspSections;
         } Culling;
         // D3D12 RT shadow cost probes, not persisted ([Debug] RtShadowDebugFlags): 1 = opaque rays (no alpha test),
-        // 2 = sun rays end at the sun distance
+        // 2 = sun rays end at the sun distance, 4 = the filter blurs every tile
         int RtShadowDebugFlags;
         struct {
             // The three entries below are resolved from the device capabilities and the matching
