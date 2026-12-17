@@ -182,7 +182,18 @@ void D3D12GraphicsEngine::CaptureSsrOpaqueHistory() {
         if ( gate ) {
             m_CmdList->OMSetRenderTargets( 0, nullptr, FALSE, nullptr );
             const bool gated = ssrSteps > 0 || m_WaterVisibilityTested;
-            RunSsrGate( m_Pipelines.SsrGate.ArgsPSO.Get(), gated ? 2u : 0u );
+            UINT mode = gated ? 2u : 0u;
+            // Water-only frames: copy the rows down to the lowest visible water pixel plus a margin (SsrGate.hlsl
+            // [36]). Its reflection march runs up the screen from the water, unless the camera looks steeply down.
+            if ( gated && GpuDebug::SsrCopyRows() ) {
+                const XMMATRIX invView = XMMatrixInverse( nullptr, XMMatrixTranspose( Engine::GAPI->GetViewMatrixXM() ) );
+                const float forwardY = XMVectorGetY( XMVector3Normalize( XMVector3TransformNormal( XMVectorSet( 0, 0, 1, 0 ), invView ) ) );
+                if ( forwardY > -0.64f ) {   // pitched down less than ~40 degrees
+                    const UINT margin = std::max<UINT>( 32u, static_cast<UINT>( m_Resolution.y ) / 8u );
+                    mode |= 16u | ( margin << 8 );
+                }
+            }
+            RunSsrGate( m_Pipelines.SsrGate.ArgsPSO.Get(), mode );
             if ( gated ) CopySsrHistoryGated();
             m_SsrGatedThisFrame = gated;
             BindSceneColorTarget();

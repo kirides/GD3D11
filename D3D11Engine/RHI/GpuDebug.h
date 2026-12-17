@@ -169,6 +169,15 @@ namespace GpuDebug {
         with the material and texture names, why it was resolved and whether the material is animated. */
     inline bool WorldMaterialLog() { static const bool s = CommandLineHas( "-GPUWORLDMATLOG" ); return s; }
     inline bool NoSsrGate() { static const bool s = CommandLineHas( "-GPUNOSSRGATE" ); return s; }
+    /** A/B switch: frames where only visible water reads the opaque snapshot copy every row again instead of the rows
+        down to the lowest water pixel plus a margin (SsrGate.hlsl [36]). -GPUNOSSRCOPYROWS, automation
+        `ssrcopyrows on|off|default` at runtime (-1 = the command line decides, 0 = whole screen, 1 = rows). */
+    inline std::atomic<int>& SsrCopyRowsOverride() { static std::atomic<int> s{ -1 }; return s; }
+    inline bool SsrCopyRows() {
+        static const bool s = !CommandLineHas( "-GPUNOSSRCOPYROWS" );
+        const int o = SsrCopyRowsOverride().load( std::memory_order_relaxed );
+        return o < 0 ? s : o == 1;
+    }
     inline bool ClipOpaqueGBuf() { static const bool s = CommandLineHas( "-GPUCLIPOPAQUEGBUF" ); return s; }
     /** Timing experiment for the point-light shadow lookups in the lit shaders (PBRLighting.hlsl GPU_EXP_POINT_SHADOW):
         -GPUEXPPOINTSHADOW:1 no cube lookups (lit), :2 static tier only (no dynamic overlay), :3 two taps per tier,

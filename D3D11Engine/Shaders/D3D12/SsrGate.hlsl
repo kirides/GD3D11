@@ -9,11 +9,18 @@
 //   [8]  { x, y, z } dispatch arguments of CSCopy (CSArgs)
 //   [20] this frame took the snapshot (CSArgs)
 //   [24] { taken, 1, 1 } dispatch arguments of the water sky average, which reads the snapshot (CSArgs)
-//   The flag at [0] is also set by Water.hlsl PSVisible when a water pixel survives the opaque depth.
+//   [36] lowest visible water row + 1, 0 = no water (Water.hlsl PSVisible, cleared by CSBegin)
+//
+// Visible water alone (no opaque-SSR pixel) needs the snapshot only where the water reads it: refraction a little
+// around its own pixels, its reflection march upward from them. With SG_Mode bit 4 (the CPU allows it: the camera
+// does not look steeply down, where reflected rays can run down the screen) the copy then covers rows 0 .. that row
+// plus a margin (SG_Mode >> 8 rows) instead of the whole screen; the rows below keep an older snapshot nobody reads.
+// A distant pond near the horizon then costs a fraction of the 0.5 ms full-screen copy (680M, 1080p).
 cbuffer SsrGateCB : register( b0 )
 {
     uint  SG_GateIndex;       // gate UAV slot
-    uint  SG_Mode;            // CSBegin: 1 = history invalid (resize). CSArgs: 0 skip, 1 copied by the CPU path, 2 gated
+    uint  SG_Mode;            // CSBegin: 1 = history invalid (resize). CSArgs: bits 0-1 = 0 skip, 1 copied by the CPU path,
+                              // 2 gated; bit 4 = water-only frames may copy rows only; bits 8+ = row margin
     uint  SG_SceneIndex;      // scene color SRV
     uint  SG_DepthIndex;      // scene depth SRV (R32_FLOAT)
     uint  SG_ColorOutIndex;   // m_SsrPrevColor UAV
@@ -27,15 +34,23 @@ void CSBegin()
     RWByteAddressBuffer gate = GD_HEAP( SG_GateIndex );
     gate.Store( 4, ( SG_Mode & 1u ) ? 0u : gate.Load( 20 ) );
     gate.Store( 0, 0u );
+    gate.Store( 36, 0u );
 }
 
 [numthreads( 1, 1, 1 )]
 void CSArgs()
 {
     RWByteAddressBuffer gate = GD_HEAP( SG_GateIndex );
-    const bool run = SG_Mode == 1u || ( SG_Mode == 2u && gate.Load( 0 ) != 0u );
-    gate.Store3( 8, run && SG_Mode == 2u ? uint3( ( SG_Size.x + 7u ) / 8u, ( SG_Size.y + 7u ) / 8u, 1u ) : uint3( 0u, 1u, 1u ) );
-    gate.Store( 20, run ? 1u : 0u );
+    const uint mode = SG_Mode & 3u;
+    const bool full = gate.Load( 0 ) != 0u;
+    const uint waterRows = gate.Load( 36 );
+    const bool run = mode == 1u || ( mode == 2u && ( full || waterRows != 0u ) );
+    uint rows = SG_Size.y;
+    if ( !full && ( SG_Mode & 16u ) )
+        rows = min( SG_Size.y, waterRows + ( SG_Mode >> 8 ) );
+    gate.Store3( 8, run && mode == 2u ? uint3( ( SG_Size.x + 7u ) / 8u, ( rows + 7u ) / 8u, 1u ) : uint3( 0u, 1u, 1u ) );
+    // Next frame's opaque march trusts only a whole-screen snapshot; this frame's water reads the partial one.
+    gate.Store( 20, run && rows >= SG_Size.y ? 1u : 0u );
     gate.Store3( 24, uint3( run ? 1u : 0u, 1u, 1u ) );
 }
 

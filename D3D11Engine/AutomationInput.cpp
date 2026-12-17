@@ -596,6 +596,12 @@ namespace AutomationInput {
                 ( cmd == "worldstream" ? GpuDebug::WorldCmdStreamOverride() : GpuDebug::CasterCmdStreamOverride() ).store( v );
                 return "OK";
             }
+            if ( cmd == "ssrcopyrows" ) {   // in-launch A/B of the water-only snapshot row limit (-GPUNOSSRCOPYROWS)
+                const int v = arg == "on" ? 1 : arg == "off" ? 0 : arg == "default" ? -1 : -2;
+                if ( v == -2 ) return "ERR ssrcopyrows on|off|default";
+                GpuDebug::SsrCopyRowsOverride().store( v );
+                return "OK";
+            }
             if ( cmd == "vismatloop" ) {   // in-launch A/B of the resolves' material loop (-GPUNOVISMATLOOP)
                 const int v = arg == "on" ? 1 : arg == "off" ? 0 : arg == "default" ? -1 : -2;
                 if ( v == -2 ) return "ERR vismatloop on|off|default";

@@ -176,15 +176,18 @@ void PSDepth( float4 clip : SV_POSITION ) {}   // subset of VS_OUT's signature; 
 // Visibility test before the opaque snapshot (D3D12Water.cpp DrawWaterVisibility): the prepass geometry, depth-tested
 // against the opaque depth without writing it. Any surviving pixel asks the gate for the snapshot this frame, so
 // water hidden behind terrain costs no full-screen copy. Helper lanes' stores are dropped, so a real lane writes.
+// It records the lowest visible water row (+1) rather than the full-copy flag, so the gate may copy only the rows
+// the water reads (SsrGate.hlsl [36]).
 [earlydepthstencil]
 void PSVisible( float4 clip : SV_POSITION )
 {
     [branch] if ( VisGateIndex != 0u && !IsHelperLane() )
     {
+        const uint row = WaveActiveMax( uint( clip.y ) ) + 1u;
         if ( WaveIsFirstLane() )
         {
             RWByteAddressBuffer gate = GD_HEAP( VisGateIndex - 1u );
-            gate.Store( 0, 1u );
+            gate.InterlockedMax( 36, row );
         }
     }
 }
