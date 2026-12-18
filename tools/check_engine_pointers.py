@@ -55,7 +55,8 @@ WRAPPER_PATTERNS = patterns(WRAPPER_T)
 
 def matches(code, pats):
     member, container = pats
-    return member.match(code) or (container.search(code) and code.endswith(";") and "(" not in code)
+    # No parentheses: a wrapped declaration's last parameter (`const std::map<zCTexture*, X>& info );`) stores nothing
+    return member.match(code) or (container.search(code) and code.endswith(";") and "(" not in code and ")" not in code)
 
 
 def normalize(line):
