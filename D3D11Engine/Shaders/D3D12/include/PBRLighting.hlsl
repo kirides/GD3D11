@@ -180,12 +180,13 @@ static const float kCascadeBlendBand = 0.12;
 #define SHADOW_PCF_LITE IGPU_TUNING   // cheaper penumbra kernel (see SampleCascadePCF)
 #endif
 
-float SampleCascadePCF( int c, float2 uv, float depth )
+// `texelWorld` = CascadeTexelWorld[c], passed in so a per-pixel cascade index never indexes the cbuffer array.
+float SampleCascadePCF( float c, float texelWorld, float2 uv, float depth )
 {
     const float texel = 1.0 / ShadowMapSize;
     // World extent this cascade covers = texels * world-units-per-texel. The kernel reaches 2 taps out per
     // axis, so the step that yields a kPcfWorldRadius half-width is radius / (2 * cascadeWorld) in UV.
-    float cascadeWorld = max( CascadeTexelWorld[c] * ShadowMapSize, 1e-4 );
+    float cascadeWorld = max( texelWorld * ShadowMapSize, 1e-4 );
     float pcfStep = clamp( kPcfWorldRadius / ( 2.0 * cascadeWorld ),
                            kPcfMinTexels * texel, kPcfMaxTexels * texel );
 
@@ -257,50 +258,43 @@ float ComputeSunShadow( float3 wpos, float3 N, float vertLighting )
     float shadowNoL = saturate( rawNoL );
     float slopeScale = sqrt( saturate( 1.0 - shadowNoL * shadowNoL ) );
 
+    // Project into every cascade first (cheap ALU), then run the PCF kernel at most twice: one copy of it in the
+    // shader instead of one per cascade and per blend target.
+    int sel = -1, nxt = -1;
+    float3 selUvz = 0.0, nxtUvz = 0.0;
+    float selTexel = 0.0, nxtTexel = 0.0;
     [unroll]
     for ( int c = 0; c < NUM_CSM_CASCADES; ++c )
     {
         float3 biased = wpos + N * ( slopeScale * CascadeTexelWorld[c] );   // normal bias, slope- and texel-scaled
-        float4 sp = mul( float4( biased, 1.0 ), CascadeViewProj[c] );
+        float3 sp = mul( float4( biased, 1.0 ), CascadeViewProj[c] ).xyz;
         float2 uv = sp.xy * float2( 0.5, -0.5 ) + 0.5;
-        if ( uv.x > margin && uv.x < 1.0 - margin && uv.y > margin && uv.y < 1.0 - margin &&
-             sp.z >= 0.0 && sp.z <= 1.0 )
-        {
-            float sh = SampleCascadePCF( c, uv, sp.z - constantDepthBias );
-
-            // Cross-fade out of this cascade near its footprint edge. `edge` is the distance to the nearest
-            // border in UV (0 at the border, 0.5 dead centre), so blend ramps 0 -> 1 across the outer band.
-            float2 toBorder = min( uv, 1.0 - uv );
-            float  edge = min( toBorder.x, toBorder.y );
-            float  blend = saturate( 1.0 - edge / kCascadeBlendBand );
-
-            if ( blend > 0.0 )
-            {
-                if ( c + 1 < NUM_CSM_CASCADES )
-                {
-                    // Re-project into the next (coarser) cascade with ITS bias and blend in, when it covers
-                    // this point. Cheap: only the ~12% of pixels sitting in a band pay the second 5x5 tap.
-                    const int n = min( c + 1, NUM_CSM_CASCADES - 1 );
-                    float3 biasedNext = wpos + N * ( slopeScale * CascadeTexelWorld[n] );
-                    float4 spNext = mul( float4( biasedNext, 1.0 ), CascadeViewProj[n] );
-                    float2 uvNext = spNext.xy * float2( 0.5, -0.5 ) + 0.5;
-                    if ( uvNext.x > margin && uvNext.x < 1.0 - margin &&
-                         uvNext.y > margin && uvNext.y < 1.0 - margin &&
-                         spNext.z >= 0.0 && spNext.z <= 1.0 )
-                        sh = lerp( sh, SampleCascadePCF( n, uvNext, spNext.z - constantDepthBias ), blend );
-                }
-                else
-                {
-                    // Last cascade: nothing coarser to fall into, so fade to what the fallthrough below returns
-                    // past the footprint (the baked vertLighting) instead of ending the shadow range on a hard edge.
-                    // Fading to 1.0 left a ring: lit across the band, then a step down to vertLighting.
-                    sh = lerp( sh, vertLighting, blend );
-                }
-            }
-            return sh;
-        }
+        bool inside = uv.x > margin && uv.x < 1.0 - margin && uv.y > margin && uv.y < 1.0 - margin &&
+                      sp.z >= 0.0 && sp.z <= 1.0;
+        if ( sel >= 0 && nxt < 0 && c == sel + 1 && inside ) { nxt = c; nxtUvz = float3( uv, sp.z ); nxtTexel = CascadeTexelWorld[c]; }
+        if ( sel < 0 && inside ) { sel = c; selUvz = float3( uv, sp.z ); selTexel = CascadeTexelWorld[c]; }
     }
-    return vertLighting;   // outside all cascades → fall back to baked light (see the header note)
+    [branch] if ( sel < 0 )
+        return vertLighting;   // outside all cascades → fall back to baked light (see the header note)
+
+    // Cross-fade across the footprint's outer band into the next (coarser) cascade when it covers the point;
+    // past the last one into the baked vertLighting, so the shadow range does not end on a ring.
+    float2 toBorder = min( selUvz.xy, 1.0 - selUvz.xy );
+    float  blend = saturate( 1.0 - min( toBorder.x, toBorder.y ) / kCascadeBlendBand );
+    const bool last = sel == NUM_CSM_CASCADES - 1;
+    const bool useNext = blend > 0.0 && nxt >= 0;
+
+    float sh = 0.0;
+    [loop]
+    for ( int k = 0; k < 2; ++k )
+    {
+        const bool second = k == 1;
+        if ( second && !useNext ) break;
+        float3 uvz = second ? nxtUvz : selUvz;
+        float s = SampleCascadePCF( (float)( second ? nxt : sel ), second ? nxtTexel : selTexel, uvz.xy, uvz.z - constantDepthBias );
+        sh = second ? lerp( sh, s, blend ) : s;
+    }
+    return ( last && blend > 0.0 ) ? lerp( sh, vertLighting, blend ) : sh;
 }
 
 // ComputeSunShadow with the ray-traced sun where the mask has it, cross-faded into the CSM at its edge
