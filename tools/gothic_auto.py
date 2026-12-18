@@ -125,7 +125,6 @@ class Game:
         self.keys = None
         self._rt_overrides = {}
         self.title = title or default_title()
-        self._title_base = None
 
     # ---- settings -------------------------------------------------------------------------------------------
     def apply_settings(self, api, overrides):
@@ -200,16 +199,17 @@ class Game:
 
     def set_title(self, step=''):
         """Window title "[<title> | <step>] <Gothic's own title>"."""
-        self.refresh_window()
-        if not self.hwnd:
+        # The largest visible window right now: at launch that is Union's splash, which stays open; the game window
+        # shows up later, so self.hwnd (kept while it is a window) would leave the label on the splash.
+        hwnd = self._find_window() or self.hwnd
+        if not hwnd:
             return
-        if self._title_base is None:
-            buf = ctypes.create_unicode_buffer(512)
-            u32.GetWindowTextW(self.hwnd, buf, 512)
-            t = buf.value
-            self._title_base = t.split('] ', 1)[1] if t.startswith('[') and '] ' in t else t  # drop the DLL's prefix
+        buf = ctypes.create_unicode_buffer(512)
+        u32.GetWindowTextW(hwnd, buf, 512)
+        t = buf.value
+        base = t.split('] ', 1)[1] if t.startswith('[') and '] ' in t else t  # drop our or the DLL's prefix
         step = step if len(step) <= 60 else step[:57] + '...'
-        u32.SetWindowTextW(self.hwnd, f'[{self.title}' + (f' | {step}' if step else '') + f'] {self._title_base}')
+        u32.SetWindowTextW(hwnd, f'[{self.title}' + (f' | {step}' if step else '') + f'] {base}')
 
     def refresh_window(self):
         if not u32.IsWindow(self.hwnd):
