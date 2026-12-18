@@ -2,6 +2,7 @@
 #include "pch.h"
 #include "HookedFunctions.h"
 #include "EngineLifetime.h"
+#include "LoadProfiler.h"
 #include "Engine.h"
 #include "GothicAPI.h"
 #include "BaseGraphicsEngine.h"
@@ -127,9 +128,12 @@ public:
     static void __fastcall hooked_zCWorldDisposeVobs( zCWorld* thisptr, void* unknwn, zCTree<zCVob>* tree ) {
         ZoneScoped;
         // Reset only if this is the main world, inventory worlds are handled differently
-        if ( thisptr == Engine::GAPI->GetLoadedWorldInfo()->MainWorld )
+        if ( thisptr == Engine::GAPI->GetLoadedWorldInfo()->MainWorld ) {
+            LoadProfiler::Scope p( "ours: ResetVobs" );
             Engine::GAPI->ResetVobs();
+        }
 
+        LoadProfiler::Scope p( "game: zCWorld::DisposeVobs" );
         HookedFunctions::OriginalFunctions.original_zCWorldDisposeVobs( thisptr, tree );
     }
 
@@ -146,8 +150,14 @@ public:
 
     static void __fastcall hooked_LoadWorld( zCWorld* thisptr, void* unknwn, const zSTRING& fileName, const int loadMode ) {
         ZoneScoped;
-        Engine::GAPI->OnLoadWorld( fileName.ToChar(), loadMode );
+        {
+            LoadProfiler::Scope p( "ours: OnLoadWorld" );
+            Engine::GAPI->OnLoadWorld( fileName.ToChar(), loadMode );
+        }
 
+        static const char* const kModeNames[] = { "game: zCWorld::LoadWorld STARTUP", "game: zCWorld::LoadWorld SAVED_DYN",
+            "game: zCWorld::LoadWorld SAVED_STAT", "game: zCWorld::LoadWorld mode 3", "game: zCWorld::LoadWorld mode 4" };
+        LoadProfiler::Scope p( kModeNames[std::clamp( loadMode, 0, 4 )] );
         HookedFunctions::OriginalFunctions.original_zCWorldLoadWorld( thisptr, fileName, loadMode );
 
         Engine::GAPI->GetLoadedWorldInfo()->MainWorld = thisptr;

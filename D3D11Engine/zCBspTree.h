@@ -1,6 +1,7 @@
 #pragma once
 #include "pch.h"
 #include "HookedFunctions.h"
+#include "LoadProfiler.h"
 #include "zCPolygon.h"
 #include "Engine.h"
 #include "GothicAPI.h"
@@ -268,7 +269,12 @@ public:
         // Make sure worker thread don't work on any point light
         Engine::WorkerThreadPool->clearAndFlush();
 
-        int r = HookedFunctions::OriginalFunctions.original_zCBspTreeLoadBIN( thisptr, file, skip );
+        int r;
+        {
+            LoadProfiler::Scope p( "game: zCBspTree::LoadBIN" );
+            r = HookedFunctions::OriginalFunctions.original_zCBspTreeLoadBIN( thisptr, file, skip );
+        }
+        LoadProfiler::Scope p( "ours: OnGeometryLoaded" );
         Engine::GAPI->OnGeometryLoaded( reinterpret_cast<zCBspTree*>(thisptr) );
 
         return r;

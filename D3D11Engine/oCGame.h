@@ -8,6 +8,7 @@
 #include "zCWorld.h"
 #include "zCBspTree.h"
 #include "GothicExternals.h"
+#include "LoadProfiler.h"
 
 class zCView;
 class _zCView;
@@ -33,16 +34,30 @@ public:
     /** Hooks the functions of this Class */
     static void Hook() {
         DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_oCGameEnterWorld, hooked_EnterWorld  );
+#if !defined(BUILD_SPACER) && !defined(BUILD_SPACER_NET) && (defined(BUILD_GOTHIC_2_6_fix) || (defined(BUILD_GOTHIC_1_08k) && !defined(BUILD_1_12F)))
+        if ( LoadProfiler::Enabled() ) DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_oCGameLoadSavegame, hooked_LoadSavegame );
+#endif
 #if defined(BUILD_GOTHIC_2_6_fix) || defined(BUILD_GOTHIC_1_CLASSIC)
         DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_oCGameDefineExternals_Ulfi, hooked_DefineExternals_Ulfi  );
 #endif
     }
 
     static void __fastcall hooked_EnterWorld( void* thisptr, void* unknwn, oCNPC* playerVob, int changePlayerPos, const zSTRING& startpoint ) {
-        HookedFunctions::OriginalFunctions.original_oCGameEnterWorld( thisptr, playerVob, changePlayerPos, startpoint );
-
+        {
+            LoadProfiler::Scope p( "game: oCGame::EnterWorld" );
+            HookedFunctions::OriginalFunctions.original_oCGameEnterWorld( thisptr, playerVob, changePlayerPos, startpoint );
+        }
+        LoadProfiler::Scope p( "ours: OnWorldLoaded" );
         Engine::GAPI->OnWorldLoaded();
     }
+
+#if !defined(BUILD_SPACER) && !defined(BUILD_SPACER_NET) && (defined(BUILD_GOTHIC_2_6_fix) || (defined(BUILD_GOTHIC_1_08k) && !defined(BUILD_1_12F)))
+    static void __fastcall hooked_LoadSavegame( void* thisptr, void* unknwn, int slot, int loadGlobals ) {
+        LoadProfiler::BeginLoad( slot );
+        HookedFunctions::OriginalFunctions.original_oCGameLoadSavegame( thisptr, slot, loadGlobals );
+        LoadProfiler::EndLoad();
+    }
+#endif
 
 #if defined(BUILD_GOTHIC_2_6_fix) || defined(BUILD_GOTHIC_1_CLASSIC)
     static void __fastcall hooked_DefineExternals_Ulfi( void* thisptr, void* unknwn, zCParser* parser ) {

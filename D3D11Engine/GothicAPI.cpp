@@ -1011,6 +1011,7 @@ void GothicAPI::UpdateTextureMaxSize() {
 void GothicAPI::OnWorldUpdate() {
     ZoneScopedN( "GothicAPI::OnWorldUpdate" );
     ++FrameNumber;
+    LoadProfiler::OnFrame();
     AutomationInput::Tick();
 #if BUILD_SPACER
     zCBspBase* rootBsp = oCGame::GetGame()->_zCSession_world->GetBspTree()->GetRootNode();
@@ -1558,8 +1559,12 @@ void GothicAPI::OnGeometryLoaded( zCBspTree* tree ) {
     tree->GetLOD0Polygons( polys );
     GetLoadedWorldInfo()->BspTree = tree;
 
-    ResetWorld();
+    {
+        LoadProfiler::Scope p( "ours:   ResetWorld" );
+        ResetWorld();
+    }
     ResetMaterialInfo();
+    LoadProfiler::Scope convertScope( "ours:   ConvertWorldMesh+BVH" );
 
     bool indoorLocation = (LoadedWorldInfo->BspTree->GetBspTreeMode() == zBSP_MODE_INDOOR);
     std::string worldStr = "system\\GD3D11\\meshes\\WLD_" + LoadedWorldInfo->WorldName + ".obj";
@@ -1606,6 +1611,7 @@ void GothicAPI::OnLoadWorld( const std::string& levelName, int loadMode ) {
 
         // The backends reset their caches next (D3D12 refills its VOB arena from offset 0), so nothing the old
         // world submitted may still be running and nothing retired may still be waiting to tell them it died.
+        LoadProfiler::Scope p( "ours:   backend OnLoadWorld" );
         WaitUntilWorldResourcesUnused();
         extern MeshManager* s_MeshManager;
         s_MeshManager->DropCaches();
@@ -1660,10 +1666,14 @@ void GothicAPI::OnWorldLoaded() {
 
     // Get all VOBs
     zCTree<zCVob>* vobTree = oCGame::GetGame()->_zCSession_world->GetGlobalVobTree();
-    TraverseVobTree( vobTree );
+    {
+        LoadProfiler::Scope p( "ours:   TraverseVobTree" );
+        TraverseVobTree( vobTree );
+    }
     FogZones::Collect( vobTree, State->WorldSections );
 
     // Build instancing cache for the static vobs for each section
+    LoadProfiler::Scope instScope( "ours:   instancing/bsp caches" );
     BuildStaticMeshInstancingCache();
     if ( !State->FloatingVobs.empty() ) {
         Logging::Inf( "{} plant vobs float on wave-animated water", State->FloatingVobs.size() );
@@ -1718,7 +1728,10 @@ void GothicAPI::OnWorldLoaded() {
 
     _canClearVobsByVisual = false;
 
-    BakeStaticLightFarField();
+    {
+        LoadProfiler::Scope p( "ours:   BakeStaticLightFarField" );
+        BakeStaticLightFarField();
+    }
 
     // World load is done - drop the mesh-optimize in-memory cache back to disk-only so it doesn't
     // keep growing across the rest of the session (see MeshOptimizeCache.h).
@@ -3179,6 +3192,7 @@ void GothicAPI::OnSetVisual( zCVob* vob ) {
 
 /** Called when a VOB got added to the BSP-Tree */
 void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
+    LoadProfiler::Scope profile( "ours: OnAddVob" );
     if ( FogZones::IsFogZone( vob ) ) FogZones::MarkDirty();
     // A kept light coming back (oCWorld::EnableVob): it may compete for a shadow slot again.
     if ( auto lit = State->VobLightMap.find( static_cast<zCVobLight*>(vob) ); lit != State->VobLightMap.end() )
