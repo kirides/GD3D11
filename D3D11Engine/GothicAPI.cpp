@@ -4551,6 +4551,27 @@ bool GothicAPI::TraceWorldMesh( const XMFLOAT3& origin, const XMFLOAT3& dir, XMF
     // Distance-sort
     hitSections.sort( TraceWorldMeshBoxCmp );
 
+    // Conservative ray/box test (1 cm slack) that also copes with axis-parallel rays.
+    auto rayMayHitBox = [&origin, &dir]( const zTBBox3D& box ) {
+        constexpr float kSlack = 1.0f;
+        float tmin = 0.0f, tmax = FLT_MAX;
+        const float o[3] = { origin.x, origin.y, origin.z }, d[3] = { dir.x, dir.y, dir.z };
+        const float lo[3] = { box.Min.x - kSlack, box.Min.y - kSlack, box.Min.z - kSlack };
+        const float hi[3] = { box.Max.x + kSlack, box.Max.y + kSlack, box.Max.z + kSlack };
+        for ( int a = 0; a < 3; ++a ) {
+            if ( std::fabs( d[a] ) < 1e-12f ) {
+                if ( o[a] < lo[a] || o[a] > hi[a] ) return false;
+                continue;
+            }
+            float t0 = ( lo[a] - o[a] ) / d[a], t1 = ( hi[a] - o[a] ) / d[a];
+            if ( t0 > t1 ) std::swap( t0, t1 );
+            tmin = std::max( tmin, t0 );
+            tmax = std::min( tmax, t1 );
+            if ( tmin > tmax ) return false;
+        }
+        return true;
+    };
+
     int numProcessed = 0;
     for ( auto const& bit : hitSections ) {
         for (auto& worldMesh : bit.first->WorldMeshes) {
@@ -4559,6 +4580,15 @@ bool GothicAPI::TraceWorldMesh( const XMFLOAT3& origin, const XMFLOAT3& dir, XMF
             // Positions come from the slim CPU copy the world mesh keeps instead of the full vertices.
             const std::vector<WorldVertexCPU>& verts = worldMesh.second->CpuVertices;
             if ( verts.empty() ) {
+                continue;
+            }
+
+            // A mesh whose box the ray misses has no hit; it still counts as processed, as before.
+            const WorldMeshInfo* wmi = worldMesh.second;
+            if ( wmi->HasBoundingBox && !rayMayHitBox( wmi->BoundingBox ) ) {
+                numProcessed++;
+                if ( numProcessed == maxSections && closest != FLT_MAX )
+                    break;
                 continue;
             }
 
