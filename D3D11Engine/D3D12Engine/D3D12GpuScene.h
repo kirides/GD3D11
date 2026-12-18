@@ -184,6 +184,7 @@ private:
         bool     CasterQueued = false;   // in m_CasterRefresh
         bool     Mob = false;            // a MOB node mesh; Info holds a SharedVisualRegistry reference
         bool     Animated = false;       // a material's texture has frames: rebuilt every frame it is seen
+        bool     Helper = false;         // Spacer helper visual: drawn, but never a shadow caster or in the RT scene
     };
     // A leaf MOB: a zCModel whose geometry hangs off its nodes (chests, doors, beds).
     struct Mob {

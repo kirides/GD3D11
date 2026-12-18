@@ -323,35 +323,27 @@ public:
     }
 #endif
 
-#ifndef BUILD_SPACER_NET
+#if defined(BUILD_SPACER) || defined(BUILD_SPACER_NET)
+    /** Spacer builds draw a vob without its own visual through its class helper visual. */
+    bool IsHelperOnly() const { return GetMainVisual() == nullptr; }
+
+    /** Gothic's vob render rule (zCBspTree::RenderVobList): a vob with its own visual shows by its
+        ShowVisual flag, a helper-only vob only while helper visuals are toggled on. */
+    bool IsVisualShown( zTVobFlags flags ) const {
+        return IsHelperOnly() ? GetShowHelperVisuals() : flags.ShowVisual != 0;
+    }
+#else
+    bool IsHelperOnly() const { return false; }
+    bool IsVisualShown( zTVobFlags flags ) const { return flags.ShowVisual != 0; }
+#endif
+
+    /** Helper visuals never cast shadows (Gothic draws them fullbright, outside the lighting). */
+    bool IsShadowCaster( zTVobFlags flags ) const { return flags.ShowVisual && !IsHelperOnly(); }
+
     /** Returns whether the visual of this vob is visible */
     bool GetShowVisual() const {
-#ifndef BUILD_SPACER
-        return GetShowMainVisual();
-#else
-        // Show helpers in spacer if wanted
-        bool showHelpers = *reinterpret_cast<int*>(GothicMemoryLocations::zCVob::s_ShowHelperVisuals) != 0;
-        return GetShowMainVisual() || showHelpers;
-#endif
+        return IsVisualShown( GetFlags() );
     }
-
-
-#else
-    bool GetShowVisual() {
-        bool showHelpers = *reinterpret_cast<int*>(GothicMemoryLocations::zCVob::s_ShowHelperVisuals) != 0;
-        if ( !showHelpers ) {
-            zCVisual* visual = GetMainVisual();
-            if ( !visual ) {
-                visual = GetClassHelperVisual();
-                if ( visual ) {
-                    return false;
-                }
-            }
-        }
-
-        return GetShowMainVisual() || showHelpers;
-    }
-#endif
 
     /** Reads the whole packed flag word in one go. Prefer this over the single-flag accessors
         below whenever more than one flag is needed - each of those is its own dereference into

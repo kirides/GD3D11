@@ -780,7 +780,7 @@ namespace {
 			const float sx = mx.x - mn.x, sy = mx.y - mn.y, sz = mx.z - mn.z;
 			if ( sx * sx + sy * sy + sz * sz < distSq * minSizeSq ) return;
 			const zTVobFlags flags = vi->Vob->GetFlags();
-			if ( !flags.ShowVisual || flags.VisualAlphaEnabled ) return;
+			if ( !vi->Vob->IsShadowCaster( flags ) || flags.VisualAlphaEnabled ) return;
 			s_sphereVobs.push_back( vi );
 			};
 		for ( VobInfo* vi : Engine::GAPI->GetDynamicallyAddedVobs() ) accept( vi );

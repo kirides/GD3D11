@@ -66,6 +66,7 @@ struct VobCullVisual
 };
 #define SCENE_VISUAL_SMALL  1u   // outdoor instances use SmallRadius instead of OutdoorRadius
 #define SCENE_VISUAL_MOB    2u   // a leaf MOB's node mesh: MobRadius
+#define SCENE_VISUAL_HELPER 4u   // Spacer helper visual: never a shadow caster
 #define VOB_SPLIT_NONE  0u
 #define VOB_SPLIT_LOD   1u
 
@@ -140,7 +141,7 @@ bool IsSceneInstanceInRange( VobCullVisual v, SceneInstanceGpu s )
     if ( s.GPSlot & SCENE_GPSLOT_HIDDEN ) return false;
 #if VOB_SHADOW
     // The cascades' walk: no indoor casters, none smaller than a few of this cascade's texels.
-    if ( s.GPSlot & SCENE_GPSLOT_INDOOR ) return false;
+    if ( ( s.GPSlot & SCENE_GPSLOT_INDOOR ) || ( v.SceneFlags & SCENE_VISUAL_HELPER ) ) return false;
     if ( length( v.BBoxMax - v.BBoxMin ) < MinMeshSize ) return false;
 #endif
     const float radius = ( v.SceneFlags & SCENE_VISUAL_MOB ) ? MobRadius
@@ -340,7 +341,7 @@ void CSCull( uint3 gid : SV_GroupID, uint gtid : SV_GroupIndex )
 // CollectStaticCastersInSphere's test, on the instance's world box.
 bool IsInSphere( VobCullVisual v, SceneInstanceGpu s )
 {
-    if ( ( s.GPSlot & SCENE_GPSLOT_HIDDEN ) || any( v.BBoxMin > v.BBoxMax ) ) return false;
+    if ( ( s.GPSlot & SCENE_GPSLOT_HIDDEN ) || ( v.SceneFlags & SCENE_VISUAL_HELPER ) || any( v.BBoxMin > v.BBoxMax ) ) return false;
     const float3x4 world = float3x4( s.World0, s.World1, s.World2 );
     const float3 centre = mul( world, float4( ( v.BBoxMin + v.BBoxMax ) * 0.5, 1.0 ) );
     const float3 halfExtent = mul( abs( (float3x3)world ), ( v.BBoxMax - v.BBoxMin ) * 0.5 );
