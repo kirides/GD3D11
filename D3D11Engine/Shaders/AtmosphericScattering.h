@@ -206,7 +206,8 @@ float3 ApplyAtmosphericScatteringSky(float3 worldPosition)
 		float fCameraAngle = dot(vRay, vSamplePoint) / fHeight;
 		float fScatter = (fStartOffset + fDepth*(AC_Escale(fLightAngle) - AC_Escale(fCameraAngle)));
 		
-		float3 vAttenuate = exp(-fScatter * (vInvWavelength * AC_Kr4PI + AC_Km4PI));
+		// Rays below the horizon can give a negative optical depth (gain up to 1e6): keep transmittance <= 1
+		float3 vAttenuate = exp(-max(fScatter, 0.0f) * (vInvWavelength * AC_Kr4PI + AC_Km4PI));
 		
 		vFrontColor += vAttenuate * (fDepth * fScaledLength);
 		vSamplePoint += vSampleRay;
@@ -276,7 +277,8 @@ float3 ApplyAtmosphericScatteringOuter(float3 worldPosition)
 		float fCameraAngle = dot(vRay, vSamplePoint) / fHeight;
 		float fScatter = (fStartOffset + fDepth*(AC_Escale(fLightAngle) - AC_Escale(fCameraAngle)));
 		
-		float3 vAttenuate = exp(-fScatter * (vInvWavelength * AC_Kr4PI + AC_Km4PI));
+		// Rays below the horizon can give a negative optical depth (gain up to 1e6): keep transmittance <= 1
+		float3 vAttenuate = exp(-max(fScatter, 0.0f) * (vInvWavelength * AC_Kr4PI + AC_Km4PI));
 		
 		vFrontColor += vAttenuate * (fDepth * fScaledLength);
 		vSamplePoint += vSampleRay;
