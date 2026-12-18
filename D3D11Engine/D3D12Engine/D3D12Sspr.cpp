@@ -29,7 +29,7 @@ bool D3D12GraphicsEngine::CreateSsprResources( INT2 fullSize ) {
     m_SsprColor.Reset();
     m_SsprHeight.Reset();
     const INT2 size( std::max( 1, fullSize.x / 2 ), std::max( 1, fullSize.y / 2 ) );
-    if ( size.x < 4 || size.y < 4 || size.x > 2048 || size.y > 2048 || !m_Rhi ) return false;   // keys hold 11-bit texels
+    if ( size.x < 4 || size.y < 4 || fullSize.x > 4096 || fullSize.y > 4096 || !m_Rhi ) return false;   // keys hold 12-bit full-res texels
     UINT mips = 1;
     while ( mips < kSsprMaxMips && ( std::min( size.x, size.y ) >> mips ) >= 4 ) ++mips;
 
@@ -235,8 +235,8 @@ void D3D12GraphicsEngine::DispatchSspr( UINT frameCbv, UINT sceneSlot, UINT dept
     m_CmdList->SetPipelineState( m_Pipelines.Sspr.ClearPSO.Get() );
     m_CmdList->Dispatch( gx, gy, 1 );
     m_CmdList->UAVBarrier( m_SsprHash.Get() );
-    m_CmdList->SetPipelineState( m_Pipelines.Sspr.ProjectPSO.Get() );
-    m_CmdList->Dispatch( gx, gy, 1 );
+    m_CmdList->SetPipelineState( m_Pipelines.Sspr.ProjectPSO.Get() );   // one thread per full-res source texel
+    m_CmdList->Dispatch( ( static_cast<UINT>( m_Resolution.x ) + 7 ) / 8, ( static_cast<UINT>( m_Resolution.y ) + 7 ) / 8, 1 );
     m_CmdList->UAVBarrier( m_SsprHash.Get() );
     m_CmdList->SetPipelineState( m_Pipelines.Sspr.ResolvePSO.Get() );
     m_CmdList->Dispatch( gx, gy, 1 );

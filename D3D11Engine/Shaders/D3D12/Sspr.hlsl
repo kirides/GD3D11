@@ -37,16 +37,19 @@ void CSClear( uint3 id : SV_DispatchThreadID )
     hash[HashAt( id.xy )] = kEmpty;
 }
 
-// One thread per half-res source texel: 11 bits each for its x and y, 10 for the mirrored depth
+// One thread per FULL-res source texel (sampling every other one made the mirrored shore line step and crawl
+// with the camera): 12 bits each for its x and y, 8 for the mirrored depth
+static const float kSsprFeather = 30.0;   // world units above the plane over which a source fades in
+
 [numthreads( 8, 8, 1 )]
 void CSProject( uint3 id : SV_DispatchThreadID )
 {
     const uint2 halfDims = HalfDims();
-    if ( any( id.xy >= halfDims ) ) return;
     GD_HEAP_CB( TransparencyFrameData, cb, FrameIndex );
     const float2 fullSize = float2( cb.ReflViewport & 0xFFFFu, cb.ReflViewport >> 16 );
+    if ( any( id.xy >= uint2( fullSize ) ) ) return;
 
-    const uint2 src = min( id.xy * 2u, uint2( fullSize ) - 1u );
+    const uint2 src = id.xy;
     Texture2D<float> depthTex = GD_HEAP( DepthIndex );
     const float raw = depthTex.Load( int3( src, 0 ) );
     if ( raw <= 0.0 ) return;   // sky: the shader's sky fallback covers it
@@ -59,8 +62,8 @@ void CSProject( uint3 id : SV_DispatchThreadID )
     const float2 uv = clip.xy / clip.w * float2( 0.5, -0.5 ) + 0.5;
     if ( any( uv < 0.0 ) || any( uv >= 1.0 ) ) return;
 
-    const uint depthKey = uint( saturate( log2( 1.0 + clip.w ) / log2( 1.0 + 100000.0 ) ) * 1023.0 );
-    const uint key = ( depthKey << 22 ) | ( min( id.y, 2047u ) << 11 ) | min( id.x, 2047u );
+    const uint depthKey = uint( saturate( log2( 1.0 + clip.w ) / log2( 1.0 + 100000.0 ) ) * 255.0 );
+    const uint key = ( depthKey << 24 ) | ( min( src.y, 4095u ) << 12 ) | min( src.x, 4095u );
     RWStructuredBuffer<uint> hash = GD_HEAP( HashIndex );
     uint previous;
     InterlockedMin( hash[HashAt( min( uint2( uv * float2( halfDims ) ), halfDims - 1u ) )], key, previous );
@@ -87,18 +90,16 @@ void CSResolve( uint3 id : SV_DispatchThreadID )
 
     GD_HEAP_CB( TransparencyFrameData, cb, FrameIndex );
     const float2 fullSize = float2( cb.ReflViewport & 0xFFFFu, cb.ReflViewport >> 16 );
-    const uint2 srcHalf = uint2( key & 2047u, ( key >> 11 ) & 2047u );
-    const uint2 src = min( srcHalf * 2u, uint2( fullSize ) - 2u );
+    const uint2 src = min( uint2( key & 4095u, ( key >> 12 ) & 4095u ), uint2( fullSize ) - 1u );
     Texture2D<float4> scene = GD_HEAP( SceneIndex );
     Texture2D<float> depthTex = GD_HEAP( DepthIndex );
-    float3 rgb = 0.0;
-    [unroll] for ( uint j = 0; j < 4u; ++j )
-    {
-        const float3 c = scene.Load( int3( src + uint2( j & 1u, j >> 1 ), 0 ) ).rgb;
-        rgb += all( isfinite( c ) ) ? min( c, 4096.0 ) : 0.0;
-    }
-    color[id.xy] = float4( rgb * 0.25, 1.0 );   // premultiplied: a = coverage
-    height[id.xy] = max( WorldAt( src, fullSize, depthTex.Load( int3( src, 0 ) ) ).y - PlaneY, 1.0 );
+    const float3 c = scene.Load( int3( src, 0 ) ).rgb;
+    const float h = WorldAt( src, fullSize, depthTex.Load( int3( src, 0 ) ) ).y - PlaneY;
+    // The shore fades in over its first units above the plane: the contact line blends into the surface's own
+    // look instead of a hard, aliased edge against the sky fallback
+    const float w = smoothstep( 1.0, kSsprFeather, h );
+    color[id.xy] = float4( ( all( isfinite( c ) ) ? min( c, 4096.0 ) : 0.0 ) * w, w );   // premultiplied: a = coverage
+    height[id.xy] = max( h, 1.0 );
 }
 
 // One mip from the one above: a 2x2 box of premultiplied color keeps holes out of the average

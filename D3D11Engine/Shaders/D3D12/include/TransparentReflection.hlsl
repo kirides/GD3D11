@@ -22,6 +22,7 @@
 #define TREFL_DARKEN        0.75
 #define TREFL_MIN_WEIGHT    0.10
 #define TREFL_SSPR_WAVER    0.006     // screen uv the bumped normal shifts the planar lookup
+#define TREFL_SSPR_PLANE_TOLERANCE 40.0   // world units a sheet may sit off the mirrored plane and still read it
 #define TREFL_MAX_WEIGHT    0.85
 
 float TReflBlurRadius( float travelled, float originZ )
@@ -137,10 +138,11 @@ float3 TReflPlanar( TransparentReflectionFrame f, float2 uv, float viewZ, float 
     // The reflected path to a point centerH above the plane; a miss in the centre blurs as if far away
     travelled = centerH > 0.0 ? centerH / max( reflectY, 0.05 ) : TREFL_MAX_DISTANCE * 0.25;
     // The blur radius is a fraction of the screen height; mip n box-filters 2^n texels
-    const float lod = clamp( log2( max( 2.0 * TReflBlurRadius( travelled, viewZ ) * size.y, 1.0 ) ), 0.0, float( mips - 1u ) );
+    // Never fully mip 0: the half-res texels would show their stair steps where the mirror meets the shore
+    const float lod = clamp( log2( max( 2.0 * TReflBlurRadius( travelled, viewZ ) * size.y, 1.0 ) ), 0.75, float( mips - 1u ) );
     const float4 s = tex.SampleLevel( smpClamp, uv, lod );
     // Toward the screen edges the mirrored content runs out
-    const float2 edge = smoothstep( 0.0, 0.03, uv ) * smoothstep( 0.0, 0.03, 1.0 - uv );
+    const float2 edge = smoothstep( 0.0, 0.08, uv ) * smoothstep( 0.0, 0.08, 1.0 - uv );   // wide: the march takes over gradually
     coverage = saturate( s.a ) * edge.x * edge.y;
     return s.a > 1e-3 ? min( s.rgb / s.a, TREFL_MAX_RADIANCE ) : 0.0;
 }
@@ -336,23 +338,26 @@ float4 TransparentReflection( uint frameIndex, float3 wpos, float3 N, float3 ice
         traced = true;
     }
 #endif
-    // Flat ice: the planar reflection replaces the march (no stepping, no smearing under creatures)
-    [branch] if ( !traced && f.SsprIndex != 0xFFFFFFFFu && abs( wpos.y - f.SsprPlaneY ) < 8.0 )
+    // Flat ice: the planar reflection first (no stepping, no smearing under creatures). Sheets a little off its
+    // plane read it too; where it has nothing (the screen edges, the contact line) the march fills in below, so
+    // there is no hard seam between the two.
+    float planarCoverage = 0.0;
+    float3 planar = 0.0;
+    float planarDistance = TREFL_MAX_DISTANCE;
+    [branch] if ( !traced && f.SsprIndex != 0xFFFFFFFFu && abs( wpos.y - f.SsprPlaneY ) < TREFL_SSPR_PLANE_TOLERANCE )
     {
-        float coverage, travelled;
         const float2 uv = pixel / f.ViewportSize + N.xz * TREFL_SSPR_WAVER;
-        const float3 planar = TReflPlanar( f, uv, length( f.CameraPos - wpos ), R.y, smpClamp, coverage, travelled );
-        rgb = lerp( sky, planar, coverage );
-        hitDistance = lerp( TREFL_MAX_DISTANCE, travelled, coverage );
-        traced = true;
+        planar = TReflPlanar( f, uv, length( f.CameraPos - wpos ), R.y, smpClamp, planarCoverage, planarDistance );
     }
-    [branch] if ( !traced && f.Steps > 0 && f.DepthIndex != 0xFFFFFFFFu && tf.OpaqueSceneIndex != 0xFFFFFFFFu )
+    [branch] if ( !traced && planarCoverage < 0.99 && f.Steps > 0 && f.DepthIndex != 0xFFFFFFFFu && tf.OpaqueSceneIndex != 0xFFFFFFFFu )
     {
         float confidence;
         const float3 hit = TraceTransparentReflection( f, tf.OpaqueSceneIndex, wpos, R, pixel, confidence, hitDistance );
         rgb = lerp( sky, hit, confidence );
         hitDistance = lerp( TREFL_MAX_DISTANCE, hitDistance, confidence );
     }
+    rgb = lerp( rgb, planar, planarCoverage );
+    hitDistance = lerp( hitDistance, planarDistance, planarCoverage );
 
     // Frost: the longer the reflected path, the more it drowns in a pale, very blurred sky haze
     float3 haze = TReflSky( f, float3( R.x, max( R.y, 0.35 ), R.z ), f.SkyMip + TREFL_SKY_MIP + 1.0, legacyCube, smpWrap );
