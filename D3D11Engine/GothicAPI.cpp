@@ -4117,7 +4117,6 @@ void GothicAPI::DrawParticleFX( zCVob* source, zCParticleFX* fx, ParticleFrameDa
 
         // Set render states for this type
         ParticleRenderInfo& inf = State->FrameParticleInfo[texture];
-        if ( !inf.Source ) inf.Source = source;
 
         switch ( fx->GetEmitter()->GetVisAlphaFunc() ) {
         case zRND_ALPHA_FUNC_ADD:
