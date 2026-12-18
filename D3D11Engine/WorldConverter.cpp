@@ -16,6 +16,7 @@
 #include "zCMorphMesh.h"
 #include "MaterialFx.h"
 #include <array>
+#include <atomic>
 #include <bit>
 #include <set>
 #include <mutex>
@@ -1578,24 +1579,29 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
             BuildWorldMeshBuffers( mesh );
         }
     } else if ( total > 0 ) {
-        const size_t numThreads = std::max<size_t>( 1, Engine::WorkerThreadPool->getNumThreads() );
-        constexpr size_t MIN_BATCH = 32; // don't create tasks smaller than this
-        size_t batches = std::min<size_t>( numThreads * 2, (total + MIN_BATCH - 1) / MIN_BATCH );
-        batches = std::max<size_t>( 1, batches );
-        const size_t chunk = (total + batches - 1) / batches;
+        // Largest meshes first, handed out one by one: contiguous chunks left a few slow batches running
+        // while the rest of the pool idled. The main thread builds too instead of only waiting.
+        std::vector<uint32_t> order( total );
+        for ( size_t i = 0; i < total; ++i ) order[i] = static_cast<uint32_t>( i );
+        std::sort( order.begin(), order.end(), [&allMeshes]( uint32_t a, uint32_t b ) {
+            return allMeshes[a]->Vertices.size() > allMeshes[b]->Vertices.size(); } );
+        std::atomic<size_t> next{ 0 };
+        auto build = [&allMeshes, &order, &next, total]() {
+            for ( size_t i; (i = next.fetch_add( 1, std::memory_order_relaxed )) < total; ) {
+                BuildWorldMeshBuffers( allMeshes[order[i]] );
+            }
+        };
 
+        const size_t numThreads = std::max<size_t>( 1, Engine::WorkerThreadPool->getNumThreads() );
         std::vector<std::future<void>> jobs;
-        jobs.reserve( batches );
-        for ( size_t start = 0; start < total; start += chunk ) {
-            const size_t end = std::min( start + chunk, total );
-            jobs.emplace_back( Engine::WorkerThreadPool->enqueue(
-                [&allMeshes, start, end]( const std::stop_token& ) {
-                    ZoneScopedN( "WorldMesh buffer batch" );
-                    for ( size_t i = start; i < end; ++i ) {
-                        BuildWorldMeshBuffers( allMeshes[i] );
-                    }
-                } ).future );
+        jobs.reserve( numThreads );
+        for ( size_t t = 0; t < std::min( numThreads, total ); ++t ) {
+            jobs.emplace_back( Engine::WorkerThreadPool->enqueue( [&build]( const std::stop_token& ) {
+                ZoneScopedN( "WorldMesh buffer batch" );
+                build();
+            } ).future );
         }
+        build();
         for ( auto& j : jobs ) {
             if ( j.valid() ) {
                 j.wait();
