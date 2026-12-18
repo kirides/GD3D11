@@ -130,7 +130,11 @@ bool D3D12GraphicsEngine::IsReflectiveTransparency( zCMaterial* mat ) {
 
 /** Whether this frame's world transparency holds a reflective surface. Tied to the water reflections' setting. */
 bool D3D12GraphicsEngine::TransparentReflectionsActive() const {
-    if ( Engine::GAPI->GetRendererState().RendererSettings.WaterSSRQuality == GothicRendererSettings::WATER_SSR_DISABLED ) return false;
+    // The screen-space march needs an SSR level; the ray-traced path does not (choosing it switches SSR off)
+    const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+    const bool rayTraced = m_RayTracing && m_Pipelines.WorldTransparency.EnvRayQuery
+        && settings.WaterRayTracing != GothicRendererSettings::WATER_RT_OFF;
+    if ( settings.WaterSSRQuality == GothicRendererSettings::WATER_SSR_DISABLED && !rayTraced ) return false;
     if ( !m_Pipelines.WorldTransparency.EnvVsBlob || !m_Pipelines.WorldTransparency.EnvPsBlob ) return false;
     for ( const WorldTransparencyMesh& entry : g_FrameWorldTransparency )
         if ( IsReflectiveTransparency( entry.Material ) ) return true;
