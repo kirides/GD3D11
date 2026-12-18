@@ -212,8 +212,8 @@ class Game:
         u32.SetWindowTextW(hwnd, f'[{self.title}' + (f' | {step}' if step else '') + f'] {base}')
 
     def refresh_window(self):
-        if not u32.IsWindow(self.hwnd):
-            self.hwnd = self._find_window()
+        # The largest visible window, not the cached one: launch() may have caught Union's splash, which stays open.
+        self.hwnd = self._find_window() or (self.hwnd if u32.IsWindow(self.hwnd) else 0)
 
     def focus(self):
         for _ in range(5):
