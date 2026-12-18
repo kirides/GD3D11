@@ -716,7 +716,8 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
         return max( WaterShoreFieldDebug( coast, surf ), 0.0f );
 
     float3 scene = WaterSceneColor( distUV );
-    float3 sceneClean = WaterSceneColor( lerp( distUV, px.screenUV, pow( 1 - shallowDepth, 20.0f ) ) );
+    float deepness = kPow4( 1.0f - shallowDepth );
+    float3 sceneClean = WaterSceneColor( lerp( distUV, px.screenUV, kPow4( deepness ) * deepness ) );   // (1 - shallow)^20
 
     // Waterfalls: near-vertical sheets get neither reflections nor a shoreline
     float flatness = WaterFlatness( px.geometricNormal );
@@ -800,8 +801,9 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
     }
 
     float NdotV = saturate( dot( -viewDirection, wavesFres ) );
-    float legacyFresnel = min( 0.5f, saturate( pow( 1.0f - NdotV, 10.0f ) ) );
-    float schlickFresnel = 0.02f + 0.98f * pow( 1.0f - NdotV, 5.0f );
+    float grazing5 = kPow4( 1.0f - NdotV ) * ( 1.0f - NdotV );
+    float legacyFresnel = min( 0.5f, saturate( grazing5 * grazing5 ) );
+    float schlickFresnel = 0.02f + 0.98f * grazing5;
     float reflectFresnel = kPow3( 1.0f - NdotV );
     // Reflections fade only once the (wave-smoothed) reflected ray dips below the horizon, so distant water keeps them
     float3 skyDir = reflect( viewDirection, normalize( lerp( wavesFres, WATER_UP, 0.46f ) ) );
@@ -866,10 +868,14 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
     float cubeOnlyAmount = saturate( lerp( 0.35f, 1.0f, reflectFresnel ) * 0.5f * reflectFresnel ) * reflectionSuppress;
     float3 cubeOnlyColor = cube * lerp( 1.0f, diffuse, 0.6f );
 
-    float3 smallReflect = reflect( -viewDirection, wavesSmall );
-    float sunSpot = pow( saturate( dot( smallReflect, -AC_LightPos.xyz ) ), 500.0f ) * 0.5f
-        * sunVisibility * ( 1.0f - glintBlock ) * shore.x;
-    float3 sunGlint = WaterSunGlintColor() * sunSpot;
+    float3 sunGlint = 0.0f;
+    [branch] if ( sunVisibility > 0.0f )   // frame-uniform: no glint at night or in rain
+    {
+        float3 smallReflect = reflect( -viewDirection, wavesSmall );
+        float sunSpot = pow( saturate( dot( smallReflect, -AC_LightPos.xyz ) ), 500.0f ) * 0.5f
+            * sunVisibility * ( 1.0f - glintBlock ) * shore.x;
+        sunGlint = WaterSunGlintColor() * sunSpot;
+    }
 
     float3 color;
     [branch] if ( !isOcean )
@@ -879,7 +885,7 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
             scene = ApplyWaterVolume( scene, column, WaterScatterGround( px.worldPos, WATER_VOLUME_SCATTER ) );
 
         float3 litDiffuse = WaterScatterGround( px.worldPos, diffuse );
-        scene = lerp( scene, litDiffuse, 0.73f * max( pow( legacyFresnel, 8.0f ), 0.5f ) );
+        scene = lerp( scene, litDiffuse, 0.73f * max( kPow4( kPow2( legacyFresnel ) ), 0.5f ) );
         color = lerp( scene, sceneClean, kPow4( saturate( px.surfaceViewDistance / 35000.0f ) ) );
         color = lerp( color, WaterSceneHue( color, sceneClean ), refractedValid * flatness * 0.42f );
         float3 nightColor = lerp( color, color * saturate( sceneClean * 1.10f + 0.34f ), night );
@@ -970,7 +976,8 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
         color = lerp( color, color * fr.oceanTint, tintStrength );
     }
 
-    color += WaterMoonGlint( viewDirection, wavesSmall, wavesFres, fr.moonDir ) * fr.moonGlint * shore.x * flatness * topSide;
+    [branch] if ( fr.moonGlint > 0.0f )   // frame-uniform: 0 by day
+        color += WaterMoonGlint( viewDirection, wavesSmall, wavesFres, fr.moonDir ) * fr.moonGlint * shore.x * flatness * topSide;
 
     // The foam layer worked out above goes over the finished color
     [branch] if ( foamLayer.active > 0.5f )
