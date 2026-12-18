@@ -85,13 +85,20 @@ G1 1.08k (not 1.12f, not Spacer).
 
 ## Gotchas
 
-- Several runs must not share one game folder at the same time (they overwrite `ddraw.dll`, ini files and the command
-  files). Serialize runs, or use a private copy of the game's `System` folder.
+- Several Gothic instances may run at once (picture comparisons, runtime tests; perf numbers still run alone), each from
+  its own game folder: `powershell -File tools\make_instance_folder.ps1 -Dest B:\DevDrive\sacred-work\<job>-game`
+  (~15 s: VDFs and texture packs hard-linked, own `Data\$Templates$`, shared shader cache), then
+  `G2_SYSTEM_PATH=<copy>\System`; `-Remove` deletes it. Never copy files over a hard-linked one (writes into the source).
+- Why: Union extracts its plugin DLLs into `Data\$Templates$` at every start and crashes (c0000417 in Shw32) when
+  another instance has them loaded, so a copy whose `Data` is a junction to the original fails too. Gothic's own
+  `Lock_Gothic II` single-instance check (exit code 1) is renamed per process by the DLL under `-GAUTOMATION`.
+- Runs sharing one folder overwrite `ddraw.dll`, ini files and the command files: one run per folder.
 - Under `-GAUTOMATION` Tab/Esc open no in-game menus (the window is never active). With `-nomenu`, Esc **quits** Gothic.
 - The tool ends a run by terminating the process. A normal G2 2.6 exit (to test shutdown code) needs `exitGame` set:
   write 1 to `[*(0x8C2958)+0x14]` with WriteProcessMemory; WM_CLOSE and `script` on the `ExitGame` external don't work.
 - `Log.txt` is in `System\` (not `GD3D11\`), flushed lazily, and truncated on launch; a killed game loses the tail.
-- The first launch of a fresh game copy may show a "First start" dialog: kill it and relaunch.
+- A fresh game copy made by hand stops on Union's modal "First start" box until its exe has AppCompat layers in
+  `HKCU\...\AppCompatFlags\Layers`; `make_instance_folder.ps1` seeds them.
 - Timing runs: check that no other process is loading the GPU (`Get-Counter '\GPU Engine(*)\Utilization Percentage'`),
   and compare A-vs-A first; launch-to-launch noise is often larger than the effect.
 - D3D11 sometimes never reaches `ingame` from `--new-game`; use `--load-save`.
