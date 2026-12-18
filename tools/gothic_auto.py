@@ -97,6 +97,35 @@ def _ini_set(path, sec, key, val):
     k32.WritePrivateProfileStringW(sec, key, str(val), str(path))
 
 
+UNION_LAYERS = r'Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers'
+
+
+def seed_union_layers(exe):
+    """Union (Shw32.dll), on the first start of an exe path it has no HKCU\\Software\\Piranha Bytes\\Union entry for,
+    writes these AppCompat layers (DEP off, DPI aware) and stops on a modal "First start!" box ("Game system settings
+    have been updated ... Please restart the game!") unless the layers are already there. Writing them first (what
+    Union itself writes) means the box never shows and the very first run already has them."""
+    import winreg
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNION_LAYERS) as k:
+        try:
+            winreg.QueryValueEx(k, str(exe))
+        except FileNotFoundError:
+            winreg.SetValueEx(k, str(exe), 0, winreg.REG_SZ, 'HighDpiAware  DisableNXShowUI')
+            print(f'  seeded AppCompat layers for {exe} (Union first start)')
+
+
+def _window_text(h):
+    buf = ctypes.create_unicode_buffer(1024)
+    u32.GetWindowTextW(h, buf, 1024)
+    return buf.value
+
+
+def _class_name(h):
+    buf = ctypes.create_unicode_buffer(256)
+    u32.GetClassNameW(h, buf, 256)
+    return buf.value
+
+
 WAYPOINTS = {}
 _wp_file = Path(__file__).parent / 'gothic_waypoints.json'
 if _wp_file.exists():
@@ -155,11 +184,13 @@ class Game:
         quiet = [] if self.sound else ['-znosound', '-znomusic']
         (self.system / 'auto_events.txt').unlink(missing_ok=True)  # the previous run's log; the DLL starts a new one
         env = dict(os.environ, GD3D11_AUTOMATION_TITLE=self.title)  # the DLL keeps "[<title>" on the window
+        seed_union_layers(self.exe)
         self.proc = subprocess.Popen([str(self.exe), '-GAUTOMATION', *quiet, *args], cwd=str(self.root), startupinfo=si, env=env)
         t0 = time.time()
         while time.time() - t0 < timeout:
             if self.proc.poll() is not None:
                 raise RuntimeError(f'game exited early (code {self.proc.returncode})')
+            self._accept_dialogs()
             self.hwnd = self._find_window()
             if self.hwnd:
                 self.set_title()
@@ -183,13 +214,43 @@ class Game:
         print('  (DLL key block not confirmed; falling back to SendInput)')
         self.keys = None
 
+    def _accept_dialogs(self):
+        """Start-up message boxes of our process (class #32770, e.g. Union's "First start!" when the layers could not
+        be seeded): log them and press their default button with a posted WM_COMMAND - no focus, no real input."""
+        boxes = []
+
+        def cb(h, _):
+            pid = wt.DWORD()
+            u32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+            if pid.value == self.proc.pid and u32.IsWindowVisible(h) and _class_name(h) == '#32770':
+                boxes.append(h)
+            return True
+        u32.EnumWindows(ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)(cb), 0)
+        for h in boxes:
+            parts, buttons = [], []
+
+            def ccb(c, _):
+                if _class_name(c) == 'Button':
+                    buttons.append((u32.GetDlgCtrlID(c), _window_text(c)))
+                elif _window_text(c):
+                    parts.append(_window_text(c))
+                return True
+            u32.EnumChildWindows(h, ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)(ccb), 0)
+            if not buttons:
+                continue
+            # IDOK / IDYES first; a MessageBox with only "OK" gives that button IDCANCEL (2).
+            cid, label = next((b for b in buttons if b[0] in (1, 6)), buttons[0])
+            msg = ' | '.join(' '.join(t.split()) for t in [_window_text(h)] + parts if t.strip())
+            print(f'  start-up dialog: {msg!r} -> pressing {label!r}')
+            u32.PostMessageW(h, 0x0111, cid, 0)  # WM_COMMAND, BN_CLICKED from control cid
+
     def _find_window(self):
         found = []
 
         def cb(h, _):
             pid = wt.DWORD()
             u32.GetWindowThreadProcessId(h, ctypes.byref(pid))
-            if pid.value == self.proc.pid and u32.IsWindowVisible(h):
+            if pid.value == self.proc.pid and u32.IsWindowVisible(h) and _class_name(h) != '#32770':
                 r = wt.RECT()
                 u32.GetWindowRect(h, ctypes.byref(r))
                 found.append(((r.right - r.left) * (r.bottom - r.top), h))

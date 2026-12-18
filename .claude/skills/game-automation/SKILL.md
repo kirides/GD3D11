@@ -97,8 +97,12 @@ G1 1.08k (not 1.12f, not Spacer).
 - The tool ends a run by terminating the process. A normal G2 2.6 exit (to test shutdown code) needs `exitGame` set:
   write 1 to `[*(0x8C2958)+0x14]` with WriteProcessMemory; WM_CLOSE and `script` on the `ExitGame` external don't work.
 - `Log.txt` is in `System\` (not `GD3D11\`), flushed lazily, and truncated on launch; a killed game loses the tail.
-- A fresh game copy made by hand stops on Union's modal "First start" box until its exe has AppCompat layers in
-  `HKCU\...\AppCompatFlags\Layers`; `make_instance_folder.ps1` seeds them.
+- The first start of a game exe path (any new copy) shows Union's modal "First start!" box ("Game system settings have
+  been updated ... Please restart the game!") unless the exe already has AppCompat layers in
+  `HKCU\...\AppCompatFlags\Layers` (`HighDpiAware  DisableNXShowUI`); Union then records the path under
+  `HKCU\Software\Piranha Bytes\Union`. `gothic_auto.py` seeds the layers before every launch and presses OK on any
+  start-up `#32770` box of its own process (posted WM_COMMAND, logged); `make_instance_folder.ps1` seeds them too and
+  `-Remove` deletes both entries.
 - Timing runs: check that no other process is loading the GPU (`Get-Counter '\GPU Engine(*)\Utilization Percentage'`),
   and compare A-vs-A first; launch-to-launch noise is often larger than the effect.
 - D3D11 sometimes never reaches `ingame` from `--new-game`; use `--load-save`.
