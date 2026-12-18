@@ -10,6 +10,7 @@
     "sqlite3",
     "volk",
     "vulkan-headers",
-    "vulkan-memory-allocator"
+    "vulkan-memory-allocator",
+    "zstd"
   ]
 }

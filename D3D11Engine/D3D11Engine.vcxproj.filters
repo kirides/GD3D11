@@ -1183,6 +1183,9 @@
     <ClInclude Include="zCPathSearch.h" />
     <ClInclude Include="MeshShadowIndexBuilder.h" />
     <ClInclude Include="MeshOptimizeCache.h" />
+    <ClInclude Include="WorldMeshCache.h" />
+    <ClInclude Include="ZstdChunks.h" />
+    <ClInclude Include="CacheKey.h" />
     <ClInclude Include="SqliteBlobStore.h" />
     <ClInclude Include="widenarrow.h" />
     <ClInclude Include="PointShadow\IPointShadowTechnique.h" />

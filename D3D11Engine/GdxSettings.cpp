@@ -236,6 +236,7 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_BOOL( EnableMeshOptimization );
     GDX_BOOL( EnableShadowIndexBuffers );
     GDX_INT( MeshOptimizeCacheFlags ).Range( RS::MOC_OFF, RS::MOC_DISK | RS::MOC_MEMORY );
+    GDX_BOOL( WorldMeshCache );
 
     // Lights and shadows
     GDX_ENUM( EnablePointlightShadows, RS::PLS_DISABLED, RS::PLS_FULL );

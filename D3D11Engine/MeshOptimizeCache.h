@@ -5,7 +5,7 @@
     in-memory map and an on-disk SQLite DB (cache\meshes.db), each independently gated by the
     caller-supplied GothicRendererSettings::MeshOptimizeCacheFlags mask.
 
-    Keyed on a content hash of the pre-optimization vertices/indices, not a Gothic-side pointer -
+    Keyed on a 128-bit content hash (CacheKey) of the pre-optimization vertices/indices, not a Gothic-side pointer -
     zCProgMeshProto/zCSubMesh don't reliably survive a world change, but the bytes a given source
     asset produces don't.
 
@@ -19,15 +19,18 @@
 
     kFormatVersion guards the on-disk record layout, same idea as kDxbcCacheArgsRevision in
     D3D11ShaderManager.cpp - bump it whenever MeshShadowIndexBuilder.h/MeshLodBuilder.h/meshoptimizer
-    change enough to invalidate old rows; stale rows are just orphaned, never misread. */
+    change enough to invalidate old rows; stale rows are just orphaned, never misread. The version is also
+    folded into the row key, so builds with different formats sharing one cache don't overwrite each other.
+    The arrays are stored zstd-packed (ZstdChunks), about 1.8:1. */
 
 #include "VertexTypes.h"
 #include "Logger.h"
-#include "ShaderCacheHash.h"
 #include "SqliteBlobStore.h"
 #include "ByteCursor.h"
 #include "Engine.h"
 #include "GothicAPI.h"
+#include "ZstdChunks.h"
+#include "CacheKey.h"
 
 #include <atomic>
 #include <cstdint>
@@ -40,12 +43,14 @@ namespace MeshOptimizeCache {
 
     // wantShadow/wantLod fold into the key so toggling those settings never serves a hit missing an
     // output it now needs.
-    inline uint64_t Hash( const std::vector<VERTEX_INDEX>& indices, const std::vector<ExVertexStruct>& vertices,
+    inline CacheKey Hash( const std::vector<VERTEX_INDEX>& indices, const std::vector<ExVertexStruct>& vertices,
         bool wantShadow, bool wantLod ) {
-        uint64_t h = ShaderCacheHash::HashBytes( indices.data(), indices.size() * sizeof( VERTEX_INDEX ) );
-        h = ShaderCacheHash::HashBytes( vertices.data(), vertices.size() * sizeof( ExVertexStruct ), h );
         const uint8_t flags = static_cast<uint8_t>( wantShadow ) | ( static_cast<uint8_t>( wantLod ) << 1 );
-        return ShaderCacheHash::HashBytes( &flags, sizeof( flags ), h );
+        CacheKeyHasher h( flags );
+        h.AddPod( static_cast<uint32_t>( indices.size() ) );
+        h.Add( indices.data(), indices.size() * sizeof( VERTEX_INDEX ) );
+        h.Add( vertices.data(), vertices.size() * sizeof( ExVertexStruct ) );
+        return h.Finish();
     }
 
     struct Entry {
@@ -62,7 +67,7 @@ namespace MeshOptimizeCache {
 
     // Worker-pool concurrent: mesh conversion batches jobs across threads.
     inline std::mutex g_Mutex;
-    inline gtl::flat_hash_map<uint64_t, Entry> g_Cache;
+    inline gtl::flat_hash_map<uint64_t, std::pair<uint64_t, Entry>> g_Cache;   // Row -> (Check, entry)
     inline std::atomic<uint32_t> g_MemHits{ 0 }, g_DiskHits{ 0 }, g_Misses{ 0 };
     inline std::atomic<bool> g_MemoryArmed{ true };
 
@@ -85,7 +90,7 @@ namespace MeshOptimizeCache {
 
     // Inserts into g_Cache only if under kMemoryBudgetBytes; caller already holds g_Mutex. Logs once
     // when the budget first gets hit, per CLAUDE.md's rule on silent caps.
-    inline void TryInsertLocked( uint64_t key, Entry&& e ) {
+    inline void TryInsertLocked( const CacheKey& key, Entry&& e ) {
         const size_t bytes = EntryBytes( e );
         if ( g_CacheBytes + bytes > kMemoryBudgetBytes ) {
             if ( !g_BudgetCapLogged.exchange( true ) ) {
@@ -95,7 +100,7 @@ namespace MeshOptimizeCache {
             return;
         }
         g_CacheBytes += bytes;
-        g_Cache.emplace( key, std::move( e ) );
+        g_Cache.emplace( key.Row, std::make_pair( key.Check, std::move( e ) ) );
     }
 
     inline bool MemoryTierActive( int flags ) {
@@ -116,7 +121,9 @@ namespace MeshOptimizeCache {
 
     namespace Disk {
         // Bump on any change that invalidates previously-stored rows - see the header comment.
-        constexpr uint32_t kFormatVersion = 1;
+        constexpr uint32_t kFormatVersion = 3;
+
+        inline uint64_t RowKey( uint64_t key ) { return key ^ ( 0x9E3779B97F4A7C15ull * kFormatVersion ); }
         constexpr uint32_t kMaxElements = 8u << 20;   // sanity cap against a corrupted/truncated record
 
         inline SqliteBlobStore& GetStore() {
@@ -157,9 +164,9 @@ namespace MeshOptimizeCache {
             }
         };
 
-        inline bool TryLoad( uint64_t key, Entry& out ) {
+        inline bool TryLoad( const CacheKey& key, Entry& out ) {
             std::vector<uint8_t> blob;
-            if ( !GetStore().TryGet( key, blob ) || blob.size() < 4 ) return false;
+            if ( !GetStore().TryGet( RowKey( key.Row ), blob ) || blob.size() < 4 ) return false;
             if ( memcmp( blob.data(), "GMOC", 4 ) != 0 ) return false;
 
             Cursor c{ blob.data() + 4, blob.data() + blob.size() };
@@ -167,48 +174,55 @@ namespace MeshOptimizeCache {
             uint64_t storedKey = 0;
             uint32_t vertexCount = 0, indexCount = 0, shadowCount = 0, lodCount = 0;
             if ( !c.ReadPod( version ) || version != kFormatVersion ) return false;
-            if ( !c.ReadPod( storedKey ) || storedKey != key ) return false;
+            if ( !c.ReadPod( storedKey ) || storedKey != key.Check ) return false;
             if ( !c.ReadPod( vertexCount ) || !c.ReadPod( indexCount ) ||
                 !c.ReadPod( shadowCount ) || !c.ReadPod( lodCount ) ) return false;
 
-            return c.ReadVector( out.Vertices, vertexCount ) && c.ReadVector( out.Indices, indexCount ) &&
-                c.ReadVector( out.ShadowIndices, shadowCount ) && c.ReadVector( out.LodIndices, lodCount );
+            std::vector<uint8_t> payload;
+            if ( !ZstdChunks::Unpack( c.p, c.end, payload, kMaxElements * 64u ) ) return false;
+            Cursor arrays{ payload.data(), payload.data() + payload.size() };
+            return arrays.ReadVector( out.Vertices, vertexCount ) && arrays.ReadVector( out.Indices, indexCount ) &&
+                arrays.ReadVector( out.ShadowIndices, shadowCount ) && arrays.ReadVector( out.LodIndices, lodCount );
         }
 
-        inline void Store( uint64_t key, const Entry& e ) {
+        inline void Store( const CacheKey& key, const Entry& e ) {
             if ( e.Indices.empty() || e.Vertices.empty() ) return;
 
-            std::vector<uint8_t> blob;
-            blob.reserve( 32 + e.Vertices.size() * sizeof( ExVertexStruct ) +
+            std::vector<uint8_t> payload;
+            payload.reserve( e.Vertices.size() * sizeof( ExVertexStruct ) +
                 ( e.Indices.size() + e.ShadowIndices.size() + e.LodIndices.size() ) * sizeof( VERTEX_INDEX ) );
+            AppendVector( payload, e.Vertices );
+            AppendVector( payload, e.Indices );
+            AppendVector( payload, e.ShadowIndices );
+            AppendVector( payload, e.LodIndices );
+
+            std::vector<uint8_t> blob;
             blob.insert( blob.end(), reinterpret_cast<const uint8_t*>( "GMOC" ), reinterpret_cast<const uint8_t*>( "GMOC" ) + 4 );
             AppendPod( blob, kFormatVersion );
-            AppendPod( blob, key );
+            AppendPod( blob, key.Check );
             AppendPod( blob, static_cast<uint32_t>( e.Vertices.size() ) );
             AppendPod( blob, static_cast<uint32_t>( e.Indices.size() ) );
             AppendPod( blob, static_cast<uint32_t>( e.ShadowIndices.size() ) );
             AppendPod( blob, static_cast<uint32_t>( e.LodIndices.size() ) );
-            AppendVector( blob, e.Vertices );
-            AppendVector( blob, e.Indices );
-            AppendVector( blob, e.ShadowIndices );
-            AppendVector( blob, e.LodIndices );
+            if ( !ZstdChunks::Pack( payload, blob ) ) return;
 
-            GetStore().Put( key, blob.data(), blob.size() );
+            GetStore().Put( RowKey( key.Row ), blob.data(), blob.size() );
         }
     }   // namespace Disk
 
     // On a hit (memory, then disk), overwrites indices/vertices/shadowIndices/lodIndices with the cached
     // result and returns true. `flags` is RendererSettings.MeshOptimizeCacheFlags.
-    inline bool TryGet( uint64_t key, std::vector<VERTEX_INDEX>& indices, std::vector<ExVertexStruct>& vertices,
+    inline bool TryGet( const CacheKey& key, std::vector<VERTEX_INDEX>& indices, std::vector<ExVertexStruct>& vertices,
         std::vector<VERTEX_INDEX>* shadowIndices, std::vector<VERTEX_INDEX>* lodIndices, int flags ) {
         if ( MemoryTierActive( flags ) ) {
             std::scoped_lock lock( g_Mutex );
-            auto it = g_Cache.find( key );
-            if ( it != g_Cache.end() ) {
-                indices = it->second.Indices;
-                vertices = it->second.Vertices;
-                if ( shadowIndices ) *shadowIndices = it->second.ShadowIndices;
-                if ( lodIndices ) *lodIndices = it->second.LodIndices;
+            auto it = g_Cache.find( key.Row );
+            if ( it != g_Cache.end() && it->second.first == key.Check ) {
+                const Entry& hit = it->second.second;
+                indices = hit.Indices;
+                vertices = hit.Vertices;
+                if ( shadowIndices ) *shadowIndices = hit.ShadowIndices;
+                if ( lodIndices ) *lodIndices = hit.LodIndices;
                 ++g_MemHits;
                 ReportStats();
                 return true;
@@ -237,7 +251,7 @@ namespace MeshOptimizeCache {
         return false;
     }
 
-    inline void Put( uint64_t key, const std::vector<VERTEX_INDEX>& indices, const std::vector<ExVertexStruct>& vertices,
+    inline void Put( const CacheKey& key, const std::vector<VERTEX_INDEX>& indices, const std::vector<ExVertexStruct>& vertices,
         const std::vector<VERTEX_INDEX>* shadowIndices, const std::vector<VERTEX_INDEX>* lodIndices, int flags ) {
         if ( !MemoryTierActive( flags ) && !DiskTierActive( flags ) ) {
             return;

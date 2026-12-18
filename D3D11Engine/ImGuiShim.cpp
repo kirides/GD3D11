@@ -2013,6 +2013,12 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
             "Takes effect on the next world load." );
         ImGui::EndDisabled();
 
+        ImGui::Checkbox( "Cache converted world meshes", &settings.WorldMeshCache );
+        ImGui::SetItemTooltip( "Keep the finished world meshes (welded, tangents, optimized, clustered) in\n"
+            "system\\GD3D11\\cache\\worldmesh_<mod>.db, one file per mod, so a world loaded before\n"
+            "skips that work on later loads. Off neither reads nor writes the file.\n"
+            "Takes effect on the next world load." );
+
         // ImGui::Checkbox( "Draw Sky", &settings.DrawSky );
         if ( ImGui::Checkbox( "Draw Fog", &settings.DrawFog ) ) {
             if ( Engine::GraphicsEngine->GetBackendAPI() == EGraphicsEngineBackend::D3D11 ) {

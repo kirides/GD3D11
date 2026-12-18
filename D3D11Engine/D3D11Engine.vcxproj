@@ -1152,6 +1152,9 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="MemoryTracker.h" />
     <ClInclude Include="MeshManager.h" />
     <ClInclude Include="MeshOptimizeCache.h" />
+    <ClInclude Include="WorldMeshCache.h" />
+    <ClInclude Include="ZstdChunks.h" />
+    <ClInclude Include="CacheKey.h" />
     <ClInclude Include="MeshShadowIndexBuilder.h" />
     <ClInclude Include="SqliteBlobStore.h" />
     <ClInclude Include="MorphBlend.h" />

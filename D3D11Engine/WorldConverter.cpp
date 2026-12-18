@@ -36,6 +36,7 @@
 #include "SpatialBVH.h"
 #include "MeshManager.h"
 #include "MeshOptimizeCache.h"
+#include "WorldMeshCache.h"
 #include "SharedVisualRegistry.h"
 #include "AsyncVisualExtractor.h"
 #include "MorphBlend.h"
@@ -190,7 +191,7 @@ namespace {
 
         std::vector<VERTEX_INDEX>* const wantShadow = s.EnableShadowIndexBuffers ? shadowIndices : nullptr;
 
-        const uint64_t key = MeshOptimizeCache::Hash( indices, vertices, wantShadow != nullptr, lodIndices != nullptr );
+        const CacheKey key = MeshOptimizeCache::Hash( indices, vertices, wantShadow != nullptr, lodIndices != nullptr );
         if ( MeshOptimizeCache::TryGet( key, indices, vertices, wantShadow, lodIndices, s.MeshOptimizeCacheFlags ) ) {
             return;
         }
@@ -808,6 +809,26 @@ namespace {
 
     void BuildWorldMeshBuffers( WorldMeshInfo* mesh ) {
         ZoneScoped;
+        Engine::GraphicsEngine->CreateVertexBuffer( mesh->MeshVertexBuffer );
+        Engine::GraphicsEngine->CreateVertexBuffer( mesh->MeshIndexBuffer );
+
+        // A world loaded before (this mod, same input and settings): everything below comes from the disk cache
+        const auto& rs = Engine::GAPI->GetRendererState().RendererSettings;
+        const bool wantShadow = !Engine::IsModernBackend();
+        CacheKey cacheKey;
+        if ( rs.WorldMeshCache ) {
+            const uint32_t flags = ( rs.EnableMeshOptimization ? 1u : 0u ) | ( rs.EnableShadowIndexBuffers ? 2u : 0u ) | ( wantShadow ? 4u : 0u );
+            cacheKey = WorldMeshCache::Key( mesh->Vertices, flags );
+            if ( WorldMeshCache::TryLoad( cacheKey, mesh ) ) {
+                ++WorldMeshCache::g_Hits;
+                ComputeWorldMeshBounds( mesh );
+                mesh->MeshVertexBuffer->Init( &mesh->Vertices[0], mesh->Vertices.size() * sizeof( ExVertexStruct ), D3D11VertexBuffer::B_VERTEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
+                mesh->MeshIndexBuffer->Init( &mesh->Indices[0], mesh->Indices.size() * sizeof( VERTEX_INDEX ), D3D11VertexBuffer::B_INDEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
+                CreateShadowIndexBuffer( mesh );
+                return;
+            }
+        }
+
         std::vector<ExVertexStruct> indexedVertices;
         std::vector<VERTEX_INDEX> indices;
         WorldConverter::IndexVertices( &mesh->Vertices[0], mesh->Vertices.size(), indexedVertices, indices );
@@ -815,10 +836,6 @@ namespace {
         mesh->Vertices = std::move( indexedVertices );
         mesh->Indices = std::move( indices );
         ComputeWorldMeshBounds( mesh );
-
-        // Create the buffers
-        Engine::GraphicsEngine->CreateVertexBuffer( mesh->MeshVertexBuffer );
-        Engine::GraphicsEngine->CreateVertexBuffer( mesh->MeshIndexBuffer );
 
         // Keep ZenGin's own per-wedge vertex normals (zCVertFeature::vertNormal).
         // The level compiler produced them with crease-angle smoothing across BSP
@@ -837,11 +854,15 @@ namespace {
         // Optimize faces/vertices (optional - see RendererSettings.EnableMeshOptimization). The welded shadow
         // indices are D3D11's: D3D12 and Vulkan draw world shadows from the wrapped mesh's own indices.
         OptimizeMeshBuffers( mesh->MeshVertexBuffer.get(), mesh->Indices, mesh->Vertices,
-            Engine::IsModernBackend() ? nullptr : &mesh->ShadowIndices, nullptr );
+            wantShadow ? &mesh->ShadowIndices : nullptr, nullptr );
 
         // Must run after OptimizeMeshBuffers and before shadow-index derivation below - see
         // ClusterWorldMeshTriangles's comment.
         ClusterWorldMeshTriangles( mesh );
+        if ( rs.WorldMeshCache ) {
+            ++WorldMeshCache::g_Misses;
+            WorldMeshCache::Store( cacheKey, mesh );
+        }
 
         // Init and fill them
         mesh->MeshVertexBuffer->Init( &mesh->Vertices[0], mesh->Vertices.size() * sizeof( ExVertexStruct ), D3D11VertexBuffer::B_VERTEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
@@ -1574,6 +1595,9 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
     // touches its own data, so we batch them into a small number of contiguous
     // chunks to keep the pool busy without drowning it in tiny tasks
     const size_t total = allMeshes.size();
+    WorldMeshCache::g_Hits = 0;
+    WorldMeshCache::g_Misses = 0;
+    const auto buildStart = std::chrono::steady_clock::now();
     if ( total > 0 && !UseWorkerExtraction() ) {
         for ( WorldMeshInfo* mesh : allMeshes ) {
             BuildWorldMeshBuffers( mesh );
@@ -1608,6 +1632,10 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
             }
         }
     }
+
+    Logging::Inf( "Worldmesh: {} meshes built in {:.0f} ms, {} from the world mesh cache, {} computed", total,
+        std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - buildStart ).count(),
+        WorldMeshCache::g_Hits.load(), WorldMeshCache::g_Misses.load() );
 
     size_t totalWorldVertices = 0;
     size_t totalWorldIndices = 0;

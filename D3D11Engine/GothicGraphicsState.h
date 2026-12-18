@@ -991,6 +991,7 @@ struct GothicRendererSettings {
         EnableMeshOptimization = true;
         EnableShadowIndexBuffers = true;
         MeshOptimizeCacheFlags = MOC_DISK | MOC_MEMORY;
+        WorldMeshCache = true;
 
         WindQuality = WIND_QUALITY_ADVANCED;
         HeroAffectsObjects = true;
@@ -1467,6 +1468,9 @@ struct GothicRendererSettings {
         MOC_MEMORY = 1 << 1,
     };
     int MeshOptimizeCacheFlags;
+    /** Keep the finished world-section meshes in cache\worldmesh_<mod>.db (WorldMeshCache.h), so a world loaded
+        before skips welding, tangents, optimizing and clustering. */
+    bool WorldMeshCache;
     EPointLightShadowMode EnablePointlightShadows;
     E_RayTracedShadows RayTracedSunShadows;     // D3D12 with ray queries only; the CSM takes over past the distance
     float RayTracedSunShadowDistance;           // world units
