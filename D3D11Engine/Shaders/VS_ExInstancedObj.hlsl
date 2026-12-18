@@ -274,7 +274,12 @@ VS_OUTPUT VSMain( VS_INPUT Input )
     Output.vPosition = mul(float4(worldPos, 1.0), frame.M_ViewProj);
     Output.vTexcoord = Input.vTex1 + TexAniOffset;
     Output.vTexcoord2 = Input.vTex2;
-    Output.vDiffuse = Input.InstanceColor;
+    // StaticLightFarField::ComposeInstanceColor packs the far field into every byte but green; only
+    // .g still carries the (gray) ground light. Unlit consumers (PS_Simple_FF for alpha-blended VOBs)
+    // multiply by .rgb, so hand them the gray ground light instead of the packed far-field bytes.
+    // The packed bytes themselves travel on in vFarField via FF_DecodeVob; .w gets the focus sentinel
+    // below (2.0 = focused, else 1.0).
+    Output.vDiffuse = float4( Input.InstanceColor.ggg, 0.0f );
     Output.vFarField = FF_DecodeVob( Input.InstanceColor );   // static VOBs: the far field rides in the spare bytes
     Output.vFarField = FF_EncodeEngineLight( Output.vFarField, Input.InstanceWindMetaIndex );   // indoor movers: the DX7 ambient level
     // 2.0 = focused (PS tests > 1.5), else 1.0 — PS_Simple multiplies by it as alpha for blended VOBs.
