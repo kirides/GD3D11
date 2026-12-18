@@ -105,6 +105,15 @@ namespace {
         UINT  Pad[2];
     };
     static_assert( sizeof( GodRayZoomConsts ) == 12 * sizeof( UINT ), "CSZoom root constants must be 12 DWORDs" );
+
+    // SkyHazeLut.hlsl's b0 (on the god-ray root sig) and its table size (SKY_HAZE_LUT_SIZE)
+    struct SkyHazeLutConsts {
+        UINT  OutputIndex;
+        UINT  AtmosphereIndex;
+        float MieG;
+        UINT  Pad;
+    };
+    constexpr UINT kSkyHazeLutSize = 64;
 }
 
 
@@ -159,7 +168,41 @@ bool D3D12GraphicsEngine::CreateFogConstantBuffers() {
     if ( !cbvsReady ) {
         Logging::Wrn( "D3D12: no SRV-heap slots for the transparency fog CBVs - transparent passes skip self-fog." );
     }
+    CreateSkyHazeLut();
     return true;
+}
+
+/** The sky-coupled haze table (SkyHazeLut.hlsl), 8 KiB. Non-fatal: without it the haze is not sky-coupled. */
+void D3D12GraphicsEngine::CreateSkyHazeLut() {
+    D3D12_RESOURCE_DESC dd = {};
+    dd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    dd.Width = kSkyHazeLutSize;
+    dd.Height = kSkyHazeLutSize;
+    dd.DepthOrArraySize = 1;
+    dd.MipLevels = 1;
+    dd.Format = DXGI_FORMAT_R16_FLOAT;
+    dd.SampleDesc.Count = 1;
+    dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    if ( FAILED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &dd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+            m_SkyHazeLut.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) ) {
+        Logging::Wrn( "D3D12: failed to create the sky haze table - the haze is not sky-coupled." );
+        return;
+    }
+    m_SkyHazeLut->SetName( L"SkyHazeLut" );
+    if ( m_SkyHazeLutSrvSlot == UINT_MAX ) m_SkyHazeLutSrvSlot = AllocateSrvSlot();
+    if ( m_SkyHazeLutUavSlot == UINT_MAX ) m_SkyHazeLutUavSlot = AllocateSrvSlot();
+    if ( m_SkyHazeLutSrvSlot == UINT_MAX || m_SkyHazeLutUavSlot == UINT_MAX ) { m_SkyHazeLut.Reset(); return; }
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+    srv.Format = DXGI_FORMAT_R16_FLOAT;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MipLevels = 1;
+    m_Rhi->CreateShaderResourceView( m_SkyHazeLut.Get(), &srv, GetSrvCpuHandle( m_SkyHazeLutSrvSlot ) );
+    D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
+    uav.Format = DXGI_FORMAT_R16_FLOAT;
+    uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    m_Rhi->CreateUnorderedAccessView( m_SkyHazeLut.Get(), nullptr, &uav, GetSrvCpuHandle( m_SkyHazeLutUavSlot ) );
+    m_SkyHazeLutReadable = false;
 }
 
 bool D3D12GraphicsEngine::CreateTransparencyBackdrop( INT2 size ) {
@@ -558,6 +601,9 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
         // Constant setup below is a line-for-line port of D3D11PfxRenderer::RenderPostFXComposition's
         // `if (settings.DrawFog)` block — same weight ramp, same weather/fog-override lerps, same clamps.
         HeightfogConstantBuffer cb = {};
+        const UINT noLut = 0xFFFFFFFFu;
+        memcpy( &cb.HF_SkyHaze.w, &noLut, sizeof( noLut ) );   // asuint in the shaders: no haze table
+        bool bakeSkyHaze = false;
         {
             auto& proj = Engine::GAPI->GetProjectionMatrix();
             cb.HF_ProjParams = float4( 1.0f / proj._11, 1.0f / proj._22, proj._34, proj._33 );
@@ -627,6 +673,11 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
                 const float atmoG = weatherSky->GetAtmosphereCB().AC_g;
                 cb.HF_SkyHaze = float4( couple * keep * ( 1.0f - std::min( 1.0f, Engine::GAPI->GetRainFXWeight() * 2.0f ) ),
                     std::copysign( std::min( std::fabs( atmoG ), GSky::kHazeMieG ), atmoG ), 1.0f / weatherSky->GetSkyHorizonLuma(), 0.0f );
+                // The shaders read the dome's luma from the table baked below; no table = no coupling
+                bakeSkyHaze = cb.HF_SkyHaze.x > 0.0f && m_SkyHazeLut && m_Pipelines.Fog.SkyHazeLutPSO
+                    && m_FogAtmosphereCbvSlot[m_FrameIndex] != 0 && m_TransparencyFrameCbvReady;
+                const UINT lut = bakeSkyHaze ? m_SkyHazeLutSrvSlot : noLut;
+                memcpy( &cb.HF_SkyHaze.w, &lut, sizeof( lut ) );
                 const auto& tod = weatherSky->GetTimeOfDayGrade();
                 cb.HF_Glaze = float4( tod.GlazeLift, tod.GlazeGain, tod.GlazeFloorStart, tod.GlazeFloor );
             }
@@ -646,6 +697,24 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
             memset( m_FogCBMapped[m_FrameIndex] + kFogAtmosphereCbOffset, 0, sizeof( AtmosphereConstantBuffer ) );
         }
         m_TransparencyFogActive = true;
+
+        // Sky-coupled haze table: the fog passes below and every later transparent pass read it (HF_SkyHaze.w)
+        if ( bakeSkyHaze && sky ) {
+            const SkyHazeLutConsts lc = { m_SkyHazeLutUavSlot, m_FogAtmosphereCbvSlot[m_FrameIndex], cb.HF_SkyHaze.y, 0u };
+            graph.AddPass( RG_PASS_NAME( "Sky Haze Table" ), [&]( D3D12RGBuilder& builder, D3D12RenderPass& pass ) {
+                builder.MarkExternalEffect();   // read bindlessly through the fog CB, never via a graph Read()
+                pass.m_executeCallback = [this, lc]( const D3D12RenderGraph&, D3D12CmdList& cmdList ) {
+                    if ( m_SkyHazeLutReadable )
+                        cmdList.TransitionBarrier( m_SkyHazeLut.Get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
+                    cmdList.SetComputeRootSignature( m_Pipelines.Fog.GodRayRootSig.Get() );
+                    cmdList.SetPipelineState( m_Pipelines.Fog.SkyHazeLutPSO.Get() );
+                    cmdList.SetComputeRoot32BitConstants( 0, 4, &lc, 0 );
+                    cmdList.Dispatch( kSkyHazeLutSize / 8, kSkyHazeLutSize / 8, 1 );
+                    cmdList.TransitionBarrier( m_SkyHazeLut.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE );
+                    m_SkyHazeLutReadable = true;
+                    };
+                } );
+        }
     }
 
     // Half-resolution fog (integrated GPUs, [Debug] HalfResFogOverride / automation `halffog`): the height fog is

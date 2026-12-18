@@ -4478,6 +4478,16 @@ bool D3D12PipelineState::CreateFog() {
         Logging::Wrn( "D3D12: CreateComputePipelineState failed (god-ray zoom)." );
         return false;
     }
+    if ( m_Shaders->CompileFromFile( "SkyHazeLut.hlsl", "CSBake", Shadermodel_CS, Fog.SkyHazeLutCsBlob.ReleaseAndGetAddressOf() ) ) {
+        godRayRs.ValidateShaders( { { Fog.SkyHazeLutCsBlob.Get(), "SkyHazeLut.hlsl:CSBake", D3D12_SHADER_VISIBILITY_ALL } } );
+        Rhi::ComputePipelineStateDesc lutPso = {};
+        lutPso.pRootSignature = Fog.GodRayRootSig.Get();
+        lutPso.CS = { Fog.SkyHazeLutCsBlob->GetBufferPointer(), Fog.SkyHazeLutCsBlob->GetBufferSize() };
+        if ( FAILED( device->CreateComputePipelineState( &lutPso, Fog.SkyHazeLutPSO.ReleaseAndGetAddressOf() ) ) )
+            Logging::Wrn( "D3D12: CreateComputePipelineState failed (sky haze table) - no sky-coupled haze." );
+    } else {
+        Fog.SkyHazeLutPSO.Reset();   // a failed reload must not keep baking with the previous shader
+    }
 
     // Composition: fullscreen triangle (no IA), no depth, PREMULTIPLIED-alpha blend onto the HDR scene color.
     // src = (fogColor*fogAlpha + godRays, fogAlpha), so ONE / INV_SRC_ALPHA reproduces D3D11's

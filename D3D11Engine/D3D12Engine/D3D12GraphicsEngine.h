@@ -2222,6 +2222,7 @@ private:
     bool m_HeightFogActive = false;
     bool EvaluateHeightFogActive() const;     // DrawFog && outdoor && resources/PSOs present
     bool CreateFogConstantBuffers();          // one-time: the per-frame-in-flight composition CB ring
+    void CreateSkyHazeLut();                  // one-time: the sky-coupled haze table (D3D12Fog.cpp)
     // Registers its passes onto the caller's SHARED per-frame D3D12RenderGraph — see D3D12DoF.cpp's file
     // header / D3D12RenderDepthOfField's declaration above for why.
     void RenderFogAndGodRays( class D3D12RenderGraph& graph );   // god-ray mask+zoom compute, then the fullscreen composition blend
@@ -2425,6 +2426,11 @@ private:
     UINT m_TransparencyFrameCbvSlot[kBackBufferMax] = {};
     bool m_TransparencyFrameCbvReady = false;
     bool m_TransparencyFogActive = false;          // RenderFogAndGodRays wrote this frame's fog blocks
+    // Sky-coupled haze table (SkyHazeLut.hlsl): 64^2 R16F, baked per frame while the coupling is on. One-time.
+    Microsoft::WRL::ComPtr<Rhi::Resource>      m_SkyHazeLut;
+    UINT m_SkyHazeLutSrvSlot = UINT_MAX;
+    UINT m_SkyHazeLutUavSlot = UINT_MAX;
+    bool m_SkyHazeLutReadable = false;             // in a shader-read state (else UNORDERED_ACCESS)
     UINT m_TransparencyFrameIndex = UINT_MAX;
     // Fogged scene copy for the gamma-space add, taken after the fog pass. Lazy (VA), like the DoF textures.
     Microsoft::WRL::ComPtr<Rhi::Resource>      m_TransparencyBackdrop;

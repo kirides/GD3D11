@@ -269,25 +269,52 @@ float3 AC_ScatterSkyDirection( AtmosphereData a, float3 dir, float mieG )
 // the horizon in the view direction, relative to its mean all around. So the haze glows toward a low sun, sinks
 // and shifts hue away from it, and follows the sky the dome draws without taking over its (much bluer, paler)
 // colour. Fades out below the horizon, where the night fog takes over.
-//   skyHaze:    x = weight (0 = off), y = Mie g, z = 1 / mean horizon luma
+//   skyHaze:    x = weight (0 = off), y = Mie g, z = 1 / mean horizon luma, w = asuint: SkyHazeLut.hlsl's table
+//               (0xFFFFFFFF = none, no coupling)
+
+// The dome's luma per upper-hemisphere direction lives in a SKY_HAZE_LUT_SIZE^2 hemi-octahedral table, baked once
+// a frame (SkyHazeLut.hlsl). Only the direction matters, so `d` need not be normalised.
+#define SKY_HAZE_LUT_SIZE 64
+float2 SkyHazeLutUV( float3 d )
+{
+    float2 p = d.xz / ( abs( d.x ) + abs( d.y ) + abs( d.z ) );
+    return float2( p.x + p.y, p.x - p.y ) * 0.5 + 0.5;
+}
+float3 SkyHazeLutDir( float2 uv )   // inverse of SkyHazeLutUV, normalised
+{
+    float2 q = uv * 2.0 - 1.0;
+    float2 p = float2( q.x + q.y, q.x - q.y ) * 0.5;
+    return normalize( float3( p.x, 1.0 - abs( p.x ) - abs( p.y ), p.y ) );
+}
+// Same direction rule as the march used: below 2.3 degrees the sky above the horizon stands in
+float3 SkyHazeDir( float3 viewVec ) { return float3( viewVec.x, max( viewVec.y, 0.04 * length( viewVec ) ), viewVec.z ); }
+
+float SkyHazeLutLuma( uint lut, float3 dir )
+{
+    Texture2D<float> t = GD_HEAP( lut );
+    float2 st = SkyHazeLutUV( dir ) * SKY_HAZE_LUT_SIZE - 0.5;   // bilinear by hand: no sampler every includer has
+    float2 f = frac( st );
+    int2 a = clamp( int2( floor( st ) ), 0, SKY_HAZE_LUT_SIZE - 1 );
+    int2 b = min( a + 1, SKY_HAZE_LUT_SIZE - 1 );
+    float top = lerp( t.Load( int3( a.x, a.y, 0 ) ), t.Load( int3( b.x, a.y, 0 ) ), f.x );
+    float bottom = lerp( t.Load( int3( a.x, b.y, 0 ) ), t.Load( int3( b.x, b.y, 0 ) ), f.x );
+    return lerp( top, bottom, f.y );
+}
+
 float3 SkyCoupledHaze( AtmosphereData a, float3 fogRgb, float3 viewVec, float4 skyHaze, float openSky )
 {
+    const uint lut = asuint( skyHaze.w );
     [branch]
-    if ( skyHaze.x <= 0.0 )
+    if ( skyHaze.x <= 0.0 || lut == 0xFFFFFFFFu )
         return fogRgb;
     float w = skyHaze.x * smoothstep( -0.06, 0.06, a.AC_LightPos.y ) * openSky;
     [branch]
     if ( w <= 0.001 )
         return fogRgb;
 
-    const float3 kLuma = float3( 0.2126, 0.7152, 0.0722 );
-    float3 dir = normalize( viewVec );
-    dir = normalize( float3( dir.x, max( dir.y, 0.04 ), dir.z ) );
-    float3 sky = AC_ScatterSkyDirection( a, dir, skyHaze.y ) * 2.0;   // the 2.0 Sky.hlsl applies
-
     // Brightness only: the dome's hue away from the sun is a grey-green that dulled the graded dusk haze. Toward
     // the sun the haze may glow up to 2x (forward scattering); away from it it only sinks a little.
-    float brightness = clamp( dot( sky, kLuma ) * skyHaze.z, 0.95, 2.0 );
+    float brightness = clamp( SkyHazeLutLuma( lut, SkyHazeDir( viewVec ) ) * skyHaze.z, 0.95, 2.0 );
     // The glow keeps the haze's own (graded, warm at dusk) hue, pushed a little toward its brightest channel
     float3 glowHue = fogRgb / max( max( fogRgb.r, max( fogRgb.g, fogRgb.b ) ), 1e-4 );
     float3 lit = fogRgb * lerp( 1.0, brightness, lerp( 0.6, 1.0, glowHue ) );

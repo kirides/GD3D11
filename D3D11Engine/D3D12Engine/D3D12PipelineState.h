@@ -594,6 +594,9 @@ public:
         // The viewer's sky visibility once per frame (PSViewerSkyVis -> 1x1 R32F). Same root signature.
         Microsoft::WRL::ComPtr<ID3DBlob>            SkyVisPsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> SkyVisPSO;
+        // Sky-coupled haze table (SkyHazeLut.hlsl CSBake), on the god-ray root sig. Optional: no PSO = no coupling.
+        Microsoft::WRL::ComPtr<ID3DBlob>            SkyHazeLutCsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> SkyHazeLutPSO;
     };
 
     // Low clouds (Shaders/D3D12/LowClouds.hlsl): half-res compute march + fullscreen premultiplied composite.
