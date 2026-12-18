@@ -347,6 +347,11 @@ uint32_t FillConstants( FogZoneConstantBuffer& cb ) {
 
     const XMFLOAT3 sceneFog = sky->GetGradedFogColorMod( settings.FogColorMod );
     const float rainMix = std::min( 1.0f, Engine::GAPI->GetRainFXWeight() * 2.0f );
+    uint32_t subZone;
+    XMFLOAT3 subColor = sceneFog;
+    if ( cb.FZ_SubCamera < 0.999f && SelectNear( camPos, std::numeric_limits<float>::max(), &subZone, 1, true ) )
+        subColor = ZoneFogColor( s_Zones[subZone], sceneFog );
+    XMStoreFloat3( &cb.FZ_SubFogColor, XMVectorLerp( XMLoadFloat3( &subColor ), XMLoadFloat3( &settings.RainFogColor ), rainMix ) );
     const float fadeStart = settings.FogZoneDistance * 0.75f;
     for ( uint32_t i = 0; i < count; ++i ) {
         const Zone& z = s_Zones[picked[i]];

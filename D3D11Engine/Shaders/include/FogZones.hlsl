@@ -29,6 +29,7 @@ cbuffer FogZoneCB : register( FOG_ZONE_CB_REGISTER )
     float3 FZ_CameraPos;  uint FZ_Count;
     uint FZ_NoiseIndex;   float FZ_Speed;   float FZ_InsideFade;  float FZ_SubCamera;   // light the _SUB zones leave at the camera
     float3 FZ_NightFog;   float FZ_Pad1;
+    float3 FZ_SubFogColor; float FZ_Pad2;   // haze of the _SUB zone around the camera
     FogZoneVolume FZ_Zones[FOG_ZONE_MAX];
     float4 FZ_SubCenterAmount[FOG_SUB_MAX];
     float4 FZ_SubInvRadiusInner[FOG_SUB_MAX];
@@ -103,10 +104,10 @@ float FogZoneDensity( FogZoneVolume z, float3 p, out float heightN )
     return density;
 }
 
-// The zone's haze colour along this ray, lit like the height fog (scattering, night haze, darkness factor)
-float3 FogZoneHaze( FogZoneVolume z, float3 midPoint, float3 rayDir )
+// Haze colour along this ray, lit like the height fog (scattering, night haze, darkness factor)
+float3 FogZoneHaze( float3 fogColor, float3 midPoint, float3 rayDir )
 {
-    float3 color = FogZoneScatterGround( midPoint, z.ColorFade.rgb );
+    float3 color = FogZoneScatterGround( midPoint, fogColor );
     color = lerp( color, FZ_NightFog, saturate( -AC_LightPos.y * 4.0f ) );
     float darkness = 2.5f - max( AC_LightPos.y, 0.0f ) * 0.8f;
     color = saturate( color / darkness );
@@ -131,10 +132,13 @@ float4 MarchFogZones( float3 rayDir, float sceneDistance, int steps, float jitte
         if ( hit.y <= hit.x ) continue;
 
         float stepLength = ( hit.y - hit.x ) / steps;
-        // Albedo below 1: the mist swallows part of the light it blocks, so a zone darkens what lies in and behind it
+        // The haze takes the local light level like the surfaces do. Absorption works mostly as extra extinction (the
+        // scene behind darkens) and dims the in-scatter by at most half, so the mist stays a haze, not a dark veil.
+        float absorption = 1.0f - z.Ground.z;
         float3 mid = FZ_CameraPos + rayDir * ( 0.5f * ( hit.x + hit.y ) );
-        float3 haze = FogZoneHaze( z, mid, rayDir ) * ( z.Ground.z * FOG_SUB_LIGHT( FZ_SubCenterAmount, FZ_SubInvRadiusInner, mid ) );
-        float sigma = z.CenterSigma.w * z.ColorFade.w;
+        float3 haze = FogZoneHaze( z.ColorFade.rgb, mid, rayDir )
+            * ( FOG_SUB_LIGHT( FZ_SubCenterAmount, FZ_SubInvRadiusInner, mid ) * ( 1.0f - 0.5f * absorption ) );
+        float sigma = z.CenterSigma.w * z.ColorFade.w * ( 1.0f + absorption );
         [loop]
         for ( int s = 0; s < steps; ++s )
         {
@@ -214,15 +218,23 @@ float4 CompositeFogZones( float2 uv, float targetDepth, float2 pixel )
     return fog;
 }
 
-// Inside a _SUB zone: surfaces in it already lost that light in their shading, the rest (sky, the view out) is dimmed
+// Inside a _SUB zone: surfaces in it already lost that light in their shading, the rest (sky, the view out) is dimmed.
+// The dimmed share turns into the zone's haze at the camera's light level, so the view out reads hazy, not tinted black.
 float4 ApplyFogZoneSubView( float4 fog, float2 uv, float targetDepth )
 {
     [branch] if ( FZ_SubCamera < 0.999f )
     {
+        float3 world = FogZoneWorldPosition( targetDepth, uv );
         float surfaceLight = targetDepth < FOG_ZONE_SKY_DEPTH ? 1.0f
-            : FOG_SUB_LIGHT( FZ_SubCenterAmount, FZ_SubInvRadiusInner, FogZoneWorldPosition( targetDepth, uv ) );
+            : FOG_SUB_LIGHT( FZ_SubCenterAmount, FZ_SubInvRadiusInner, world );
         float behind = saturate( FZ_SubCamera / max( surfaceLight, 0.001f ) );
-        fog.a = 1.0f - ( 1.0f - fog.a ) * behind;
+        float3 ray = world - FZ_CameraPos;
+        float distance = length( ray );
+        float3 rayDir = ray / max( distance, 1e-3f );
+        float3 haze = FogZoneHaze( FZ_SubFogColor, FZ_CameraPos + rayDir * min( distance, 2000.0f ), rayDir ) * FZ_SubCamera;
+        float veil = ( 1.0f - fog.a ) * ( 1.0f - behind );
+        fog.rgb += haze * veil;
+        fog.a += veil;
     }
     return fog;
 }

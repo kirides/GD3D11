@@ -573,11 +573,12 @@ struct FogZoneConstantBuffer {
     XMFLOAT3 FZ_CameraPos;        uint32_t FZ_Count;
     uint32_t FZ_NoiseIndex;       float FZ_Speed;          float FZ_InsideFade;     float FZ_SubCamera;   // light the _SUB zones leave at the camera
     XMFLOAT3 FZ_NightFog;         float FZ_Pad1;
+    XMFLOAT3 FZ_SubFogColor;      float FZ_Pad2;           // haze of the _SUB zone around the camera
     FogZoneVolume FZ_Zones[kFogZoneMaxVolumes];
     XMFLOAT4 FZ_SubCenterAmount[kFogZoneMaxSub];      // darkening zones nearest the camera, amount 0 = unused
     XMFLOAT4 FZ_SubInvRadiusInner[kFogZoneMaxSub];
 };
-static_assert( sizeof( FogZoneConstantBuffer ) == 1248 );
+static_assert( sizeof( FogZoneConstantBuffer ) == 1264 );
 
 /** OceanTess.hlsl b0 (hull + domain) and PS_Water b4: the tessellated FFT ocean. Mirror of include/OceanTessCB.hlsl. */
 struct OceanTessConstants {
