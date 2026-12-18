@@ -127,14 +127,18 @@ public:
 
     static void __fastcall hooked_zCWorldDisposeVobs( zCWorld* thisptr, void* unknwn, zCTree<zCVob>* tree ) {
         ZoneScoped;
+        // DisposeVobs recurses once per vob tree node; only the outermost call resets.
+        static int s_depth = 0;
         // Reset only if this is the main world, inventory worlds are handled differently
-        if ( thisptr == Engine::GAPI->GetLoadedWorldInfo()->MainWorld ) {
+        if ( s_depth == 0 && thisptr == Engine::GAPI->GetLoadedWorldInfo()->MainWorld ) {
             LoadProfiler::Scope p( "ours: ResetVobs" );
             Engine::GAPI->ResetVobs();
         }
 
         LoadProfiler::Scope p( "game: zCWorld::DisposeVobs" );
+        ++s_depth;
         HookedFunctions::OriginalFunctions.original_zCWorldDisposeVobs( thisptr, tree );
+        --s_depth;
     }
 
     static void __fastcall hooked_zCWorldVobRemovedFromWorld( zCWorld* thisptr, void* unknwn, zCVob* vob ) {
