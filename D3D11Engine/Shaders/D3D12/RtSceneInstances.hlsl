@@ -18,6 +18,7 @@ struct SceneVisual
 };
 #define SCENE_VISUAL_SMALL 1u
 #define SCENE_VISUAL_MOB   2u
+#define SCENE_VISUAL_HELPER 4u
 
 // Mirrors VobCull.hlsl's SceneInstanceGpu: the rows of the instance's world matrix.
 struct SceneInstance
@@ -96,7 +97,7 @@ RWByteAddressBuffer             Feedback      : register( u3 );   // [0] instanc
 // The CPU collect's distance tests (VobCull.hlsl's IsSceneInstanceInRange).
 bool InRange( SceneVisual v, SceneInstance s )
 {
-    if ( s.GPSlot & SCENE_GPSLOT_HIDDEN ) return false;
+    if ( ( s.GPSlot & SCENE_GPSLOT_HIDDEN ) || ( v.SceneFlags & SCENE_VISUAL_HELPER ) ) return false;
     const float radius = ( v.SceneFlags & SCENE_VISUAL_MOB ) ? MobRadius
         : ( s.GPSlot & SCENE_GPSLOT_INDOOR ) ? IndoorRadius
         : ( v.SceneFlags & SCENE_VISUAL_SMALL ) ? SmallRadius : OutdoorRadius;

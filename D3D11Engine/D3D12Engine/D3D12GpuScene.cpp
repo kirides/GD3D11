@@ -35,6 +35,7 @@ namespace {
     constexpr uint32_t kGpSlotIndoor = 0x10000000u;
     constexpr uint32_t kSceneVisualSmall = 1u;   // SCENE_VISUAL_SMALL
     constexpr uint32_t kSceneVisualMob = 2u;     // SCENE_VISUAL_MOB
+    constexpr uint32_t kSceneVisualHelper = 4u;  // SCENE_VISUAL_HELPER
     constexpr UINT kInstanceBytes = 64;          // the no-motion VobInstanceInfo prefix
 
     enum : uint8_t { kSlotLive, kSlotHidden, kSlotOnCpu, kSlotCpuVisual, kSlotGone };
@@ -290,7 +291,8 @@ void D3D12GpuScene::WriteRecord( uint32_t v ) {
     r.BBoxMax[0] = mx.x; r.BBoxMax[1] = mx.y; r.BBoxMax[2] = mx.z;
     r.InstanceBase = vis.SlotBase;
     r.InstanceCount = vis.State == kVisualCpu ? 0u : vis.SlotCount;
-    r.SceneFlags = vis.Mob ? kSceneVisualMob : ( ready && vis.Info->MeshSize < m_BuiltSmallVobSize ) ? kSceneVisualSmall : 0u;
+    r.SceneFlags = ( vis.Mob ? kSceneVisualMob : ( ready && vis.Info->MeshSize < m_BuiltSmallVobSize ) ? kSceneVisualSmall : 0u )
+        | ( vis.Helper ? kSceneVisualHelper : 0u );
     // Split only when every near template has a far counterpart.
     r.SplitMode = vis.Split ? D3D12GraphicsEngine::kSplitModeLod : D3D12GraphicsEngine::kSplitModeNone;
     m_DirtyVisuals.push_back( v );
@@ -625,9 +627,10 @@ bool D3D12GpuScene::Build( Rhi::CmdList& cmd ) {
         m_SlotSphere[slot] = SphereOf( vi->LastRenderBBox );
         m_VobSlot->Map[vi->Vob] = slot;
         if ( m_Visuals[v].Info->MorphMeshVisual ) m_MorphSlots.push_back( slot );
+        if ( vi->Vob->IsHelperOnly() ) m_Visuals[v].Helper = true;
         const zTVobFlags flags = vi->Vob->GetFlags();
         if ( flags.VisualAlphaEnabled ) { m_SlotState[slot] = kSlotOnCpu; m_CpuVobs.push_back( vi ); }
-        else if ( !flags.ShowVisual ) m_SlotState[slot] = kSlotHidden;
+        else if ( !vi->Vob->IsVisualShown( flags ) ) m_SlotState[slot] = kSlotHidden;
     }
     m_MobSlots.resize( parts.size() );
     m_MobSlotData.resize( base - m_FirstMobSlot );
@@ -890,7 +893,7 @@ void D3D12GpuScene::ScanFlags() {
         VobInfo* vi = m_SlotVob[slot];
         if ( !vi || state == kSlotGone || state == kSlotCpuVisual ) continue;
         const zTVobFlags flags = vi->Vob->GetFlags();
-        const uint8_t want = flags.VisualAlphaEnabled ? kSlotOnCpu : ( flags.ShowVisual ? kSlotLive : kSlotHidden );
+        const uint8_t want = flags.VisualAlphaEnabled ? kSlotOnCpu : ( vi->Vob->IsVisualShown( flags ) ? kSlotLive : kSlotHidden );
         if ( want == state ) continue;
         // The CPU path routes visual-alpha vobs to the transparency queue; the table hides them meanwhile.
         if ( state == kSlotOnCpu ) std::erase( m_CpuVobs, vi );

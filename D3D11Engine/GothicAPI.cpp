@@ -5802,13 +5802,7 @@ void GothicAPI::CollectStaticCastersInSphere( const XMFLOAT3& center, float radi
         if ( distSq >= radiusSq ) return;
         if ( XMVectorGetX( XMVector3LengthSq( bbMax - bbMin ) ) < distSq * minSizeSqPerDistSq ) return;
         const zTVobFlags flags = vi->Vob->GetFlags();
-#if defined(BUILD_SPACER) || defined(BUILD_SPACER_NET)
-        // Same helper-visual rule as the main-view collect: a hidden helper must not keep casting
-        // shadows (see CVVH_AddNotDrawnVobToList).
-        if ( !vi->Vob->GetShowVisual() || flags.VisualAlphaEnabled ) return;
-#else
-        if ( !flags.ShowVisual || flags.VisualAlphaEnabled ) return;
-#endif
+        if ( !vi->Vob->IsShadowCaster( flags ) || flags.VisualAlphaEnabled ) return;
         outVobs->push_back( vi );
     };
 
@@ -5927,6 +5921,7 @@ static void CVVH_AddNotDrawnVobToList(
     // (see CollectVisibleVobsWithLeafCache), so the whole branch collapses to a constant here.
     const bool needFrustumTest = cullingEnabled && bspContainment != ContainmentType::CONTAINS;
     const float minVobSize = ctx.minVobSize;
+    const bool shadowPass = ctx.stage == RenderStage::STAGE_DRAW_SHADOWS;
 
     for ( const LeafVobEntry& entry : source ) {
         // Reject on distance FIRST, out of the list element's OWN mirrored position: every later step
@@ -5944,15 +5939,7 @@ static void CVVH_AddNotDrawnVobToList(
         if ( minVobSize > 0.0f && it->VisualInfo && it->VisualInfo->MeshSize < minVobSize ) continue;
 
         const zTVobFlags vobFlags = it->Vob->GetFlags();
-#if defined(BUILD_SPACER) || defined(BUILD_SPACER_NET)
-        // Helper visuals (waypoints, freepoints, triggers, ...) are registered as regular vobs in
-        // Spacer builds (zCVob::GetVisual), but the ShowVisual flag alone keeps them on screen even
-        // when the editor switches "ZTOGGLE SHOWHELPERVISUALS" off. The old per-vob GetShowVisual()
-        // honored that toggle, so keep calling it here in Spacer builds.
-        if ( !it->Vob->GetShowVisual() ) continue;
-#else
-        if ( !vobFlags.ShowVisual ) continue;
-#endif
+        if ( shadowPass ? !it->Vob->IsShadowCaster( vobFlags ) : !it->Vob->IsVisualShown( vobFlags ) ) continue;
 
         // LastRenderBBox rather than Vob->GetBBox(): same value, but it lives in VobInfo instead of
         // Gothic's heap, so the reject path stays off a second allocation entirely.
