@@ -24,6 +24,7 @@
 #include "zCBspTree.h"
 #include "StaticLightFarField.h"
 #include "SnowTracks.h"
+#include "FogZones.h"
 // ^---------------------------------
 
 using namespace DirectX;
@@ -1386,6 +1387,11 @@ namespace {
         StaticLightFarField::Crossfade( active, nearRadius, invFade );
         scb.SQ_FarField = float4( nearRadius, invFade, active ? 1.0f : 0.0f, engine->HasEngineLitMovers() ? 1.0f : 0.0f );
     }
+
+    /** _SUB fog zones near the camera: the sun pass and Forward+ take sun, sky and night light away in them. */
+    void FillFogSubConstants( DS_ScreenQuadConstantBuffer& scb ) {
+        FogZones::FillSubSlots( Engine::GAPI->GetCameraPosition(), scb.SQ_FogSubCenterAmount, scb.SQ_FogSubInvRadiusInner );
+    }
 }
 
 DS_ScreenQuadConstantBuffer D3D11ShadowMap::FillSunCSMConstantBuffer() const {
@@ -1489,6 +1495,7 @@ DS_ScreenQuadConstantBuffer D3D11ShadowMap::FillSunCSMConstantBuffer() const {
 
     FillMoonConstants( scb, sky, view );
     FillFarFieldConstants( scb );
+    FillFogSubConstants( scb );
     return scb;
 }
 
@@ -1660,6 +1667,7 @@ XRESULT D3D11ShadowMap::DrawWorldLights( ID3D11ShaderResourceView* aoMaskSRV )
         FillMoonConstants( scb, sky, view );
     }
     FillFarFieldConstants( scb );
+    FillFogSubConstants( scb );
 
     psAtmo->UpdateBuffer("DS_ScreenQuadConstantBuffer", &scb, sizeof(scb));
 

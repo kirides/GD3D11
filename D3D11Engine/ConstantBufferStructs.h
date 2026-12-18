@@ -288,6 +288,8 @@ static_assert( sizeof( DS_PointLightConstantBuffer ) == 256,
 
 constexpr int MAX_CSM_CASCADES = 4;
 
+constexpr uint32_t kFogZoneMaxSub = 3;           // FOG_SUB_MAX in Shaders/include/FogZoneSub.h
+
 struct DS_ScreenQuadConstantBuffer {
     float4 SQ_ProjParams; // x = 1/P._11, y = 1/P._22, z = P._43, w = P._33
     XMFLOAT4X4 SQ_InvView;
@@ -337,6 +339,9 @@ struct DS_ScreenQuadConstantBuffer {
     float4 SQ_NightFill;
     // Static-light far field: x = near radius, y = 1 / fade width, z = 1 while a bake is active.
     float4 SQ_FarField;
+    // Darkening fog zones (FogZones::FillSubSlots): they take sun, sky and night light away
+    XMFLOAT4 SQ_FogSubCenterAmount[kFogZoneMaxSub];
+    XMFLOAT4 SQ_FogSubInvRadiusInner[kFogZoneMaxSub];
 };
 
 struct CloudConstantBuffer {
@@ -563,11 +568,13 @@ struct FogZoneConstantBuffer {
     XMFLOAT4X4 FZ_InvView;
     XMFLOAT2 FZ_InvProj;          float FZ_Time;           float FZ_Frame;
     XMFLOAT3 FZ_CameraPos;        uint32_t FZ_Count;
-    uint32_t FZ_NoiseIndex;       float FZ_Speed;          float FZ_InsideFade;     float FZ_Pad0;
+    uint32_t FZ_NoiseIndex;       float FZ_Speed;          float FZ_InsideFade;     float FZ_SubCamera;   // light the _SUB zones leave at the camera
     XMFLOAT3 FZ_NightFog;         float FZ_Pad1;
     FogZoneVolume FZ_Zones[kFogZoneMaxVolumes];
+    XMFLOAT4 FZ_SubCenterAmount[kFogZoneMaxSub];      // darkening zones nearest the camera, amount 0 = unused
+    XMFLOAT4 FZ_SubInvRadiusInner[kFogZoneMaxSub];
 };
-static_assert( sizeof( FogZoneConstantBuffer ) == 1152 );
+static_assert( sizeof( FogZoneConstantBuffer ) == 1248 );
 
 /** OceanTess.hlsl b0 (hull + domain) and PS_Water b4: the tessellated FFT ocean. Mirror of include/OceanTessCB.hlsl. */
 struct OceanTessConstants {

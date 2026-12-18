@@ -837,7 +837,8 @@ float3 ComputeSunLightingPBR( float3 wpos, float3 N, float3 albedo, float vertLi
 
     [branch] if ( backlitClass != 0u && BacklitStrength > 0.0 && SunIntensity > 0.0 )
         lit = ApplyBacklitVegetation( lit, backlitClass, albedo, sunCol, N, V, L, shadow, vertLighting, worldAO );
-    return lit;
+    // _SUB fog zones take sun and sky light away; point lights (torches, spells) are added separately and stay
+    return lit * FOG_SUB_LIGHT( FogSubCenterAmount, FogSubInvRadiusInner, wpos );
 }
 
 // Reconstructs THIS pixel's cluster Z slice from its own hardware depth (reversed-Z), analytically — no depth-

@@ -4339,7 +4339,9 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
     }
 
     // Fog zone volumes (FogZones.h): the same half-resolution scheme, blended in after the low clouds
-    const bool fogZones = !FeatureLevel10Compatibility && PfxRenderer->PrepareFogZones();
+    const bool fogZones = !FeatureLevel10Compatibility && PfxRenderer->PrepareFogZones() > 0;
+    // Inside a _SUB zone the composite also dims the sky and the view out of it, mist or not
+    const bool fogZoneComposite = fogZones || ( !FeatureLevel10Compatibility && PfxRenderer->FogZoneSubView() );
     RGResourceHandle fogZoneLayerHandle = RG_INVALID_HANDLE;
     RGResourceHandle fogZoneDepthHandle = RG_INVALID_HANDLE;
     if ( fogZones ) {
@@ -4488,21 +4490,23 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
         } );
     }
 
-    if ( fogZones ) {
+    if ( fogZoneComposite ) {
         graph.AddPass( RG_PASS_NAME("Composite Fog Zones"), [&]( RGBuilder& builder, RenderPass& pass ) {
-            builder.Read( fogZoneLayerHandle );
-            builder.Read( fogZoneDepthHandle );
+            if ( fogZones ) {
+                builder.Read( fogZoneLayerHandle );
+                builder.Read( fogZoneDepthHandle );
+            }
             builder.Read( backBufferHandle );
             builder.Write( backBufferHandle );
 
             pass.m_executeCallback = [this, backBufferHandle, fogZoneLayerHandle, fogZoneDepthHandle]( const RenderGraph& graph ) {
                 TracyD3D11ZoneCGX( "D3D11GraphicsEngine::Composite Fog Zones" );
                 auto* backBuffer = graph.GetPhysicalTexture( backBufferHandle );
-                auto* layer = graph.GetPhysicalTexture( fogZoneLayerHandle );
-                auto* depth = graph.GetPhysicalTexture( fogZoneDepthHandle );
-                if ( !backBuffer || !layer || !depth ) return;
-                PfxRenderer->CompositeFogZones( backBuffer->GetRenderTargetView().Get(), layer->GetShaderResView().Get(),
-                    depth->GetShaderResView().Get(), GetDepthBuffer()->GetShaderResView().Get() );
+                auto* layer = fogZoneLayerHandle != RG_INVALID_HANDLE ? graph.GetPhysicalTexture( fogZoneLayerHandle ) : nullptr;
+                auto* depth = fogZoneDepthHandle != RG_INVALID_HANDLE ? graph.GetPhysicalTexture( fogZoneDepthHandle ) : nullptr;
+                if ( !backBuffer ) return;
+                PfxRenderer->CompositeFogZones( backBuffer->GetRenderTargetView().Get(), layer ? layer->GetShaderResView().Get() : nullptr,
+                    depth ? depth->GetShaderResView().Get() : nullptr, GetDepthBuffer()->GetShaderResView().Get() );
             };
         } );
     }

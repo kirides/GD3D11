@@ -44,21 +44,32 @@ bool D3D12GraphicsEngine::CreateFogZoneConstantBuffers() {
     return true;
 }
 
+void D3D12GraphicsEngine::UploadFogSubConstants() {
+    if ( !m_ShadowCBMapped[m_FrameIndex] ) return;
+    FogSubCBData sub;
+    FogZones::FillSubSlots( Engine::GAPI->GetCameraPosition(), sub.CenterAmount, sub.InvRadiusInner );
+    memcpy( m_ShadowCBMapped[m_FrameIndex] + kFogSubCbOffset, &sub, sizeof( sub ) );
+}
+
 void D3D12GraphicsEngine::GenerateFogZones() {
     m_FogZoneLayerSrvSlot = UINT_MAX;
     m_FogZoneDepthSrvSlot = UINT_MAX;
+    m_FogZoneCompositeActive = false;
 
     if ( !m_FrameOpen || !m_CmdList ) return;
     if ( !m_Pipelines.ZoneFog.GeneratePSO || !m_Pipelines.ZoneFog.CompositePSO || !m_FogZoneCBMapped[m_FrameIndex] ) return;
     if ( !m_DepthBuffer || m_DepthSrvSlot == UINT_MAX ) return;
 
     FogZoneConstantBuffer cb;
-    if ( !FogZones::FillConstants( cb ) ) return;
-    if ( !EnsureLowCloudNoise() ) return;
-    cb.FZ_NoiseIndex = m_LowCloudNoiseSrvSlot;
+    uint32_t count = FogZones::FillConstants( cb );
+    if ( count && !EnsureLowCloudNoise() ) count = cb.FZ_Count = 0;
+    if ( !count && cb.FZ_SubCamera >= 0.999f ) return;
+    cb.FZ_NoiseIndex = count ? m_LowCloudNoiseSrvSlot : 0u;
     memcpy( m_FogZoneCBMapped[m_FrameIndex], &cb, sizeof( cb ) );
     const auto& atmo = Engine::GAPI->GetSky()->GetAtmosphereCB();
     memcpy( m_FogZoneCBMapped[m_FrameIndex] + kFogZoneAtmosphereCbOffset, &atmo, sizeof( atmo ) );
+    m_FogZoneCompositeActive = true;
+    if ( !count ) return;   // no mist near: the composite only dims the view
 
     const uint32_t width = static_cast<uint32_t>( std::max( 1, ( m_Resolution.x + 1 ) / 2 ) );
     const uint32_t height = static_cast<uint32_t>( std::max( 1, ( m_Resolution.y + 1 ) / 2 ) );
@@ -114,10 +125,12 @@ void D3D12GraphicsEngine::GenerateFogZones() {
 
 
 void D3D12GraphicsEngine::AddFogZoneCompositePass( D3D12RenderGraph& graph ) {
-    if ( m_FogZoneLayerSrvSlot == UINT_MAX || m_FogZoneDepthSrvSlot == UINT_MAX ) return;
+    if ( !m_FogZoneCompositeActive ) return;
     if ( !m_Pipelines.ZoneFog.CompositePSO || !m_SceneColor || !m_DepthBuffer || m_DepthSrvSlot == UINT_MAX ) return;
 
-    const std::array<UINT, 4> consts = { m_FogZoneLayerSrvSlot, m_FogZoneDepthSrvSlot, m_DepthSrvSlot, 0 };
+    // Idx3 = 1 when the mist layer was marched this frame
+    const bool layer = m_FogZoneLayerSrvSlot != UINT_MAX && m_FogZoneDepthSrvSlot != UINT_MAX;
+    const std::array<UINT, 4> consts = { layer ? m_FogZoneLayerSrvSlot : 0u, layer ? m_FogZoneDepthSrvSlot : 0u, m_DepthSrvSlot, layer ? 1u : 0u };
     graph.AddPass( RG_PASS_NAME( "Fog Zone Composite" ), [&]( D3D12RGBuilder& builder, D3D12RenderPass& pass ) {
         builder.Write( ImportSceneColor( graph ), D3D12_RESOURCE_STATE_RENDER_TARGET );
         builder.Read( ImportSceneDepth( graph ), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );

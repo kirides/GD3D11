@@ -4,7 +4,7 @@
 #include "include/AtmosphericScattering.hlsl"   // the Atmosphere cbuffer (b1)
 
 // Generate: Idx0 = scene depth SRV, Idx1 = layer UAV, Idx2 = footprint depth UAV
-// Composite: Idx0 = layer SRV, Idx1 = footprint depth SRV, Idx2 = scene depth SRV
+// Composite: Idx0 = layer SRV, Idx1 = footprint depth SRV, Idx2 = scene depth SRV, Idx3 = 1 when the layer was marched
 cbuffer FogZonePassCB : register( b0 ) { uint Idx0; uint Idx1; uint Idx2; uint Idx3; };
 
 float3 FogZoneScatterGround( float3 worldPos, float3 color ) { return ApplyAtmosphericScatteringGround( GetAtmosphere(), worldPos, color, true ); }
@@ -60,9 +60,12 @@ VS_OUT VSFullscreen( uint vid : SV_VertexID )
     return o;
 }
 
+// The mist, and inside a _SUB zone the dimmed view
 float4 PSComposite( VS_OUT i ) : SV_TARGET
 {
     Texture2D<float> sceneDepth = GD_HEAP( Idx2 );
     float targetDepth = sceneDepth.Load( int3( int2( i.pos.xy ), 0 ) );
-    return CompositeFogZones( i.uv, targetDepth, i.pos.xy );
+    float4 fog = 0.0f;
+    [branch] if ( Idx3 != 0u ) fog = CompositeFogZones( i.uv, targetDepth, i.pos.xy );
+    return ApplyFogZoneSubView( fog, i.uv, targetDepth );
 }

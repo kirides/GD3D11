@@ -2259,7 +2259,9 @@ private:
     // This frame's half-resolution layer (arena textures), UINT_MAX while no zone is drawn
     UINT m_FogZoneLayerSrvSlot = UINT_MAX;
     UINT m_FogZoneDepthSrvSlot = UINT_MAX;
+    bool m_FogZoneCompositeActive = false;   // mist layer drawn, or the camera is inside a _SUB zone
     bool CreateFogZoneConstantBuffers();
+    void UploadFogSubConstants();            // the _SUB zone block of the shadow CB; every frame, from UploadWetnessConstants
     void GenerateFogZones();                                       // after the low clouds, same half-res scheme
     void AddFogZoneCompositePass( class D3D12RenderGraph& graph );   // after the low cloud composite
 
@@ -2664,6 +2666,12 @@ private:
         int32_t PrintOrigin[2];   // the map window's minimum world texel
         float Pad[2];
     };
+    // Darkening fog zones, written by UploadFogSubConstants; mirrors the FogSub fields of include/ShadowCB.hlsl
+    static constexpr UINT kFogSubCbOffset = kSnowCbOffset + sizeof( SnowCBData );
+    struct FogSubCBData {
+        XMFLOAT4 CenterAmount[3];     // kFogZoneMaxSub
+        XMFLOAT4 InvRadiusInner[3];
+    };
     // World tessellation block (b11 WorldTessCB, root CBV at 256-aligned offset); mirrors Shaders/D3D12/include/WorldTess.hlsl
     static constexpr UINT kWorldTessCbOffset = 768;
     struct WorldTessCBData {
@@ -2698,6 +2706,8 @@ private:
     static_assert( kDdgiCbOffset + sizeof( DdgiCBData ) <= kWorldTessCbOffset, "DdgiCBData ends before the tessellation block" );
     static_assert( kSnowCbOffset == 624 && sizeof( SnowCBData ) == 32, "SnowCBData mirrors the snow block of ShadowCB.hlsl" );
     static_assert( kSnowCbOffset + sizeof( SnowCBData ) <= kWorldTessCbOffset, "SnowCBData ends before the tessellation block" );
+    static_assert( kFogSubCbOffset == 656 && sizeof( FogSubCBData ) == 96, "FogSubCBData mirrors the FogSub block of ShadowCB.hlsl" );
+    static_assert( kFogSubCbOffset + sizeof( FogSubCBData ) <= kWorldTessCbOffset, "FogSubCBData ends before the tessellation block" );
     static_assert( kWorldTessCbOffset % 256 == 0 && kWorldTessCbOffset + sizeof( WorldTessCBData ) <= kShadowCbSize, "WorldTessCBData ends the shadow CB" );
     /** Every world frame once the camera is final: the camera/factor block (b11) the HS/DS and the lit world PS read. */
     void UploadWorldTessConstants();

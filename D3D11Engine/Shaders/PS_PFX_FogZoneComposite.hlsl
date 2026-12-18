@@ -1,5 +1,5 @@
 //--------------------------------------------------------------------------------------
-// Fog zones, composite: upsamples the mist layer onto the scene (ONE / INV_SRC_ALPHA blend)
+// Fog zones, composite: upsamples the mist layer onto the scene and dims the view in _SUB zones (ONE / INV_SRC_ALPHA)
 //--------------------------------------------------------------------------------------
 #include <AtmosphericScattering.h>
 
@@ -30,5 +30,7 @@ struct PS_INPUT
 float4 PSMain( PS_INPUT Input ) : SV_TARGET
 {
 	float depth = TX_Depth.Load( int3( int2( Input.vPosition.xy ), 0 ) ).r;
-	return CompositeFogZones( Input.vTexcoord, depth, Input.vPosition.xy );
+	float4 fog = 0.0f;
+	[branch] if ( FZ_Count > 0u ) fog = CompositeFogZones( Input.vTexcoord, depth, Input.vPosition.xy );   // else no layer
+	return ApplyFogZoneSubView( fog, Input.vTexcoord, depth );
 }

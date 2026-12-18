@@ -6,6 +6,7 @@
 #include <include/MathHelpers.hlsl>
 
 #include <AtmosphericScattering.h>
+#include "include/FogZoneSub.h"
 
 #ifndef MAX_CSM_CASCADES
 #define MAX_CSM_CASCADES 4
@@ -53,6 +54,9 @@ cbuffer DS_ScreenQuadConstantBuffer : register(b0)
     float4 SQ_NightFill;
     // Static-light far field: x = near radius, y = 1 / fade width, z = 1 while active, w unused.
     float4 SQ_FarField;
+    // Darkening fog zones (include/FogZoneSub.h)
+    float4 SQ_FogSubCenterAmount[FOG_SUB_MAX];
+    float4 SQ_FogSubInvRadiusInner[FOG_SUB_MAX];
 };
 
 //--------------------------------------------------------------------------------------
@@ -321,6 +325,9 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
         farField = TX_FarField.Load(int3(Input.vPosition.xy, 0));
         litPixel *= FF_EngineLight(farField.w);
     }
+
+    // _SUB fog zones take sun, sky and night light away; point lights and the far-field bake stay
+    litPixel *= FOG_SUB_LIGHT(SQ_FogSubCenterAmount, SQ_FogSubInvRadiusInner, wsPosition);
 
 	// Run scattering
     litPixel = ApplyAtmosphericScatteringGround(wsPosition, litPixel.rgb);

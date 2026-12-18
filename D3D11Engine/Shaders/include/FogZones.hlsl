@@ -6,6 +6,8 @@
 // The composite also needs FogZoneLoadLayer, FogZoneLoadDepth and FogZoneLayerSize defined before inclusion.
 // Density samples the low clouds' 3D noise: D3D11 t4/s3, D3D12 FZ_NoiseIndex/s0 (FOG_ZONE_BINDLESS_NOISE).
 
+#include "FogZoneSub.h"
+
 #ifndef FOG_ZONE_CB_REGISTER
 #define FOG_ZONE_CB_REGISTER b2
 #endif
@@ -25,9 +27,11 @@ cbuffer FogZoneCB : register( FOG_ZONE_CB_REGISTER )
     float4x4 FZ_InvView;
     float2 FZ_InvProj;    float FZ_Time;    float FZ_Frame;
     float3 FZ_CameraPos;  uint FZ_Count;
-    uint FZ_NoiseIndex;   float FZ_Speed;   float FZ_InsideFade;  float FZ_Pad0;
+    uint FZ_NoiseIndex;   float FZ_Speed;   float FZ_InsideFade;  float FZ_SubCamera;   // light the _SUB zones leave at the camera
     float3 FZ_NightFog;   float FZ_Pad1;
     FogZoneVolume FZ_Zones[FOG_ZONE_MAX];
+    float4 FZ_SubCenterAmount[FOG_SUB_MAX];
+    float4 FZ_SubInvRadiusInner[FOG_SUB_MAX];
 };
 
 #ifdef FOG_ZONE_BINDLESS_NOISE
@@ -128,7 +132,8 @@ float4 MarchFogZones( float3 rayDir, float sceneDistance, int steps, float jitte
 
         float stepLength = ( hit.y - hit.x ) / steps;
         // Albedo below 1: the mist swallows part of the light it blocks, so a zone darkens what lies in and behind it
-        float3 haze = FogZoneHaze( z, FZ_CameraPos + rayDir * ( 0.5f * ( hit.x + hit.y ) ), rayDir ) * z.Ground.z;
+        float3 mid = FZ_CameraPos + rayDir * ( 0.5f * ( hit.x + hit.y ) );
+        float3 haze = FogZoneHaze( z, mid, rayDir ) * ( z.Ground.z * FOG_SUB_LIGHT( FZ_SubCenterAmount, FZ_SubInvRadiusInner, mid ) );
         float sigma = z.CenterSigma.w * z.ColorFade.w;
         [loop]
         for ( int s = 0; s < steps; ++s )
@@ -205,6 +210,19 @@ float4 CompositeFogZones( float2 uv, float targetDepth, float2 pixel )
     {
         float4 refined = MarchFogZonesAt( uv, targetDepth, 6, pixel );
         fog = totalWeight > 0.00001f ? lerp( refined, fog, smoothstep( 0.45f, 0.6f, confidence ) ) : refined;
+    }
+    return fog;
+}
+
+// Inside a _SUB zone: surfaces in it already lost that light in their shading, the rest (sky, the view out) is dimmed
+float4 ApplyFogZoneSubView( float4 fog, float2 uv, float targetDepth )
+{
+    [branch] if ( FZ_SubCamera < 0.999f )
+    {
+        float surfaceLight = targetDepth < FOG_ZONE_SKY_DEPTH ? 1.0f
+            : FOG_SUB_LIGHT( FZ_SubCenterAmount, FZ_SubInvRadiusInner, FogZoneWorldPosition( targetDepth, uv ) );
+        float behind = saturate( FZ_SubCamera / max( surfaceLight, 0.001f ) );
+        fog.a = 1.0f - ( 1.0f - fog.a ) * behind;
     }
     return fog;
 }

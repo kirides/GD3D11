@@ -566,9 +566,13 @@ XRESULT D3D11PfxRenderer::CompositeLowClouds( ID3D11RenderTargetView* outputRTV,
     return XR_SUCCESS;
 }
 
-bool D3D11PfxRenderer::PrepareFogZones() {
+uint32_t D3D11PfxRenderer::PrepareFogZones() {
     if ( !FogZoneCB ) FogZoneCB = std::make_unique<FogZoneConstantBuffer>();
-    return FogZones::FillConstants( *FogZoneCB ) > 0;
+    return FogZones::FillConstants( *FogZoneCB );
+}
+
+bool D3D11PfxRenderer::FogZoneSubView() const {
+    return FogZoneCB && FogZoneCB->FZ_SubCamera < 0.999f;
 }
 
 XRESULT D3D11PfxRenderer::RenderFogZoneLayer( ID3D11RenderTargetView* layerRTV, ID3D11RenderTargetView* depthRTV,
@@ -619,7 +623,8 @@ XRESULT D3D11PfxRenderer::CompositeFogZones( ID3D11RenderTargetView* outputRTV, 
     D3D11GraphicsEngine* engine = reinterpret_cast<D3D11GraphicsEngine*>(Engine::GraphicsEngine);
     auto& context = engine->GetContext();
     auto ps = engine->GetShaderManager().GetPShader( PShaderID::PS_PFX_FogZoneComposite );
-    if ( !ps || !FogZoneCB || !BindLowCloudNoise() ) return XR_FAILED;   // depth edges re-march
+    if ( !ps || !FogZoneCB ) return XR_FAILED;
+    if ( FogZoneCB->FZ_Count && ( !layerSRV || !layerDepthSRV || !BindLowCloudNoise() ) ) return XR_FAILED;   // depth edges re-march
     engine->GetShaderManager().GetVShader( VShaderID::VS_PFX )->Apply();
     ps->Apply();
 

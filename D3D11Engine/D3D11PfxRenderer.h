@@ -72,14 +72,17 @@ public:
     XRESULT CompositeLowClouds( ID3D11RenderTargetView* outputRTV, ID3D11ShaderResourceView* cloudSRV,
         ID3D11ShaderResourceView* cloudDepthSRV, ID3D11ShaderResourceView* skySRV, ID3D11ShaderResourceView* sceneDepth );
 
-    /** Fills this frame's fog zone constants (FogZones::FillConstants); false = no zone volume to draw. */
-    bool PrepareFogZones();
+    /** Fills this frame's fog zone constants (FogZones::FillConstants); returns the mist zone count. */
+    uint32_t PrepareFogZones();
+    /** The camera is inside a _SUB zone this frame: the composite runs even without mist. */
+    bool FogZoneSubView() const;
 
     /** Marches the half-resolution fog zone layer (premultiplied mist, footprint depth). */
     XRESULT RenderFogZoneLayer( ID3D11RenderTargetView* layerRTV, ID3D11RenderTargetView* depthRTV, INT2 layerSize,
         ID3D11ShaderResourceView* sceneDepth );
 
-    /** Blends the fog zone layer onto outputRTV (premultiplied, no scene copy). */
+    /** Blends the fog zone layer onto outputRTV (premultiplied, no scene copy) and dims the view in _SUB zones.
+        layerSRV/layerDepthSRV may be null when no mist was marched. */
     XRESULT CompositeFogZones( ID3D11RenderTargetView* outputRTV, ID3D11ShaderResourceView* layerSRV,
         ID3D11ShaderResourceView* layerDepthSRV, ID3D11ShaderResourceView* sceneDepth );
 
