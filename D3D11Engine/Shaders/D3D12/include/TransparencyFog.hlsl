@@ -34,10 +34,11 @@ struct TransparencyFrameData {
     uint ReflDepthIndex;     // backdrop depth (R32_FLOAT), 0xFFFFFFFF = no reflections this frame
     uint ReflSteps;          // march steps | refine steps << 16
     uint ReflSkyIndex;       // sky-IBL radiance cube (linear), 0xFFFFFFFF = none
-    float ReflSkyMip;
+    float ReflSsprPlaneY;    // the plane ReflSsprIndex mirrors across
     float3 ReflCameraPos;
     float ReflProjA;         // linear depth = ReflProjB / ( raw - ReflProjA )
-    float2 ReflViewportSize;
+    uint ReflViewport;       // width | height << 16
+    uint ReflSsprIndex;      // planar reflection (Sspr.hlsl), half res; 0xFFFFFFFF = none
     float ReflProjB;
     uint ReflRtScene;        // D3D12RayTracing::PixelScene + 1, 0 = screen space only
     float3 ReflSunDir;       // toward the sun (or moon), for ray-traced hits off screen

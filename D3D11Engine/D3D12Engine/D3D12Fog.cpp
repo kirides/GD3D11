@@ -60,10 +60,11 @@ namespace {
         uint32_t ReflDepthIndex;
         uint32_t ReflSteps;
         uint32_t ReflSkyIndex;
-        float ReflSkyMip;
+        float ReflSsprPlaneY;
         XMFLOAT3 ReflCameraPos;
         float ReflProjA;
-        float ReflViewportSize[2];
+        uint32_t ReflViewport;
+        uint32_t ReflSsprIndex;
         float ReflProjB;
         uint32_t ReflRtScene;
         XMFLOAT3 ReflSunDir;
@@ -77,6 +78,10 @@ namespace {
     // before transitioning it to a shader-resource state. Combined NON_PIXEL|PIXEL because the god-ray mask
     // reads it from a COMPUTE shader and the composition from a PIXEL shader, in the same frame. File-scope
     // (not a RenderFogAndGodRays local) so every pass callback below can reference it without a capture.
+    // The backdrop copies rest readable by pixel shaders (transparents) and compute (planar reflections).
+    constexpr D3D12_RESOURCE_STATES kBackdropReadState =
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
     constexpr D3D12_RESOURCE_STATES kDepthRead =
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
@@ -171,7 +176,7 @@ bool D3D12GraphicsEngine::CreateTransparencyBackdrop( INT2 size ) {
     dd.MipLevels = 1;
     dd.Format = kSceneColorFormat;
     dd.SampleDesc.Count = 1;
-    if ( FAILED( m_Rhi->CreateResource( heapDefault.HeapType, &dd, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, m_TransparencyBackdrop.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) ) {
+    if ( FAILED( m_Rhi->CreateResource( heapDefault.HeapType, &dd, kBackdropReadState, nullptr, m_TransparencyBackdrop.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) ) {
         Logging::Wrn( "D3D12: failed to create the transparency backdrop ({}x{}) - additive transparency uses the unfogged scene as its reference.",
             size.x, size.y );
         return false;
@@ -201,7 +206,7 @@ bool D3D12GraphicsEngine::CreateTransparencyBackdropDepth( INT2 size ) {
     dd.MipLevels = 1;
     dd.Format = DXGI_FORMAT_R32_FLOAT;   // CopyResource target of the typeless depth, like the water depth copy
     dd.SampleDesc.Count = 1;
-    if ( FAILED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &dd, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+    if ( FAILED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &dd, kBackdropReadState, nullptr,
         m_TransparencyBackdropDepth.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) ) {
         Logging::Wrn( "D3D12: failed to create the transparency backdrop depth ({}x{}) - ice keeps its sky-cube sheen.", size.x, size.y );
         return false;
@@ -235,13 +240,13 @@ UINT D3D12GraphicsEngine::CaptureTransparencyBackdrop( bool withDepth ) {
     Rhi::ResourceTransition pre[2];
     UINT n = 0;
     if ( SceneColorTransition( D3D12_RESOURCE_STATE_COPY_SOURCE, pre[n] ) ) ++n;
-    pre[n++] = { m_TransparencyBackdrop.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST };
+    pre[n++] = { m_TransparencyBackdrop.Get(), kBackdropReadState, D3D12_RESOURCE_STATE_COPY_DEST };
     m_CmdList->TransitionBarriers( pre, n );
     m_CmdList->CopyResource( m_TransparencyBackdrop.Get(), m_SceneColor.Get() );
     Rhi::ResourceTransition post[2];
     n = 0;
     if ( SceneColorTransition( D3D12_RESOURCE_STATE_RENDER_TARGET, post[n] ) ) ++n;
-    post[n++] = { m_TransparencyBackdrop.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE };
+    post[n++] = { m_TransparencyBackdrop.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kBackdropReadState };
     m_CmdList->TransitionBarriers( post, n );
 
     if ( withDepth && m_DepthBuffer ) {
@@ -253,10 +258,10 @@ UINT D3D12GraphicsEngine::CaptureTransparencyBackdrop( bool withDepth ) {
             Rhi::ResourceTransition dpre[2];
             n = 0;
             if ( SceneDepthTransition( D3D12_RESOURCE_STATE_COPY_SOURCE, dpre[n] ) ) ++n;
-            dpre[n++] = { m_TransparencyBackdropDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST };
+            dpre[n++] = { m_TransparencyBackdropDepth.Get(), kBackdropReadState, D3D12_RESOURCE_STATE_COPY_DEST };
             m_CmdList->TransitionBarriers( dpre, n );
             m_CmdList->CopyResource( m_TransparencyBackdropDepth.Get(), m_DepthBuffer.Get() );
-            m_CmdList->TransitionBarrier( m_TransparencyBackdropDepth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+            m_CmdList->TransitionBarrier( m_TransparencyBackdropDepth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kBackdropReadState );
             m_TransparencyBackdropDepthValid = true;
         }
     }
@@ -293,6 +298,7 @@ void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot ) {
     // Reflective blended surfaces: march the backdrop's depth, with the water reflections' quality
     data.ReflDepthIndex = UINT_MAX;
     data.ReflSkyIndex = UINT_MAX;
+    data.ReflSsprIndex = UINT_MAX;
     if ( m_TransparencyBackdropDepthValid && backdropSlot != UINT_MAX && m_TransparencyBackdropDepthSrvSlot != UINT_MAX ) {
         const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
         Engine::GAPI->SetViewTransformXM( Engine::GAPI->GetViewMatrixXM() );   // as BindWorldTransparencyFrameState
@@ -305,13 +311,13 @@ void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot ) {
         data.ReflSteps = std::min( steps, 0xFFFFu ) | ( std::min( refine, 0xFFFFu ) << 16 );
         data.ReflSkyIndex = ( m_SkyIblResourcesReady && m_SkyIblValid && m_SkyEnvInReadState && m_SkyEnvSrvSlot != UINT_MAX )
             ? m_SkyEnvSrvSlot : UINT_MAX;
-        data.ReflSkyMip = 1.0f;
         data.ReflCameraPos = Engine::GAPI->GetCameraPosition();
         // HLSL reads the verbatim matrix column-major: its _33/_43 are the CPU matrix's _33/_34 (as D3D12Water.cpp)
         data.ReflProjA = projM._33;
         data.ReflProjB = projM._34;
-        data.ReflViewportSize[0] = static_cast<float>( m_Resolution.x );
-        data.ReflViewportSize[1] = static_cast<float>( m_Resolution.y );
+        data.ReflViewport = static_cast<uint32_t>( m_Resolution.x ) | ( static_cast<uint32_t>( m_Resolution.y ) << 16 );
+        data.ReflSsprIndex = SsprSrvSlot();   // RenderSspr records right after this
+        data.ReflSsprPlaneY = m_SsprPlaneY;
 
         // Ray-traced reflections (D3D12 with ray queries) under the water ray-tracing setting; hits the camera sees
         // still take the lit backdrop, the rest a sun + sky light

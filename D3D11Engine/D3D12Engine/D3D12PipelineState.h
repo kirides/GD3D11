@@ -811,6 +811,7 @@ public:
     bool CreateWater();       // alpha-blended water (own root sig: b0 ViewProj, t0, b1 fog, b2 water)
     bool CreateWaterSkyAverage();   // single-group sky average compute (b0 8 consts, bindless)
     bool CreateSsrGate();           // SsrGate.hlsl CSBegin/CSArgs/CSCopy (optional)
+    bool CreateSspr();              // Sspr.hlsl CSClear/CSProject/CSResolve/CSDownsample (optional)
     bool CreateWaterRT();     // ray-traced water reflections (RayQuery compute); no-op without Caps::RayQuery
     bool CreateRtShadows();   // ray-traced sun + point-light shadow mask (RayQuery compute); no-op without Caps::RayQuery
     bool CreateRtScene();     // GPU scene -> TLAS instances (RtSceneInstances.hlsl); no-op without Caps::RayQuery
@@ -903,6 +904,11 @@ public:
         Microsoft::WRL::ComPtr<Rhi::RootSignature> RootSig;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> BeginPSO, ArgsPSO, CopyPSO;
     } SsrGate;
+    // Planar reflections for the reflective ice (Shaders/D3D12/Sspr.hlsl): b0 24 consts, bindless, four entries.
+    struct SsprPipeline {
+        Microsoft::WRL::ComPtr<Rhi::RootSignature> RootSig;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> ClearPSO, ProjectPSO, ResolvePSO, DownsamplePSO;
+    } Sspr;
     ComputePipeline  WaterRT;           // Shaders/D3D12/WaterRT.hlsl (optional, ray-query devices only)
     ComputePipeline  RtShadows;         // Shaders/D3D12/RtShadows.hlsl (optional, ray-query devices only)
     ComputePipeline  RtShadowFilter;    // RtShadows.hlsl:CSFilter, same root signature; blurs the "Smooth" modes

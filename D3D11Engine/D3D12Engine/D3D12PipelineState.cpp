@@ -601,6 +601,8 @@ bool D3D12PipelineState::CreateWorldTransparency() {
 
     // s0 diffuse: same 16x anisotropic wrap sampler the opaque world pass uses.
     rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
+    // s1: trilinear clamp for the ice's planar-reflection mips (include/TransparentReflection.hlsl)
+    rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 1, D3D12_SHADER_VISIBILITY_PIXEL ) );
 
     // The diffuse texture is fetched bindlessly (ResourceDescriptorHeap[MatDiffuseIndex]), like the opaque
     // world pass — no per-material descriptor table.
@@ -3096,6 +3098,34 @@ bool D3D12PipelineState::CreateSsrGate() {
         };
     if ( !make( "CSBegin", SsrGate.BeginPSO ) || !make( "CSArgs", SsrGate.ArgsPSO ) || !make( "CSCopy", SsrGate.CopyPSO ) ) {
         SsrGate = {};
+        return false;
+    }
+    return true;
+}
+
+bool D3D12PipelineState::CreateSspr() {
+    Rhi::Device* device = m_Device;
+    if ( !device ) return false;
+    Sspr = {};
+    D3D12RootLayout& rs = Layout( "Sspr" );
+    rs.AddConstants( 0, 24, D3D12_SHADER_VISIBILITY_ALL );   // 0: b0 SsprCB
+    if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )
+        return false;
+    Sspr.RootSig = rs.RootSig();
+
+    auto make = [&]( const char* entry, Microsoft::WRL::ComPtr<Rhi::PipelineState>& out ) -> bool {
+        Microsoft::WRL::ComPtr<ID3DBlob> cs;
+        if ( !m_Shaders->CompileFromFile( "Sspr.hlsl", entry, Shadermodel_CS, cs.ReleaseAndGetAddressOf() ) ) return false;
+        const std::string name = std::string( "Sspr.hlsl:" ) + entry;
+        rs.ValidateShaders( { { cs.Get(), name.c_str(), D3D12_SHADER_VISIBILITY_ALL } } );
+        Rhi::ComputePipelineStateDesc pso = {};
+        pso.pRootSignature = Sspr.RootSig.Get();
+        pso.CS = { cs->GetBufferPointer(), cs->GetBufferSize() };
+        return SUCCEEDED( device->CreateComputePipelineState( &pso, out.ReleaseAndGetAddressOf() ) );
+        };
+    if ( !make( "CSClear", Sspr.ClearPSO ) || !make( "CSProject", Sspr.ProjectPSO ) || !make( "CSResolve", Sspr.ResolvePSO )
+        || !make( "CSDownsample", Sspr.DownsamplePSO ) ) {
+        Sspr = {};
         return false;
     }
     return true;
