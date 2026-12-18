@@ -931,8 +931,23 @@ namespace AutomationInput {
         return skip;
     }
 
+    static decltype(&CreateFileMappingA) g_OrigCreateFileMappingA = CreateFileMappingA;
+
+    /** Gothic's WinMain exits with code 1 when its "Lock_<game>" mapping already exists (another Gothic runs, any folder).
+        Automation runs get a per-process name so several test instances can run at once. */
+    static HANDLE WINAPI HookedCreateFileMappingA( HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect, DWORD sizeHigh,
+                                                   DWORD sizeLow, LPCSTR name ) {
+        if ( name && strncmp( name, "Lock_", 5 ) == 0 ) {
+            const std::string unique = std::format( "{}_{}", name, GetCurrentProcessId() );
+            Logging::Inf( "Automation: single-instance lock '{}' renamed to '{}'", name, unique );
+            return g_OrigCreateFileMappingA( file, sa, protect, sizeHigh, sizeLow, unique.c_str() );
+        }
+        return g_OrigCreateFileMappingA( file, sa, protect, sizeHigh, sizeLow, name );
+    }
+
     void InstallEarly() {
         if ( !IsActive() ) return;
+        DetourAttachTyped( &g_OrigCreateFileMappingA, HookedCreateFileMappingA );
         // Every window of this (Gothic's main) thread is refused activation, from its splash on: the game never
         // takes the foreground or keyboard focus, whatever Gothic, the engine or a click on it asks for.
         // -GAUTOMATIONFG (attended runs only: the game takes the foreground) leaves activation alone: Gothic opens
