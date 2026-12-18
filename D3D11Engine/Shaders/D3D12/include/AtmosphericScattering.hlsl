@@ -61,6 +61,13 @@ AtmosphereData GetAtmosphere()
 }
 #endif
 
+// 1 / wavelength^4 by multiplies: pow() costs a log and an exp per channel
+float3 AC_InvWavelength4( AtmosphereData a )
+{
+    float3 w2 = a.AC_Wavelength * a.AC_Wavelength;
+    return 1.0f / ( w2 * w2 );
+}
+
 // The scale equation calculated by Vernier's Graphical Analysis
 float AC_Escale( AtmosphereData a, float fCos )
 {
@@ -104,7 +111,7 @@ float3 ApplyAtmosphericScatteringGround( AtmosphereData a, float3 worldPosition,
     float3 v3SampleRay = v3Ray * fSampleLength;
     float3 v3SamplePoint = v3Start + v3SampleRay * 0.5;
 
-    float3 vInvWavelength = 1.0f / pow( a.AC_Wavelength, 4.0f );
+    float3 vInvWavelength = AC_InvWavelength4( a );
 
     // Now loop through the sample rays
     float3 v3FrontColor = float3( 0.0, 0.0, 0.0 );
@@ -158,7 +165,8 @@ float3 TimeOfDaySunGlow( float3 glow, float3 sunDir, float3 viewVec )
 // Calculates the Mie phase function
 float AC_getMiePhase( float fCos, float fCos2, float g, float g2 )
 {
-    return 1.5 * ( ( 1.0 - g2 ) / ( 2.0 + g2 ) ) * ( 1.0 + fCos2 ) / pow( abs( 1.0 + g2 - 2.0 * g * fCos ), 1.5 );
+    float d = abs( 1.0 + g2 - 2.0 * g * fCos );
+    return 1.5 * ( ( 1.0 - g2 ) / ( 2.0 + g2 ) ) * ( 1.0 + fCos2 ) / ( d * sqrt( d ) );   // d^1.5 without pow
 }
 
 // Calculates the Rayleigh phase function
@@ -202,20 +210,22 @@ float3 AC_ScatterSkyShell( AtmosphereData a, float3 vPos, float mieG )
     float3 vSampleRay = vRay * fSampleLength;
     float3 vSamplePoint = vStart + vSampleRay * 0.5;
 
-    float3 vInvWavelength = 1.0f / pow( a.AC_Wavelength, 4.0f );
+    float3 vInvWavelength = AC_InvWavelength4( a );
 
     // Now loop through the sample rays
     float3 vFrontColor = float3( 0.0, 0.0, 0.0 );
+    const float3 vExtinction = vInvWavelength * a.AC_Kr4PI + a.AC_Km4PI;
     for ( int i = 0; i < a.AC_nSamples; i++ )
     {
         float fSampleHeight = length( vSamplePoint );
+        float fInvHeight = 1.0f / fSampleHeight;
         float fSampleDepth = exp( a.AC_RayleighOverScaleDepth * ( a.AC_InnerRadius - fSampleHeight ) );
-        float fLightAngle = dot( a.AC_LightPos, vSamplePoint ) / fSampleHeight;
-        float fCameraAngle = dot( vRay, vSamplePoint ) / fSampleHeight;
+        float fLightAngle = dot( a.AC_LightPos, vSamplePoint ) * fInvHeight;
+        float fCameraAngle = dot( vRay, vSamplePoint ) * fInvHeight;
         float fScatter = ( fStartOffset + fSampleDepth * ( AC_Escale( a, fLightAngle ) - AC_Escale( a, fCameraAngle ) ) );
 
         // Rays below the horizon can give a negative optical depth (gain up to 1e6): keep transmittance <= 1
-        float3 vAttenuate = exp( -max( fScatter, 0.0f ) * ( vInvWavelength * a.AC_Kr4PI + a.AC_Km4PI ) );
+        float3 vAttenuate = exp( -max( fScatter, 0.0f ) * vExtinction );
 
         vFrontColor += vAttenuate * ( fSampleDepth * fScaledLength );
         vSamplePoint += vSampleRay;
@@ -313,20 +323,22 @@ float3 ApplyAtmosphericScatteringOuter( AtmosphereData a, float3 worldPosition )
     float3 vSampleRay = vRay * fSampleLength;
     float3 vSamplePoint = vStart + vSampleRay * 0.5;
 
-    float3 vInvWavelength = 1.0f / pow( a.AC_Wavelength, 4.0f );
+    float3 vInvWavelength = AC_InvWavelength4( a );
 
     // Now loop through the sample rays
     float3 vFrontColor = float3( 0.0, 0.0, 0.0 );
+    const float3 vExtinction = vInvWavelength * a.AC_Kr4PI + a.AC_Km4PI;
     for ( int i = 0; i < a.AC_nSamples; i++ )
     {
         float fSampleHeight = length( vSamplePoint );
+        float fInvHeight = 1.0f / fSampleHeight;
         float fSampleDepth = exp( a.AC_RayleighOverScaleDepth * ( a.AC_InnerRadius - fSampleHeight ) );
-        float fLightAngle = dot( a.AC_LightPos, vSamplePoint ) / fSampleHeight;
-        float fCameraAngle = dot( vRay, vSamplePoint ) / fSampleHeight;
+        float fLightAngle = dot( a.AC_LightPos, vSamplePoint ) * fInvHeight;
+        float fCameraAngle = dot( vRay, vSamplePoint ) * fInvHeight;
         float fScatter = ( fStartOffset + fSampleDepth * ( AC_Escale( a, fLightAngle ) - AC_Escale( a, fCameraAngle ) ) );
 
         // Rays below the horizon can give a negative optical depth (gain up to 1e6): keep transmittance <= 1
-        float3 vAttenuate = exp( -max( fScatter, 0.0f ) * ( vInvWavelength * a.AC_Kr4PI + a.AC_Km4PI ) );
+        float3 vAttenuate = exp( -max( fScatter, 0.0f ) * vExtinction );
 
         vFrontColor += vAttenuate * ( fSampleDepth * fScaledLength );
         vSamplePoint += vSampleRay;
