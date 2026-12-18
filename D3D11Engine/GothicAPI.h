@@ -1271,6 +1271,7 @@ private:
     /** Container members, see GothicAPIState.h */
     std::unique_ptr<GothicAPIState> State;
     uint32_t WorldGeneration = 1;   // GetWorldGeneration
+    std::string LoadedVegetationFile; // .veg the current VegetationBoxes came from, empty after ResetVegetation
 
     std::vector<WorldSectionBVHNode> WorldSectionBVHNodes;
     std::vector<WorldMeshSectionInfo*> WorldSectionBVHSections;

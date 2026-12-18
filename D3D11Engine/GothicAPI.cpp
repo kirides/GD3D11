@@ -1411,6 +1411,7 @@ void GothicAPI::RemoveVegetationBox( GVegetationBox* box ) {
 /** Resets the object, like at level load */
 void GothicAPI::ResetWorld() {
     ResetVobs();
+    ResetVegetation();
     if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->OnWorldMeshReset();
     ClearWorldSectionBVH();
 State->WorldSections.clear();
@@ -1477,8 +1478,7 @@ void GothicAPI::ResetVobs() {
         }
     }
 
-    // Remove vegetation
-    ResetVegetation();
+    // Vegetation sits on the static world mesh: ResetWorld drops it, a same-world savegame load keeps it.
 
     // Clear helper-lists
     for ( const TrackedVobRef& ref : ParticleEffectVobs ) {
@@ -6672,6 +6672,7 @@ void GothicAPI::ResetVegetation() {
         delete it;
     }
     State->VegetationBoxes.clear();
+    LoadedVegetationFile.clear();
 }
 
 
@@ -6802,6 +6803,12 @@ XRESULT GothicAPI::SaveVegetation( const std::string& file ) {
 
 /** Saves vegetation to a file */
 XRESULT GothicAPI::LoadVegetation( const std::string& file ) {
+    // Same world as before (savegame load without a world change): the boxes are still valid.
+    if ( !State->VegetationBoxes.empty() && file == LoadedVegetationFile ) {
+        Logging::Inf( "Keeping vegetation of {}", file );
+        return XR_SUCCESS;
+    }
+
     Logging::Inf( "Loading vegetation" );
 
     // Reset first
@@ -6834,6 +6841,7 @@ XRESULT GothicAPI::LoadVegetation( const std::string& file ) {
     }
 
     vdfsFile->Close();
+    LoadedVegetationFile = file;
 
     return XR_SUCCESS;
 }

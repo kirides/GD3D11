@@ -313,6 +313,7 @@ extern "C" void WINAPI LoadMenuSettings(char* menuSettingsFile) {
 }
 
 extern "C" void WINAPI LoadCustomZENResources() {
+    Engine::GAPI->ResetVegetation();   // an explicit reload always rereads the .veg
     Engine::GAPI->LoadCustomZENResources();
 }
 
