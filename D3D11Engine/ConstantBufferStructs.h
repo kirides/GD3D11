@@ -243,6 +243,9 @@ struct HDRSettingsConstantBuffer {
     float HDR_LumWhite;
     float HDR_Threshold;
     float HDR_BloomStrength;
+    float HDR_AutoExposureDarkCap;   // Shaders/include/AutoExposure.h
+    float HDR_SubCamera;             // light the _SUB fog zones leave at the camera
+    float HDR_Pad[2];
 };
 
 struct ViewportInfoConstantBuffer {

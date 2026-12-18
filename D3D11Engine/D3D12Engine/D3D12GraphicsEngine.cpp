@@ -45,6 +45,7 @@ using Microsoft::WRL::ComPtr;
 #include "../TextureStreamer.h"
 #include "../TextureLoadPriority.h"
 #include "../RHI/GpuDebug.h"
+#include "../FogZones.h"
 #include "D3D12MeshArena.h"
 #include "D3D12RayTracing.h"
 #include "D3D12GeometryStreams.h"
@@ -2001,6 +2002,8 @@ D3D12GraphicsEngine::TonemapRootConstants D3D12GraphicsEngine::MakeTonemapConsta
 	c.AutoExposureStrength = std::clamp( s.AutoExposureStrength, 0.0f, 1.0f );
 	c.AutoExposureMin = std::max( s.AutoExposureMin, 0.0f );
 	c.AutoExposureMax = std::max( s.AutoExposureMax, c.AutoExposureMin );
+	c.AutoExposureDarkCap = std::max( s.AutoExposureDarkCap, 1.0f );
+	c.SubCamera = FogZones::SubLightAtCamera();
 	c.LumWhite = s.HDRLumWhite;
 	c.ToneMapMode = static_cast<UINT>( s.HDRToneMap );
 	c.HdrOutput = hdrOutput ? 1u : 0u;

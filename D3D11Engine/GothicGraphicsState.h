@@ -905,6 +905,7 @@ struct GothicRendererSettings {
         AutoExposureStrength = 0.65f;
         AutoExposureMin = 0.5f;
         AutoExposureMax = 2.0f;
+        AutoExposureDarkCap = 2.0f;
         AutoExposureSpeed = 0.5f;
 
         WireframeVobs = false;
@@ -1545,6 +1546,9 @@ struct GothicRendererSettings {
     // in CS_LumReduce, are what cap how far a dark scene can be lifted (or a bright one pulled down).
     float AutoExposureMin;
     float AutoExposureMax;
+    // A scene metering darker than the target by more than this factor is not brightened any further, so unlit
+    // places stay dark (Shaders/include/AutoExposure.h, D3D12 and D3D11 HDR). _SUB fog zones are never re-brightened.
+    float AutoExposureDarkCap;
     // Adaptation rate (Pattanaik tau) used by CS_LumAdapt's exponential blend toward the new measurement.
     // Higher = the eye adjusts faster; lower = a longer, more cinematic transition walking into a cave.
     float AutoExposureSpeed;

@@ -312,6 +312,11 @@ float FillSubSlots( const XMFLOAT3& camPos, XMFLOAT4* centerAmount, XMFLOAT4* in
     return cameraLight;
 }
 
+float SubLightAtCamera() {
+    XMFLOAT4 centerAmount[kFogZoneMaxSub], invRadiusInner[kFogZoneMaxSub];
+    return FillSubSlots( Engine::GAPI->GetCameraPosition(), centerAmount, invRadiusInner );
+}
+
 uint32_t FillConstants( FogZoneConstantBuffer& cb ) {
     const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
     GSky* sky = Engine::GAPI->GetSky();

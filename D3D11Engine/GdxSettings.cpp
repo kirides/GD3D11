@@ -299,6 +299,7 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_FLOAT( AutoExposureStrength ).Range( 0.0f, 1.0f );
     GDX_FLOAT( AutoExposureMin ).Range( 0.0f, 8.0f );
     GDX_FLOAT( AutoExposureMax ).Range( 0.0f, 8.0f );
+    GDX_FLOAT( AutoExposureDarkCap ).Range( 1.0f, 16.0f );
     GDX_FLOAT( AutoExposureSpeed );
     GDX_FLOAT( BloomThreshold );
     GDX_FLOAT( BloomStrength );

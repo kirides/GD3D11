@@ -11,12 +11,27 @@ cbuffer HDR_Settings : register(b0)
 	float HDR_LumWhite;
 	float HDR_Threshold;
 	float HDR_BloomStrength;
+	float HDR_AutoExposureDarkCap;
+	float HDR_SubCamera;
+	float2 HDR_Pad;
 };
+
+#include "include/AutoExposure.h"
+
+// Darkest meter reading of an open daylit scene (measured); the dark cap counts from it, as D3D12's counts from its target
+static const float HDR_DAYLIGHT_LUM = 0.2f;
+
+// The adapted average luminance, limited like D3D12's (include/AutoExposure.h)
+float HDR_AverageLum(Texture2D lumTex, SamplerState samplerState)
+{
+	float lum = lumTex.SampleLevel(samplerState, float2(0.5f, 0.5f), 9).r;
+	return LimitMeteredLuminance(lum, HDR_DAYLIGHT_LUM, HDR_AutoExposureDarkCap, HDR_SubCamera);
+}
 
 float3 ToneMap_Reinhard(float3 vColor, Texture2D lumTex, SamplerState samplerState)
 {
 	// Get the calculated average luminance
-	float fLumAvg = lumTex.SampleLevel(samplerState, float2(0.5f, 0.5f), 9).r;
+	float fLumAvg = HDR_AverageLum(lumTex, samplerState);
 
 	// Calculate the luminance of the current pixel
 	float fLumPixel = dot(vColor, LUM_CONVERT); //?.
@@ -33,7 +48,7 @@ float3 ToneMap_Reinhard(float3 vColor, Texture2D lumTex, SamplerState samplerSta
 float3 ToneMap_jafEq4(float3 vColor, Texture2D lumTex, SamplerState samplerState)
 {
 	// Get the calculated average luminance
-	float fLumAvg = lumTex.SampleLevel(samplerState, float2(0.5f, 0.5f), 9).r;
+	float fLumAvg = HDR_AverageLum(lumTex, samplerState);
 
 	// Calculate the luminance of the current pixel
 	float fLumPixel = dot(vColor, LUM_CONVERT);
@@ -63,7 +78,7 @@ float3 Uncharted2TonemapOperator(float3 x)
 
 float3 Uncharted2Tonemap(float3 vColor, Texture2D lumTex, SamplerState samplerState) : COLOR
 {
-	float fLumAvg = lumTex.SampleLevel(samplerState, float2(0.5f, 0.5f), 9).r;
+	float fLumAvg = HDR_AverageLum(lumTex, samplerState);
 	
 	vColor *= (HDR_MiddleGray / fLumAvg);  // Exposure Adjustment
 
@@ -93,7 +108,7 @@ float3 ACESFilmTonemap(float3 vColor, Texture2D lumTex, SamplerState samplerStat
 {
 	float3 LUM_CONVERT  = float3(0.2125f, 0.7154f, 0.0721f);
 	
-	float fLumAvg = lumTex.SampleLevel(samplerState, float2(0.5f, 0.5f), 9).r;
+	float fLumAvg = HDR_AverageLum(lumTex, samplerState);
 	
 	// Calculate the luminance of the current pixel
 	float fLumPixel = dot(vColor, LUM_CONVERT);
@@ -129,7 +144,7 @@ float3 PerceptualQuantizerTonemapOperator(float3 x) //broken with gray color
 
 float3 PerceptualQuantizerTonemap(float3 vColor, Texture2D lumTex, SamplerState samplerState) : COLOR //broken with gray color
 {
-	float fLumAvg = lumTex.SampleLevel(samplerState, float2(0.5f, 0.5f), 9).r;
+	float fLumAvg = HDR_AverageLum(lumTex, samplerState);
 	
 	vColor *= (HDR_MiddleGray / fLumAvg);  // Exposure Adjustment
 
@@ -145,7 +160,7 @@ float3 PerceptualQuantizerTonemap(float3 vColor, Texture2D lumTex, SamplerState 
 float3 ToneMap_Simple(float3 vColor, Texture2D lumTex, SamplerState samplerState)
 {
 	// Get the calculated average luminance
-	float fLumAvg = lumTex.SampleLevel(samplerState, float2(0.5f, 0.5f), 9).r;
+	float fLumAvg = HDR_AverageLum(lumTex, samplerState);
 	
 	vColor *= HDR_MiddleGray/(fLumAvg + 0.001f);
 	vColor /= (1.0f + vColor);
@@ -196,7 +211,7 @@ float3 ACESFittedTonemapOperator(float3 color)
 
 float3 ACESFittedTonemap(float3 vColor, Texture2D lumTex, SamplerState samplerState) : COLOR
 {	
-	float fLumAvg = lumTex.SampleLevel(samplerState, float2(0.5f, 0.5f), 9).r;
+	float fLumAvg = HDR_AverageLum(lumTex, samplerState);
 	
 	vColor *= (HDR_MiddleGray / fLumAvg);  // Exposure Adjustment
 
@@ -242,7 +257,7 @@ float3 AgXTonemapOperator(float3 color)
 // Returns display-encoded (gamma 1/2.2) like jafEq4; PS_PFX_HDR re-linearizes with pow(2.2).
 float3 AgXTonemap(float3 vColor, Texture2D lumTex, SamplerState samplerState)
 {
-	float fLumAvg = lumTex.SampleLevel(samplerState, float2(0.5f, 0.5f), 9).r;
+	float fLumAvg = HDR_AverageLum(lumTex, samplerState);
 
 	vColor *= (HDR_MiddleGray / fLumAvg);  // Exposure Adjustment
 

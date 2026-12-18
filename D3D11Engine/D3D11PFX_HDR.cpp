@@ -9,6 +9,7 @@
 #include "D3D11PShader.h"
 #include "ConstantBufferStructs.h"
 #include "GothicAPI.h"
+#include "FogZones.h"
 #include "TexturePool.h"
 
 const int LUM_SIZE = 512;
@@ -66,7 +67,9 @@ XRESULT D3D11PFX_HDR::Render( ID3D11RenderTargetView* output, ID3D11ShaderResour
     auto hps = engine->GetShaderManager().GetPShader( PShaderID::PS_PFX_HDR );
     hps->Apply();
 
-    HDRSettingsConstantBuffer hcb;
+    HDRSettingsConstantBuffer hcb = {};
+    hcb.HDR_AutoExposureDarkCap = std::max( Engine::GAPI->GetRendererState().RendererSettings.AutoExposureDarkCap, 1.0f );
+    hcb.HDR_SubCamera = FogZones::SubLightAtCamera();
     hcb.HDR_LumWhite = Engine::GAPI->GetRendererState().RendererSettings.HDRLumWhite;
     hcb.HDR_MiddleGray = Engine::GAPI->GetRendererState().RendererSettings.HDRMiddleGray;
     hcb.HDR_Threshold = Engine::GAPI->GetRendererState().RendererSettings.BloomThreshold;
@@ -95,7 +98,9 @@ void D3D11PFX_HDR::CreateBloom( RenderToTextureBuffer* lum, RenderToTextureBuffe
 	auto tonemapPS = engine->GetShaderManager().GetPShader( PShaderID::PS_PFX_Tonemap );
 	tonemapPS->Apply();
 
-	HDRSettingsConstantBuffer hcb;
+	HDRSettingsConstantBuffer hcb = {};
+	hcb.HDR_AutoExposureDarkCap = std::max( Engine::GAPI->GetRendererState().RendererSettings.AutoExposureDarkCap, 1.0f );
+	hcb.HDR_SubCamera = FogZones::SubLightAtCamera();
 	hcb.HDR_LumWhite = Engine::GAPI->GetRendererState().RendererSettings.HDRLumWhite;
 	hcb.HDR_MiddleGray = Engine::GAPI->GetRendererState().RendererSettings.HDRMiddleGray;
 	hcb.HDR_Threshold = Engine::GAPI->GetRendererState().RendererSettings.BloomThreshold;

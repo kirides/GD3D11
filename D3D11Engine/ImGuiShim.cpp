@@ -2086,6 +2086,10 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
         ImGui::SetItemTooltip( "D3D12 only. Upper limit on the exposure multiplier auto-exposure may apply.\n"
                                "This is the hard cap on how far a dark interior can be brightened; lower it\n"
                                "toward 1.0 if caves and nights still read too bright." );
+        ImGui::DragFloat( "AutoExposureDarkCap", &settings.AutoExposureDarkCap, 0.01f, 1.0f, 16.0f, "%.2f" );
+        ImGui::SetItemTooltip( "D3D12 and D3D11 HDR. How much darker than the target a scene may meter and still be\n"
+                               "brightened by auto-exposure; anything darker stays dark. 1 = never brighten dark\n"
+                               "scenes. _SUB fog zones are never brightened back up." );
         ImGui::DragFloat( "AutoExposureSpeed", &settings.AutoExposureSpeed, 0.01f, 0.0f, 8.0f, "%.2f" );
         ImGui::SetItemTooltip( "D3D12 only. How fast the eye adapts to a new brightness (Pattanaik tau).\n"
                                "Higher = snappier, lower = a longer transition when entering a cave." );

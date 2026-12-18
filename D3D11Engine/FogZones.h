@@ -57,6 +57,9 @@ namespace FogZones {
         unused), for every renderer's lit passes. Returns the light they leave at camPos. */
     float FillSubSlots( const DirectX::XMFLOAT3& camPos, DirectX::XMFLOAT4* centerAmount, DirectX::XMFLOAT4* invRadiusInner );
 
+    /** Light the darkening zones leave at the camera (1 = none, or zones off); auto exposure divides it out. */
+    float SubLightAtCamera();
+
     /** The volume pass constants of this frame for every renderer. Returns the mist zone count; the composite also
         runs with 0 while cb.FZ_SubCamera < 1 (the camera is inside a darkening zone). Leaves FZ_NoiseIndex to the backend. */
     uint32_t FillConstants( FogZoneConstantBuffer& cb );

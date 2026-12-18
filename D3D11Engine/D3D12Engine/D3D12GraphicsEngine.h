@@ -408,7 +408,9 @@ private:
         // RendererSettings.BrightnessValue / .GammaValue — D3D11 applies these in its final swapchain blit.
         float Brightness; float Gamma;
         // Bloom folded into the resolve (RenderBloom): the pyramid's final level, added before exposure. 0 = none.
-        float BloomIntensity; UINT BloomIndex; UINT _pad[3];
+        float BloomIntensity; UINT BloomIndex;
+        // Shaders/include/AutoExposure.h: dark-scene boost limit, _SUB fog zone light at the camera
+        float AutoExposureDarkCap; float SubCamera; UINT _pad;
     };
     static constexpr UINT kTonemapRootConstantCount = sizeof( TonemapRootConstants ) / sizeof( UINT );
     TonemapRootConstants MakeTonemapConstants( bool hdrOutput, bool applyDisplayCorrection ) const;

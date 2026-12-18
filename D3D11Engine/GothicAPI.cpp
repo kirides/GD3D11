@@ -6833,6 +6833,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "General", "AutoExposureStrength", to_string_locale_independent( s.AutoExposureStrength ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "AutoExposureMin", to_string_locale_independent( s.AutoExposureMin ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "AutoExposureMax", to_string_locale_independent( s.AutoExposureMax ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "General", "AutoExposureDarkCap", float_to_string( s.AutoExposureDarkCap, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "AutoExposureSpeed", to_string_locale_independent( s.AutoExposureSpeed ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "BloomThreshold", float_to_string( s.BloomThreshold, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "BloomStrength", float_to_string( s.BloomStrength, 2 ).c_str(), ini.c_str() );
@@ -7143,6 +7144,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.AutoExposureStrength = GetPrivateProfileFloatA( "General", "AutoExposureStrength", ds.AutoExposureStrength, ini );
         s.AutoExposureMin = GetPrivateProfileFloatA( "General", "AutoExposureMin", ds.AutoExposureMin, ini );
         s.AutoExposureMax = GetPrivateProfileFloatA( "General", "AutoExposureMax", ds.AutoExposureMax, ini );
+        s.AutoExposureDarkCap = std::clamp( GetPrivateProfileFloatA( "General", "AutoExposureDarkCap", ds.AutoExposureDarkCap, ini.c_str() ), 1.0f, 16.0f );
         s.AutoExposureSpeed = GetPrivateProfileFloatA( "General", "AutoExposureSpeed", ds.AutoExposureSpeed, ini );
         s.BloomThreshold = GetPrivateProfileFloatA( "General", "BloomThreshold", ds.BloomThreshold, ini );
         s.BloomStrength = GetPrivateProfileFloatA( "General", "BloomStrength", ds.BloomStrength, ini );

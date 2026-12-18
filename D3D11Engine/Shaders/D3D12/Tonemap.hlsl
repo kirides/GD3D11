@@ -12,8 +12,11 @@ cbuffer TonemapCB : register(b0)
     // where there is no UI to include. Both 1.0 on the on-screen path, which skips the branch below entirely.
     float Brightness; float Gamma;
     // Bloom folded in here instead of added onto the scene colour (D3D12PostFX.cpp RenderBloom); 0 = none.
-    float BloomIntensity; uint BloomIndex; uint3 _pad;
+    float BloomIntensity; uint BloomIndex;
+    // include/AutoExposure.h: dark-scene boost limit and the _SUB fog zone light at the camera
+    float AutoExposureDarkCap; float SubCamera; uint _pad;
 };
+#include "../include/AutoExposure.h"
 Texture2D    SceneHDR : register(t0);
 SamplerState smp      : register(s0);
 // Dynamic exposure (CS_LumReduce/CS_LumAdapt): [0] = this frame's temporally-adapted average scene luminance.
@@ -205,7 +208,7 @@ float4 PSTonemap( VS_OUT i ) : SV_TARGET
 {
     // clamp guards the rare frame where CS_LumAdapt hasn't run yet (partial-sum buffer alloc failure on a
     // resize) and the buffer still holds its D3D12MA DEFAULT_POOLS_NOT_ZEROED creation-time content.
-    float lum = clamp( AdaptedLum[0], 1e-4, 1e4 );
+    float lum = LimitMeteredLuminance( clamp( AdaptedLum[0], 1e-4, 1e4 ), max( MiddleGray, 1e-6 ), AutoExposureDarkCap, SubCamera );
 
     // Auto-exposure, bounded. `MiddleGray/lum` alone is a FULL normalization: it maps whatever the scene happens
     // to average onto the target, so an unlit cave comes out exactly as bright as open daylight. Raising that
