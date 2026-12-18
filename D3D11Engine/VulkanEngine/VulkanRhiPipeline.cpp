@@ -653,8 +653,7 @@ namespace VulkanRhi {
         }
         if ( m_Caps.PushLayouts ) {
             for ( uint32_t i = 0; i < rs->m_Params.size() && i < 32; ++i ) {
-                // A per-draw block without a header slot works as a uniform buffer, but ExecuteIndirect then replays
-                // its draws one by one (CommandListImpl::ExecuteIndirect): give it a slot.
+                // A per-draw block without a header slot works as a uniform buffer, a descriptor write per draw: give it a slot.
                 if ( ( perDrawConstants & ( 1u << i ) ) && isConstants( i ) && !hasFixedOffset( i ) )
                     Logging::Wrn( "Vulkan: root signature '{}' parameter {} is set per draw but has no push slot in a layout header; "
                         "it is a uniform buffer.", name, i );
@@ -799,22 +798,9 @@ namespace VulkanRhi {
                 const bool instanced = e.InputSlotClass == D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA;
                 vbBindings.push_back( { e.InputSlot, 0, instanced ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX } );
                 // UINT_MAX = "one element for the whole draw" (the element at StartInstanceLocation): divisor 0 here.
-                // Without zero-divisor support such a stream would advance per instance, so the pipeline fails instead.
-                if ( instanced && e.InstanceDataStepRate == UINT_MAX ) {
-                    if ( !VkCaps().InstanceDivisor || !VkCaps().InstanceDivisorZero ) {
-                        Logging::Wrn( "Vulkan: a per-draw instance stream (slot {}) needs a zero vertex-attribute divisor; pipeline refused.", e.InputSlot );
-                        return E_NOTIMPL;
-                    }
-                    divisors.push_back( { e.InputSlot, 0u } );
-                } else if ( instanced && e.InstanceDataStepRate != 1 ) {
-                    const bool ok = VkCaps().InstanceDivisor && ( e.InstanceDataStepRate || VkCaps().InstanceDivisorZero );
-                    if ( ok ) {
-                        divisors.push_back( { e.InputSlot, e.InstanceDataStepRate } );
-                    } else {
-                        Logging::Wrn( "Vulkan: instance step rate {} on slot {} is unsupported here; the stream advances every instance.",
-                            e.InstanceDataStepRate, e.InputSlot );
-                    }
-                }
+                // The divisor, zero included, is a device requirement (CheckRequirements).
+                if ( instanced && e.InstanceDataStepRate != 1 )
+                    divisors.push_back( { e.InputSlot, e.InstanceDataStepRate == UINT_MAX ? 0u : e.InstanceDataStepRate } );
             }
             const int location = LocationOf( vsInfo, e.SemanticName, e.SemanticIndex );
             if ( location < 0 ) continue;   // not consumed by the shader
@@ -1072,11 +1058,16 @@ namespace VulkanRhi {
     HRESULT DeviceImpl::CreateCommandSignature( const D3D12_COMMAND_SIGNATURE_DESC* desc, Rhi::RootSignature* rootSig,
         Rhi::CommandSignature** outSig ) {
         if ( !desc || !outSig ) return E_INVALIDARG;
+        // Draw-only or dispatch-only (include/WorldCmdStream.hlsl): per-draw root arguments have no Vulkan equivalent.
+        const D3D12_INDIRECT_ARGUMENT_TYPE type = desc->NumArgumentDescs == 1 ? desc->pArgumentDescs[0].Type : D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
+        if ( type != D3D12_INDIRECT_ARGUMENT_TYPE_DRAW && type != D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED && type != D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH ) {
+            Logging::Err( "Vulkan: command signatures take one draw or dispatch argument (got {} arguments).", desc->NumArgumentDescs );
+            return E_INVALIDARG;
+        }
         ComPtr<CommandSignatureImpl> sig;
         sig.Attach( new CommandSignatureImpl( this ) );
         sig->m_Stride = desc->ByteStride;
         sig->m_Args.assign( desc->pArgumentDescs, desc->pArgumentDescs + desc->NumArgumentDescs );
-        sig->m_RootSig = static_cast<RootSignatureImpl*>( rootSig );
         *outSig = sig.Detach();
         return S_OK;
     }

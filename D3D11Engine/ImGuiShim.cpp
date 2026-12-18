@@ -1960,9 +1960,6 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
         if ( const TextureLoadPriority::Stats tl = TextureLoadPriority::GetStats(); tl.LoadedTotal ) {
             ImGui::Text( "texture loads %llu, %u waiting, %.2f ms average", tl.LoadedTotal, tl.DeferredFrame, tl.AvgLoadMs );
         }
-        ImGui::Checkbox( "Vertex pulling (world mesh)", &settings.VertexPulling );
-        ImGui::SetItemTooltip( "D3D12/Vulkan: read the world mesh vertices in the vertex shader instead of through the\n"
-            "input assembler, in every pass that draws it. Temporary A/B toggle; live, applies next frame." );
         // Both of these only describe the CPU deform, which the fold replaces outright.
         ImGui::BeginDisabled( MorphGpu::IsActive() );
         ImGui::Checkbox( "Reimplemented morph blend", &settings.UseReimplementedMorphBlend );

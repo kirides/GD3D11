@@ -108,8 +108,7 @@ namespace VulkanRhi {
 
     /** CPU-side recording counters; command lists add theirs at Close and the swapchain logs them per frame. */
     struct RecordStats {
-        uint32_t Draws = 0;      // draws reaching the command buffer, replayed ones included
-        uint32_t Replayed = 0;   // ExecuteIndirect commands replayed on the CPU
+        uint32_t Draws = 0;      // draws reaching the command buffer
         uint32_t Pushes = 0;     // vkCmdPushDescriptorSetKHR calls
         uint32_t Writes = 0;     // descriptors those pushes wrote
         uint32_t Scopes = 0;     // vkCmdBeginRendering calls
@@ -123,11 +122,10 @@ namespace VulkanRhi {
         uint32_t WritesRootCbv = 0;       // root CBVs, root SRV/UAVs, descriptor table slots
         uint32_t WritesRootBuffer = 0;
         uint32_t WritesTable = 0;
-        int64_t IndirectTicks = 0;     // QPC ticks inside ExecuteIndirect, CPU replay included
+        int64_t IndirectTicks = 0;     // QPC ticks inside ExecuteIndirect
         int64_t DrawTicks = 0;         // inside direct draws and dispatches
         int64_t PushTicks = 0;         // inside vkCmdPushDescriptorSetKHR
         int64_t DriverDrawTicks = 0;   // inside the vkCmdDraw*/vkCmdDispatch* calls
-        uint32_t HostMirrors = 0;      // buffer copies tracked for a CPU replay of their indirect arguments
     };
 
     /** -VKLOWERLOG: one command list's use of one root-constant parameter, merged into the device at Close. */
@@ -181,13 +179,6 @@ namespace VulkanRhi {
         VkImageView GetView( const ViewKey& key );
         /** Drops every cached view (swapchain images that were rebuilt). */
         void ReleaseViews();
-        /** CPU address of a host-visible buffer, mapped on first use and kept; null for device-local memory. */
-        const uint8_t* HostPointer();
-        /** Device-local buffers: the host buffer the last recorded copy filled [dstOffset, +size) from (null clears).
-            Kept only for m_ReplayArgs buffers: the mirror holds its source alive. */
-        void SetHostMirror( ResourceImpl* source, UINT64 srcOffset, UINT64 dstOffset, UINT64 size );
-        /** Host bytes behind `offset` per that copy, and how many follow; false if no mirror covers it. */
-        bool MirroredHostPointer( UINT64 offset, const uint8_t*& outData, UINT64& outAvailable );
         /** Adds the allocation's size to the -VKMEMLOG live bytes of its heap type. */
         void TrackBytes( VmaAllocator allocator, D3D12_HEAP_TYPE heap ) {
             VmaAllocationInfo info = {};
@@ -204,9 +195,6 @@ namespace VulkanRhi {
         VkBuffer m_Buffer = VK_NULL_HANDLE;
         VkDeviceSize m_Size = 0;
         VkDeviceAddress m_DeviceAddress = 0;   // with descriptor heaps only
-        /** Was the argument buffer of an ExecuteIndirect with per-draw root arguments (CPU replay): copies into it
-            from then on keep a host mirror for the replay. */
-        std::atomic<bool> m_ReplayArgs{ false };
         uint32_t m_BufferId = 0;
         D3D12_GPU_VIRTUAL_ADDRESS m_Va = 0;
         VkImage m_Image = VK_NULL_HANDLE;
@@ -230,12 +218,7 @@ namespace VulkanRhi {
     private:
         std::mutex m_ViewMutex;
         std::vector<std::pair<ViewKey, VkImageView>> m_Views;
-        std::atomic<uint8_t*> m_HostPointer{ nullptr };
         std::atomic<uint32_t> m_MapCount{ 0 };   // outstanding Map() calls; D3D12 may release a mapped resource
-        ComPtr<ResourceImpl> m_MirrorSource;   // guarded by m_ViewMutex, like the three below
-        UINT64 m_MirrorSrcOffset = 0;
-        UINT64 m_MirrorDstOffset = 0;
-        UINT64 m_MirrorSize = 0;
         LiveTag<Live::Resource> m_LiveTag;
     public:
         int64_t m_LiveBytes = 0;     // added to g_LiveBytes[m_LiveSlot] at creation, taken off on release
@@ -387,8 +370,7 @@ namespace VulkanRhi {
 
         DeviceImpl* m_Device;
         UINT m_Stride = 0;
-        std::vector<D3D12_INDIRECT_ARGUMENT_DESC> m_Args;
-        ComPtr<RootSignatureImpl> m_RootSig;
+        std::vector<D3D12_INDIRECT_ARGUMENT_DESC> m_Args;   // exactly one: a draw, an indexed draw or a dispatch
 
         LiveTag<Live::CommandSignature> m_LiveTag;
     };

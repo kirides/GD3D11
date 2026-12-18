@@ -85,7 +85,7 @@ namespace {
     }
 
     /** -VKOFF=name[,name...]: pretend an optional feature is missing, to test the fallbacks on any GPU. Names:
-        safe (only required extensions), mutable, fp16, heapubo, nulldesc, sparse, eds3, divisor, m5, swapm1,
+        safe (only required extensions), mutable, fp16, heapubo, nulldesc, sparse, eds3, m5, swapm1,
         budget, fault, timestamps, push128 (128 push-constant bytes, the spec minimum). */
     bool FeatureOff( const char* name ) {
         static const std::string list = [] {
@@ -492,6 +492,10 @@ namespace {
         require( info.GraphicsFamily != UINT32_MAX, "a graphics+compute queue that can present to a window" );
         require( info.Has( VK_KHR_SWAPCHAIN_EXTENSION_NAME ), VK_KHR_SWAPCHAIN_EXTENSION_NAME );
         require( info.PushDescriptors(), "push descriptors (Vulkan 1.4 or " VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME ")" );
+        // Indirect draws take their per-draw data from a command stream that holds one element per draw (VOB and cube commands).
+        require( info.DivisorCore() ? info.Features14.vertexAttributeInstanceRateZeroDivisor == VK_TRUE
+                                    : info.DivisorExtension && info.Divisor.vertexAttributeInstanceRateDivisor && info.Divisor.vertexAttributeInstanceRateZeroDivisor,
+            "vertexAttributeInstanceRateZeroDivisor (Vulkan 1.4 or VK_KHR/EXT_vertex_attribute_divisor)" );
         // Mutable descriptors (VK_EXT_mutable_descriptor_type) and shaderFloat16 are optional: without them the bindless
         // heap is one array per descriptor type and shaders compile without 16-bit types (GTX 10xx and older).
 
@@ -1073,11 +1077,9 @@ bool VulkanDevice::Init() {
         heapFeatures.descriptorHeap = VK_TRUE;
         VkPhysicalDeviceShaderUntypedPointersFeaturesKHR untypedPointers = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_UNTYPED_POINTERS_FEATURES_KHR };
         untypedPointers.shaderUntypedPointers = VK_TRUE;
-        const bool noDivisor = FeatureOff( "divisor" );
-        m_Caps.InstanceDivisor = !noDivisor && ( ( !safe && divisorCore )
-            || enableIf( !safe && info->DivisorExtension && info->Divisor.vertexAttributeInstanceRateDivisor, info->DivisorExtension ) );
-        m_Caps.InstanceDivisorZero = m_Caps.InstanceDivisor && ( ( !safe && divisorCore ) ? info->Features14.vertexAttributeInstanceRateZeroDivisor
-            : info->Divisor.vertexAttributeInstanceRateZeroDivisor );
+        // Required (CheckRequirements), zero divisor included.
+        m_Caps.InstanceDivisor = divisorCore || enableIf( info->DivisorExtension != nullptr, info->DivisorExtension );
+        m_Caps.InstanceDivisorZero = m_Caps.InstanceDivisor;
         VkPhysicalDeviceVertexAttributeDivisorFeaturesKHR divisor = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_KHR };
         divisor.vertexAttributeInstanceRateDivisor = m_Caps.InstanceDivisor;
         divisor.vertexAttributeInstanceRateZeroDivisor = m_Caps.InstanceDivisorZero;

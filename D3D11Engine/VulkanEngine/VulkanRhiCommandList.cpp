@@ -170,8 +170,6 @@ namespace VulkanRhi {
         /** Sets the pipeline's dynamic graphics state, skipping what the command buffer already has. */
         void ApplyDynamicState( const PipelineStateImpl& pso );
         bool PrepareDraw();
-        void ReplayIndirect( const CommandSignatureImpl& s, UINT maxCount, ResourceImpl* args, UINT64 argOffset,
-            ResourceImpl* count, UINT64 countOffset );
 
         void BeginRenderingScope( const Descriptor* colors, uint32_t colorCount, const Descriptor* depth,
             const VkAttachmentLoadOp* colorLoad, const VkClearValue* colorClear, VkAttachmentLoadOp depthLoad,
@@ -267,11 +265,7 @@ namespace VulkanRhi {
         static constexpr size_t kMaxUboCopies = 4096;
         bool UploadConstUbo( const uint32_t* data, uint32_t dwords, VkDeviceSize size, VkDeviceSize align, VkBuffer& buffer,
             VkDeviceSize& offset, VkDeviceAddress* address = nullptr );
-        std::vector<uint8_t> m_ReplayScratch;   // ExecuteIndirect commands copied out of host memory; grows only
         LiveTag<Live::CommandList> m_LiveTag;
-        bool m_InIndirect = false;     // draws replayed by ExecuteIndirect count as its time
-        int64_t m_UntimedTicks = 0;
-        bool m_LoggedIndirect = false;
         bool m_LoggedBinding = false;
     };
 
@@ -959,7 +953,7 @@ namespace VulkanRhi {
     }
 
     void CommandListImpl::DrawInstanced( UINT vertexCount, UINT instanceCount, UINT startVertex, UINT startInstance ) {
-        TickScope timer( m_InIndirect ? m_UntimedTicks : m_Stats.DrawTicks );
+        TickScope timer( m_Stats.DrawTicks );
         if ( !PrepareDraw() ) return;
         const DrawCrumb crumb( m_Device, m_Cmd, m_Gfx.Pso );
         TickScope driver( m_Stats.DriverDrawTicks );
@@ -967,7 +961,7 @@ namespace VulkanRhi {
     }
 
     void CommandListImpl::DrawIndexedInstanced( UINT indexCount, UINT instanceCount, UINT startIndex, INT baseVertex, UINT startInstance ) {
-        TickScope timer( m_InIndirect ? m_UntimedTicks : m_Stats.DrawTicks );
+        TickScope timer( m_Stats.DrawTicks );
         if ( !PrepareDraw() ) return;
         const DrawCrumb crumb( m_Device, m_Cmd, m_Gfx.Pso );
         TickScope driver( m_Stats.DriverDrawTicks );
@@ -975,7 +969,7 @@ namespace VulkanRhi {
     }
 
     void CommandListImpl::Dispatch( UINT x, UINT y, UINT z ) {
-        TickScope timer( m_InIndirect ? m_UntimedTicks : m_Stats.DrawTicks );
+        TickScope timer( m_Stats.DrawTicks );
         EndRenderingScope();
         if ( !FlushBindings( m_Compute, VK_PIPELINE_BIND_POINT_COMPUTE ) ) return;
         const DrawCrumb crumb( m_Device, m_Cmd, m_Compute.Pso );
@@ -990,18 +984,9 @@ namespace VulkanRhi {
         ResourceImpl* countBuf = ToImpl( count );
         if ( !s || !argBuf || !argBuf->m_Buffer ) return;
         TickScope timer( m_Stats.IndirectTicks );
-        // CPU replay crumbs each draw too; this one names the batch and covers native indirect.
         const bool dispatch = !s->m_Args.empty() && s->m_Args.back().Type == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
         const DrawCrumb crumb( m_Device, m_Cmd, dispatch ? m_Compute.Pso : m_Gfx.Pso );
-        m_InIndirect = true;
-        struct Leave { bool& Flag; ~Leave() { Flag = false; } } leave{ m_InIndirect };
-        // Draw-only signatures (the renderer's GPU-driven passes, include/WorldCmdStream.hlsl) map to the native
-        // indirect draws below. Per-draw root arguments are a D3D12-only feature: the fallback paths that still
-        // use them replay on the CPU.
-        if ( s->m_Args.size() != 1 ) {
-            ReplayIndirect( *s, maxCount, argBuf, argOffset, countBuf, countOffset );
-            return;
-        }
+        // Draw-only and dispatch-only signatures (CreateCommandSignature takes no others) map to the native indirect calls.
         TickScope driver( m_Stats.DriverDrawTicks );
         switch ( s->m_Args[0].Type ) {
         case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED:
@@ -1022,128 +1007,6 @@ namespace VulkanRhi {
             break;
         }
     }
-
-    void CommandListImpl::ReplayIndirect( const CommandSignatureImpl& s, UINT maxCount, ResourceImpl* args, UINT64 argOffset,
-        ResourceImpl* count, UINT64 countOffset ) {
-        // Per-draw root arguments have no core Vulkan equivalent: CPU-written commands are read back at record time
-        // and replayed. A device-local copy replays from its host source, drawing from the GPU buffer (the cull patches it).
-        // Copies keep that host source only once the buffer has been replayed from (m_ReplayArgs), so the first
-        // replay of a device-local buffer has nothing to read and skips.
-        const bool firstReplay = !args->m_ReplayArgs.exchange( true, std::memory_order_relaxed );
-        const uint8_t* cmds = nullptr;
-        UINT64 available = 0;
-        bool gpuDraws = false;
-        if ( const uint8_t* host = args->HostPointer() ) {
-            cmds = host + argOffset;
-            available = args->m_Size > argOffset ? args->m_Size - argOffset : 0;
-        } else {
-            gpuDraws = args->MirroredHostPointer( argOffset, cmds, available );
-        }
-        const uint8_t* countPtr = count ? count->HostPointer() : nullptr;
-        if ( !cmds || ( count && !countPtr ) ) {
-            if ( !m_LoggedIndirect && !( firstReplay && !cmds ) ) {
-                m_LoggedIndirect = true;
-                Logging::Wrn( "Vulkan: ExecuteIndirect with per-draw root arguments in GPU-only memory fell back to CPU replay; skipped." );
-            }
-            return;
-        }
-        UINT n = maxCount;
-        if ( countPtr && countOffset + sizeof( UINT ) <= count->m_Size ) {
-            UINT gpuCount = 0;
-            std::memcpy( &gpuCount, countPtr + countOffset, sizeof( gpuCount ) );
-            n = std::min( n, gpuCount );
-        }
-        // One bulk read into cached memory; host-visible memory may be write-combined, where small reads crawl.
-        const size_t bytes = static_cast<size_t>( std::min<UINT64>( available, static_cast<UINT64>( n ) * s.m_Stride ) );
-        if ( m_ReplayScratch.size() < bytes ) m_ReplayScratch.resize( bytes );
-        std::memcpy( m_ReplayScratch.data(), cmds, bytes );
-        cmds = m_ReplayScratch.data();
-        available = bytes;
-        const bool compute = s.m_Args.back().Type == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
-        BindState& b = compute ? m_Compute : m_Gfx;
-        for ( UINT i = 0; i < n; ++i ) {
-            const UINT64 at = static_cast<UINT64>( i ) * s.m_Stride;
-            if ( at + s.m_Stride > available ) break;
-            ++m_Stats.Replayed;
-            const uint8_t* cmd = cmds + at;
-            const uint8_t* p = cmd;
-            const VkDeviceSize gpuAt = argOffset + at;   // this command inside the GPU buffer
-            for ( const D3D12_INDIRECT_ARGUMENT_DESC& a : s.m_Args ) {
-                switch ( a.Type ) {
-                case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT:
-                    SetConstants( b, a.Constant.RootParameterIndex, a.Constant.Num32BitValuesToSet, p, a.Constant.DestOffsetIn32BitValues );
-                    p += a.Constant.Num32BitValuesToSet * sizeof( uint32_t );
-                    break;
-                case D3D12_INDIRECT_ARGUMENT_TYPE_VERTEX_BUFFER_VIEW: {
-                    D3D12_VERTEX_BUFFER_VIEW v;
-                    std::memcpy( &v, p, sizeof( v ) );
-                    IASetVertexBuffers( a.VertexBuffer.Slot, 1, &v );
-                    p += sizeof( v );
-                    break;
-                }
-                case D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW: {
-                    D3D12_INDEX_BUFFER_VIEW v;
-                    std::memcpy( &v, p, sizeof( v ) );
-                    IASetIndexBuffer( &v );
-                    p += sizeof( v );
-                    break;
-                }
-                case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT_BUFFER_VIEW:
-                case D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW:
-                case D3D12_INDIRECT_ARGUMENT_TYPE_UNORDERED_ACCESS_VIEW: {
-                    D3D12_GPU_VIRTUAL_ADDRESS va;
-                    std::memcpy( &va, p, sizeof( va ) );
-                    // The three views share the RootParameterIndex position in the union.
-                    SetRootVa( b, a.ConstantBufferView.RootParameterIndex, va );
-                    p += sizeof( va );
-                    break;
-                }
-                case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED: {
-                    D3D12_DRAW_INDEXED_ARGUMENTS d;
-                    std::memcpy( &d, p, sizeof( d ) );
-                    if ( gpuDraws ) {
-                        if ( PrepareDraw() ) {
-                            TickScope driver( m_Stats.DriverDrawTicks );
-                            vkCmdDrawIndexedIndirect( m_Cmd, args->m_Buffer, gpuAt + ( p - cmd ), 1, sizeof( VkDrawIndexedIndirectCommand ) );
-                        }
-                    } else if ( d.IndexCountPerInstance && d.InstanceCount ) {
-                        DrawIndexedInstanced( d.IndexCountPerInstance, d.InstanceCount, d.StartIndexLocation, d.BaseVertexLocation, d.StartInstanceLocation );
-                    }
-                    p += sizeof( d );
-                    break;
-                }
-                case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW: {
-                    D3D12_DRAW_ARGUMENTS d;
-                    std::memcpy( &d, p, sizeof( d ) );
-                    if ( gpuDraws ) {
-                        if ( PrepareDraw() ) vkCmdDrawIndirect( m_Cmd, args->m_Buffer, gpuAt + ( p - cmd ), 1, sizeof( VkDrawIndirectCommand ) );
-                    } else if ( d.VertexCountPerInstance && d.InstanceCount ) {
-                        DrawInstanced( d.VertexCountPerInstance, d.InstanceCount, d.StartVertexLocation, d.StartInstanceLocation );
-                    }
-                    p += sizeof( d );
-                    break;
-                }
-                case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH: {
-                    D3D12_DISPATCH_ARGUMENTS d;
-                    std::memcpy( &d, p, sizeof( d ) );
-                    if ( gpuDraws ) {
-                        EndRenderingScope();
-                        if ( FlushBindings( m_Compute, VK_PIPELINE_BIND_POINT_COMPUTE ) )
-                            vkCmdDispatchIndirect( m_Cmd, args->m_Buffer, gpuAt + ( p - cmd ) );
-                    } else if ( d.ThreadGroupCountX && d.ThreadGroupCountY && d.ThreadGroupCountZ ) {
-                        Dispatch( d.ThreadGroupCountX, d.ThreadGroupCountY, d.ThreadGroupCountZ );
-                    }
-                    p += sizeof( d );
-                    break;
-                }
-                default:
-                    return;
-                }
-            }
-        }
-    }
-
-    // ---- Barriers -------------------------------------------------------------------------------
 
     void CommandListImpl::FlushBarriers( BarrierBatch& batch ) {
         if ( !batch.ImageCount && !batch.HasGlobal ) return;
@@ -1539,12 +1402,6 @@ namespace VulkanRhi {
         EndRenderingScope();
         const VkBufferCopy region = { srcOffset, dstOffset, bytes };
         vkCmdCopyBuffer( m_Cmd, s->m_Buffer, d->m_Buffer, 1, &region );
-        // Staged indirect arguments: a CPU replay reads their root arguments from the host copy. Only buffers a
-        // replay has read keep one; the mirror holds its source buffer alive.
-        if ( d->m_HeapType == D3D12_HEAP_TYPE_DEFAULT && d->m_ReplayArgs.load( std::memory_order_relaxed ) ) {
-            d->SetHostMirror( s->HostPointer() ? s : nullptr, srcOffset, dstOffset, bytes );
-            ++m_Stats.HostMirrors;
-        }
     }
 
     void CommandListImpl::CopyTextureRegionImpl( const Rhi::TextureCopyLocation* dst, UINT dstX, UINT dstY, UINT dstZ,

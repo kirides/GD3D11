@@ -378,8 +378,6 @@ void ImGuiEditorView::RenderWorldTessellationGroup() {
     const auto& rs = Engine::GAPI->GetRendererState().RendererSettings;
     if (!Engine::IsModernBackend()) {
         ImGui::TextWrapped("Needs the D3D12 or Vulkan backend.");
-    } else if (!rs.VertexPulling) {
-        ImGui::TextWrapped("Needs Vertex Pulling to be enabled.");
     } else if (!rs.WorldTessellation) {
         ImGui::TextWrapped("World Tessellation is off in the settings; values are stored but not visible.");
     }

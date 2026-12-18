@@ -220,7 +220,7 @@ bool D3D12GraphicsEngine::EvaluateGpuVobCulling() const {
     // Every stage of the frame has to agree on this (the distance-only collect happens long before the cull
     // dispatch), so it is evaluated ONCE per frame in OnStartWorldRendering and cached in m_GpuVobCullActive.
     if ( !Engine::GAPI->GetRendererState().RendererSettings.GpuVobCulling ) return false;
-    if ( !m_VobCullReady || !m_VobIndirectCmdSig ) return false;
+    if ( !m_VobCullReady || !m_VobDrawOnlyCmdSig ) return false;
     if ( !m_Pipelines.Cull.VobCullPSO || !m_Pipelines.Cull.VobCullNoMotionPSO
         || !m_Pipelines.Cull.VobCullRootSig ) return false;
     if ( !m_Pipelines.Cull.PatchPSO || !m_Pipelines.Cull.PatchRootSig ) return false;
@@ -283,11 +283,11 @@ UINT D3D12GraphicsEngine::GpuSceneOutputOffset() const {
 }
 
 
-void D3D12GraphicsEngine::DrawGpuSceneVobs( bool alphaTested, Rhi::CommandSignature* sig, UINT64 argOffset ) {
+void D3D12GraphicsEngine::DrawGpuSceneVobs( bool alphaTested ) {
     if ( !m_GpuSceneActive || !m_GpuScene->ArgsDrawable ) return;
     const UINT capacity = m_GpuScene->CommandCapacity();
-    m_CmdList->ExecuteIndirect( sig ? sig : m_VobIndirectCmdSig.Get(), capacity, m_GpuScene->Args(),
-        argOffset + ( alphaTested ? static_cast<UINT64>( capacity ) * sizeof( VobDrawCommand ) : 0ull ),
+    m_CmdList->ExecuteIndirect( m_VobDrawOnlyCmdSig.Get(), capacity, m_GpuScene->Args(),
+        offsetof( VobDrawCommand, Draw ) + ( alphaTested ? static_cast<UINT64>( capacity ) * sizeof( VobDrawCommand ) : 0ull ),
         m_GpuScene->ArgCount(), alphaTested ? sizeof( uint32_t ) : 0u );
 }
 
@@ -789,14 +789,14 @@ void D3D12GraphicsEngine::DrawGpuScenePoints( D3D12CmdList& cmdList, UINT view, 
 }
 
 
-void D3D12GraphicsEngine::DrawGpuSceneCasters( D3D12CmdList& cmdList, UINT view, bool alphaTested, bool stream ) const {
+void D3D12GraphicsEngine::DrawGpuSceneCasters( D3D12CmdList& cmdList, UINT view, bool alphaTested ) const {
     const D3D12GpuScene& scene = *m_GpuScene;
     const UINT capacity = scene.CommandCapacity();
     // VOB_CMD_STREAM: the view's region is vertex slot 2 (its command indices count from the region's start) and the
     // draw-only signature reads just the draw.
-    if ( stream ) BindVobCmdStream( cmdList, scene.CasterArgs(), view * scene.CasterArgsStride() );
-    cmdList->ExecuteIndirect( stream ? m_VobDrawOnlyCmdSig.Get() : m_VobIndirectCmdSig.Get(), capacity, scene.CasterArgs(),
-        ( stream ? offsetof( VobDrawCommand, Draw ) : 0ull )
+    BindVobCmdStream( cmdList, scene.CasterArgs(), view * scene.CasterArgsStride() );
+    cmdList->ExecuteIndirect( m_VobDrawOnlyCmdSig.Get(), capacity, scene.CasterArgs(),
+        offsetof( VobDrawCommand, Draw )
         + view * scene.CasterArgsStride() + ( alphaTested ? static_cast<UINT64>( capacity ) * sizeof( VobDrawCommand ) : 0ull ),
         scene.CasterArgCount(), view * D3D12GpuScene::kCasterArgCountStride + ( alphaTested ? sizeof( uint32_t ) : 0u ) );
 }

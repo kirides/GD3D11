@@ -110,36 +110,6 @@ namespace GpuDebug {
     }
     /** D3D12: timestamp queries around the main passes, averages logged every few seconds (D3D12GpuTimers). */
     inline bool GpuTimers() { static const bool s = CommandLineHas( "-GPUTIMERS" ); return s; }
-    /** Timing experiment only, renders WRONG: the main-view opaque world prepass drops its per-draw b6 constants
-        (draw-only signature), so the visibility buffer holds stale draw keys. Measures what the constants cost. */
-    inline bool ExpWorldPrepassNoConstants() { static const bool s = CommandLineHas( "-GPUEXPNOCONST" ); return s; }
-    /** Timing experiment, may drop draws: the GPU world's material ExecuteIndirects use max count 1024 instead of
-        the cluster count. Shows whether their cost follows the max count rather than the commands drawn. */
-    inline bool ExpWorldMaxCount() { static const bool s = CommandLineHas( "-GPUEXPMAXCOUNT" ); return s; }
-    /** A/B switch: the G-buffer / visibility-buffer prepasses draw their opaque prefix through the alpha-clipping
-        pixel shaders again (as before the opaque twins), instead of the clip-free early-depth ones. */
-    /** Timing experiments only, render WRONG materials: the main-view VOB depth prepass drops per-draw constants.
-        -GPUEXPVOBB10 keeps only b10 { VertexBase, InstanceBase } (geometry stays right with vertex pulling);
-        -GPUEXPVOBNOCONST drops all three (draw-only; geometry is right only with [Debug] VertexPulling=0).
-        Shows whether D3D12's cost follows the number of constant arguments or any constant at all. */
-    inline bool ExpVobPrepassB10Only() { static const bool s = CommandLineHas( "-GPUEXPVOBB10" ); return s; }
-    inline bool ExpVobPrepassNoConstants() { static const bool s = CommandLineHas( "-GPUEXPVOBNOCONST" ); return s; }
-    /** A/B switch: the GPU world's prepass and cascade draws keep their per-draw b6 root constants instead of the
-        WORLD_CMD_STREAM pipelines (material from the command buffer as an instance stream, draw-only signature). */
-    inline std::atomic<int>& WorldCmdStreamOverride() { static std::atomic<int> s{ -1 }; return s; }   // automation `worldstream on|off|default`
-    inline bool NoWorldCmdStream() {
-        static const bool s = CommandLineHas( "-GPUNOWORLDSTREAM" );
-        const int o = WorldCmdStreamOverride().load( std::memory_order_relaxed );
-        return o < 0 ? s : o == 0;
-    }
-    /** A/B switch for the CPU-written point-light casters (skinned bodies, node attachments): their per-draw b1 / b10
-        constants instead of CUBE_CMD_STREAM. -GPUNOCASTERSTREAM, automation `casterstream on|off|default` at runtime. */
-    inline std::atomic<int>& CasterCmdStreamOverride() { static std::atomic<int> s{ -1 }; return s; }
-    inline bool NoCasterCmdStream() {
-        static const bool s = CommandLineHas( "-GPUNOCASTERSTREAM" );
-        const int o = CasterCmdStreamOverride().load( std::memory_order_relaxed );
-        return o < 0 ? s : o == 0;
-    }
     /** -GPUNOSKELINST: skinned bodies go back to one draw per NPC sub-mesh (A/B for the skinned instancing).
         -GPUSKELINSTLOG: logs skeletal command, draw and attachment batch counts every 5 s. */
     /** Runtime override of -GPUNOSKELINST for in-launch A/B (automation `skelinst on|off|default`):
@@ -232,6 +202,8 @@ namespace GpuDebug {
         const int o = SmaaClearOverride().load( std::memory_order_relaxed );
         return o < 0 ? s : o == 1;
     }
+    /** A/B switch: the G-buffer / visibility-buffer prepasses draw their opaque prefix through the alpha-clipping
+        pixel shaders again (as before the opaque twins), instead of the clip-free early-depth ones. */
     inline bool ClipOpaqueGBuf() { static const bool s = CommandLineHas( "-GPUCLIPOPAQUEGBUF" ); return s; }
     /** Timing experiment for the point-light shadow lookups in the lit shaders (PBRLighting.hlsl GPU_EXP_POINT_SHADOW):
         -GPUEXPPOINTSHADOW:1 no cube lookups (lit), :2 static tier only (no dynamic overlay), :3 two taps per tier,

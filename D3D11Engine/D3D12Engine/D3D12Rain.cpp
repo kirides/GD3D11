@@ -603,7 +603,7 @@ bool D3D12GraphicsEngine::CreateRainShadowResources() {
 
 bool D3D12GraphicsEngine::CreateRainVobArgRings( UINT commandStride ) {
     // Per-frame-in-flight instanced-VOB ExecuteIndirect arg ring for the rain shadowmap (engine sig
-    // m_VobIndirectCmdSig), the exact analogue of D3D12ShadowMap::CreateVobArgRings. UPLOAD / permanently
+    // m_VobDrawOnlyCmdSig), the exact analogue of D3D12ShadowMap::CreateVobArgRings. UPLOAD / permanently
     // GENERIC_READ (which includes INDIRECT_ARGUMENT), rewritten by PrepareRainShadowmap each frame.
     D3D12MA::ALLOCATION_DESC upload = {};
     upload.HeapType = DefaultUploadHeapType;
@@ -658,7 +658,7 @@ void D3D12GraphicsEngine::CollectRainShadowVobs() {
     // casting a solid quad.
     m_RainVobDrawCount = 0;
     const UINT frame = m_FrameIndex;
-    if ( !m_ShadowMap.GetVobIndirectCasterPSO() || !m_VobIndirectCmdSig || !m_RainVobDrawArgsPtr[frame] )
+    if ( !m_ShadowMap.VobStreamCasters() || !m_RainVobDrawArgsPtr[frame] )
         return;
 
     const auto& rs = Engine::GAPI->GetRendererState().RendererSettings;
@@ -993,12 +993,6 @@ void D3D12GraphicsEngine::RecordRainShadowmap( D3D12CmdList& cmdList ) {
             m_GpuWorld->DrawStream( cmdList, D3D12GpuWorld::kViewRain, false );
             cmdList->SetPipelineState( streamClip );
             m_GpuWorld->DrawStream( cmdList, D3D12GpuWorld::kViewRain, true );
-        } else if ( gpuWorld ) {
-            cmdList->SetPipelineState( noAlphaPso );
-            if ( noAlphaPso != clipPso ) m_GpuWorld->DrawDepthOnly( cmdList, D3D12GpuWorld::kViewRain );
-            else m_GpuWorld->Draw( cmdList, D3D12GpuWorld::kViewRain, false );
-            cmdList->SetPipelineState( clipPso );
-            m_GpuWorld->Draw( cmdList, D3D12GpuWorld::kViewRain, true );
         }
         for ( const RainShadowDraw& d : g_RainShadowDraws ) {
             Rhi::PipelineState* wantPso = d.twoSided ? m_ShadowMap.GetWorldCasterTwoSidedPSO()
@@ -1015,8 +1009,7 @@ void D3D12GraphicsEngine::RecordRainShadowmap( D3D12CmdList& cmdList ) {
     // --- Instanced VOB casters: one ExecuteIndirect over the set CollectRainShadowVobs built ------------
     // Same viewport/scissor/topology the world block set (both are unconditional there... except when the
     // world had no casters), so re-establish them here rather than depending on that branch having run.
-    if ( m_RainVobDrawCount > 0 && m_ShadowMap.GetVobIndirectCasterPSO() && m_VobIndirectCmdSig
-        && m_RainVobDrawArgs[m_FrameIndex] && m_VobArena->Ready() ) {
+    if ( m_RainVobDrawCount > 0 && m_ShadowMap.VobStreamCasters() && m_RainVobDrawArgs[m_FrameIndex] && m_VobArena->Ready() ) {
         DX_ZONE( cmdList.Get(), "Vobs" );
         TracyD3D12ZoneCGX( cmdList.Get(), "Vobs" );
 
@@ -1029,36 +1022,30 @@ void D3D12GraphicsEngine::RecordRainShadowmap( D3D12CmdList& cmdList ) {
         // BuildVobDrawCommands partitioned this command set opaque-first (m_RainVobOpaqueDrawCount), so the
         // leading run draws with no pixel shader — same split the CSM cascades do.
         // VOB_CMD_STREAM: per-draw data from the command list itself (vertex slot 2), draw-only signature.
-        const bool stream = m_ShadowMap.VobStreamCasters();
-        Rhi::PipelineState* const clipPso = stream ? m_ShadowMap.GetVobCasterStreamPSO( false ) : m_ShadowMap.GetVobIndirectCasterPSO();
-        Rhi::PipelineState* const vobNoAlphaPso = stream ? m_ShadowMap.GetVobCasterStreamPSO( true ) : m_ShadowMap.GetVobIndirectCasterNoAlphaPSO();
-        Rhi::CommandSignature* const sig = stream ? m_VobDrawOnlyCmdSig.Get() : m_VobIndirectCmdSig.Get();
-        const UINT64 off = stream ? offsetof( VobDrawCommand, Draw ) : 0ull;
-        cmdList->SetPipelineState( vobNoAlphaPso ? vobNoAlphaPso : clipPso );
+        Rhi::PipelineState* const clipPso = m_ShadowMap.GetVobCasterStreamPSO( false );
+        Rhi::CommandSignature* const sig = m_VobDrawOnlyCmdSig.Get();
+        constexpr UINT64 off = offsetof( VobDrawCommand, Draw );
+        cmdList->SetPipelineState( m_ShadowMap.GetVobCasterStreamPSO( true ) );
         cmdList->SetGraphicsRootSignature( m_Pipelines.World.RootSig.Get() );
         cmdList->SetGraphicsRoot32BitConstants( 0, 16, &m_RainShadowViewProj, 0 );
         cmdList->SetGraphicsRoot32BitConstants( 11, 12, &m_WindBuffer, 0 );   // b4 frame-global wind baseline
         // One IA bind for the pass: the VOB mega-buffers + the shadow instance ring this pass' UploadVobs
-        // slot wrote into (CPU-culled, never compacted — StartInstanceLocation is absolute, or with the stream the command's index).
+        // slot wrote into (CPU-culled, never compacted — StartInstanceLocation is the command's index).
         BindVobArenaIA( cmdList, m_ShadowVobInstanceBuffer[m_FrameIndex].Get(),
             m_ShadowInstanceSliceCapacity * kShadowInstanceRingSlots, 0, &m_Pipelines.World.VobPull );
-        if ( stream ) BindVobCmdStream( cmdList, m_RainVobDrawArgs[m_FrameIndex].Get(), 0 );
-        if ( !vobNoAlphaPso ) {
-            cmdList->ExecuteIndirect( sig, m_RainVobDrawCount, m_RainVobDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
-        } else {
-            if ( m_RainVobOpaqueDrawCount > 0 ) {
-                cmdList->ExecuteIndirect( sig, m_RainVobOpaqueDrawCount, m_RainVobDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
-            }
-            if ( m_RainVobDrawCount > m_RainVobOpaqueDrawCount ) {
-                cmdList->SetPipelineState( clipPso );
-                cmdList->ExecuteIndirect( sig, m_RainVobDrawCount - m_RainVobOpaqueDrawCount, m_RainVobDrawArgs[m_FrameIndex].Get(),
-                    off + static_cast<UINT64>( m_RainVobOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );
-            }
+        BindVobCmdStream( cmdList, m_RainVobDrawArgs[m_FrameIndex].Get(), 0 );
+        if ( m_RainVobOpaqueDrawCount > 0 ) {
+            cmdList->ExecuteIndirect( sig, m_RainVobOpaqueDrawCount, m_RainVobDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
+        }
+        if ( m_RainVobDrawCount > m_RainVobOpaqueDrawCount ) {
+            cmdList->SetPipelineState( clipPso );
+            cmdList->ExecuteIndirect( sig, m_RainVobDrawCount - m_RainVobOpaqueDrawCount, m_RainVobDrawArgs[m_FrameIndex].Get(),
+                off + static_cast<UINT64>( m_RainVobOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );
         }
     }
 
     // --- GPU scene static casters: the rain view's lists, GPU-counted ---
-    if ( m_RainSceneCasters && m_ShadowMap.GetVobIndirectCasterPSO() && m_VobIndirectCmdSig && m_VobArena->Ready() ) {
+    if ( m_RainSceneCasters && m_ShadowMap.VobStreamCasters() && m_VobArena->Ready() ) {
         DX_ZONE( cmdList.Get(), "Scene Vobs" );
         TracyD3D12ZoneCGX( cmdList.Get(), "Scene Vobs" );
         const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>(kRainShadowMapSize), static_cast<float>(kRainShadowMapSize), 0.0f, 1.0f };
@@ -1066,18 +1053,15 @@ void D3D12GraphicsEngine::RecordRainShadowmap( D3D12CmdList& cmdList ) {
         cmdList->RSSetViewports( 1, &vp );
         cmdList->RSSetScissorRects( 1, &sc );
         cmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
-        const bool stream = m_ShadowMap.VobStreamCasters();
-        Rhi::PipelineState* const clipPso = stream ? m_ShadowMap.GetVobCasterStreamPSO( false ) : m_ShadowMap.GetVobIndirectCasterPSO();
-        Rhi::PipelineState* const vobNoAlphaPso = stream ? m_ShadowMap.GetVobCasterStreamPSO( true ) : m_ShadowMap.GetVobIndirectCasterNoAlphaPSO();
-        cmdList->SetPipelineState( vobNoAlphaPso ? vobNoAlphaPso : clipPso );
+        cmdList->SetPipelineState( m_ShadowMap.GetVobCasterStreamPSO( true ) );
         cmdList->SetGraphicsRootSignature( m_Pipelines.World.RootSig.Get() );
         cmdList->SetGraphicsRoot32BitConstants( 0, 16, &m_RainShadowViewProj, 0 );
         cmdList->SetGraphicsRoot32BitConstants( 11, 12, &m_WindBuffer, 0 );
         const D3D12GpuScene& scene = *m_GpuScene;
         if ( BindVobArenaIA( cmdList, scene.CasterInstances(), scene.CasterInstanceBytes(), D3D12GpuScene::kCasterInstanceStride, &m_Pipelines.World.VobPull ) ) {
-            DrawGpuSceneCasters( cmdList, D3D12GpuScene::kCasterViewRain, false, stream );
-            if ( vobNoAlphaPso ) cmdList->SetPipelineState( clipPso );
-            DrawGpuSceneCasters( cmdList, D3D12GpuScene::kCasterViewRain, true, stream );
+            DrawGpuSceneCasters( cmdList, D3D12GpuScene::kCasterViewRain, false );
+            cmdList->SetPipelineState( m_ShadowMap.GetVobCasterStreamPSO( false ) );
+            DrawGpuSceneCasters( cmdList, D3D12GpuScene::kCasterViewRain, true );
         }
     }
 

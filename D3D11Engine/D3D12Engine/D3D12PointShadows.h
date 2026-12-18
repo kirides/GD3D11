@@ -190,9 +190,8 @@ private:
     // Skinned and attachment casters as { b1 diffuse slot, DrawIndexed } commands: one ExecuteIndirect per light
     // and alpha partition. Per-frame UPLOAD ring, drop+log on overflow.
     static constexpr UINT kMaxCasterCommands = 8192;
-    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_CasterCmdSig;
-    // Draw-only twin over the same 32-byte commands (from their Draw @12), for the CUBE_CMD_STREAM pipelines that read
-    // the GPU-built cube commands as a vertex stream. Optional: null keeps m_CasterCmdSig.
+    // Draw-only over the 32-byte commands (from their Draw @12), for the CUBE_CMD_STREAM pipelines that read the
+    // command lists (this ring, the GPU-built cube commands) as a vertex stream.
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_CasterStreamCmdSig;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_CasterArgs[kBackBufferMax];
     uint8_t* m_CasterArgsPtr[kBackBufferMax] = {};

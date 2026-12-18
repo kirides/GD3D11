@@ -69,7 +69,7 @@ namespace VulkanRhi {
         // address slot now: until then it pointed at freed memory, and a root VA, vertex or index buffer location
         // still naming this buffer resolved to whatever reused that memory (a garbage VkBuffer in a descriptor).
         if ( id ) device->ForgetBuffer( id );
-        const uint32_t mapCount = m_MapCount.load() + ( m_HostPointer.load() ? 1u : 0u );
+        const uint32_t mapCount = m_MapCount.load();
         g_LiveBytes[m_LiveSlot].fetch_sub( m_LiveBytes, std::memory_order_relaxed );
         device->DeferDestroy( [device, views = std::move( views ), buffer, image, allocation, id, mapCount]() {
             CountLive( Live::View, -static_cast<int32_t>( views.size() ) );
@@ -104,43 +104,6 @@ namespace VulkanRhi {
             vmaFlushAllocation( m_Device->Allocator(), m_Allocation, writtenRange ? writtenRange->Begin : 0,
                 writtenRange ? writtenRange->End - writtenRange->Begin : VK_WHOLE_SIZE );
         vmaUnmapMemory( m_Device->Allocator(), m_Allocation );
-    }
-
-    const uint8_t* ResourceImpl::HostPointer() {
-        if ( uint8_t* p = m_HostPointer.load( std::memory_order_acquire ) ) return p;
-        if ( !m_Buffer || !m_Allocation || m_HeapType == D3D12_HEAP_TYPE_DEFAULT ) return nullptr;
-        std::lock_guard<std::mutex> lock( m_ViewMutex );
-        if ( uint8_t* p = m_HostPointer.load() ) return p;
-        void* mapped = nullptr;
-        if ( vmaMapMemory( m_Device->Allocator(), m_Allocation, &mapped ) != VK_SUCCESS ) return nullptr;
-        m_HostPointer.store( static_cast<uint8_t*>( mapped ), std::memory_order_release );
-        return static_cast<uint8_t*>( mapped );
-    }
-
-    void ResourceImpl::SetHostMirror( ResourceImpl* source, UINT64 srcOffset, UINT64 dstOffset, UINT64 size ) {
-        std::lock_guard<std::mutex> lock( m_ViewMutex );
-        m_MirrorSource = source;
-        m_MirrorSrcOffset = srcOffset;
-        m_MirrorDstOffset = dstOffset;
-        m_MirrorSize = source ? size : 0;
-    }
-
-    bool ResourceImpl::MirroredHostPointer( UINT64 offset, const uint8_t*& outData, UINT64& outAvailable ) {
-        ComPtr<ResourceImpl> source;
-        UINT64 srcOffset = 0;
-        UINT64 available = 0;
-        {
-            std::lock_guard<std::mutex> lock( m_ViewMutex );
-            if ( !m_MirrorSource || offset < m_MirrorDstOffset || offset >= m_MirrorDstOffset + m_MirrorSize ) return false;
-            source = m_MirrorSource;
-            srcOffset = m_MirrorSrcOffset + ( offset - m_MirrorDstOffset );
-            available = m_MirrorDstOffset + m_MirrorSize - offset;
-        }
-        const uint8_t* host = source->HostPointer();
-        if ( !host || srcOffset + available > source->m_Size ) return false;
-        outData = host + srcOffset;
-        outAvailable = available;
-        return true;
     }
 
     void ResourceImpl::SetName( LPCWSTR name ) {
@@ -307,11 +270,9 @@ namespace VulkanRhi {
         m_Caps.HeapConstantBuffers = vk.HeapUniformBuffers;
         m_Caps.ShaderStoresAllStages = vk.VertexStoresAndAtomics && vk.FragmentStoresAndAtomics;
         m_Caps.PushLayouts = vk.MaxPushConstantsSize >= 256;
-        m_Caps.GpuIndirectRootConstants = false;   // per-draw root arguments only replay on the CPU (CommandListImpl::ReplayIndirect)
-        m_Caps.PerDrawInstanceStreams = vk.InstanceDivisor && vk.InstanceDivisorZero;
         if ( !m_Caps.PushLayouts )
-            Logging::Err( "Vulkan: the device has {} push-constant bytes, 256 needed: root constants fall back to uniform buffers "
-                "(the GPU world and GPU scene draw through the command-stream pipelines).", vk.MaxPushConstantsSize );
+            Logging::Err( "Vulkan: the device has {} push-constant bytes, 256 needed: root constants fall back to uniform buffers.",
+                vk.MaxPushConstantsSize );
         m_Caps.NativeDescriptorHeapStride = m_HeapMode ? vk.HeapSlotStride : 0;
         m_Caps.Tessellation = vk.TessellationShader;
         m_Caps.TiledResourcesTier = vk.SparseResidency ? 2u : 0u;   // reserved 2D textures; unbound reads only zero if strict
@@ -510,7 +471,6 @@ namespace VulkanRhi {
     void DeviceImpl::AddRecordStats( const RecordStats& s ) {
         std::lock_guard<std::mutex> lock( m_StatsMutex );
         m_Stats.Draws += s.Draws;
-        m_Stats.Replayed += s.Replayed;
         m_Stats.Pushes += s.Pushes;
         m_Stats.Writes += s.Writes;
         m_Stats.Scopes += s.Scopes;
@@ -528,7 +488,6 @@ namespace VulkanRhi {
         m_Stats.DrawTicks += s.DrawTicks;
         m_Stats.PushTicks += s.PushTicks;
         m_Stats.DriverDrawTicks += s.DriverDrawTicks;
-        m_Stats.HostMirrors += s.HostMirrors;
     }
 
     void DeviceImpl::AddConstUse( const std::unordered_map<uint64_t, ConstUse>& uses ) {
@@ -625,12 +584,12 @@ namespace VulkanRhi {
             const uint32_t pipelines = generation - m_StatsGeneration;
             m_StatsGeneration = generation;
             Logging::Inf( "Vulkan per frame (avg of {}): {:.2f} ms, GPU busy {:.2f} ms; CPU blocked: fences {:.2f}, acquire {:.2f}, "
-                "present {:.2f}, submit {:.2f}, frame latency {:.2f} ms; {} draws ({} replayed indirect), {} descriptor pushes ({} descriptors), "
-                "{} push-constant updates, {} buffer copies kept for a replay, {} render scopes, {} submits; over all {} frames: "
+                "present {:.2f}, submit {:.2f}, frame latency {:.2f} ms; {} draws, {} descriptor pushes ({} descriptors), "
+                "{} push-constant updates, {} render scopes, {} submits; over all {} frames: "
                 "{} pipelines created ({} PSOs shared an existing one), {} resources created, {} heap descriptor writes.",
                 f, ms( now.QuadPart - m_StatsStart ), gpuMs, waited( Wait::Fence ),
                 waited( Wait::Acquire ), waited( Wait::Present ), waited( Wait::Submit ), waited( Wait::Latency ),
-                s.Draws / f, s.Replayed / f, s.Pushes / f, s.Writes / f, s.PushConstants / f, s.HostMirrors / f, s.Scopes / f, submits / f,
+                s.Draws / f, s.Pushes / f, s.Writes / f, s.PushConstants / f, s.Scopes / f, submits / f,
                 f, pipelines, m_SharedPipelineHits.exchange( 0 ), m_ResourcesCreated.exchange( 0 ), m_HeapWrites.exchange( 0 ) );
             Logging::Inf( "Vulkan root bindings per frame: {} root-constant UBO uploads ({} bytes), {} reused, {} rebinds skipped; descriptor "
                 "writes: {} root-constant UBOs, {} root CBVs, {} root SRV/UAVs, {} table slots; {} push-constant bytes.",
@@ -1303,8 +1262,8 @@ namespace VulkanRhi {
         switch ( heapType ) {
         case D3D12_HEAP_TYPE_UPLOAD:
         case D3D12_HEAP_TYPE_READBACK:
-            // Cached system memory, like D3D12's UPLOAD heap: ExecuteIndirect replay reads the args back on the CPU,
-            // and a write-combined ReBAR placement made each of those reads a PCIe round trip.
+            // Cached system memory: CPU reads from a write-combined ReBAR placement are PCIe round trips. (Chosen for the
+            // CPU replay of indirect arguments, which is gone; UPLOAD alone could take sequential-write memory, unmeasured.)
             ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
             ai.requiredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;   // Map/Unmap never flush
             break;

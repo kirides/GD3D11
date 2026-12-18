@@ -958,18 +958,9 @@ private:
     };
     static constexpr UINT kMaxWorldDrawCommands = 16384;
     static constexpr UINT64 kWorldDrawArgsOffset = offsetof( WorldDrawCommand, Draw );
-    /** Before a draw-only run: b6 (World root parameter 10) set to a material without MaterialFx, because the VS
-        still reads MatDiffuseIndex for its wave offset and would otherwise use whatever material the last
-        command left there (waving materials always take the per-material run, see BuildWorldMaterial). */
-    static void BindNeutralWorldMaterial( Rhi::CmdList& cmd ) {
-        static const UINT32 kNeutral[5] = { 0xFFFFFFFFu, 0u, 0u, 0u, 0u };   // no normal map, fx slot 0, draw key 0
-        cmd.SetGraphicsRoot32BitConstants( 10, 5, kNeutral, 0 );
-    }
-    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_WorldIndirectCmdSig;   // b6(4 consts)@param10 + DrawIndexed
-    // DrawIndexed only, over the same WorldDrawCommand stream (args offset by kWorldDrawArgsOffset): for runs that bind
-    // no pixel shader, whose b6 constants are dead. Root-constant writes per command cost a lot more than a plain
-    // multi-draw on D3D12 (the far CSM cascade drew 2x slower than on Vulkan). Null when creation failed.
-    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_WorldDepthOnlyCmdSig;
+    // DrawIndexed only, over a WorldDrawCommand list (args offset by kWorldDrawArgsOffset); the rest of the command is
+    // the WORLD_CMD stream. Per-draw root constants cost a lot more than a plain multi-draw on D3D12, and Vulkan has none.
+    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_WorldCmdSig;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_WorldDrawArgs[kBackBufferMax]; // persistently-mapped UPLOAD ring
     uint8_t* m_WorldDrawArgsPtr[kBackBufferMax] = {};
     D3D12_GPU_VIRTUAL_ADDRESS m_WorldDrawArgsGpu[kBackBufferMax] = {};
@@ -1127,13 +1118,10 @@ private:
     // bump would multiply across 3 cascades x kBackBufferCount rings and cost real 32-bit address space.
     static constexpr UINT kMaxVobDrawCommands       = 16384;  // main view: visuals x materials x sub-meshes
     static constexpr UINT kMaxShadowVobDrawCommands = 8192;   // per shadow cascade; overflow logs + drops
-    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_VobIndirectCmdSig;        // b6(5) + b4[4..5](2) + b10(2) + DrawIndexed
     // Where the GPU-written VOB command lists (m_VobDrawArgsGpu, the GPU scene's main list) rest: drawn indirectly and,
     // for the VOB_CMD_STREAM pipelines, read as vertex slot 2 (include/VobCmdStream.hlsl).
     static constexpr D3D12_RESOURCE_STATES kVobArgsRestState = static_cast<D3D12_RESOURCE_STATES>(
         D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER );
-    // -GPUEXPVOBB10 / -GPUEXPVOBNOCONST timing experiments: a tail of the VobDrawCommand (from m_VobExpArgOffset).
-    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_VobExpCmdSig;
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_VobDrawOnlyCmdSig;   // DrawIndexed only, stride 64 (VOB_CMD_STREAM)
     /** Binds a VobDrawCommand list as vertex slot 2 for the VOB_CMD_STREAM pipelines (include/VobCmdStream.hlsl). */
     void BindVobCmdStream( Rhi::Resource* args ) { BindVobCmdStream( m_CmdList, args, 0 ); }
@@ -1143,7 +1131,6 @@ private:
             static_cast<UINT>( args->GetDesc().Width - offset ), sizeof( VobDrawCommand ) };
         cmdList->IASetVertexBuffers( 2, 1, &vbv );
     }
-    UINT64 m_VobExpArgOffset = 0;
     // Every static VOB sub-mesh in one DEFAULT-heap VB/IB pair — see D3D12VobArena.h. Filled from OnAddVob
     // (which fires per vob during world load, so the world is resident before the first frame) and flushed
     // once per frame at the top of UploadFrameVobInstances.
@@ -1168,14 +1155,10 @@ private:
     std::unique_ptr<D3D12VisPick> m_VisPick;   // editor picking from the visibility buffer (D3D12VisPick.cpp)
     std::unique_ptr<D3D12VisOutline> m_VisOutline;   // the editor's selection outline (D3D12VisOutline.cpp)
     std::unique_ptr<D3D12VisResolve> m_VisResolve;   // opaque world shaded from the visibility buffer (D3D12VisResolve.cpp)
-    // [Debug] VertexPulling A/B: latched once per frame in OnStartWorldRendering (after the stream table refresh); every
-    // world and VOB pass of the frame reads these, so prepass and lit pass always agree and the two never mix.
+    // Latched once per frame in OnStartWorldRendering (after the stream table refresh): the pulled pipelines exist and the
+    // world VB is in the stream table. Every world and VOB pass of the frame reads it, so prepass and lit pass agree.
     // m_WorldVbSlot = the world VB's heap index = the stream table's base.
     bool m_VertexPullWorld = false;
-    // Rhi::Caps::GpuIndirectRootConstants: false (Vulkan) leaves the GPU world and
-    // GPU scene only their command-stream pipelines, which need vertex pulling and Rhi::Caps::PerDrawInstanceStreams.
-    bool m_GpuIndirectRootConstants = true;
-    bool m_PerDrawInstanceStreams = true;
     UINT m_WorldVbSlot = UINT_MAX;
     // World tessellation latch (OnStartWorldRendering): main-view world prepass + lit opaque pass use the patch PSOs.
     bool m_WorldTessActive = false;
@@ -1183,9 +1166,7 @@ private:
     Rhi::PipelineState* PullPick( Rhi::PipelineState* ia, Rhi::PipelineState* pulled ) const { return m_VertexPullWorld && pulled ? pulled : ia; }
     /** Whether the GPU world's pulled draws may take the WORLD_CMD_STREAM pipelines (include/WorldCmdStream.hlsl)
         this frame, given they exist: no per-draw constants, the command buffer as instance stream 1. */
-    bool WorldCmdStreamAllowed() const {
-        return m_VertexPullWorld && m_WorldDepthOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
-    }
+    bool WorldCmdStreamAllowed() const { return m_VertexPullWorld && m_WorldCmdSig; }
     /** A CPU-built world list (BuildWorldDrawCommands, CullCascade) as the WORLD_CMD stream on vertex slot 1; every
         command's StartInstanceLocation is its own index (SetWorldCommandIndices). */
     static void BindWorldCmdStream( D3D12CmdList& cmd, Rhi::Resource* args ) {
@@ -1195,7 +1176,7 @@ private:
     /** Commands [first, first + count) of a list bound by BindWorldCmdStream, through the draw-only signature. */
     void DrawWorldCmds( D3D12CmdList& cmd, Rhi::Resource* args, UINT first, UINT count ) const {
         if ( count == 0 ) return;
-        cmd->ExecuteIndirect( m_WorldDepthOnlyCmdSig.Get(), count, args,
+        cmd->ExecuteIndirect( m_WorldCmdSig.Get(), count, args,
             static_cast<UINT64>( first ) * sizeof( WorldDrawCommand ) + kWorldDrawArgsOffset, nullptr, 0 );
     }
     static void SetWorldCommandIndices( WorldDrawCommand* cmds, UINT count ) {
@@ -1347,7 +1328,6 @@ private:
     // sub-meshes; overflow logs once and drops the tail (same contract as the VOB/world rings).
     static constexpr UINT kMaxSkeletalDrawCommands = 4096;   // base skinned meshes (visual x material x sub-mesh)
     static constexpr UINT kMaxAttachDrawCommands   = 4096;   // node attachments (weapons/heads/held items)
-    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_SkeletalIndirectCmdSig;  // b10(3) + b6(3) + DrawIndexed
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_SkeletalDrawOnlyCmdSig;  // DrawIndexed only, stride 44 (SKEL_CMD_STREAM)
     /** Binds a SkeletalDrawCommand list as vertex slot 2 for the SKEL_CMD_STREAM pipelines (include/SkelCmdStream.hlsl). */
     static void BindSkelCmdStream( D3D12CmdList& cmdList, Rhi::Resource* args ) {
@@ -1388,7 +1368,7 @@ private:
     uint8_t* m_SkeletalBatchArgsPtr[kBackBufferMax] = {};
     UINT m_SkeletalBatchCount = 0;                   // instanced draws over this frame's commands
     UINT m_SkeletalOpaqueBatchCount = 0;             // the opaque partition's share of them
-    // Attachments submit VobDrawCommands through m_VobIndirectCmdSig, with the attachment arena bound.
+    // Attachments submit VobDrawCommands through m_VobDrawOnlyCmdSig, with the attachment arena bound.
     Microsoft::WRL::ComPtr<Rhi::Resource> m_AttachDrawArgs[kBackBufferMax];
     uint8_t* m_AttachDrawArgsPtr[kBackBufferMax] = {};
     UINT m_AttachDrawCount = 0;                      // VobDrawCommands built this frame (prepass + color share them)
@@ -1519,19 +1499,20 @@ private:
     // The scene's first instance in the compacted buffer, in elements at the current instance stride.
     UINT GpuSceneOutputOffset() const;
     // Both VOB passes: the scene's opaque or alpha-tested list, with its GPU-written count.
-    void DrawGpuSceneVobs( bool alphaTested, Rhi::CommandSignature* sig = nullptr, UINT64 argOffset = 0 );
+    // Draw-only, the scene's list bound as the VOB_CMD stream first.
+    void DrawGpuSceneVobs( bool alphaTested );
     // Main thread, before the cascade jobs record: culls the scene's static casters into every active view and
     // builds their lists on m_CmdList. False = nothing recorded; the cascades then walk the leaves themselves.
     bool CullGpuSceneCasters( const GpuSceneCasterView* views, UINT first, UINT count );
     // A cascade's scene casters (its opaque or alpha-tested list); any thread, into that cascade's list.
-    void DrawGpuSceneCasters( D3D12CmdList& cmdList, UINT view, bool alphaTested, bool stream = false ) const;
+    void DrawGpuSceneCasters( D3D12CmdList& cmdList, UINT view, bool alphaTested ) const;
     // Main thread, in the point-shadow prepare: culls the scene's static casters into each baking light's sphere
     // and builds their cube commands on m_CmdList. False = nothing recorded; those bakes gather on the CPU.
     // View c reports what it left out at reportBase + c * reportStride (D3D12PointShadows' bake report).
     bool CullGpuScenePoints( const GpuScenePointView* views, UINT count, D3D12_GPU_VIRTUAL_ADDRESS reportBase, UINT64 reportStride );
     // A point view's cube commands through `sig` (D3D12PointShadows' caster signature); any thread.
     void DrawGpuScenePoints( D3D12CmdList& cmdList, UINT view, bool alphaTested, Rhi::CommandSignature* sig,
-                             UINT argOffset = 0 ) const;   // argOffset: 12 for the draw-only signature (CUBE_CMD_STREAM)
+                             UINT argOffset ) const;   // argOffset: 12, the draw arguments of a cube command (CUBE_CMD_STREAM)
     /** CUBE_CMD_STREAM: binds a point view's cube commands as vertex slot 1 (each command's StartInstanceLocation is its index). */
     void BindGpuScenePointStream( D3D12CmdList& cmdList, UINT view ) const;
 
@@ -2582,7 +2563,7 @@ private:
     Frustum m_RainShadowFrustum;
     // Instanced-VOB rain casters. Same shape as a CSM cascade's VOB casters (D3D12ShadowMap's
     // m_VobDrawArgs/m_VobDrawCount): CollectVisibleVobs against the rain frustum fills m_RainShadowVobs,
-    // UploadVobs + BuildVobDrawCommands turn it into one ExecuteIndirect through m_VobIndirectCmdSig, and
+    // UploadVobs + BuildVobDrawCommands turn it into one ExecuteIndirect through m_VobDrawOnlyCmdSig, and
     // the bindless alpha-clip caster PSO (PSShadowClipBindless) is what makes tree canopies shelter what is
     // under them instead of casting a solid quad. Own (smaller-capped) ring rather than sharing the
     // main-view one: this pass is built at a different point in the frame and must not disturb it.

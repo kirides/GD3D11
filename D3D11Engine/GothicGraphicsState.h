@@ -984,7 +984,6 @@ struct GothicRendererSettings {
         UseGpuUploadDrawArgs = false;
         VulkanNoNvPresentLayer = false;
         UseUmaDirectBufferWrites = false;
-        VertexPulling = true;
         EnableVSync = true;
         DoZPrepass = false;
         SortRenderQueue = false;
@@ -1423,9 +1422,6 @@ struct GothicRendererSettings {
     // skeletal/attachment mesh arenas) live in CPU-writable GPU memory (GPU_UPLOAD) and are filled with a memcpy,
     // skipping the staging buffer and the copy-queue round trip. Off by default until measured on an iGPU. Read at startup.
     bool UseUmaDirectBufferWrites;
-    // D3D12/Vulkan, temporary A/B: the world mesh is read by vertex pulling instead of the input assembler.
-    // Live (latched per frame). To be removed after measuring (VERTEX_PULLING_PLAN.md phase 1).
-    bool VertexPulling;
     int ShadowCascadePCFLimit;
     E_ShadowFrustumCulling ShadowFrustumCullingMode;
     bool DrawShadowGeometry;
@@ -1678,7 +1674,7 @@ struct GothicRendererSettings {
     E_WaterSimulation WaterSimulation;   // FFT ocean on MT_Ocean; overrides WaterWaves there. Quality change reallocates.
     bool WaterTessellation;              // D3D12/Vulkan: distance-adaptive tessellation of water in the DX11 wave mode; presplit needs a world reload
     int WaterTessellationMaxFactor;      // hull-shader cap, 4..64
-    bool WorldTessellation;              // D3D12/Vulkan, needs VertexPulling: PN-smoothed main-view world mesh
+    bool WorldTessellation;              // D3D12/Vulkan: PN-smoothed main-view world mesh
     int WorldTessellationMaxFactor;      // hull-shader cap, 1..16
     float WorldTessellationRange;        // world units; smoothing fades out over the last 25%, no tessellation beyond
     float WorldTessellationStrength;     // global roundness scale, 0..1

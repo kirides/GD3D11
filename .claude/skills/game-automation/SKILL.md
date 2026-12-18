@@ -75,7 +75,7 @@ through `System\auto_cmd.txt` / `auto_result.txt`). Commands without a step of t
 
 `pick X Y` (vis-buffer pick at a client pixel vs. the old ray pick: object, texture, material, world position),
 `matlayers reload`, `zstartsnow [STRENGTH]` (snow weather) / `weather` (report), Gothic 2 only, `script FUNC`
-(parameterless Daedalus function), `frametimes`, `uploadpeaks`, `skelinst|vismatloop|worldstream|casterstream on|off|default`, `applyini [reload]`,
+(parameterless Daedalus function), `frametimes`, `uploadpeaks`, `skelinst|vismatloop on|off|default`, `applyini [reload]`,
 `rdoccapture` / `rdocstatus` (with `-RENDERDOCLOAD`), `loadsave` (lifetime stress).
 
 ## Gothic 1

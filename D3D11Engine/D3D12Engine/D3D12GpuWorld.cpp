@@ -789,24 +789,6 @@ void D3D12GpuWorld::RecordStats( Rhi::CmdList& cmd ) {
 }
 
 
-void D3D12GpuWorld::Draw( Rhi::CmdList& cmd, UINT view, bool alphaTested ) const {
-    // -GPUEXPMAXCOUNT (timing experiment, may drop draws): a small max count, to see whether the cost follows it.
-    const UINT maxCount = GpuDebug::ExpWorldMaxCount() ? std::min( m_Capacity, 1024u ) : m_Capacity;
-    cmd.ExecuteIndirect( m_E.m_WorldIndirectCmdSig.Get(), maxCount, m_Args[view].Get(),
-        alphaTested ? static_cast<UINT64>( m_Capacity ) * kCommandStride : 0ull,
-        m_ArgCount[view].Get(), alphaTested ? sizeof( uint32_t ) : 0u );
-}
-
-
-void D3D12GpuWorld::DrawDepthOnly( Rhi::CmdList& cmd, UINT view ) const {
-    static_assert( D3D12GraphicsEngine::kWorldDrawArgsOffset + sizeof( D3D12_DRAW_INDEXED_ARGUMENTS ) <= kCommandStride );
-    if ( !m_E.m_WorldDepthOnlyCmdSig ) { Draw( cmd, view, false ); return; }
-    D3D12GraphicsEngine::BindNeutralWorldMaterial( cmd );
-    cmd.ExecuteIndirect( m_E.m_WorldDepthOnlyCmdSig.Get(), m_Capacity, m_Args[view].Get(), D3D12GraphicsEngine::kWorldDrawArgsOffset,
-        m_ArgCount[view].Get(), 0u );
-}
-
-
 void D3D12GpuWorld::BindCommandStream( Rhi::CmdList& cmd, UINT view ) const {
     const D3D12_VERTEX_BUFFER_VIEW vbv = { m_Args[view]->GetGPUVirtualAddress(),
         static_cast<UINT>( static_cast<UINT64>( CommandCapacity( view ) ) * 2u * CommandStride( view ) ), CommandStride( view ) };
@@ -815,7 +797,7 @@ void D3D12GpuWorld::BindCommandStream( Rhi::CmdList& cmd, UINT view ) const {
 
 
 void D3D12GpuWorld::DrawStream( Rhi::CmdList& cmd, UINT view, bool alphaTested ) const {
-    cmd.ExecuteIndirect( m_E.m_WorldDepthOnlyCmdSig.Get(), m_Capacity, m_Args[view].Get(),
+    cmd.ExecuteIndirect( m_E.m_WorldCmdSig.Get(), m_Capacity, m_Args[view].Get(),
         D3D12GraphicsEngine::kWorldDrawArgsOffset + ( alphaTested ? static_cast<UINT64>( m_Capacity ) * kCommandStride : 0ull ),
         m_ArgCount[view].Get(), alphaTested ? sizeof( uint32_t ) : 0u );
 }

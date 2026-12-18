@@ -2980,12 +2980,9 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	{
 		const GothicRendererSettings& srs = Engine::GAPI->GetRendererState().RendererSettings;
 		const auto& cull = m_Pipelines.Cull;
-		// Without per-draw constants from GPU-written commands (Vulkan) the GPU world
-		// and scene draw only through the command-stream pipelines, which need vertex pulling and per-draw instance streams
-		// (the VOB and cube commands). Without those they stay off.
-		const bool gpuCommandsDrawable = m_GpuIndirectRootConstants
-			|| ( srs.VertexPulling && !m_Pipelines.VertexPullFailed && !GpuDebug::NoWorldCmdStream() && m_PerDrawInstanceStreams );
-		const bool sceneWanted = srs.GpuScene && gpuCommandsDrawable && srs.DrawVOBs && m_FrameOpen && m_VobCullReady && m_VobIndirectCmdSig
+		// Both draw through the command-stream pipelines only, which are vertex-pulled.
+		const bool gpuCommandsDrawable = !m_Pipelines.VertexPullFailed;
+		const bool sceneWanted = srs.GpuScene && gpuCommandsDrawable && srs.DrawVOBs && m_FrameOpen && m_VobCullReady && m_VobDrawOnlyCmdSig
 			&& cull.VobCullPSO && cull.VobCullNoMotionPSO && cull.VobCullRootSig && cull.PatchPSO && cull.PatchRootSig
 			&& cull.VobCullScenePSO && cull.VobCullSceneNoMotionPSO && cull.SceneArgsRootSig && cull.SceneArgsPSO
 			&& cull.SceneClearPSO;
@@ -3000,7 +2997,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		if ( m_GpuSceneActive && oCGame::GetHighlightInteractFocus() && oCGame::GetPlayer() )
 			m_GpuSceneFocusSlot = m_GpuScene->SlotOf( oCGame::GetPlayer()->GetFocusVob() );
 		// GPU world (D3D12GpuWorld.h): the world mesh is culled per view on the GPU.
-		m_GpuWorldActive = srs.GpuWorld && gpuCommandsDrawable && m_FrameOpen && m_WorldIndirectCmdSig && cull.WorldCullPSO && cull.WorldClearPSO
+		m_GpuWorldActive = srs.GpuWorld && gpuCommandsDrawable && m_FrameOpen && m_WorldCmdSig && cull.WorldCullPSO && cull.WorldClearPSO
 			&& m_GpuWorld->BeginFrame( m_CmdList );
 	}
 
@@ -3066,8 +3063,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		MeshInfo* wm = Engine::GAPI->GetWrappedWorldMesh();
 		D3D12VertexBuffer* wvb = wm && wm->GetMeshVertexBuffer() ? D3D12VertexBuffer::From( wm->GetMeshVertexBuffer() ) : nullptr;
 		m_WorldVbSlot = m_GeometryStreams->Slot( D3D12GeometryStreams::Stream::WorldVB );
-		m_VertexPullWorld = Engine::GAPI->GetRendererState().RendererSettings.VertexPulling && !m_Pipelines.VertexPullFailed
-			&& m_WorldVbSlot != UINT_MAX && wvb && wvb->GetResource();
+		m_VertexPullWorld = !m_Pipelines.VertexPullFailed && m_WorldVbSlot != UINT_MAX && wvb && wvb->GetResource();
 		m_Pipelines.VertexPullActive = m_VertexPullWorld;
 		m_WorldTessActive = m_VertexPullWorld && Engine::GAPI->GetRendererState().RendererSettings.WorldTessellation
 			&& m_Pipelines.World.TessReady() && m_Pipelines.World.TessRootParam != UINT_MAX
@@ -3681,37 +3677,18 @@ XRESULT D3D12GraphicsEngine::DrawSky() {
 }
 
 
-/** Built on m_Pipelines.World.RootSig, so rebuilt with it (RebuildRootSignatureDependents). */
-// Per-draw data: prefer the draw-only signature + command stream over constant arguments (the DECIDED note in
-// Shaders/D3D12/include/WorldCmdStream.hlsl); the constant-argument signature is the fallback path.
+/** Draw-only: every world pass takes its per-draw data from the WORLD_CMD stream (the DECIDED note in
+    Shaders/D3D12/include/WorldCmdStream.hlsl), so the signature needs no root signature. */
 bool D3D12GraphicsEngine::CreateWorldIndirectSignature() {
-    D3D12_INDIRECT_ARGUMENT_DESC args[2] = {};
-    args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
-    args[0].Constant.RootParameterIndex = 10;                 // b6 MaterialCB (world root sig)
-    args[0].Constant.DestOffsetIn32BitValues = 0;
-    args[0].Constant.Num32BitValuesToSet = 5;                 // normal, orm, diffuse, normal-perturb strength, draw key
-    args[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
-
-    D3D12_COMMAND_SIGNATURE_DESC sigDesc = {};
-    sigDesc.ByteStride = sizeof( WorldDrawCommand );          // 40 B; MUST match the struct + shader layout
-    sigDesc.NumArgumentDescs = _countof( args );
-    sigDesc.pArgumentDescs = args;
-    // A command that sets root constants must carry the root signature its param index refers to.
-    if ( FAILED( m_Rhi->CreateCommandSignature( &sigDesc, m_Pipelines.World.RootSig.Get(),
-        m_WorldIndirectCmdSig.ReleaseAndGetAddressOf() ) ) ) {
-        Logging::Wrn( "D3D12: failed to create the world indirect command signature." );
-        return false;
-    }
-    // Draw-only twin for the no-pixel-shader runs (see m_WorldDepthOnlyCmdSig). Non-fatal.
     D3D12_INDIRECT_ARGUMENT_DESC drawOnly = {};
     drawOnly.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
-    D3D12_COMMAND_SIGNATURE_DESC depthDesc = {};
-    depthDesc.ByteStride = sizeof( WorldDrawCommand );
-    depthDesc.NumArgumentDescs = 1;
-    depthDesc.pArgumentDescs = &drawOnly;
-    if ( FAILED( m_Rhi->CreateCommandSignature( &depthDesc, nullptr, m_WorldDepthOnlyCmdSig.ReleaseAndGetAddressOf() ) ) ) {
-        Logging::Wrn( "D3D12: failed to create the draw-only world command signature; depth-only world runs keep the material one." );
-        m_WorldDepthOnlyCmdSig.Reset();
+    D3D12_COMMAND_SIGNATURE_DESC desc = {};
+    desc.ByteStride = sizeof( WorldDrawCommand );   // 40 B, read from offsetof( WorldDrawCommand, Draw )
+    desc.NumArgumentDescs = 1;
+    desc.pArgumentDescs = &drawOnly;
+    if ( FAILED( m_Rhi->CreateCommandSignature( &desc, nullptr, m_WorldCmdSig.ReleaseAndGetAddressOf() ) ) ) {
+        Logging::Wrn( "D3D12: failed to create the world command signature." );
+        return false;
     }
     return true;
 }
@@ -3979,7 +3956,7 @@ void D3D12GraphicsEngine::BuildWorldDrawCommands() {
     g_FrameWorldTransparency.clear();
     g_FrameWorldTransparencyPortal.clear();
     g_FrameWorldTransparencyFoam.clear();
-    if ( !m_FrameOpen || !m_WorldIndirectCmdSig || !m_WorldDrawArgsPtr[m_FrameIndex] ) return;
+    if ( !m_FrameOpen || !m_WorldCmdSig || !m_WorldDrawArgsPtr[m_FrameIndex] ) return;
 
     MeshInfo* wm = Engine::GAPI->GetWrappedWorldMesh();
     if ( !wm || !wm->GetMeshVertexBuffer() || !wm->GetMeshIndexBuffer() ) return;
@@ -4157,63 +4134,17 @@ void D3D12GraphicsEngine::BuildWorldDrawCommands() {
 }
 
 
-/** Built on m_Pipelines.World.RootSig, so rebuilt with it (RebuildRootSignatureDependents). */
-// Per-draw data: prefer the draw-only signature + command stream over constant arguments (the DECIDED note in
-// Shaders/D3D12/include/WorldCmdStream.hlsl); the constant-argument signature is the fallback path.
+/** Draw-only (VOB_CMD_STREAM): the draw arguments from offsetof( VobDrawCommand, Draw ), the rest from the stream. */
 bool D3D12GraphicsEngine::CreateVobIndirectSignature() {
-    D3D12_INDIRECT_ARGUMENT_DESC args[4] = {};
-    args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
-    args[0].Constant.RootParameterIndex = 10;                 // b6 MaterialCB { normal, orm, diffuse, alpha, draw key }
-    args[0].Constant.DestOffsetIn32BitValues = 0;
-    args[0].Constant.Num32BitValuesToSet = 5;
-    args[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
-    args[1].Constant.RootParameterIndex = 11;                 // b4 WindCB: overwrite only minHeight/maxHeight (@4,5)
-    args[1].Constant.DestOffsetIn32BitValues = 4;
-    args[1].Constant.Num32BitValuesToSet = 2;
-    args[2].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
-    args[2].Constant.RootParameterIndex = m_Pipelines.World.VobPull.Draw;   // b10 { VertexBase, InstanceBase } (15): increasing parameter order
-    args[2].Constant.DestOffsetIn32BitValues = 0;
-    args[2].Constant.Num32BitValuesToSet = 2;
-    args[3].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
-
-    D3D12_COMMAND_SIGNATURE_DESC sigDesc = {};
-    sigDesc.ByteStride = sizeof( VobDrawCommand );            // 64 B; MUST match the struct + arg layout
-    sigDesc.NumArgumentDescs = _countof( args );
-    sigDesc.pArgumentDescs = args;
-    // Commands set root constants (b6/b4), so the signature must carry the root signature those param indices refer to.
-    if ( FAILED( m_Rhi->CreateCommandSignature( &sigDesc, m_Pipelines.World.RootSig.Get(),
-        m_VobIndirectCmdSig.ReleaseAndGetAddressOf() ) ) ) {
-        Logging::Wrn( "D3D12: failed to create the VOB indirect command signature." );
+    D3D12_INDIRECT_ARGUMENT_DESC drawOnly = {};
+    drawOnly.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+    D3D12_COMMAND_SIGNATURE_DESC desc = {};
+    desc.ByteStride = sizeof( VobDrawCommand );   // 64 B
+    desc.NumArgumentDescs = 1;
+    desc.pArgumentDescs = &drawOnly;
+    if ( FAILED( m_Rhi->CreateCommandSignature( &desc, nullptr, m_VobDrawOnlyCmdSig.ReleaseAndGetAddressOf() ) ) ) {
+        Logging::Wrn( "D3D12: failed to create the VOB command signature." );
         return false;
-    }
-
-    // VOB_CMD_STREAM: the draw arguments alone (from offsetof( VobDrawCommand, Draw )); the stream carries the rest.
-    {
-        D3D12_COMMAND_SIGNATURE_DESC drawOnly = sigDesc;
-        drawOnly.pArgumentDescs = &args[3];
-        drawOnly.NumArgumentDescs = 1;
-        if ( FAILED( m_Rhi->CreateCommandSignature( &drawOnly, nullptr, m_VobDrawOnlyCmdSig.ReleaseAndGetAddressOf() ) ) ) {
-            Logging::Wrn( "D3D12: VOB draw-only command signature failed; VOBs keep their per-draw constants." );
-            m_VobDrawOnlyCmdSig.Reset();
-        }
-    }
-
-    // Timing experiments (GpuDebug): the same command stream read from a later argument on.
-    m_VobExpCmdSig.Reset();
-    m_VobExpArgOffset = 0;
-    if ( GpuDebug::ExpVobPrepassB10Only() || GpuDebug::ExpVobPrepassNoConstants() ) {
-        const bool b10 = !GpuDebug::ExpVobPrepassNoConstants();
-        D3D12_COMMAND_SIGNATURE_DESC exp = sigDesc;
-        exp.pArgumentDescs = b10 ? &args[2] : &args[3];
-        exp.NumArgumentDescs = b10 ? 2u : 1u;
-        m_VobExpArgOffset = b10 ? offsetof( VobDrawCommand, VertexBase ) : offsetof( VobDrawCommand, Draw );
-        if ( FAILED( m_Rhi->CreateCommandSignature( &exp, b10 ? m_Pipelines.World.RootSig.Get() : nullptr,
-            m_VobExpCmdSig.ReleaseAndGetAddressOf() ) ) ) {
-            Logging::Wrn( "D3D12: VOB experiment command signature failed; the experiment is off." );
-            m_VobExpCmdSig.Reset();
-        } else {
-            Logging::Inf( "D3D12: VOB depth prepass timing experiment on ({}): materials render wrong.", b10 ? "b10 only" : "draw only" );
-        }
     }
     return true;
 }
@@ -4744,50 +4675,30 @@ UINT D3D12GraphicsEngine::BuildVobDrawCommands( const std::vector<FrameVobUpload
 }
 
 
-/** Built on m_Pipelines.Skeletal.RootSig, so rebuilt with it (RebuildRootSignatureDependents). */
+/** Draw-only (SKEL_CMD_STREAM): the draw arguments from offsetof( SkeletalDrawCommand, Draw ), the rest from the stream;
+    plus the skinned-instancing batches (bare D3D12_DRAW_INDEXED_ARGUMENTS, EmitSkeletalBatches). */
 bool D3D12GraphicsEngine::CreateSkeletalIndirectSignature() {
-    D3D12_INDIRECT_ARGUMENT_DESC args[3] = {};
-    args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
-    args[0].Constant.RootParameterIndex = 2;                   // b10 SkelDrawCB { SkelInstanceRow, SkelVertexBase, SkelDrawKey }
-    args[0].Constant.DestOffsetIn32BitValues = 0;
-    args[0].Constant.Num32BitValuesToSet = 3;
-    args[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
-    args[1].Constant.RootParameterIndex = 11;                  // b6 MaterialCB { normal, orm, diffuse }
-    args[1].Constant.DestOffsetIn32BitValues = 0;
-    args[1].Constant.Num32BitValuesToSet = 3;
-    args[2].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
-
-    D3D12_COMMAND_SIGNATURE_DESC sigDesc = {};
-    sigDesc.ByteStride = sizeof( SkeletalDrawCommand );
-    sigDesc.NumArgumentDescs = _countof( args );
-    sigDesc.pArgumentDescs = args;
-    if ( FAILED( m_Rhi->CreateCommandSignature( &sigDesc, m_Pipelines.Skeletal.RootSig.Get(),
-        m_SkeletalIndirectCmdSig.ReleaseAndGetAddressOf() ) ) ) {
-        Logging::Wrn( "D3D12: failed to create the skeletal indirect command signature." );
+    D3D12_INDIRECT_ARGUMENT_DESC drawOnly = {};
+    drawOnly.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+    D3D12_COMMAND_SIGNATURE_DESC desc = {};
+    desc.ByteStride = sizeof( SkeletalDrawCommand );   // 44 B
+    desc.NumArgumentDescs = 1;
+    desc.pArgumentDescs = &drawOnly;
+    if ( FAILED( m_Rhi->CreateCommandSignature( &desc, nullptr, m_SkeletalDrawOnlyCmdSig.ReleaseAndGetAddressOf() ) ) ) {
+        Logging::Wrn( "D3D12: failed to create the skeletal command signature." );
         return false;
     }
-    // SKEL_CMD_STREAM: the draw arguments alone (from offsetof( SkeletalDrawCommand, Draw )); the stream carries the rest.
-    D3D12_COMMAND_SIGNATURE_DESC drawOnly = sigDesc;
-    drawOnly.pArgumentDescs = &args[2];
-    drawOnly.NumArgumentDescs = 1;
-    if ( FAILED( m_Rhi->CreateCommandSignature( &drawOnly, nullptr, m_SkeletalDrawOnlyCmdSig.ReleaseAndGetAddressOf() ) ) ) {
-        Logging::Wrn( "D3D12: skeletal draw-only command signature failed; skeletals keep their per-draw constants." );
-        m_SkeletalDrawOnlyCmdSig.Reset();
-    }
-    // Skinned instancing: bare D3D12_DRAW_INDEXED_ARGUMENTS (EmitSkeletalBatches), instances from the command stream.
-    D3D12_COMMAND_SIGNATURE_DESC batch = drawOnly;
+    D3D12_COMMAND_SIGNATURE_DESC batch = desc;
     batch.ByteStride = sizeof( D3D12_DRAW_INDEXED_ARGUMENTS );
-    if ( !m_SkeletalDrawOnlyCmdSig
-        || FAILED( m_Rhi->CreateCommandSignature( &batch, nullptr, m_SkeletalBatchCmdSig.ReleaseAndGetAddressOf() ) ) ) {
+    if ( FAILED( m_Rhi->CreateCommandSignature( &batch, nullptr, m_SkeletalBatchCmdSig.ReleaseAndGetAddressOf() ) ) )
         m_SkeletalBatchCmdSig.Reset();
-    }
     return true;
 }
 
 
 bool D3D12GraphicsEngine::CreateSkeletalIndirect() {
     // T9: command signature + per-frame UPLOAD arg rings for the GPU-driven skeletal base meshes, plus the arg
-    // rings for the node attachments, which submit through m_VobIndirectCmdSig (so this runs after CreateVobIndirect).
+    // rings for the node attachments, which submit through m_VobDrawOnlyCmdSig (so this runs after CreateVobIndirect).
     Rhi::Device* device = m_Rhi.Get();
     if ( !device || !m_Pipelines.Skeletal.RootSig || !m_Pipelines.World.RootSig ) return false;
 
@@ -5313,50 +5224,33 @@ void D3D12GraphicsEngine::DrawDepthPrepass( bool lateWorld ) {
     m_CmdList->IASetIndexBuffer( &ibv );
     m_CmdList->IASetPrimitiveTopology( m_WorldTessActive ? D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 
-    // GPU-driven submit (P2.11): one ExecuteIndirect over the shared per-frame command buffer that
-    // BuildWorldDrawCommands filled (same opaque draw set as the color pass; water already peeled). Each command
-    // sets the b6 diffuse index (PSClip alpha-clips bindless) then draws its material's index range. Replaces the
-    // per-material descriptor-table binds + DrawIndexedInstanced calls (the CPU cost this optimization targets).
-    // WORLD_CMD_STREAM twins of the two PSOs picked above: same split, no per-draw constants.
+    // GPU-driven submit: ExecuteIndirect over the command list the GPU world culled, or the one BuildWorldDrawCommands
+    // filled (same opaque draw set as the color pass; water already peeled), through the WORLD_CMD_STREAM twins of the
+    // two PSOs picked above: same split, the material from the command stream.
     const bool tess = m_WorldTessActive;
     Rhi::PipelineState* const streamClip = gbuf ? ( tess ? wp.TessDepthPrepassGBufPSOStream.Get() : wp.DepthPrepassGBufPSOStream.Get() )
                                                 : ( tess ? wp.TessDepthPrepassPSOStream.Get() : wp.DepthPrepassPSOStream.Get() );
     Rhi::PipelineState* const streamOpaque = !splitPso ? streamClip
         : gbuf ? ( tess ? wp.TessDepthPrepassGBufOpaquePSOStream.Get() : wp.DepthPrepassGBufOpaquePSOStream.Get() )
                : ( tess ? wp.TessDepthPrepassNoAlphaPSOStream.Get() : wp.DepthPrepassNoAlphaPSOStream.Get() );
-    const bool stream = streamClip && streamOpaque && WorldCmdStreamAllowed() && !GpuDebug::ExpWorldPrepassNoConstants();
+    if ( !streamClip || !streamOpaque || !WorldCmdStreamAllowed() ) return;
+    m_CmdList->SetPipelineState( streamOpaque );
     if ( m_GpuWorldActive ) {
         const UINT worldView = lateWorld ? D3D12GpuWorld::kViewMainLate : D3D12GpuWorld::kViewMain;
         if ( !m_GpuWorld->Drawable( worldView ) ) return;
-        if ( stream ) {
-            m_CmdList->SetPipelineState( streamOpaque );
-            m_GpuWorld->BindCommandStream( m_CmdList, worldView );
-            m_GpuWorld->DrawStream( m_CmdList, worldView, false );
-            if ( streamOpaque != streamClip ) m_CmdList->SetPipelineState( streamClip );
-            m_GpuWorld->DrawStream( m_CmdList, worldView, true );
-            m_WorldPrepassDrawn = true;
-            return;
-        }
-        if ( GpuDebug::ExpWorldPrepassNoConstants() ) m_GpuWorld->DrawDepthOnly( m_CmdList, worldView );
-        else m_GpuWorld->Draw( m_CmdList, worldView, false );
-        if ( splitPso ) m_CmdList->SetPipelineState( clipPso );
-        m_GpuWorld->Draw( m_CmdList, worldView, true );
+        m_GpuWorld->BindCommandStream( m_CmdList, worldView );
+        m_GpuWorld->DrawStream( m_CmdList, worldView, false );
+        if ( streamOpaque != streamClip ) m_CmdList->SetPipelineState( streamClip );
+        m_GpuWorld->DrawStream( m_CmdList, worldView, true );
         m_WorldPrepassDrawn = true;
         return;
     }
     if ( m_WorldDrawCount == 0 ) return;
     m_WorldPrepassDrawn = true;
-    // The CPU-built list: through the stream twins when they exist, else the per-draw-constant signature.
     Rhi::Resource* const args = m_WorldDrawArgs[m_FrameIndex].Get();
-    if ( stream ) {
-        clipPso = streamClip;
-        m_CmdList->SetPipelineState( streamOpaque );
-        BindWorldCmdStream( m_CmdList, args );
-    }
-    auto draw = [&]( UINT first, UINT count ) {
-        if ( stream ) { DrawWorldCmds( m_CmdList, args, first, count ); return; }
-        if ( count ) m_CmdList->ExecuteIndirect( m_WorldIndirectCmdSig.Get(), count, args, static_cast<UINT64>( first ) * sizeof( WorldDrawCommand ), nullptr, 0 );
-    };
+    clipPso = streamClip;
+    BindWorldCmdStream( m_CmdList, args );
+    auto draw = [&]( UINT first, UINT count ) { DrawWorldCmds( m_CmdList, args, first, count ); };
     if ( gbuf && splitPso ) {   // G-buffer: opaque prefix clip-free (keeps the draw key), alpha-tested suffix clipping
         draw( 0, m_WorldOpaqueDrawCount );
         if ( m_WorldDrawCount > m_WorldOpaqueDrawCount ) {
@@ -5370,9 +5264,9 @@ void D3D12GraphicsEngine::DrawDepthPrepass( bool lateWorld ) {
         return;
     }
     // Opaque prefix, no pixel shader bound — the run that gets double-rate Z. Prefer the coalesced mirror of
-    // it (m_WorldDepthMergedFirst): identical index coverage, far fewer commands, and the per-material
-    // constants it drops are dead with no PS bound.
-    // Not while tessellating: the merged commands drop b6, and the tess VS/HS read the material (height slot, factors)
+    // it (m_WorldDepthMergedFirst): identical index coverage, far fewer commands; a merged command keeps its first
+    // constituent's material, which nothing reads with no PS bound.
+    // Not while tessellating: the tess VS/HS read each command's material (height slot, factors)
     if ( m_WorldDepthMergedCount > 0 && !m_WorldTessActive ) draw( m_WorldDepthMergedFirst, m_WorldDepthMergedCount );
     else draw( 0, m_WorldOpaqueDrawCount );
     // Alpha-tested suffix through the clipping PSO, starting at the partition point.
@@ -5561,21 +5455,19 @@ XRESULT D3D12GraphicsEngine::DrawWorldMesh( bool /*noTextures*/ ) {
     m_CmdList->IASetIndexBuffer( &ibv );
     m_CmdList->IASetPrimitiveTopology( m_WorldTessActive ? D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 
-    // GPU-driven submit (P2.11): one ExecuteIndirect over the shared per-frame command buffer (built by
-    // BuildWorldDrawCommands before the depth prepass; water already peeled into g_FrameWaterSurfaces). Each
-    // command sets this material's b6 { normal, orm, diffuse } bindless indices then draws its index range — so
-    // the whole opaque world is one API call with zero per-draw descriptor binds (the CPU cost this targets).
+    // GPU-driven submit: ExecuteIndirect over the GPU world's culled lists or the list BuildWorldDrawCommands filled
+    // before the depth prepass (water already peeled into g_FrameWaterSurfaces), through the WORLD_CMD_STREAM twins of
+    // opaquePso / clipPso: the draw-only signature, the material from the command stream (vertex slot 1).
     // Frame-constant root args (b0 ViewProj, b1 fog, lights, CSM, point-shadow cubes) are already set above.
-    // WORLD_CMD_STREAM twins of opaquePso / clipPso: the draw-only signature, the command buffer as instance stream 1
     const bool tess = m_WorldTessActive;
     Rhi::PipelineState* const streamClip = tess ? wp.TessPSOStream.Get() : wp.PSOStream.Get();
     Rhi::PipelineState* const streamOpaque = opaquePso == clipPso ? streamClip : tess ? wp.TessOpaquePSOStream.Get() : wp.OpaquePSOStream.Get();
-    const bool stream = streamClip && streamOpaque && WorldCmdStreamAllowed();
+    if ( !streamClip || !streamOpaque || !WorldCmdStreamAllowed() ) return XR_SUCCESS;
     if ( m_GpuWorldActive ) {
-        // Both phases, in the PSOs the prepass drew them with.
-        const bool late = m_GpuWorldTwoPhase && m_GpuWorld->Drawable( D3D12GpuWorld::kViewMainLate );
-        if ( stream && m_GpuWorld->Drawable( D3D12GpuWorld::kViewMain ) ) {
-            // Each view has its own command buffer, so the stream is rebound per view
+        if ( m_GpuWorld->Drawable( D3D12GpuWorld::kViewMain ) ) {
+            // Both phases, in the PSOs the prepass drew them with. Each view has its own command buffer, so the stream
+            // is rebound per view.
+            const bool late = m_GpuWorldTwoPhase && m_GpuWorld->Drawable( D3D12GpuWorld::kViewMainLate );
             const UINT views[2] = { D3D12GpuWorld::kViewMain, D3D12GpuWorld::kViewMainLate };
             const UINT viewCount = late ? 2u : 1u;
             if ( !resolved ) {
@@ -5590,42 +5482,20 @@ XRESULT D3D12GraphicsEngine::DrawWorldMesh( bool /*noTextures*/ ) {
                 m_GpuWorld->BindCommandStream( m_CmdList, views[v] );
                 m_GpuWorld->DrawStream( m_CmdList, views[v], true );
             }
-            if ( m_GpuTimers ) m_GpuWorld->RecordStats( m_CmdList );
-            return XR_SUCCESS;
-        }
-        if ( m_GpuWorld->Drawable( D3D12GpuWorld::kViewMain ) ) {
-            if ( !resolved ) {
-                m_GpuWorld->Draw( m_CmdList, D3D12GpuWorld::kViewMain, false );
-                if ( late ) m_GpuWorld->Draw( m_CmdList, D3D12GpuWorld::kViewMainLate, false );
-            }
-            m_CmdList->SetPipelineState( clipPso );
-            m_GpuWorld->Draw( m_CmdList, D3D12GpuWorld::kViewMain, true );
-            if ( late ) m_GpuWorld->Draw( m_CmdList, D3D12GpuWorld::kViewMainLate, true );
         }
         if ( m_GpuTimers ) m_GpuWorld->RecordStats( m_CmdList );
         return XR_SUCCESS;
     }
     if ( m_WorldDrawCount == 0 ) return XR_SUCCESS;
     Rhi::Resource* const args = m_WorldDrawArgs[m_FrameIndex].Get();
-    if ( stream ) {
-        BindWorldCmdStream( m_CmdList, args );
-        if ( m_WorldOpaqueDrawCount > 0 && !resolved ) {
-            m_CmdList->SetPipelineState( streamOpaque );
-            DrawWorldCmds( m_CmdList, args, 0, m_WorldOpaqueDrawCount );
-        }
-        if ( m_WorldDrawCount > m_WorldOpaqueDrawCount ) {
-            m_CmdList->SetPipelineState( streamClip );
-            DrawWorldCmds( m_CmdList, args, m_WorldOpaqueDrawCount, m_WorldDrawCount - m_WorldOpaqueDrawCount );
-        }
-    } else {
-        if ( m_WorldOpaqueDrawCount > 0 && !resolved ) {
-            m_CmdList->ExecuteIndirect( m_WorldIndirectCmdSig.Get(), m_WorldOpaqueDrawCount, args, 0, nullptr, 0 );
-        }
-        if ( m_WorldDrawCount > m_WorldOpaqueDrawCount ) {
-            m_CmdList->SetPipelineState( clipPso );
-            m_CmdList->ExecuteIndirect( m_WorldIndirectCmdSig.Get(), m_WorldDrawCount - m_WorldOpaqueDrawCount, args,
-                static_cast<UINT64>( m_WorldOpaqueDrawCount ) * sizeof( WorldDrawCommand ), nullptr, 0 );
-        }
+    BindWorldCmdStream( m_CmdList, args );
+    if ( m_WorldOpaqueDrawCount > 0 && !resolved ) {
+        m_CmdList->SetPipelineState( streamOpaque );
+        DrawWorldCmds( m_CmdList, args, 0, m_WorldOpaqueDrawCount );
+    }
+    if ( m_WorldDrawCount > m_WorldOpaqueDrawCount ) {
+        m_CmdList->SetPipelineState( streamClip );
+        DrawWorldCmds( m_CmdList, args, m_WorldOpaqueDrawCount, m_WorldDrawCount - m_WorldOpaqueDrawCount );
     }
 
     Engine::GAPI->GetRendererState().RendererInfo.FrameDrawnTriangles += m_WorldDrawnIndices / 3;
@@ -5875,7 +5745,7 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
     // NOT here — they upload during the skeletal color pass, after the cull; they'll join once skeletal does.
     m_VobPrepassVis = false;
     if ( !m_FrameOpen || !m_Pipelines.World.DepthPrepassVobIndirectPSO || !m_Pipelines.World.RootSig
-        || !m_VobIndirectCmdSig || !m_DepthBuffer )
+        || !m_VobDrawOnlyCmdSig || !m_DepthBuffer )
         return;
     Rhi::Resource* drawArgs = GetVobDrawArgsBuffer();
     const bool cpuDraws = m_VobDrawCount > 0 && drawArgs;
@@ -5917,12 +5787,9 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
     Rhi::PipelineState* const streamClip = gbuf ? wp.DepthPrepassVobGBufPSOStream.Get() : wp.DepthPrepassVobIndirectPSOStream.Get();
     Rhi::PipelineState* const streamOpaque = !splitAlpha ? streamClip
         : gbuf ? wp.DepthPrepassVobGBufOpaquePSOStream.Get() : wp.DepthPrepassVobNoAlphaPSOStream.Get();
-    const bool stream = m_VertexPullWorld && streamClip && streamOpaque && m_VobDrawOnlyCmdSig && !m_VobExpCmdSig
-        && !GpuDebug::NoWorldCmdStream();
-    if ( stream ) {
-        clipPso = streamClip;
-        opaquePso = streamOpaque;
-    }
+    if ( !m_VertexPullWorld || !streamClip || !streamOpaque ) return;
+    clipPso = streamClip;
+    opaquePso = streamOpaque;
 
     m_CmdList->SetPipelineState( opaquePso );
     m_CmdList->SetGraphicsRootSignature( m_Pipelines.World.RootSig.Get() );
@@ -5940,24 +5807,20 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
     if ( !BindVobArenaIA( m_CmdList, GetVobInstanceBufferForDraws(), GetVobInstanceBytesForDraws(), 0, &m_Pipelines.World.VobPull ) )
         return;
 
-    // One GPU-driven submit over the shared command set BuildVobDrawCommands filled (same set the color pass draws).
-    // Each command sets its mesh/instance VBVs + IBV + b6 diffuse (PSDepthClipBindless alpha-clips) + b4 min/max
-    // wind, then DrawIndexedInstanced — replacing the per-mesh IASetVertexBuffers/table/draw the CPU path issued.
-    // drawArgs (GetVobDrawArgsBuffer): the GPU-culled DEFAULT copy (instance counts patched by CullVobsGPU) when
-    // culling is active, else the CPU-written UPLOAD ring.
-    Rhi::CommandSignature* const sig = stream ? m_VobDrawOnlyCmdSig.Get()
-                                     : m_VobExpCmdSig ? m_VobExpCmdSig.Get() : m_VobIndirectCmdSig.Get();   // GpuDebug experiments
-    const UINT64 off = stream ? offsetof( VobDrawCommand, Draw ) : m_VobExpCmdSig ? m_VobExpArgOffset : 0ull;
-    // The stream reads the list being drawn: the CPU ring (or its culled copy), then the GPU scene's.
-    auto bindCpu = [&] { if ( stream ) BindVobCmdStream( drawArgs ); };
-    auto bindScene = [&] { if ( stream && sceneDraws ) BindVobCmdStream( m_GpuScene->Args() ); };
+    // One GPU-driven submit over the shared command set BuildVobDrawCommands filled (same set the color pass draws),
+    // then the GPU scene's. drawArgs (GetVobDrawArgsBuffer): the GPU-culled DEFAULT copy (instance counts patched by
+    // CullVobsGPU) when culling is active, else the CPU-written UPLOAD ring. The stream reads the list being drawn.
+    Rhi::CommandSignature* const sig = m_VobDrawOnlyCmdSig.Get();
+    constexpr UINT64 off = offsetof( VobDrawCommand, Draw );
+    auto bindCpu = [&] { BindVobCmdStream( drawArgs ); };
+    auto bindScene = [&] { if ( sceneDraws ) BindVobCmdStream( m_GpuScene->Args() ); };
     if ( !splitAlpha ) {
         // Motion-G-buffer prepass: everything draws, including the far alpha-tested run — omitting it leaves
         // distant cutout pixels with no motion vector and no normal (TAA ghosting, wrong XeGTAO normals).
         if ( cpuDraws ) { bindCpu(); m_CmdList->ExecuteIndirect( sig, m_VobDrawCount, drawArgs, off, nullptr, 0 ); }
         bindScene();
-        DrawGpuSceneVobs( false, sig, off );
-        DrawGpuSceneVobs( true, sig, off );
+        DrawGpuSceneVobs( false );
+        DrawGpuSceneVobs( true );
         return;
     }
     // drawArgs may be the GPU-culled DEFAULT copy, but CSPatchArgs only rewrites InstanceCount in place, so
@@ -5967,7 +5830,7 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
         m_CmdList->ExecuteIndirect( sig, m_VobOpaqueDrawCount, drawArgs, off, nullptr, 0 );
     }
     bindScene();
-    DrawGpuSceneVobs( false, sig, off );
+    DrawGpuSceneVobs( false );
     // The alpha-tested run, whole — no distance trim. Leaving alpha-tested surfaces out of the prepass lets
     // grass and other later geometry draw on top of them.
     const UINT alphaCount = cpuDraws ? m_VobDrawCount - m_VobOpaqueDrawCount : 0u;
@@ -5978,13 +5841,13 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
             off + static_cast<UINT64>( m_VobOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );
     }
     bindScene();
-    DrawGpuSceneVobs( true, sig, off );
+    DrawGpuSceneVobs( true );
 }
 
 
 XRESULT D3D12GraphicsEngine::DrawVobsInstanced() {
     if ( !m_FrameOpen || !m_Pipelines.World.VobIndirectPSO || !m_Pipelines.World.RootSig
-        || !m_VobIndirectCmdSig || !m_DepthBuffer )
+        || !m_VobDrawOnlyCmdSig || !m_DepthBuffer )
         return XR_SUCCESS;
 
     GothicRendererState& rs = Engine::GAPI->GetRendererState();
@@ -6018,9 +5881,8 @@ XRESULT D3D12GraphicsEngine::DrawVobsInstanced() {
     const FogConstants fog = MakeFogConstants();
 
     // VOB_CMD_STREAM: the material comes from the command list itself (vertex slot 2), draw-only signature.
-    const bool stream = m_VertexPullWorld && m_Pipelines.World.VobIndirectPSOStream && m_VobDrawOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
-    m_CmdList->SetPipelineState( stream ? m_Pipelines.World.VobIndirectPSOStream.Get()
-                                        : PullPick( m_Pipelines.World.VobIndirectPSO.Get(), m_Pipelines.World.VobIndirectPSOPull.Get() ) );
+    if ( !m_VertexPullWorld || !m_Pipelines.World.VobIndirectPSOStream ) return XR_SUCCESS;
+    m_CmdList->SetPipelineState( m_Pipelines.World.VobIndirectPSOStream.Get() );
     m_CmdList->SetGraphicsRootSignature( m_Pipelines.World.RootSig.Get() );
     m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
     m_CmdList->SetGraphicsRoot32BitConstants( 2, 8, &fog, 0 );   // b1 fog
@@ -6046,22 +5908,14 @@ XRESULT D3D12GraphicsEngine::DrawVobsInstanced() {
     {
         DX_ZONE( m_CmdList.Get(), "Draw Vobs" );
         TracyD3D12ZoneCGX( m_CmdList.Get(), "Draw Vobs" );
-        // One GPU-driven submit over the command set BuildVobDrawCommands filled: each command sets its mesh/
-        // instance VBVs + IBV, b6 { normal, orm, diffuse } bindless indices (PSMainBindless samples all three),
-        // b4 per-visual min/max wind, then DrawIndexedInstanced. Replaces the per-mesh table/BindMaterialMaps/
-        // IASetVertexBuffers/DrawIndexedInstanced calls that dominated this CPU-bound pass.
-        if ( stream ) {
-            if ( cpuDraws ) {
-                BindVobCmdStream( drawArgs );
-                m_CmdList->ExecuteIndirect( m_VobDrawOnlyCmdSig.Get(), m_VobDrawCount, drawArgs, offsetof( VobDrawCommand, Draw ), nullptr, 0 );
-            }
-            if ( m_GpuSceneActive && m_GpuScene->ArgsDrawable ) {
-                BindVobCmdStream( m_GpuScene->Args() );
-                DrawGpuSceneVobs( false, m_VobDrawOnlyCmdSig.Get(), offsetof( VobDrawCommand, Draw ) );
-                DrawGpuSceneVobs( true, m_VobDrawOnlyCmdSig.Get(), offsetof( VobDrawCommand, Draw ) );
-            }
-        } else {
-            if ( cpuDraws ) m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), m_VobDrawCount, drawArgs, 0, nullptr, 0 );
+        // One GPU-driven submit over the command set BuildVobDrawCommands filled, then the GPU scene's: draw-only
+        // commands, each one's material { normal, orm, diffuse } and wind heights from the command stream.
+        if ( cpuDraws ) {
+            BindVobCmdStream( drawArgs );
+            m_CmdList->ExecuteIndirect( m_VobDrawOnlyCmdSig.Get(), m_VobDrawCount, drawArgs, offsetof( VobDrawCommand, Draw ), nullptr, 0 );
+        }
+        if ( m_GpuSceneActive && m_GpuScene->ArgsDrawable ) {
+            BindVobCmdStream( m_GpuScene->Args() );
             DrawGpuSceneVobs( false );
             DrawGpuSceneVobs( true );
         }
@@ -6551,7 +6405,7 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
     // Base skinned meshes (depth only) — one ExecuteIndirect over the command set BuildSkeletalDrawCommands
     // filled (the same set the color pass draws; PSDepthClip only reads b6's diffuse index for the alpha
     // cutout and ignores the normal/ORM constants each command also carries).
-    if ( m_SkeletalDrawCount > 0 && m_SkeletalIndirectCmdSig && m_SkeletalDrawArgs[m_FrameIndex]
+    if ( m_SkeletalDrawCount > 0 && m_SkeletalDrawOnlyCmdSig && m_SkeletalDrawArgs[m_FrameIndex]
         && m_Pipelines.Skeletal.DepthPrepassPSO && m_Pipelines.Skeletal.RootSig && m_SkelArena->Ready() ) {
         DX_ZONE( m_CmdList.Get(), "Depth Prepass (skeletal)" );
         TracyD3D12ZoneCGX( m_CmdList.Get(), "Depth Prepass (skeletal)" );
@@ -6573,17 +6427,17 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         Rhi::PipelineState* const streamClip = skelGbuf ? sp.DepthPrepassGBufPSOStream.Get() : sp.DepthPrepassPSOStream.Get();
         Rhi::PipelineState* const streamOpaque = !splitAlpha ? streamClip
             : ( skelGbuf ? sp.DepthPrepassGBufOpaquePSOStream.Get() : sp.DepthPrepassNoAlphaPSOStream.Get() );
-        const bool stream = m_VertexPullWorld && streamClip && streamOpaque && m_SkeletalDrawOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
+        const bool stream = m_VertexPullWorld && streamClip && streamOpaque;
         // Skinned instancing: one draw per IndexClass run (EmitSkeletalBatches) instead of one per command.
         const bool batched = stream && SkelInstancingOn();
-        Rhi::CommandSignature* const sig = batched ? m_SkeletalBatchCmdSig.Get()
-            : stream ? m_SkeletalDrawOnlyCmdSig.Get() : m_SkeletalIndirectCmdSig.Get();
+        Rhi::CommandSignature* const sig = batched ? m_SkeletalBatchCmdSig.Get() : m_SkeletalDrawOnlyCmdSig.Get();
         Rhi::Resource* const argRes = batched ? m_SkeletalBatchArgs[m_FrameIndex].Get() : m_SkeletalDrawArgs[m_FrameIndex].Get();
-        const UINT64 off = batched ? 0 : stream ? offsetof( SkeletalDrawCommand, Draw ) : 0;
+        const UINT64 off = batched ? 0 : offsetof( SkeletalDrawCommand, Draw );
         const UINT64 stride = batched ? sizeof( D3D12_DRAW_INDEXED_ARGUMENTS ) : sizeof( SkeletalDrawCommand );
         const UINT total = batched ? m_SkeletalBatchCount : m_SkeletalDrawCount;
         const UINT opaque = batched ? m_SkeletalOpaqueBatchCount : m_SkeletalOpaqueDrawCount;
-        m_CmdList->SetPipelineState( stream ? streamOpaque : opaquePso );
+        if ( stream ) {
+        m_CmdList->SetPipelineState( streamOpaque );
         m_CmdList->SetGraphicsRootSignature( m_Pipelines.Skeletal.RootSig.Get() );
         m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
         if ( skelGbuf ) m_CmdList->SetGraphicsRootConstantBufferView( 7, motionCb );   // b9 MotionCB
@@ -6591,9 +6445,8 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         m_CmdList->RSSetScissorRects( 1, &sc );
         m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
         BindSkinnedGeometry( m_CmdList, 1, m_Pipelines.Skeletal.PullRootParam );
-        if ( stream ) BindSkelCmdStream( m_CmdList, m_SkeletalDrawArgs[m_FrameIndex].Get() );
-        // Each command sets only its b6 material consts + b10 { instance row, vertex base } (or, streamed, nothing),
-        // then DrawIndexed into the arena.
+        BindSkelCmdStream( m_CmdList, m_SkeletalDrawArgs[m_FrameIndex].Get() );
+        // Draw-only commands into the arena; instance row, vertex base and material come from the command stream.
         if ( !splitAlpha ) {
             m_CmdList->ExecuteIndirect( sig, total, argRes, off, nullptr, 0 );
         } else {
@@ -6601,16 +6454,17 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
                 m_CmdList->ExecuteIndirect( sig, opaque, argRes, off, nullptr, 0 );
             }
             if ( total > opaque ) {
-                m_CmdList->SetPipelineState( stream ? streamClip : clipPso );
+                m_CmdList->SetPipelineState( streamClip );
                 m_CmdList->ExecuteIndirect( sig, total - opaque, argRes, off + static_cast<UINT64>( opaque ) * stride, nullptr, 0 );
             }
+        }
         }
     }
 
     // Node attachments (depth only) through the VOB attachment depth PSO (Fatness/Scaling variant — see
     // Vob.hlsl's VSDepthAttach; must match DrawSkeletalColor's attachment PSO choice or the prepass depth
     // won't reflect the same inflate/scale as the color pass, the same class of bug the wind fix addressed).
-    if ( m_AttachDrawCount > 0 && m_VobIndirectCmdSig && m_AttachDrawArgs[m_FrameIndex]
+    if ( m_AttachDrawCount > 0 && m_VobDrawOnlyCmdSig && m_AttachDrawArgs[m_FrameIndex]
         && m_Pipelines.World.DepthPrepassVobAttachPSO && m_Pipelines.World.RootSig && m_AttachArena->Ready() ) {
         DX_ZONE( m_CmdList.Get(), "Depth Prepass (attachments)" );
         TracyD3D12ZoneCGX( m_CmdList.Get(), "Depth Prepass (attachments)" );
@@ -6630,23 +6484,23 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         Rhi::PipelineState* const streamClip = attachGbuf ? wp.DepthPrepassVobAttachGBufPSOStream.Get() : wp.DepthPrepassVobAttachPSOStream.Get();
         Rhi::PipelineState* const streamOpaque = !attachSplit ? streamClip
             : attachGbuf ? wp.DepthPrepassVobAttachGBufOpaquePSOStream.Get() : wp.DepthPrepassVobAttachNoAlphaPSOStream.Get();
-        const bool stream = m_VertexPullWorld && streamClip && streamOpaque && m_VobDrawOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
-        Rhi::PipelineState* const attachClip = stream ? streamClip : clipPso;
-        Rhi::PipelineState* const attachOpaque = stream ? streamOpaque : opaquePso;
-        Rhi::CommandSignature* const sig = stream ? m_VobDrawOnlyCmdSig.Get() : m_VobIndirectCmdSig.Get();
-        const UINT64 off = stream ? offsetof( VobDrawCommand, Draw ) : 0ull;
-        m_CmdList->SetPipelineState( attachOpaque );
+        const bool stream = m_VertexPullWorld && streamClip && streamOpaque;
+        Rhi::PipelineState* const attachClip = streamClip;
+        Rhi::CommandSignature* const sig = m_VobDrawOnlyCmdSig.Get();
+        constexpr UINT64 off = offsetof( VobDrawCommand, Draw );
+        if ( stream ) {
+        m_CmdList->SetPipelineState( streamOpaque );
         m_CmdList->SetGraphicsRootSignature( m_Pipelines.World.RootSig.Get() );
         m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
         if ( attachGbuf ) m_CmdList->SetGraphicsRootConstantBufferView( 13, motionCb );   // b5 MotionCB
-        // The shared VOB signature also writes b4[4..5]; VSDepthAttach never reads b4, but bind the frame-global
-        // wind baseline anyway so the parameter is never left undefined for a later pass on this root sig.
+        // VSDepthAttach never reads b4, but bind the frame-global wind baseline anyway so the parameter is never left
+        // undefined for a later pass on this root sig.
         m_CmdList->SetGraphicsRoot32BitConstants( 11, 12, &m_WindBuffer, 0 );
         m_CmdList->RSSetViewports( 1, &vp );
         m_CmdList->RSSetScissorRects( 1, &sc );
         m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
         BindAttachArenaIA( m_CmdList, &m_Pipelines.World.VobPull );
-        if ( stream ) BindVobCmdStream( m_AttachDrawArgs[m_FrameIndex].Get() );
+        BindVobCmdStream( m_AttachDrawArgs[m_FrameIndex].Get() );
         if ( !attachSplit ) {
             m_CmdList->ExecuteIndirect( sig, m_AttachDrawCount, m_AttachDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
         } else {
@@ -6658,6 +6512,7 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
                 m_CmdList->ExecuteIndirect( sig, m_AttachDrawCount - m_AttachOpaqueDrawCount, m_AttachDrawArgs[m_FrameIndex].Get(),
                     off + static_cast<UINT64>( m_AttachOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );
             }
+        }
         }
     }
 }
@@ -6690,15 +6545,14 @@ void D3D12GraphicsEngine::DrawSkeletalColor() {
     const bool attachResolved = m_VisResolve && m_AttachDrawCount > 0 && m_VisResolve->ResolveVobs( viewProj, true );
 
     // Base skinned meshes (lit) — one ExecuteIndirect over the shared command set (see the prepass).
-    if ( !skelResolved && m_SkeletalDrawCount > 0 && m_SkeletalIndirectCmdSig && m_SkeletalDrawArgs[m_FrameIndex] && m_SkelArena->Ready() ) {
+    if ( !skelResolved && m_SkeletalDrawCount > 0 && m_SkeletalDrawOnlyCmdSig && m_SkeletalDrawArgs[m_FrameIndex] && m_SkelArena->Ready()
+        && m_VertexPullWorld && m_Pipelines.Skeletal.PSOStream ) {
         DX_ZONE( m_CmdList.Get(), "Draw skeletal" );
         TracyD3D12ZoneCGX( m_CmdList.Get(), "Draw skeletal" );
         // SKEL_CMD_STREAM: the per-draw data from the command list (vertex slot 2), draw-only signature, and the
         // skinned-instancing batches when the prepass draws them.
-        const bool stream = m_VertexPullWorld && m_Pipelines.Skeletal.PSOStream && m_SkeletalDrawOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
-        const bool batched = stream && SkelInstancingOn();
-        m_CmdList->SetPipelineState( stream ? m_Pipelines.Skeletal.PSOStream.Get()
-                                            : PullPick( m_Pipelines.Skeletal.PSO.Get(), m_Pipelines.Skeletal.PSOPull.Get() ) );
+        const bool batched = SkelInstancingOn();
+        m_CmdList->SetPipelineState( m_Pipelines.Skeletal.PSOStream.Get() );
         m_CmdList->SetGraphicsRootSignature( m_Pipelines.Skeletal.RootSig.Get() );
         m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
         m_CmdList->SetGraphicsRoot32BitConstants( 3, 8, &fog, 0 );   // b3 fog
@@ -6711,16 +6565,12 @@ void D3D12GraphicsEngine::DrawSkeletalColor() {
         m_CmdList->RSSetScissorRects( 1, &sc );
         m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
         BindSkinnedGeometry( m_CmdList, 1, m_Pipelines.Skeletal.PullRootParam );
+        BindSkelCmdStream( m_CmdList, m_SkeletalDrawArgs[m_FrameIndex].Get() );
         if ( batched ) {
-            BindSkelCmdStream( m_CmdList, m_SkeletalDrawArgs[m_FrameIndex].Get() );
             m_CmdList->ExecuteIndirect( m_SkeletalBatchCmdSig.Get(), m_SkeletalBatchCount, m_SkeletalBatchArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
-        } else if ( stream ) {
-            BindSkelCmdStream( m_CmdList, m_SkeletalDrawArgs[m_FrameIndex].Get() );
+        } else {
             m_CmdList->ExecuteIndirect( m_SkeletalDrawOnlyCmdSig.Get(), m_SkeletalDrawCount,
                 m_SkeletalDrawArgs[m_FrameIndex].Get(), offsetof( SkeletalDrawCommand, Draw ), nullptr, 0 );
-        } else {
-            m_CmdList->ExecuteIndirect( m_SkeletalIndirectCmdSig.Get(), m_SkeletalDrawCount,
-                m_SkeletalDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
         }
     }
 
@@ -6728,13 +6578,11 @@ void D3D12GraphicsEngine::DrawSkeletalColor() {
     // VSMainAttach; non-morph attachments get Fatness=0/Scaling=1, a no-op, so this is a drop-in replacement
     // for the plain VobPSO). BindFrameLights() is REQUIRED — the VOB PS reads the light count/grid, so an
     // unbound count would run the loop on garbage → GPU TDR hang.
-    if ( !attachResolved && m_AttachDrawCount > 0 && m_VobIndirectCmdSig && m_AttachDrawArgs[m_FrameIndex]
-        && m_Pipelines.World.VobAttachPSO && m_Pipelines.World.RootSig && m_AttachArena->Ready() ) {
+    if ( !attachResolved && m_AttachDrawCount > 0 && m_VobDrawOnlyCmdSig && m_AttachDrawArgs[m_FrameIndex]
+        && m_VertexPullWorld && m_Pipelines.World.VobAttachPSOStream && m_Pipelines.World.RootSig && m_AttachArena->Ready() ) {
         DX_ZONE( m_CmdList.Get(), "Draw attachments" );
         TracyD3D12ZoneCGX( m_CmdList.Get(), "Draw attachments" );
-        const bool stream = m_VertexPullWorld && m_Pipelines.World.VobAttachPSOStream && m_VobDrawOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
-        m_CmdList->SetPipelineState( stream ? m_Pipelines.World.VobAttachPSOStream.Get()
-                                            : PullPick( m_Pipelines.World.VobAttachPSO.Get(), m_Pipelines.World.VobAttachPSOPull.Get() ) );
+        m_CmdList->SetPipelineState( m_Pipelines.World.VobAttachPSOStream.Get() );
         m_CmdList->SetGraphicsRootSignature( m_Pipelines.World.RootSig.Get() );
         m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
         m_CmdList->SetGraphicsRoot32BitConstants( 2, 8, &fog, 0 );   // b1 fog (VOB root sig)
@@ -6743,22 +6591,15 @@ void D3D12GraphicsEngine::DrawSkeletalColor() {
         m_CmdList->SetGraphicsRootDescriptorTable( 8, GetSrvGpuHandle( m_ShadowMap.GetSrvSlot() ) );    // t4 shadow map
         m_CmdList->SetGraphicsRootDescriptorTable( 9, GetSrvGpuHandle( m_PointShadows.GetStaticSrvSlot() ) ); // t5 point-shadow cubes
         m_CmdList->SetGraphicsRoot32BitConstants( 12, 1, &m_ActiveAOMaskSrvSlot, 0 );   // b7 AOCB (simple SSAO mask)
-        // Frame-global wind baseline for the shared VOB signature's b4[4..5] partial writes — see the prepass.
-        m_CmdList->SetGraphicsRoot32BitConstants( 11, 12, &m_WindBuffer, 0 );
+        m_CmdList->SetGraphicsRoot32BitConstants( 11, 12, &m_WindBuffer, 0 );   // frame-global wind baseline, see the prepass
         m_CmdList->RSSetViewports( 1, &vp );
         m_CmdList->RSSetScissorRects( 1, &sc );
         m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
-        // Each command sets its b6 { normal, ORM, diffuse } bindless material constants, then DrawIndexed into
-        // the arena — PSMainBindless reads the identical MaterialCB layout the base meshes use.
+        // Draw-only commands into the arena; each one's { normal, ORM, diffuse } material from the command stream.
         BindAttachArenaIA( m_CmdList, &m_Pipelines.World.VobPull );
-        if ( stream ) {
-            BindVobCmdStream( m_AttachDrawArgs[m_FrameIndex].Get() );
-            m_CmdList->ExecuteIndirect( m_VobDrawOnlyCmdSig.Get(), m_AttachDrawCount,
-                m_AttachDrawArgs[m_FrameIndex].Get(), offsetof( VobDrawCommand, Draw ), nullptr, 0 );
-        } else {
-            m_CmdList->ExecuteIndirect( m_VobIndirectCmdSig.Get(), m_AttachDrawCount,
-                m_AttachDrawArgs[m_FrameIndex].Get(), 0, nullptr, 0 );
-        }
+        BindVobCmdStream( m_AttachDrawArgs[m_FrameIndex].Get() );
+        m_CmdList->ExecuteIndirect( m_VobDrawOnlyCmdSig.Get(), m_AttachDrawCount,
+            m_AttachDrawArgs[m_FrameIndex].Get(), offsetof( VobDrawCommand, Draw ), nullptr, 0 );
     }
 
     // Counted once at build time (BuildSkeletalDrawCommands) rather than per draw — the commands are submitted

@@ -262,13 +262,6 @@ namespace Rhi {
         /** ConstantBuffer<T> can be read from the bindless heap. Vulkan without update-after-bind uniform buffers for the
             whole heap (GTX 10xx: 90) has none: GD_HEAP_CB reads those CBVs as StructuredBuffer<T> instead. */
         bool HeapConstantBuffers = true;
-        /** ExecuteIndirect can take per-draw root constants from GPU-written arguments. Not on Vulkan: there those
-            signatures are replayed on the CPU, which only works for CPU-written arguments, so the GPU world and GPU
-            scene draw only through the command-stream pipelines (include/WorldCmdStream.hlsl). */
-        bool GpuIndirectRootConstants = true;
-        /** A per-instance input with InstanceDataStepRate UINT_MAX (one element for the whole draw, at StartInstanceLocation),
-            which the VOB and cube command streams use. Vulkan needs vertexAttributeInstanceRateZeroDivisor. */
-        bool PerDrawInstanceStreams = true;
         /** Root signature 1.1 (per-parameter data-static promises reach the driver). */
         bool RootSignature11 = false;
         bool GpuUploadHeap = false;

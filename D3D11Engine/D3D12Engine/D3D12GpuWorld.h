@@ -68,21 +68,18 @@ public:
     bool BeginFrame( Rhi::CmdList& cmd );
     /** Culls the world into views [first, first + count) on cmd. The main view also writes the material feedback. */
     bool Cull( Rhi::CmdList& cmd, const View* views, UINT first, UINT count );
-    /** A view's opaque or alpha-tested list, GPU-counted; the world VB/IB and root state must be bound. Any thread. */
-    void Draw( Rhi::CmdList& cmd, UINT view, bool alphaTested ) const;
-    /** The opaque list without its b6 material constants, for PSOs with no pixel shader (falls back to Draw). */
-    void DrawDepthOnly( Rhi::CmdList& cmd, UINT view ) const;
     /** WORLD_CMD_STREAM pipelines: binds the view's command list as vertex slot 1 (each command's StartInstanceLocation
         is its own index), so its material reaches the shaders without root constants. Then DrawStream per list. */
     void BindCommandStream( Rhi::CmdList& cmd, UINT view ) const;
-    /** A list through the draw-only signature, for the WORLD_CMD_STREAM pipelines (BindCommandStream first). */
+    /** A view's opaque or alpha-tested list, GPU-counted, through the draw-only signature (BindCommandStream first; the
+        world VB/IB and root state bound). Any thread. */
     void DrawStream( Rhi::CmdList& cmd, UINT view, bool alphaTested ) const;
     /** Where a view's command list rests between culls: drawn indirectly and read as a vertex stream. */
     static constexpr D3D12_RESOURCE_STATES kArgsRestState = static_cast<D3D12_RESOURCE_STATES>(
         D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER );
-    /** A point view's cube commands through `sig` (D3D12PointShadows' caster signature). Any thread. */
-    void DrawCube( Rhi::CmdList& cmd, UINT view, bool alphaTested, Rhi::CommandSignature* sig,
-                   UINT argOffset = 0 ) const;   // argOffset: 12 for the draw-only signature (CUBE_CMD_STREAM, BindCommandStream first)
+    /** A point view's cube commands through `sig` (D3D12PointShadows' draw-only caster signature, CUBE_CMD_STREAM;
+        BindCommandStream first), from argOffset (the draw arguments' offset in a cube command). Any thread. */
+    void DrawCube( Rhi::CmdList& cmd, UINT view, bool alphaTested, Rhi::CommandSignature* sig, UINT argOffset ) const;
     bool Drawable( UINT view ) const { return m_ArgsDrawable[view]; }
     /** A view's command list (WorldDrawCommand, the alpha list from CommandCapacity on); INDIRECT_ARGUMENT while Drawable. */
     Rhi::Resource* Args( UINT view ) const { return m_Args[view].Get(); }
