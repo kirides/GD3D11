@@ -35,6 +35,9 @@ Waiting on game state instead of sleeping: waitfor:COND[,SEC] (default 120 s), C
   select choices sel npc list). Waits follow the DLL's per-frame change log (<System>/auto_events.txt).
 Key names: enter esc space up down left right tab f1..f12 num0..num9 a..z 0..9 ctrl alt shift
 Output: tools/auto_out/<run>/ (screenshots, Log.txt copy). Env: G2_SYSTEM_PATH / G1_SYSTEM_PATH (--game g1|g2).
+Window title: "[<--title> | <current step>] Gothic II", so a glance at the taskbar shows whose run it is. --title defaults
+to $GD3D11_AUTOMATION_TITLE, else "<worktree folder> <git branch>". Launchers that start Gothic themselves get the
+"[<label>]" prefix from the DLL by setting GD3D11_AUTOMATION_TITLE in the game's environment.
 """
 import argparse, mmap, ctypes, ctypes.wintypes as wt, os, shutil, subprocess, sys, time, itertools
 from pathlib import Path
@@ -102,7 +105,7 @@ if _wp_file.exists():
 
 
 class Game:
-    def __init__(self, game='g2', run_name=None, sound=False):
+    def __init__(self, game='g2', run_name=None, sound=False, title=None):
         env = 'G2_SYSTEM_PATH' if game == 'g2' else 'G1_SYSTEM_PATH'
         if env not in os.environ:
             sys.exit(f'{env} is not set')
@@ -121,6 +124,8 @@ class Game:
         self._log_offset = 0
         self.keys = None
         self._rt_overrides = {}
+        self.title = title or default_title()
+        self._title_base = None
 
     # ---- settings -------------------------------------------------------------------------------------------
     def apply_settings(self, api, overrides):
@@ -150,13 +155,15 @@ class Game:
         si.wShowWindow = 4  # SW_SHOWNOACTIVATE: not even Gothic's first window takes the foreground
         quiet = [] if self.sound else ['-znosound', '-znomusic']
         (self.system / 'auto_events.txt').unlink(missing_ok=True)  # the previous run's log; the DLL starts a new one
-        self.proc = subprocess.Popen([str(self.exe), '-GAUTOMATION', *quiet, *args], cwd=str(self.root), startupinfo=si)
+        env = dict(os.environ, GD3D11_AUTOMATION_TITLE=self.title)  # the DLL keeps "[<title>" on the window
+        self.proc = subprocess.Popen([str(self.exe), '-GAUTOMATION', *quiet, *args], cwd=str(self.root), startupinfo=si, env=env)
         t0 = time.time()
         while time.time() - t0 < timeout:
             if self.proc.poll() is not None:
                 raise RuntimeError(f'game exited early (code {self.proc.returncode})')
             self.hwnd = self._find_window()
             if self.hwnd:
+                self.set_title()
                 self._attach_keys()
                 return
             time.sleep(0.5)
@@ -190,6 +197,19 @@ class Game:
             return True
         u32.EnumWindows(ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)(cb), 0)
         return max(found)[1] if found else 0  # largest visible window; early splash windows come and go
+
+    def set_title(self, step=''):
+        """Window title "[<title> | <step>] <Gothic's own title>"."""
+        self.refresh_window()
+        if not self.hwnd:
+            return
+        if self._title_base is None:
+            buf = ctypes.create_unicode_buffer(512)
+            u32.GetWindowTextW(self.hwnd, buf, 512)
+            t = buf.value
+            self._title_base = t.split('] ', 1)[1] if t.startswith('[') and '] ' in t else t  # drop the DLL's prefix
+        step = step if len(step) <= 60 else step[:57] + '...'
+        u32.SetWindowTextW(self.hwnd, f'[{self.title}' + (f' | {step}' if step else '') + f'] {self._title_base}')
 
     def refresh_window(self):
         if not u32.IsWindow(self.hwnd):
@@ -515,6 +535,7 @@ class Game:
             if not self.alive() and cmd != 'quit':
                 raise RuntimeError(f'game died before step "{raw}"')
             print(f'> {raw}')
+            self.set_title(raw)
             if cmd == 'wait': time.sleep(float(arg))
             elif cmd == 'key': self.key(arg)
             elif cmd in ('beam', 'tp'): print('  ok' if self.beam(arg) else '  FAILED')
@@ -560,8 +581,22 @@ class Game:
         self.restore_settings()
 
 
+def default_title():
+    """$GD3D11_AUTOMATION_TITLE, else "<worktree folder> <branch>" of the checkout this script runs from."""
+    if os.environ.get('GD3D11_AUTOMATION_TITLE'):
+        return os.environ['GD3D11_AUTOMATION_TITLE']
+    repo = Path(__file__).resolve().parent.parent
+    try:
+        branch = subprocess.run(['git', '-C', str(repo), 'rev-parse', '--abbrev-ref', 'HEAD'], capture_output=True,
+                                text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        branch = ''
+    return f'{repo.name} {branch}'.strip()
+
+
 def run_once(a, api, overrides, label=None):
-    g = Game(a.game, label, sound=a.sound)
+    title = a.title or default_title()
+    g = Game(a.game, label, sound=a.sound, title=f'{title} {label}' if label else title)
     try:
         g.apply_settings(api, overrides)
         print(f'== launch api={api or "(ini)"} set={overrides} out={g.out}')
@@ -599,6 +634,8 @@ def main():
                    help='seconds after the window appears before steps run (default: wait until in game with '
                         '--new-game/--load-save, else 30)')
     p.add_argument('--steps', default='shot:menu')
+    p.add_argument('--title', default='', help='job label for the window title, e.g. the thread or task name '
+                                                '(default: $GD3D11_AUTOMATION_TITLE, else worktree folder + git branch)')
     a = p.parse_args()
     extra = a.args.split()
     if a.load_save is not None:

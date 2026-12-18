@@ -792,6 +792,22 @@ namespace AutomationInput {
 #endif
     }
 
+    /** Prefixes the game window title with "[<GD3D11_AUTOMATION_TITLE>]" so a glance shows which job runs it.
+        Re-checked about once a second: the driver may extend the label (current step), as long as it keeps the prefix. */
+    static void UpdateWindowTitle() {
+        static const std::wstring label = [] {
+            wchar_t buf[256] = {};
+            const DWORD n = GetEnvironmentVariableW( L"GD3D11_AUTOMATION_TITLE", buf, _countof( buf ) );
+            return n && n < _countof( buf ) ? L"[" + std::wstring( buf, n ) : std::wstring();
+        }();
+        const HWND hwnd = Engine::GAPI ? Engine::GAPI->GetOutputWindow() : nullptr;
+        if ( label.empty() || !hwnd ) return;
+        wchar_t title[512] = {};
+        const int len = GetWindowTextW( hwnd, title, _countof( title ) );
+        if ( std::wstring_view( title, len ).starts_with( label ) ) return;
+        SetWindowTextW( hwnd, (label + L"] " + std::wstring( title, len )).c_str() );
+    }
+
     void Tick( bool force ) {
         if ( !g_Keys ) return;
         if ( !force ) {
@@ -824,7 +840,8 @@ namespace AutomationInput {
         }
 #endif
         static unsigned frame = 0;
-        if ( !force && (++frame & 7) != 0 ) return;  // poll about every 8th frame
+        if ( !force && (++frame & 63) == 0 ) UpdateWindowTitle();
+        if ( !force && (frame & 7) != 0 ) return;  // poll about every 8th frame
         const std::string path = g_Dir + "auto_cmd.txt";
         FILE* f = fopen( path.c_str(), "rb" );
         if ( !f ) return;

@@ -15,6 +15,11 @@ itself (PrintWindow), sound is off, and Bink videos are skipped. Never launch Go
 is using, never send real input (SendInput), and kill your own process at once if it ever becomes the foreground
 window. `-GAUTOMATIONFG` (game may take the foreground; menus like inventory then open) is for attended runs only.
 
+**Label your run.** Pass `--title "<your thread/task name>"`: the game window shows `[<title> | <current step>] Gothic II`,
+so whoever looks at the taskbar knows which job owns the running game (default: worktree folder + branch). A launcher
+that starts Gothic itself sets `GD3D11_AUTOMATION_TITLE` in the game's environment; the DLL then keeps `[<label>]` in
+front of the title.
+
 ```
 python tools/gothic_auto.py run --api D3D12 --load-save 1 --steps "tp:market;shot:market;set:Display.VisibilityBuffer=1;shot:vis"
 python tools/gothic_auto.py sweep --api D3D11,D3D12,Vulkan --load-save 1 --steps "tp:lake;shot:lake"
