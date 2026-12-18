@@ -1689,6 +1689,8 @@ void RenderAdvancedColumn1( GothicRendererSettings& settings, GothicAPI* gapi ) 
             ImGui::SetItemTooltip( "Drift and churn of the mist clumps." );
             ImGui::SliderFloat( "Distance", &settings.FogZoneDistance, 5000.0f, 150000.0f, "%.0f" );
             ImGui::SetItemTooltip( "How far away a zone is still drawn, in world units." );
+            ImGui::SliderFloat( "Absorption", &settings.FogZoneAbsorption, 0.0f, 1.0f );
+            ImGui::SetItemTooltip( "How much light the mist swallows: higher makes zones darker, not only hazier." );
             ImGui::Text( "%u zones in this world", static_cast<unsigned>( FogZones::All().size() ) );
             ImGui::EndDisabled();
             ImGui::PopID();

@@ -839,6 +839,7 @@ struct GothicRendererSettings {
         FogZoneDensity = 1.0f;
         FogZoneSpeed = 1.0f;
         FogZoneDistance = 40000.0f;
+        FogZoneAbsorption = 0.25f;
         LowCloudDayColor = SwitchG1G2( XMFLOAT3( 0.90f, 0.80f, 0.65f ), XMFLOAT3( 1.05f, 1.15f, 1.15f ) );
         DynamicWeather = true;
         TimeOfDayColor = 1.0f;
@@ -1347,6 +1348,7 @@ struct GothicRendererSettings {
     float FogZoneDensity;
     float FogZoneSpeed;         // drift and churn of the mist clumps
     float FogZoneDistance;      // world units: how far away a zone is still drawn
+    float FogZoneAbsorption;    // share of the light the mist swallows instead of scattering back (1 - albedo)
     XMFLOAT3 LowCloudDayColor;  // per world, not persisted (SetupXWorldSpecificValues)
     bool DynamicWeather;        // each day gets clear, cloudy or overcast weather (needs AtmosphericScattering)
     float WeatherVariety;       // 0..1: how far the daily weather can range

@@ -557,7 +557,7 @@ struct FogZoneVolume {
     XMFLOAT4 CenterSigma;         // xyz = ellipsoid centre, w = extinction per world unit at density 1
     XMFLOAT4 RadiusInner;         // xyz = ellipsoid radii (the box's half extents), w = innerRangePerc
     XMFLOAT4 ColorFade;           // rgb = fog colour, w = distance fade
-    XMFLOAT4 Ground;              // x = ground height, y = 1 / the mist's scale height above it
+    XMFLOAT4 Ground;              // x = ground height, y = 1 / the mist's scale height above it, z = scattering albedo
 };
 struct FogZoneConstantBuffer {
     XMFLOAT4X4 FZ_InvView;
