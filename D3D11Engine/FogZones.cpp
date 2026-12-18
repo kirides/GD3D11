@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "FogZones.h"
+#include <cctype>
 #include "GothicMemoryLocations.h"
 #include "zCClassDef.h"
 #include "zCObject.h"
@@ -16,6 +17,8 @@ namespace {
     std::vector<Zone> s_Zones;
 
     bool LogEnabled() { static const bool s = GpuDebug::CommandLineHas( "-FOGZONELOG" ); return s; }
+    // Test switch: every mist zone darkens like a *_SUB50 zone
+    bool SubTestEnabled() { static const bool s = GpuDebug::CommandLineHas( "-FOGZONESUBTEST" ); return s; }
 
 #if !defined( BUILD_SPACER ) && !defined( BUILD_1_12F )
     constexpr bool kSupported = true;
@@ -32,6 +35,20 @@ namespace {
         return false;
     }
 
+    // "_SUB" followed by digits anywhere in the vob name: the percent of light removed (a bare _SUB is ignored)
+    float ParseSubtractLight( const std::string& name ) {
+        std::string upper = name;
+        for ( char& c : upper ) c = static_cast<char>( std::toupper( static_cast<unsigned char>( c ) ) );
+        for ( size_t at = upper.find( "_SUB" ); at != std::string::npos; at = upper.find( "_SUB", at + 1 ) ) {
+            size_t i = at + 4;
+            int percent = 0, digits = 0;
+            for ( ; i < upper.size() && std::isdigit( static_cast<unsigned char>( upper[i] ) ) && digits < 3; ++i, ++digits )
+                percent = percent * 10 + ( upper[i] - '0' );
+            if ( digits ) return std::clamp( percent, 0, 95 ) / 100.0f;
+        }
+        return 0.0f;
+    }
+
     bool ReadZone( zCVob* vob, Zone& z ) {
         auto* base = reinterpret_cast<const uint8_t*>( vob );
         using L = GothicMemoryLocations::zCZoneZFog;
@@ -40,6 +57,7 @@ namespace {
         z.Max = box.Max;
         z.FogRange = *reinterpret_cast<const float*>( base + L::Offset_FogRangeCenter );
         z.InnerRange = *reinterpret_cast<const float*>( base + L::Offset_InnerRangePerc );
+        z.SubtractLight = ParseSubtractLight( vob->GetName() );
         const zColor c = *reinterpret_cast<const zColor*>( base + L::Offset_FogColor );
         z.Color = XMFLOAT3( c.bgra.r / 255.0f, c.bgra.g / 255.0f, c.bgra.b / 255.0f );
 #ifdef BUILD_GOTHIC_1_08k
@@ -118,12 +136,14 @@ void Collect( zCTree<zCVob>* vobTree, const std::map<int, std::map<int, WorldMes
             continue;
         }
         z.Volume = z.OverrideColor || z.FogRange <= kVolumeMaxRange;
+        if ( z.Volume && SubTestEnabled() && z.SubtractLight <= 0.0f ) z.SubtractLight = 0.5f;
         if ( z.Volume ) EstimateGround( z, sections );
         else z.GroundY = z.Min.y;
         s_Zones.push_back( z );
     }
 
-    Logging::Inf( "FogZones: {} fog zones, {} rejected", s_Zones.size(), rejected );
+    const auto darkening = std::count_if( s_Zones.begin(), s_Zones.end(), []( const Zone& z ) { return z.SubtractLight > 0.0f; } );
+    Logging::Inf( "FogZones: {} fog zones ({} darkening), {} rejected", s_Zones.size(), darkening, rejected );
     if ( LogEnabled() ) {
         for ( size_t i = 0; i < s_Zones.size(); ++i ) {
             const Zone& z = s_Zones[i];
@@ -131,9 +151,9 @@ void Collect( zCTree<zCVob>* vobTree, const std::map<int, std::map<int, WorldMes
             XMStoreFloat3( &c, Center( z ) );
             XMStoreFloat3( &e, HalfExtent( z ) * 2.0f );
             Logging::Inf( "FogZones: #{} center ({:.0f}, {:.0f}, {:.0f}) size ({:.0f}, {:.0f}, {:.0f}) color ({:.2f}, {:.2f}, {:.2f}) "
-                "range {:.0f} inner {:.2f} fadeOutSky {} overrideColor {} volume {} ground {:.0f}", i, c.x, c.y, c.z, e.x, e.y, e.z,
-                z.Color.x, z.Color.y, z.Color.z, z.FogRange, z.InnerRange, z.FadeOutSky ? 1 : 0, z.OverrideColor ? 1 : 0, z.Volume ? 1 : 0,
-                z.GroundY );
+                "range {:.0f} inner {:.2f} fadeOutSky {} overrideColor {} volume {} ground {:.0f} subtract {:.2f}", i, c.x, c.y, c.z,
+                e.x, e.y, e.z, z.Color.x, z.Color.y, z.Color.z, z.FogRange, z.InnerRange, z.FadeOutSky ? 1 : 0, z.OverrideColor ? 1 : 0,
+                z.Volume ? 1 : 0, z.GroundY, z.SubtractLight );
         }
     }
 }
@@ -163,7 +183,7 @@ float OverrideEntryWeight( const XMFLOAT3& camPos ) {
     return best;
 }
 
-uint32_t SelectNear( const XMFLOAT3& camPos, float maxDistance, uint32_t* outIndices, uint32_t maxCount ) {
+uint32_t SelectNear( const XMFLOAT3& camPos, float maxDistance, uint32_t* outIndices, uint32_t maxCount, bool darkening ) {
     if ( !maxCount ) return 0;
     struct Candidate { float Distance; uint32_t Index; };
     Candidate best[32];
@@ -172,7 +192,7 @@ uint32_t SelectNear( const XMFLOAT3& camPos, float maxDistance, uint32_t* outInd
     const XMVECTOR cam = XMLoadFloat3( &camPos );
     for ( uint32_t i = 0; i < s_Zones.size(); ++i ) {
         const Zone& z = s_Zones[i];
-        if ( !z.Volume ) continue;
+        if ( darkening ? z.SubtractLight <= 0.0f : !z.Volume ) continue;
         // Distance to the box: the ellipsoid lies inside it, close enough for culling
         const XMVECTOR nearest = XMVectorClamp( cam, XMLoadFloat3( &z.Min ), XMLoadFloat3( &z.Max ) );
         const float d = XMVectorGetX( XMVector3Length( cam - nearest ) );
@@ -187,5 +207,14 @@ uint32_t SelectNear( const XMFLOAT3& camPos, float maxDistance, uint32_t* outInd
     }
     for ( uint32_t i = 0; i < count; ++i ) outIndices[i] = best[i].Index;
     return count;
+}
+
+float SubLightAt( const Zone& z, const XMFLOAT3& p ) {
+    const XMVECTOR half = HalfExtent( z );
+    if ( z.SubtractLight <= 0.0f || XMVector3LessOrEqual( half, XMVectorZero() ) ) return 1.0f;
+    const float r = XMVectorGetX( XMVector3Length( ( XMLoadFloat3( &p ) - Center( z ) ) / half ) );
+    const float inner = std::min( z.InnerRange, 0.9f );
+    const float t = std::clamp( ( r - inner ) / ( 1.0f - inner ), 0.0f, 1.0f );
+    return 1.0f - z.SubtractLight * ( 1.0f - t * t * ( 3.0f - 2.0f * t ) );
 }
 }

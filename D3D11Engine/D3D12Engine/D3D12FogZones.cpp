@@ -55,26 +55,60 @@ namespace {
         XMStoreFloat3( &out, XMVectorLerp( XMLoadFloat3( &sceneFog ), c, len * 2.0f ) );
         return out;
     }
+
+    // The _SUB zones nearest the camera as ellipsoid slots (amount 0 = unused); returns the light left at the camera
+    float FillSubZones( const XMFLOAT3& camPos, XMFLOAT4 ( &centerAmount )[kFogZoneMaxSub], XMFLOAT4 ( &invRadiusInner )[kFogZoneMaxSub] ) {
+        for ( uint32_t i = 0; i < kFogZoneMaxSub; ++i ) {
+            centerAmount[i] = XMFLOAT4( 0.0f, 0.0f, 0.0f, 0.0f );
+            invRadiusInner[i] = XMFLOAT4( 0.0f, 0.0f, 0.0f, 1.0f );
+        }
+        if ( !Engine::GAPI->GetRendererState().RendererSettings.EnableFogZoneVolumes ) return 1.0f;
+        uint32_t picked[kFogZoneMaxSub];
+        const uint32_t count = FogZones::SelectNear( camPos, std::numeric_limits<float>::max(), picked, kFogZoneMaxSub, true );
+        float cameraLight = 1.0f;
+        for ( uint32_t i = 0; i < count; ++i ) {
+            const FogZones::Zone& z = FogZones::All()[picked[i]];
+            const XMFLOAT3 c( ( z.Min.x + z.Max.x ) * 0.5f, ( z.Min.y + z.Max.y ) * 0.5f, ( z.Min.z + z.Max.z ) * 0.5f );
+            const XMFLOAT3 h( ( z.Max.x - z.Min.x ) * 0.5f, ( z.Max.y - z.Min.y ) * 0.5f, ( z.Max.z - z.Min.z ) * 0.5f );
+            centerAmount[i] = XMFLOAT4( c.x, c.y, c.z, z.SubtractLight );
+            invRadiusInner[i] = XMFLOAT4( 1.0f / h.x, 1.0f / h.y, 1.0f / h.z, z.InnerRange );
+            cameraLight *= FogZones::SubLightAt( z, camPos );
+        }
+        return cameraLight;
+    }
+}
+
+void D3D12GraphicsEngine::UploadFogSubConstants() {
+    if ( !m_ShadowCBMapped[m_FrameIndex] ) return;
+    FogSubCBData sub;
+    FillSubZones( Engine::GAPI->GetCameraPosition(), sub.CenterAmount, sub.InvRadiusInner );
+    memcpy( m_ShadowCBMapped[m_FrameIndex] + kFogSubCbOffset, &sub, sizeof( sub ) );
 }
 
 void D3D12GraphicsEngine::GenerateFogZones() {
     m_FogZoneLayerSrvSlot = UINT_MAX;
     m_FogZoneDepthSrvSlot = UINT_MAX;
+    m_FogZoneCompositeActive = false;
 
     const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
     GSky* sky = Engine::GAPI->GetSky();
-    if ( !settings.EnableFogZoneVolumes || !settings.DrawFog || settings.FogZoneDensity <= 0.0f ) return;
+    if ( !settings.EnableFogZoneVolumes ) return;
     if ( !m_FrameOpen || !m_CmdList || !sky || FogZones::All().empty() ) return;
     if ( !m_Pipelines.ZoneFog.GeneratePSO || !m_Pipelines.ZoneFog.CompositePSO || !m_FogZoneCBMapped[m_FrameIndex] ) return;
     if ( !m_DepthBuffer || m_DepthSrvSlot == UINT_MAX ) return;
 
     const XMFLOAT3 camPos = Engine::GAPI->GetCameraPosition();
-    uint32_t picked[kFogZoneMaxVolumes];
-    const uint32_t count = FogZones::SelectNear( camPos, settings.FogZoneDistance, picked, kFogZoneMaxVolumes );
-    if ( !count ) return;
-    if ( !EnsureLowCloudNoise() ) return;
-
     FogZoneConstantBuffer cb = {};
+    // Inside a _SUB zone the composite also dims the sky and the view out of it
+    cb.FZ_SubCamera = FillSubZones( camPos, cb.FZ_SubCenterAmount, cb.FZ_SubInvRadiusInner );
+    const bool subView = cb.FZ_SubCamera < 0.999f;
+
+    uint32_t picked[kFogZoneMaxVolumes];
+    uint32_t count = 0;
+    if ( settings.DrawFog && settings.FogZoneDensity > 0.0f && EnsureLowCloudNoise() )
+        count = FogZones::SelectNear( camPos, settings.FogZoneDistance, picked, kFogZoneMaxVolumes );
+    if ( !count && !subView ) return;
+
     XMStoreFloat4x4( &cb.FZ_InvView, XMMatrixInverse( nullptr, Engine::GAPI->GetViewMatrixXM() ) );
     const XMFLOAT4X4& proj = Engine::GAPI->GetProjectionMatrix();
     cb.FZ_InvProj = XMFLOAT2( 1.0f / proj._11, 1.0f / proj._22 );
@@ -116,6 +150,8 @@ void D3D12GraphicsEngine::GenerateFogZones() {
     memcpy( m_FogZoneCBMapped[m_FrameIndex], &cb, sizeof( cb ) );
     const auto& atmo = sky->GetAtmosphereCB();
     memcpy( m_FogZoneCBMapped[m_FrameIndex] + kFogZoneAtmosphereCbOffset, &atmo, sizeof( atmo ) );
+    m_FogZoneCompositeActive = true;
+    if ( !count ) return;   // no mist near: the composite only dims the view
 
     const uint32_t width = static_cast<uint32_t>( std::max( 1, ( m_Resolution.x + 1 ) / 2 ) );
     const uint32_t height = static_cast<uint32_t>( std::max( 1, ( m_Resolution.y + 1 ) / 2 ) );
@@ -171,10 +207,12 @@ void D3D12GraphicsEngine::GenerateFogZones() {
 
 
 void D3D12GraphicsEngine::AddFogZoneCompositePass( D3D12RenderGraph& graph ) {
-    if ( m_FogZoneLayerSrvSlot == UINT_MAX || m_FogZoneDepthSrvSlot == UINT_MAX ) return;
+    if ( !m_FogZoneCompositeActive ) return;
     if ( !m_Pipelines.ZoneFog.CompositePSO || !m_SceneColor || !m_DepthBuffer || m_DepthSrvSlot == UINT_MAX ) return;
 
-    const std::array<UINT, 4> consts = { m_FogZoneLayerSrvSlot, m_FogZoneDepthSrvSlot, m_DepthSrvSlot, 0 };
+    // Idx3 = 1 when the mist layer was marched this frame
+    const bool layer = m_FogZoneLayerSrvSlot != UINT_MAX && m_FogZoneDepthSrvSlot != UINT_MAX;
+    const std::array<UINT, 4> consts = { layer ? m_FogZoneLayerSrvSlot : 0u, layer ? m_FogZoneDepthSrvSlot : 0u, m_DepthSrvSlot, layer ? 1u : 0u };
     graph.AddPass( RG_PASS_NAME( "Fog Zone Composite" ), [&]( D3D12RGBuilder& builder, D3D12RenderPass& pass ) {
         builder.Write( ImportSceneColor( graph ), D3D12_RESOURCE_STATE_RENDER_TARGET );
         builder.Read( ImportSceneDepth( graph ), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );

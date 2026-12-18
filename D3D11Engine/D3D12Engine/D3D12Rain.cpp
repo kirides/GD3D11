@@ -531,6 +531,8 @@ void D3D12GraphicsEngine::UploadWetnessConstants() {
     snow.PrintOrigin[0] = prints.originTexel[0];
     snow.PrintOrigin[1] = prints.originTexel[1];
     memcpy( m_ShadowCBMapped[m_FrameIndex] + kSnowCbOffset, &snow, sizeof( snow ) );
+
+    UploadFogSubConstants();
 }
 
 bool D3D12GraphicsEngine::CreateRainShadowResources() {

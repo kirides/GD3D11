@@ -3,9 +3,10 @@
 // linear HDR scene after the height fog. The density is the low clouds' 3D noise, scrolled by wind and slow churn.
 
 #include "include/AtmosphericScattering.hlsl"   // the Atmosphere cbuffer (b1)
+#include "../include/FogZoneSub.h"
 
 // Generate: Idx0 = scene depth SRV, Idx1 = layer UAV, Idx2 = footprint depth UAV
-// Composite: Idx0 = layer SRV, Idx1 = footprint depth SRV, Idx2 = scene depth SRV
+// Composite: Idx0 = layer SRV, Idx1 = footprint depth SRV, Idx2 = scene depth SRV, Idx3 = 1 when the layer was marched
 cbuffer FogZonePassCB : register( b0 ) { uint Idx0; uint Idx1; uint Idx2; uint Idx3; };
 
 #define FOG_ZONE_MAX 16
@@ -22,9 +23,11 @@ cbuffer FogZoneCB : register( b2 )
     float4x4 FZ_InvView;
     float2 FZ_InvProj;    float FZ_Time;    float FZ_Frame;
     float3 FZ_CameraPos;  uint FZ_Count;
-    uint FZ_NoiseIndex;   float FZ_Speed;   float FZ_InsideFade;  float FZ_Pad0;
+    uint FZ_NoiseIndex;   float FZ_Speed;   float FZ_InsideFade;  float FZ_SubCamera;   // light the _SUB zones leave at the camera
     float3 FZ_NightFog;   float FZ_Pad1;
     FogZoneVolume FZ_Zones[FOG_ZONE_MAX];
+    float4 FZ_SubCenterAmount[FOG_SUB_MAX];
+    float4 FZ_SubInvRadiusInner[FOG_SUB_MAX];
 };
 
 SamplerState FZ_NoiseSampler : register( s0 );   // linear WRAP
@@ -118,7 +121,8 @@ float4 MarchFogZones( float3 rayDir, float sceneDistance, int steps, float jitte
 
         float stepLength = ( hit.y - hit.x ) / steps;
         // Albedo below 1: the mist swallows part of the light it blocks, so a zone darkens what lies in and behind it
-        float3 haze = FogZoneHaze( z, FZ_CameraPos + rayDir * ( 0.5f * ( hit.x + hit.y ) ), rayDir ) * z.Ground.z;
+        float3 mid = FZ_CameraPos + rayDir * ( 0.5f * ( hit.x + hit.y ) );
+        float3 haze = FogZoneHaze( z, mid, rayDir ) * ( z.Ground.z * FOG_SUB_LIGHT( FZ_SubCenterAmount, FZ_SubInvRadiusInner, mid ) );
         float sigma = z.CenterSigma.w * z.ColorFade.w;
         [loop]
         for ( int s = 0; s < steps; ++s )
@@ -195,13 +199,10 @@ VS_OUT VSFullscreen( uint vid : SV_VertexID )
 }
 
 // 3x3 depth-aware upsample, re-marched at full resolution where too few half-res texels share this depth.
-// Premultiplied ONE / INV_SRC_ALPHA onto the scene.
-float4 PSComposite( VS_OUT i ) : SV_TARGET
+float4 FogZoneLayerAt( VS_OUT i, float targetDepth )
 {
     Texture2D layer = GD_HEAP( Idx0 );
     Texture2D<float> layerDepth = GD_HEAP( Idx1 );
-    Texture2D<float> sceneDepth = GD_HEAP( Idx2 );
-    float targetDepth = sceneDepth.Load( int3( int2( i.pos.xy ), 0 ) );
 
     uint w, h;
     layer.GetDimensions( w, h );
@@ -230,6 +231,25 @@ float4 PSComposite( VS_OUT i ) : SV_TARGET
     {
         float4 refined = MarchFogZonesAt( i.uv, targetDepth, 6, i.pos.xy );
         fog = totalWeight > 0.00001f ? lerp( refined, fog, smoothstep( 0.45f, 0.6f, confidence ) ) : refined;
+    }
+    return fog;
+}
+
+// Premultiplied ONE / INV_SRC_ALPHA onto the scene: the mist, and inside a _SUB zone the dimmed view
+float4 PSComposite( VS_OUT i ) : SV_TARGET
+{
+    Texture2D<float> sceneDepth = GD_HEAP( Idx2 );
+    float targetDepth = sceneDepth.Load( int3( int2( i.pos.xy ), 0 ) );
+    float4 fog = 0.0f;
+    [branch] if ( Idx3 != 0u ) fog = FogZoneLayerAt( i, targetDepth );
+
+    [branch] if ( FZ_SubCamera < 0.999f )
+    {
+        // Surfaces in the zone already lost that light in their shading; the rest (sky, the view out) is dimmed here
+        float surfaceLight = targetDepth < FOG_ZONE_SKY_DEPTH ? 1.0f
+            : FOG_SUB_LIGHT( FZ_SubCenterAmount, FZ_SubInvRadiusInner, FogZoneWorldPosition( targetDepth, i.uv ) );
+        float behind = saturate( FZ_SubCamera / max( surfaceLight, 0.001f ) );
+        fog.a = 1.0f - ( 1.0f - fog.a ) * behind;
     }
     return fog;
 }

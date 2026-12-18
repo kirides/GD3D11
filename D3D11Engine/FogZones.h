@@ -21,6 +21,7 @@ namespace FogZones {
         bool OverrideColor;        // the zone tints the fog (else Gothic only shortens the far plane)
         bool Volume;               // drawn as mist: it tints, or pulls the far plane in to kVolumeMaxRange
         float GroundY;             // typical world mesh height under the zone; the mist thins out above it
+        float SubtractLight;       // share of sun and sky light the zone removes (vob name *_SUB<percent>), 0 = none
     };
 
     /** Zones without a tint that keep a far plane beyond this widen the view (mountain tops) rather than fog it. */
@@ -38,6 +39,11 @@ namespace FogZones {
         (0 outside, 1 deep inside); -1 when the camera is in no such zone's box. */
     float OverrideEntryWeight( const DirectX::XMFLOAT3& camPos );
 
-    /** Up to maxCount Volume zone indices whose ellipsoid comes within maxDistance of camPos, nearest first. */
-    uint32_t SelectNear( const DirectX::XMFLOAT3& camPos, float maxDistance, uint32_t* outIndices, uint32_t maxCount );
+    /** Up to maxCount Volume zone indices (darkening zones with darkening) whose ellipsoid comes within maxDistance of
+        camPos, nearest first. */
+    uint32_t SelectNear( const DirectX::XMFLOAT3& camPos, float maxDistance, uint32_t* outIndices, uint32_t maxCount,
+        bool darkening = false );
+
+    /** Light a darkening zone leaves at p; CPU mirror of Shaders/include/FogZoneSub.h. */
+    float SubLightAt( const Zone& z, const DirectX::XMFLOAT3& p );
 }
