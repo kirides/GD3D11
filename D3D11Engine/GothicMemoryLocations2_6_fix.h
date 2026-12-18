@@ -824,6 +824,8 @@ struct GothicMemoryLocations {
         static const unsigned int GetActiveSkyController = 0x006203A0;
         static const unsigned int DisposeWorld = 0x00623D30;
         static const unsigned int DisposeVobs = 0x00623960;
+        // zCRenderLightContainer::S_ReleaseVobLightRefs, called at the top of every DisposeVobs recursion
+        static const unsigned int ReleaseVobLightRefs = 0x005D4A80;
         static const unsigned int Offset_BspTree = 0x1AC;
         static const unsigned int RemoveVob = 0x00624B70;
     };

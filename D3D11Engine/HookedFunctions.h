@@ -75,6 +75,7 @@ typedef void( __thiscall* zCViewPrint )(void*, int, int, const zSTRING&);
 typedef int( __thiscall* CGameManagerExitGame )(void*);
 typedef const zSTRING* (__thiscall* zCVisualGetFileExtension)(const void*, int);
 typedef void( __thiscall* zCWorldDisposeVobs )(void*, zCTree<zCVob>*);
+typedef void( __cdecl* zCRenderLightContainerReleaseVobLightRefs )();
 typedef void( __thiscall* oCSpawnManagerSpawnNpc )(void*, oCNPC*, const XMFLOAT3&, float);
 typedef int( __thiscall* oCSpawnManagerCheckRemoveNpc )(void*, oCNPC*);
 typedef void( __thiscall* oCSpawnManagerCheckInsertNpc )(void*);
@@ -198,6 +199,9 @@ struct HookedFunctionInfo {
     //CGameManagerExitGame original_CGameManagerExitGame = reinterpret_cast<CGameManagerExitGame>(GothicMemoryLocations::CGameManager::ExitGame);
     //GenericThiscall original_zCWorldDisposeWorld = reinterpret_cast<GenericThiscall>(GothicMemoryLocations::zCWorld::DisposeWorld);
     zCWorldDisposeVobs original_zCWorldDisposeVobs = reinterpret_cast<zCWorldDisposeVobs>(GothicMemoryLocations::zCWorld::DisposeVobs);
+#if defined(BUILD_GOTHIC_2_6_fix) && !defined(BUILD_SPACER)
+    zCRenderLightContainerReleaseVobLightRefs original_zCRenderLightContainerReleaseVobLightRefs = reinterpret_cast<zCRenderLightContainerReleaseVobLightRefs>(GothicMemoryLocations::zCWorld::ReleaseVobLightRefs);
+#endif
     oCSpawnManagerSpawnNpc original_oCSpawnManagerSpawnNpc = reinterpret_cast<oCSpawnManagerSpawnNpc>(GothicMemoryLocations::oCSpawnManager::SpawnNpc);
     oCSpawnManagerCheckRemoveNpc original_oCSpawnManagerCheckRemoveNpc = reinterpret_cast<oCSpawnManagerCheckRemoveNpc>(GothicMemoryLocations::oCSpawnManager::CheckRemoveNpc);
     oCSpawnManagerCheckInsertNpc original_oCSpawnManagerCheckInsertNpc = reinterpret_cast<oCSpawnManagerCheckInsertNpc>(GothicMemoryLocations::oCSpawnManager::CheckInsertNpc);
