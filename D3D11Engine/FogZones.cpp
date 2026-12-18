@@ -129,37 +129,54 @@ namespace {
     }
 }
 
-void Collect( zCTree<zCVob>* vobTree, const std::map<int, std::map<int, WorldMeshSectionInfo>>& sections ) {
-    s_Zones.clear();
-    if ( !kSupported || !vobTree ) return;
+namespace {
+    bool s_Collected = false;   // Collect ran for this world: runtime changes may be picked up
+    bool s_Dirty = false;
+    std::chrono::steady_clock::time_point s_NextCheck;
+    constexpr auto kCheckInterval = std::chrono::seconds( 1 );
 
-    uint32_t rejected = 0;
-    std::vector<zCTree<zCVob>*> stack = { vobTree };
-    while ( !stack.empty() ) {
-        zCTree<zCVob>* node = stack.back();
-        stack.pop_back();
-        if ( node->Next ) stack.push_back( node->Next );
-        if ( node->FirstChild ) stack.push_back( node->FirstChild );
-        if ( !node->Data || !IsModifierFogZone( node->Data ) ) continue;
+    // Every modifier fog zone in the vob tree, in tree order; GroundY is left for the caller
+    std::vector<Zone> ReadAll( zCTree<zCVob>* vobTree, uint32_t& rejected ) {
+        std::vector<Zone> zones;
+        rejected = 0;
+        std::vector<zCTree<zCVob>*> stack = { vobTree };
+        while ( !stack.empty() ) {
+            zCTree<zCVob>* node = stack.back();
+            stack.pop_back();
+            if ( node->Next ) stack.push_back( node->Next );
+            if ( node->FirstChild ) stack.push_back( node->FirstChild );
+            if ( !node->Data || !IsModifierFogZone( node->Data ) ) continue;
 
-        Zone z;
-        if ( !ReadZone( node->Data, z ) ) {
-            ++rejected;
-            if ( LogEnabled() )
-                Logging::Wrn( "FogZones: rejected zone at ({:.0f}, {:.0f}, {:.0f}): range {} inner {}", node->Data->GetBBox().Min.x,
-                    node->Data->GetBBox().Min.y, node->Data->GetBBox().Min.z, z.FogRange, z.InnerRange );
-            continue;
+            Zone z;
+            if ( !ReadZone( node->Data, z ) ) {
+                ++rejected;
+                if ( LogEnabled() )
+                    Logging::Wrn( "FogZones: rejected zone at ({:.0f}, {:.0f}, {:.0f}): range {} inner {}", node->Data->GetBBox().Min.x,
+                        node->Data->GetBBox().Min.y, node->Data->GetBBox().Min.z, z.FogRange, z.InnerRange );
+                continue;
+            }
+            z.Volume = z.OverrideColor || z.FogRange <= kVolumeMaxRange;
+            if ( z.Volume && SubTestEnabled() && z.SubtractLight <= 0.0f ) z.SubtractLight = 0.5f;
+            z.GroundY = z.Min.y;
+            zones.push_back( z );
         }
-        z.Volume = z.OverrideColor || z.FogRange <= kVolumeMaxRange;
-        if ( z.Volume && SubTestEnabled() && z.SubtractLight <= 0.0f ) z.SubtractLight = 0.5f;
-        if ( z.Volume ) EstimateGround( z, sections );
-        else z.GroundY = z.Min.y;
-        s_Zones.push_back( z );
+        return zones;
     }
 
-    const auto darkening = std::count_if( s_Zones.begin(), s_Zones.end(), []( const Zone& z ) { return z.SubtractLight > 0.0f; } );
-    Logging::Inf( "FogZones: {} fog zones ({} darkening), {} rejected", s_Zones.size(), darkening, rejected );
-    if ( LogEnabled() ) {
+    bool SameBox( const Zone& a, const Zone& b ) {
+        return a.Min.x == b.Min.x && a.Min.y == b.Min.y && a.Min.z == b.Min.z && a.Max.x == b.Max.x && a.Max.y == b.Max.y && a.Max.z == b.Max.z;
+    }
+
+    bool SameZone( const Zone& a, const Zone& b ) {
+        return SameBox( a, b ) && a.Color.x == b.Color.x && a.Color.y == b.Color.y && a.Color.z == b.Color.z && a.FogRange == b.FogRange
+            && a.InnerRange == b.InnerRange && a.FadeOutSky == b.FadeOutSky && a.OverrideColor == b.OverrideColor && a.Volume == b.Volume
+            && a.SubtractLight == b.SubtractLight;
+    }
+
+    void LogZones( const char* why, uint32_t rejected ) {
+        const auto darkening = std::count_if( s_Zones.begin(), s_Zones.end(), []( const Zone& z ) { return z.SubtractLight > 0.0f; } );
+        Logging::Inf( "FogZones: {} fog zones ({} darkening), {} rejected{}", s_Zones.size(), darkening, rejected, why );
+        if ( !LogEnabled() ) return;
         for ( size_t i = 0; i < s_Zones.size(); ++i ) {
             const Zone& z = s_Zones[i];
             XMFLOAT3 c, e;
@@ -173,7 +190,48 @@ void Collect( zCTree<zCVob>* vobTree, const std::map<int, std::map<int, WorldMes
     }
 }
 
-void Reset() { s_Zones.clear(); }
+void Collect( zCTree<zCVob>* vobTree, const std::map<int, std::map<int, WorldMeshSectionInfo>>& sections ) {
+    s_Zones.clear();
+    s_Collected = false;
+    if ( !kSupported || !vobTree ) return;
+
+    uint32_t rejected = 0;
+    s_Zones = ReadAll( vobTree, rejected );
+    for ( Zone& z : s_Zones )
+        if ( z.Volume ) EstimateGround( z, sections );
+    s_Collected = true;
+    s_Dirty = false;
+    s_NextCheck = std::chrono::steady_clock::now() + kCheckInterval;
+    LogZones( "", rejected );
+}
+
+void Update( zCTree<zCVob>* vobTree, const std::map<int, std::map<int, WorldMeshSectionInfo>>& sections ) {
+    if ( !s_Collected || !vobTree ) return;
+    const auto now = std::chrono::steady_clock::now();
+    if ( !s_Dirty && now < s_NextCheck ) return;
+    ZoneScopedN( "FogZones::Update" );
+    s_Dirty = false;
+    s_NextCheck = now + kCheckInterval;
+
+    uint32_t rejected = 0;
+    std::vector<Zone> zones = ReadAll( vobTree, rejected );
+    if ( zones.size() == s_Zones.size() && std::equal( zones.begin(), zones.end(), s_Zones.begin(), SameZone ) ) return;
+    // Ground heights of unmoved zones are kept: only new or moved ones scan the world mesh
+    for ( Zone& z : zones ) {
+        if ( !z.Volume ) continue;
+        auto old = std::find_if( s_Zones.begin(), s_Zones.end(), [&]( const Zone& o ) { return o.Volume && SameBox( o, z ); } );
+        if ( old != s_Zones.end() ) z.GroundY = old->GroundY;
+        else EstimateGround( z, sections );
+    }
+    s_Zones = std::move( zones );
+    LogZones( " (changed at runtime)", rejected );
+}
+
+void MarkDirty() { s_Dirty = true; }
+
+bool IsFogZone( zCVob* vob ) { return kSupported && vob && IsModifierFogZone( vob ); }
+
+void Reset() { s_Zones.clear(); s_Collected = false; s_Dirty = false; }
 
 const std::vector<Zone>& All() { return s_Zones; }
 
