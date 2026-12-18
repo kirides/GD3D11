@@ -115,7 +115,7 @@ struct VS_IN
     uint     igpslot  : INSTANCE_GP_SLOT;
 };
 // light: the original renderer's ambient level for this vob (EngineLightScale); scales everything but point lights.
-struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; float3 wpos : TEXCOORD3; float3 wnrm : TEXCOORD4; float focus : TEXCOORD5; float light : TEXCOORD6; };
+struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; float3 wpos : TEXCOORD3; float3 wnrm : TEXCOORD4; float focus : TEXCOORD5; float light : TEXCOORD6; VOB_CMD_LIT_VARYING };
 
 // GP_Slot bits 19..27 (kGpSlotEngineLightFlag in ConstantBufferStructs.h): the ambient of an indoor mover the DX7
 // renderer took from its own static-light sample, 0 where no static light reaches it (the Adanos temple trap plates).
@@ -160,6 +160,7 @@ VS_OUT VSMain( VS_ENTRY_IN e )
     o.fogDist = distance(worldPos, CamPosWS);
     o.focus = ( i.igpslot >> 31u ) ? 2.0f : 0.0f;
     o.light = EngineLightScale( i.igpslot );
+    VOB_CMD_LIT_VS_STORE( o );
     return o;
 }
 
@@ -282,6 +283,7 @@ VS_OUT VSMainAttach( VS_ENTRY_IN e )
     o.fogDist = distance(worldPos, CamPosWS);
     o.focus = ( i.igpslot >> 31u ) ? 2.0f : 0.0f;
     o.light = 1.0;
+    VOB_CMD_LIT_VS_STORE( o );
     return o;
 }
 
@@ -393,6 +395,7 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
 [earlydepthstencil]
 float4 PSMainBindless( VS_OUT i ) : SV_TARGET
 {
+    VOB_CMD_LIT_PS_LOAD( i );
     return ShadeVob( i, VobQuadGrad( i ) );
 }
 

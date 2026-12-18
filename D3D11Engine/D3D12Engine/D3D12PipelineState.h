@@ -162,6 +162,9 @@ public:
         // VOB_CMD_STREAM twins of the pulled VOB prepass PSOs (include/VobCmdStream.hlsl): the VobDrawCommand is vertex slot 2.
         Microsoft::WRL::ComPtr<ID3DBlob>            VobStreamDepthVsBlob, VobStreamClipPsBlob, VobStreamShadowClipPsBlob, VobStreamAttachDepthVsBlob, VobStreamAttachGBufVsBlob, VobStreamGBufVsBlob, VobStreamClipGBufPsBlob, VobStreamOpaqueGBufPsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassVobIndirectPSOStream, DepthPrepassVobNoAlphaPSOStream, DepthPrepassVobGBufPSOStream, DepthPrepassVobGBufOpaquePSOStream;
+        // ...of the lit VOB / attachment passes (VSMain / VSMainAttach -> PSMainBindless)...
+        Microsoft::WRL::ComPtr<ID3DBlob>            VobStreamLitVsBlob, VobStreamAttachLitVsBlob, VobStreamLitPsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> VobIndirectPSOStream, VobAttachPSOStream;
         // ...and of the node-attachment prepass (VSDepthAttach / VSDepthAttachGBuf under VOB_CMD_STREAM).
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassVobAttachPSOStream, DepthPrepassVobAttachNoAlphaPSOStream,
                                                    DepthPrepassVobAttachGBufPSOStream, DepthPrepassVobAttachGBufOpaquePSOStream;
@@ -325,6 +328,9 @@ public:
                                                     StreamGBufVsBlob, StreamClipGBufPsBlob, StreamOpaqueGBufPsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassPSOStream, DepthPrepassNoAlphaPSOStream,
                                                     DepthPrepassGBufPSOStream, DepthPrepassGBufOpaquePSOStream;
+        // ...and of the lit pass (VSMain -> PSMain).
+        Microsoft::WRL::ComPtr<ID3DBlob>            StreamLitVsBlob, StreamLitPsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> PSOStream;
     };
     // Point-light shadow cubes: one root sig (6-face view-proj CBV at b0), three VS/PS blobs, and three single-pass
     // 6-face caster PSOs (world, VOB, and compute-skinned skeletals through the world VS). The cube

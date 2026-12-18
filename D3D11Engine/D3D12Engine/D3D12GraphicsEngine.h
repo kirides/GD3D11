@@ -1184,7 +1184,22 @@ private:
     /** Whether the GPU world's pulled draws may take the WORLD_CMD_STREAM pipelines (include/WorldCmdStream.hlsl)
         this frame, given they exist: no per-draw constants, the command buffer as instance stream 1. */
     bool WorldCmdStreamAllowed() const {
-        return m_GpuWorldActive && m_VertexPullWorld && m_WorldDepthOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
+        return m_VertexPullWorld && m_WorldDepthOnlyCmdSig && !GpuDebug::NoWorldCmdStream();
+    }
+    /** A CPU-built world list (BuildWorldDrawCommands, CullCascade) as the WORLD_CMD stream on vertex slot 1; every
+        command's StartInstanceLocation is its own index (SetWorldCommandIndices). */
+    static void BindWorldCmdStream( D3D12CmdList& cmd, Rhi::Resource* args ) {
+        const D3D12_VERTEX_BUFFER_VIEW vbv = { args->GetGPUVirtualAddress(), static_cast<UINT>( args->GetDesc().Width ), sizeof( WorldDrawCommand ) };
+        cmd->IASetVertexBuffers( 1, 1, &vbv );
+    }
+    /** Commands [first, first + count) of a list bound by BindWorldCmdStream, through the draw-only signature. */
+    void DrawWorldCmds( D3D12CmdList& cmd, Rhi::Resource* args, UINT first, UINT count ) const {
+        if ( count == 0 ) return;
+        cmd->ExecuteIndirect( m_WorldDepthOnlyCmdSig.Get(), count, args,
+            static_cast<UINT64>( first ) * sizeof( WorldDrawCommand ) + kWorldDrawArgsOffset, nullptr, 0 );
+    }
+    static void SetWorldCommandIndices( WorldDrawCommand* cmds, UINT count ) {
+        for ( UINT i = 0; i < count; ++i ) cmds[i].Draw.StartInstanceLocation = i;
     }
     /** The opaque twin of a G-buffer prepass PSO, picked IA / pulled / tessellated exactly like PullPick + WorldTessPick
         pick the clipping one (`clip*`); the clipping PSO itself when that twin is missing or -GPUCLIPOPAQUEGBUF is set. */

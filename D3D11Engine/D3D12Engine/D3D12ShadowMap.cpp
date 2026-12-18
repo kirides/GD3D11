@@ -1521,6 +1521,7 @@ void D3D12ShadowMap::CullCascade( UINT cascade ) {
 			? D3D12GraphicsEngine::CoalesceWorldDepthCommands( opaqueCmds, cmds + drawCount,
 				D3D12GraphicsEngine::kMaxWorldDrawCommands - drawCount )
 			: 0;
+		D3D12GraphicsEngine::SetWorldCommandIndices( cmds, drawCount + m_WorldDepthMergedCount[c] );
 	}
 
 	// --- Instanced VOBs: collect this cascade's visible set. The instance-ring upload + indirect-arg build
@@ -1669,7 +1670,21 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 		cmdList->IASetVertexBuffers( 0, 1, &vbv );
 		cmdList->IASetIndexBuffer( &ibv );
 
-		if ( gpuWorld && m_CasterWorldPSOStream && m_E->WorldCmdStreamAllowed() ) {
+		const bool stream = m_CasterWorldPSOStream && m_E->WorldCmdStreamAllowed() && ( !splitAlpha || m_CasterWorldNoAlphaPSOStream );
+		if ( !gpuWorld && stream ) {
+			// The CPU-built list through the same stream twins (StartInstanceLocation = index, see CullCascade).
+			Rhi::Resource* const args = m_WorldDrawArgs[c][frame].Get();
+			cmdList->SetPipelineState( splitAlpha ? m_CasterWorldNoAlphaPSOStream.Get() : m_CasterWorldPSOStream.Get() );
+			D3D12GraphicsEngine::BindWorldCmdStream( cmdList, args );
+			if ( !splitAlpha ) {
+				m_E->DrawWorldCmds( cmdList, args, 0, m_WorldDrawCount[c] );
+			} else {
+				if ( m_WorldDepthMergedCount[c] > 0 ) m_E->DrawWorldCmds( cmdList, args, m_WorldDepthMergedFirst[c], m_WorldDepthMergedCount[c] );
+				else m_E->DrawWorldCmds( cmdList, args, 0, m_WorldOpaqueDrawCount[c] );
+				cmdList->SetPipelineState( m_CasterWorldPSOStream.Get() );
+				m_E->DrawWorldCmds( cmdList, args, m_WorldOpaqueDrawCount[c], m_WorldDrawCount[c] - m_WorldOpaqueDrawCount[c] );
+			}
+		} else if ( gpuWorld && stream ) {
 			// WORLD_CMD_STREAM: the material comes from the command stream, no per-draw constants (see m_CasterWorldPSOStream).
 			cmdList->SetPipelineState( splitAlpha ? m_CasterWorldNoAlphaPSOStream.Get() : m_CasterWorldPSOStream.Get() );
 			m_E->m_GpuWorld->BindCommandStream( cmdList, c + 1 );

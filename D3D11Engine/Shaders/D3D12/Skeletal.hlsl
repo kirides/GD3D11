@@ -91,7 +91,7 @@ struct VS_POSED_IN
 // actor: the character's own snow/wetness (SkeletalInstance.ActorWeather), constant over the draw. snowMask: where snow
 // can sit, decided from the rest pose (include/SkinSnowMask.hlsl), so it sticks to the body and never to a swinging limb.
 struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; float3 wpos : TEXCOORD3; float3 wnrm : TEXCOORD4;
-                nointerpolation uint actor : TEXCOORD5; float snowMask : TEXCOORD6; };
+                nointerpolation uint actor : TEXCOORD5; float snowMask : TEXCOORD6; SKEL_CMD_LIT_VARYING };
 
 // VERTEX_PULL: the posed-stream VS entry points take only SV_VertexID and read the streams SkinVertices.hlsl wrote
 // (include/SkinnedVertexPull.hlsl); the body below each entry is shared with the input-assembler variant.
@@ -139,6 +139,7 @@ VS_OUT VSMain( VS_POSED_ENTRY_IN e )
     o.wnrm = DecodeOctNormalMV( i.nrm );
     o.snowMask = SkinSnowMaskDecode( i.nrm );
     o.fogDist = distance( i.pos, CamPosWS );
+    SKEL_CMD_LIT_VS_STORE( o );
     return o;
 }
 
@@ -223,6 +224,7 @@ float4 ShadeSkeletal( VS_OUT i, SurfGrad g )
 [earlydepthstencil]
 float4 PSMain( VS_OUT i ) : SV_TARGET
 {
+    SKEL_CMD_LIT_PS_LOAD( i );
     return ShadeSkeletal( i, SurfGradFromQuad( i.uv + LoadMaterialFx( MatDiffuseIndex ).Scroll, i.wpos ) );
 }
 

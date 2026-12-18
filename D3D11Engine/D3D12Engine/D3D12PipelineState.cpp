@@ -1873,6 +1873,15 @@ bool D3D12PipelineState::CreateVob() {
     }
     if ( VobPullCompiled( m_Shaders->CompileFromFile( "Vob.hlsl", "VSMain", Shadermodel_VS, World.VobVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ), World.VobVsBlobPull, "Vob.hlsl:VSMain[pull]" ) )
         CreatePullTwin( pso, World.VobVsBlobPull.Get(), World.VobIndirectPSOPull.ReleaseAndGetAddressOf(), "VOB lit" );
+    // VOB_CMD_STREAM twins of the lit VOB and attachment PSOs: the material comes from the command stream.
+    World.VobIndirectPSOStream.Reset();
+    World.VobAttachPSOStream.Reset();
+    if ( World.VobIndirectPSOPull && CompileWorldStream( "PSMainBindless", Shadermodel_PS, false, World.VobStreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true ) ) {
+        if ( CompileWorldStream( "VSMain", Shadermodel_VS, false, World.VobStreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) )
+            CreateWorldStreamTwin( pso, World.VobStreamLitVsBlob.Get(), World.VobStreamLitPsBlob.Get(), World.VobIndirectPSOStream.ReleaseAndGetAddressOf(), "VOB lit", true );
+        if ( World.VobAttachPSOPull && CompileWorldStream( "VSMainAttach", Shadermodel_VS, false, World.VobStreamAttachLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) )
+            CreateWorldStreamTwin( pso, World.VobStreamAttachLitVsBlob.Get(), World.VobStreamLitPsBlob.Get(), World.VobAttachPSOStream.ReleaseAndGetAddressOf(), "VOB attachment lit", true );
+    }
 
     // Unlit blended instanced VOBs (cobwebs, hanging cloth) — D3D11's DrawFrameAlphaMeshes. Same VSMain + wind
     // layout as the indirect color PSO above (so a peeled material sways exactly as it did in the opaque set),
@@ -2468,6 +2477,11 @@ bool D3D12PipelineState::CreateSkeletal() {
         return false;
     }
     CreatePullTwin( pso, Skeletal.VsBlobPull.Get(), Skeletal.PSOPull.ReleaseAndGetAddressOf(), "skeletal lit" );
+    // SKEL_CMD_STREAM twin of the lit PSO: the material comes from the command stream.
+    Skeletal.PSOStream.Reset();
+    if ( Skeletal.PSOPull && CompileSkelStream( "VSMain", Shadermodel_VS, false, Skeletal.StreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX )
+        && CompileSkelStream( "PSMain", Shadermodel_PS, false, Skeletal.StreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL ) )
+        CreateSkelStreamTwin( pso, Skeletal.StreamLitVsBlob.Get(), Skeletal.StreamLitPsBlob.Get(), Skeletal.PSOStream.ReleaseAndGetAddressOf(), "skeletal lit" );
 
     // Skeletal depth-prepass PSO (P2.9b-4b): same root sig + depth state, but VSDepth/PSDepthClip, the {pos, uv}
     // stream only, and color writes masked off. Lays down NPC/monster depth so the light cull bounds tiles to

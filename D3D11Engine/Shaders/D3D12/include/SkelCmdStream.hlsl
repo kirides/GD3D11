@@ -22,12 +22,19 @@ static uint MatDiffuseIndex;
     MatNormalIndex = e.scmd1.x; MatOrmIndex = e.scmd1.y; MatDiffuseIndex = e.scmd1.z
 #define SKEL_CMD_VS_STORE( o ) o.scmd = MatDiffuseIndex
 #define SKEL_CMD_PS_LOAD( i ) MatDiffuseIndex = i.scmd
+// The lit pass (VSMain -> PSMain) hands the whole material to the pixel shader.
+#define SKEL_CMD_LIT_VARYING nointerpolation uint3 smat : SKELMATV;   // normal, orm, diffuse
+#define SKEL_CMD_LIT_VS_STORE( o ) o.smat = uint3( MatNormalIndex, MatOrmIndex, MatDiffuseIndex )
+#define SKEL_CMD_LIT_PS_LOAD( i ) MatNormalIndex = i.smat.x; MatOrmIndex = i.smat.y; MatDiffuseIndex = i.smat.z
 #else
 #define SKEL_CMD_IN
 #define SKEL_CMD_VARYING
 #define SKEL_CMD_VS_LOAD( e )
 #define SKEL_CMD_VS_STORE( o )
 #define SKEL_CMD_PS_LOAD( i )
+#define SKEL_CMD_LIT_VARYING
+#define SKEL_CMD_LIT_VS_STORE( o )
+#define SKEL_CMD_LIT_PS_LOAD( i )
 #endif
 
 #endif // D3D12_SKELCMDSTREAM_HLSL

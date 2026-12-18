@@ -25,12 +25,19 @@ static uint VobInstanceBase;
     WindMaxHeight = asfloat( e.vcmd1.z ); VobVertexBase = e.vcmd1.w; VobInstanceBase = e.vcmd2
 #define VOB_CMD_VS_STORE( o ) o.vcmd = uint2( MatDiffuseIndex, MatDrawKey )
 #define VOB_CMD_PS_LOAD( i ) MatDiffuseIndex = i.vcmd.x; MatDrawKey = i.vcmd.y
+// The lit pass (VSMain / VSMainAttach -> PSMainBindless) hands the whole material to the pixel shader.
+#define VOB_CMD_LIT_VARYING nointerpolation uint4 vmat : VOBMATV;   // normal, orm, diffuse, alpha bits
+#define VOB_CMD_LIT_VS_STORE( o ) o.vmat = uint4( MatNormalIndex, MatOrmIndex, MatDiffuseIndex, asuint( MatAlpha ) )
+#define VOB_CMD_LIT_PS_LOAD( i ) MatNormalIndex = i.vmat.x; MatOrmIndex = i.vmat.y; MatDiffuseIndex = i.vmat.z; MatAlpha = asfloat( i.vmat.w )
 #else
 #define VOB_CMD_IN
 #define VOB_CMD_VARYING
 #define VOB_CMD_VS_LOAD( e )
 #define VOB_CMD_VS_STORE( o )
 #define VOB_CMD_PS_LOAD( i )
+#define VOB_CMD_LIT_VARYING
+#define VOB_CMD_LIT_VS_STORE( o )
+#define VOB_CMD_LIT_PS_LOAD( i )
 #endif
 
 #endif // D3D12_VOBCMDSTREAM_HLSL
