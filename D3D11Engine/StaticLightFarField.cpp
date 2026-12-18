@@ -103,14 +103,15 @@ namespace {
 
     /** Fills `values` (indexed like `keys`) from a sorted cache table; returns how many keys found no entry. */
     size_t MatchEntries( const std::vector<CacheEntry>& keys, const std::vector<CacheEntry>& table, std::vector<uint32_t>& values ) {
-        std::vector<uint32_t> order( keys.size() );
-        for ( uint32_t i = 0; i < order.size(); ++i ) order[i] = i;
-        std::sort( order.begin(), order.end(), [&]( uint32_t a, uint32_t b ) { return EntryLess( keys[a], keys[b] ); } );
+        // Sort copies that carry their index in Value: sorting an index array through `keys` missed the cache
+        std::vector<CacheEntry> sorted( keys );
+        for ( uint32_t i = 0; i < sorted.size(); ++i ) sorted[i].Value = i;
+        std::sort( sorted.begin(), sorted.end(), EntryLess );
         values.assign( keys.size(), 0 );
         size_t missing = 0, t = 0;
-        for ( uint32_t i : order ) {
-            while ( t < table.size() && EntryLess( table[t], keys[i] ) ) ++t;
-            if ( t < table.size() && EntrySame( table[t], keys[i] ) ) values[i] = table[t].Value;
+        for ( const CacheEntry& k : sorted ) {
+            while ( t < table.size() && EntryLess( table[t], k ) ) ++t;
+            if ( t < table.size() && EntrySame( table[t], k ) ) values[k.Value] = table[t].Value;
             else ++missing;
         }
         return missing;
@@ -359,6 +360,9 @@ struct StaticLightFarField::Impl {
     bool RebakePending = false;
     bool Attempted = false;   // Bake() ran for this world: the vobs are all registered
     bool ForceRebake = false; // RequestRebake: bake now and ignore the cache
+    // The last bake's validity hash and VOB table: a same-world savegame load reuses it without the cache file
+    uint64_t KeptHash = 0;
+    std::vector<CacheEntry> KeptVobTable;
 };
 
 StaticLightFarField::StaticLightFarField() : m( std::make_unique<Impl>() ) {}
@@ -392,6 +396,8 @@ void StaticLightFarField::Reset() {
     m->Baked = false;
     m->RebakePending = false;
     m->Attempted = false;
+    m->KeptHash = 0;
+    m->KeptVobTable = {};
     m_VertexIrradiance.clear();
     m_VertexIrradiance.shrink_to_fit();
     ++m_Version;
@@ -415,6 +421,9 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
     ClearLightFlags();
     for ( VobInfo* vi : vobs ) vi->FarFieldColor = 0;
     m->Lights.clear();
+    // Kept aside: still valid if the hash below matches the last bake (same world, same lights)
+    std::vector<uint32_t> keptIrradiance;
+    if ( m->Baked ) keptIrradiance.swap( m_VertexIrradiance );
     m->Baked = false;
     m_VertexIrradiance.clear();
     ++m_Version;
@@ -441,31 +450,39 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
 
     // World clusters, in GPU vertex order terms (mesh base vertex + local index). Alongside: every vertex's cache
     // key, and the geometry hash - triangle totals only, since vertex welding varies between launches
+    // (keys and clusters only when the result isn't kept from the last load)
     std::vector<ClusterRef> clusters;
-    std::vector<CacheEntry> vertexKeys( m->Normals.size(), CacheEntry{} );
+    std::vector<CacheEntry> vertexKeys;
     uint64_t geometryHash = 0;
-    for ( auto& [x, row] : Engine::GAPI->GetWorldSections() ) {
-        for ( auto& [z, section] : row ) {
-            for ( auto& [key, mesh] : section.WorldMeshes ) {
-                if ( !mesh || mesh->Indices.empty() || mesh->CpuVertices.empty() ) continue;
-                const bool occluder = IsOccluderMaterial( key );
-                for ( size_t i = 0; i < mesh->CpuVertices.size(); ++i ) {
-                    const size_t id = mesh->BaseVertexLocation + i;
-                    if ( id >= vertexKeys.size() ) break;
-                    vertexKeys[id] = MakeEntry( mesh->CpuVertices[i].Position, m->Normals[id] );
+    auto scanWorld = [&]( bool full ) {
+        if ( full ) vertexKeys.assign( m->Normals.size(), CacheEntry{} );
+        for ( auto& [x, row] : Engine::GAPI->GetWorldSections() ) {
+            for ( auto& [z, section] : row ) {
+                for ( auto& [key, mesh] : section.WorldMeshes ) {
+                    if ( !mesh || mesh->Indices.empty() || mesh->CpuVertices.empty() ) continue;
+                    const bool occluder = IsOccluderMaterial( key );
+                    if ( !full ) {
+                        geometryHash += mesh->Indices.size() + ( occluder ? static_cast<uint64_t>( mesh->Indices.size() ) << 32 : 0ull );
+                        continue;
+                    }
+                    for ( size_t i = 0; i < mesh->CpuVertices.size(); ++i ) {
+                        const size_t id = mesh->BaseVertexLocation + i;
+                        if ( id >= vertexKeys.size() ) break;
+                        vertexKeys[id] = MakeEntry( mesh->CpuVertices[i].Position, m->Normals[id] );
+                    }
+                    auto add = [&]( uint32_t off, uint32_t cnt ) {
+                        ClusterRef c{ mesh, off, cnt, {}, occluder };
+                        for ( uint32_t i = off; i < off + cnt && i < mesh->Indices.size(); ++i )
+                            if ( mesh->Indices[i] < mesh->CpuVertices.size() ) c.Bounds.Add( mesh->CpuVertices[mesh->Indices[i]].Position );
+                        clusters.push_back( c );
+                    };
+                    if ( mesh->Clusters.empty() ) add( 0, static_cast<uint32_t>( mesh->Indices.size() ) );
+                    else for ( const MeshCluster& mc : mesh->Clusters ) add( mc.IndexOffset, mc.IndexCount );
                 }
-                geometryHash += mesh->Indices.size() + ( occluder ? static_cast<uint64_t>( mesh->Indices.size() ) << 32 : 0ull );
-                auto add = [&]( uint32_t off, uint32_t cnt ) {
-                    ClusterRef c{ mesh, off, cnt, {}, occluder };
-                    for ( uint32_t i = off; i < off + cnt && i < mesh->Indices.size(); ++i )
-                        if ( mesh->Indices[i] < mesh->CpuVertices.size() ) c.Bounds.Add( mesh->CpuVertices[mesh->Indices[i]].Position );
-                    clusters.push_back( c );
-                };
-                if ( mesh->Clusters.empty() ) add( 0, static_cast<uint32_t>( mesh->Indices.size() ) );
-                else for ( const MeshCluster& mc : mesh->Clusters ) add( mc.IndexOffset, mc.IndexCount );
             }
         }
-    }
+    };
+    scanWorld( false );
 
     // VOBs: every one is a target, the large opaque static ones also occlude
     std::vector<VobRef> vobRefs;
@@ -541,7 +558,17 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
     const bool ignoreCache = m->ForceRebake;
     m->ForceRebake = false;
     std::string cacheResult = ignoreCache ? "rebake requested" : "no cache file";
-    if ( FILE* f = ignoreCache ? nullptr : fopen( cachePath.c_str(), "rb" ) ) {
+    const bool kept = !ignoreCache && hash == m->KeptHash && keptIrradiance.size() == vertexCount;
+    if ( kept ) {
+        // Same world and lights as the last bake (a savegame load without a world change)
+        m_VertexIrradiance.swap( keptIrradiance );
+        MatchEntries( vobKeys, m->KeptVobTable, vobPacked );
+        fromCache = true;
+        cacheResult = "kept from the last load";
+    } else {
+        scanWorld( true );
+    }
+    if ( FILE* f = ( kept || ignoreCache ) ? nullptr : fopen( cachePath.c_str(), "rb" ) ) {
         uint32_t hdr[4] = {};
         uint64_t fileHash = 0;
         if ( fread( hdr, sizeof( hdr ), 1, f ) != 1 || fread( &fileHash, sizeof( fileHash ), 1, f ) != 1 || hdr[0] != kCacheMagic ) {
@@ -564,6 +591,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
                     MatchEntries( vobKeys, vobTable, vobPacked );   // unmatched VOBs keep no far field
                     fromCache = true;
                     cacheResult = "cache hit";
+                    m->KeptVobTable = std::move( vobTable );
                 }
             }
         }
@@ -823,6 +851,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
         for ( uint32_t i = 0; i < vobCount; ++i ) vobTable[i].Value = vobPacked[i];
         std::sort( vertexTable.begin(), vertexTable.end(), EntryLess );
         std::sort( vobTable.begin(), vobTable.end(), EntryLess );
+        m->KeptVobTable = vobTable;
         CreateDirectoryA( cacheDir.c_str(), nullptr );
         const std::string tmpPath = cachePath + ".tmp";
         bool written = false;
@@ -841,6 +870,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
     for ( uint32_t i = 0; i < vobCount; ++i ) vobRefs[i].Info->FarFieldColor = vobPacked[i];
     for ( VobLightInfo* info : lightInfos ) info->FarFieldBaked = true;
     m->Baked = true;
+    m->KeptHash = hash;
     ++m_Version;
 
     const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
