@@ -55,13 +55,17 @@ function Remove-Tree([string]$p) {
     [IO.Directory]::Delete($p, $false)
 }
 
-# Union (Shw32) sets these AppCompat layers for its exe path on the first start, then stops on a modal "First start!"
-# box (no window to automate). Seeding them makes the copy start like the source.
+# Union (Shw32) on the first start of an exe path it has no HKCU\Software\Piranha Bytes\Union entry for: sets these
+# AppCompat layers (DEP off, DPI aware) and, if they were missing, stops on a modal "First start!" box ("Game system
+# settings have been updated ... Please restart the game!") until OK is pressed. Seeding them makes the copy start like
+# the source. Union then records its version under ...\Piranha Bytes\Union (both are removed again by -Remove).
 $layersKey = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers'
+$unionKey = 'HKCU:\Software\Piranha Bytes\Union'
 $exeCopy = Join-Path $Dest 'System\Gothic2.exe'
 
 if ($Remove) {
     Remove-ItemProperty -Path $layersKey -Name $exeCopy -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $unionKey -Name $exeCopy -ErrorAction SilentlyContinue
     if (-not (Test-Path (Join-Path $Dest 'System\Gothic2.exe'))) { throw "$Dest does not look like a game copy" }
     if (Get-Process Gothic2 -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Dest\*" }) { throw 'a Gothic2.exe from this copy still runs' }
     Remove-Tree $Dest; "removed $Dest"; return
