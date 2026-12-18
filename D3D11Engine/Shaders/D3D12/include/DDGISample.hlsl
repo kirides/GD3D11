@@ -123,6 +123,67 @@ float3 DdgiIrradiance( DdgiVolume vol, float3 wpos, float3 N, float3 V, SamplerS
     return DdgiSample( vol, wpos, N, V, N, false, smpLinear, weight, unused );
 }
 
+#ifndef FOG_PROBE_LOOP
+#define FOG_PROBE_LOOP [loop]
+#endif
+#ifndef FOG_POINT_LOOP
+#define FOG_POINT_LOOP [loop]
+#endif
+// DdgiSample for the fog glow (N = V = R = the probe-facing direction `n`, so towardR's texel is the irradiance
+// one): one irradiance fetch per probe. rgb = mean radiance, a = its open-sky share.
+float4 DdgiFogSample( DdgiVolume vol, Texture2D<float4> irrTex, Texture2D<float2> distTex, float3 wpos, float3 n,
+    float2 nOct, SamplerState smpLinear, out float weight )
+{
+    weight = 0.0;
+    float3 biased = wpos + n * ( 0.5 * vol.spacing );
+    float3 rel = biased / vol.spacing - float3( vol.origin );
+    float3 edge = min( rel, float3( vol.counts - 1 ) - rel );
+    float volWeight = saturate( min( min( edge.x, edge.y ), edge.z ) );
+    [branch] if ( volWeight <= 0.0 ) return 0.0;
+
+    int3 base = clamp( int3( floor( rel ) ), int3( 0, 0, 0 ), vol.counts - 2 );
+    float3 alpha = saturate( rel - float3( base ) );
+    float4 sum = 0.0;
+    float weightSum = 0.0;
+    FOG_PROBE_LOOP
+    for ( uint i = 0; i < 8u; ++i )
+    {
+        int3 offset = int3( i & 1u, ( i >> 1 ) & 1u, i >> 2 );
+        int3 g = vol.origin + base + offset;
+        int3 s = DdgiStorage( g, vol.counts );
+        float3 probePos = float3( g ) * vol.spacing;
+
+        float3 toProbe = probePos - wpos;
+        float wrap = ( dot( toProbe * rsqrt( max( dot( toProbe, toProbe ), 1e-4 ) ), n ) + 1.0 ) * 0.5;
+        float w = wrap * wrap + 0.2;
+
+        float3 probeToPoint = biased - probePos;
+        float dist = length( probeToPoint );
+        float2 distUv = DdgiTileTexel( s, vol.counts, DdgiOctEncode( probeToPoint / max( dist, 1e-4 ) ), kDdgiDistInterior, kDdgiDistTile ) * vol.distInvSize;
+        float2 moments = distTex.SampleLevel( smpLinear, distUv, 0 );
+        if ( dist > moments.x )
+        {
+            float variance = abs( moments.x * moments.x - moments.y );
+            float d = dist - moments.x;
+            float chebyshev = variance / ( variance + d * d );
+            w *= chebyshev * chebyshev * chebyshev;
+        }
+        w = max( w, 1e-6 );
+        if ( w < 0.2 ) w *= w * w * 25.0;
+
+        float3 tri = lerp( 1.0 - alpha, alpha, float3( offset ) );
+        w *= tri.x * tri.y * tri.z;
+
+        float4 irr = irrTex.SampleLevel( smpLinear, DdgiTileTexel( s, vol.counts, nOct, kDdgiIrrInterior, kDdgiIrrTile ) * vol.irrInvSize, 0 );
+        w *= saturate( irr.a );
+        sum += float4( irr.rgb, saturate( irr.a - 1.0 ) ) * w;
+        weightSum += w;
+    }
+    [branch] if ( weightSum <= 1e-9 ) return 0.0;
+    weight = volWeight;
+    return sum / weightSum;
+}
+
 // Light fog picks up along the ray from camPos to wpos: the probes' radiance toward the camera less its open
 // sky share, which the fog colour already stands for, and less `floorLevel`, the flat ambient every surface
 // gives off, so only torches, spells and real bounce make the haze glow. Averaged over three points of the
@@ -134,15 +195,17 @@ float3 DdgiFogLight( DdgiVolume vol, float3 camPos, float3 wpos, float floorLeve
     [branch] if ( len < 1.0 ) return 0.0;
     float3 dir = toP / len;
     float reach = min( len, vol.spacing * float( min( vol.counts.x, vol.counts.z ) ) * 0.5 );
+    Texture2D<float4> irrTex = GD_HEAP( vol.irrIndex );
+    Texture2D<float2> distTex = GD_HEAP( vol.distIndex );
+    const float2 nOct = DdgiOctEncode( -dir );
     float3 sum = 0.0;
-    [unroll]
+    FOG_POINT_LOOP
     for ( uint i = 0; i < 3u; ++i )
     {
         float3 p = camPos + dir * ( reach * ( float( i ) + 0.5 ) / 3.0 );
         float w;
-        float4 towardCam;
-        float3 irr = DdgiSample( vol, p, -dir, -dir, -dir, true, smpLinear, w, towardCam );
-        sum += max( irr - floorLevel, 0.0 ) * ( ( 1.0 - towardCam.a ) * w );
+        float4 irr = DdgiFogSample( vol, irrTex, distTex, p, -dir, nOct, smpLinear, w );
+        sum += max( irr.rgb - floorLevel, 0.0 ) * ( ( 1.0 - irr.a ) * w );
     }
     return sum / 3.0;
 }
