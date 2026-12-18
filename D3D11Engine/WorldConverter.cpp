@@ -1703,7 +1703,17 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
 
     // Position-only companion stream for opaque depth/shadow passes (same ordering as above).
     BuildWrappedPositionBuffer( wmi, wrappedVertices );
-    if ( Engine::IsModernBackend() ) BuildWrappedTessStream( wmi, wrappedVertices, wrappedIndices, allMeshes, std::move( tessRefs ) );
+    // Only world tessellation and height-map shading read this stream; public builds force both off at
+    // startup (automation may keep them), so the costly weld is skipped there unless one is on.
+    {
+        const GothicRendererSettings& rs = Engine::GAPI->GetRendererState().RendererSettings;
+#ifdef PUBLIC_RELEASE
+        const bool wantTessStream = rs.WorldTessellation || rs.HeightMapShading;
+#else
+        const bool wantTessStream = true;
+#endif
+        if ( Engine::IsModernBackend() && wantTessStream ) BuildWrappedTessStream( wmi, wrappedVertices, wrappedIndices, allMeshes, std::move( tessRefs ) );
+    }
 
     *outWrappedMesh = wmi;
     GetStaticLightFarField().CaptureWorldVertices( wrappedVertices );
