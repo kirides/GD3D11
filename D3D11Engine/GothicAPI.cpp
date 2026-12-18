@@ -1044,6 +1044,10 @@ void GothicAPI::OnWorldUpdate() {
 
     if ( GetStaticLightFarField().NeedsRebake() ) BakeStaticLightFarField();
 
+    // Fog zones a script inserted, removed or changed since the last check
+    if ( zCWorld* world = oCGame::GetGame() ? oCGame::GetGame()->_zCSession_world : nullptr )
+        FogZones::Update( world->GetGlobalVobTree(), State->WorldSections );
+
     RendererState.RendererInfo.Reset();
     RendererState.RendererInfo.FPS = GetFramesPerSecond();
     RendererState.GraphicsState.FF_Time = GetTimeSeconds();
@@ -2899,6 +2903,7 @@ static void EraseVobFromLeafList( std::vector<LeafVobEntry>& list, const VobInfo
 /** Called when a VOB got removed from the world */
 void GothicAPI::OnRemovedVob( zCVob* vob, zCWorld* world, bool tearDownLight ) {
     //Logging::Inf( "Removing vob: {}", vob );
+    if ( FogZones::IsFogZone( vob ) ) FogZones::MarkDirty();
 
     // Symmetric to the OnAddVob side: an inventory preview vob never entered the engine's world-scoped state, so
     // it must not tear it down either. Skipping this matters, not just for symmetry - ZenGin adds and removes the
@@ -3174,6 +3179,7 @@ void GothicAPI::OnSetVisual( zCVob* vob ) {
 
 /** Called when a VOB got added to the BSP-Tree */
 void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
+    if ( FogZones::IsFogZone( vob ) ) FogZones::MarkDirty();
     // A kept light coming back (oCWorld::EnableVob): it may compete for a shadow slot again.
     if ( auto lit = State->VobLightMap.find( static_cast<zCVobLight*>(vob) ); lit != State->VobLightMap.end() )
         lit->second->InWorld = true;

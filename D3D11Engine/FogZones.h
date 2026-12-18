@@ -29,6 +29,11 @@ namespace FogZones {
 
     /** Replaces the list; logs every zone under -FOGZONELOG. The world mesh gives each zone its ground height. */
     void Collect( zCTree<zCVob>* vobTree, const std::map<int, std::map<int, WorldMeshSectionInfo>>& sections );
+    /** Re-reads the zones when a zone vob was added or removed, or once a second for zones scripts change in place. Main thread. */
+    void Update( zCTree<zCVob>* vobTree, const std::map<int, std::map<int, WorldMeshSectionInfo>>& sections );
+    /** A zone vob entered or left the world: the next Update re-reads at once. */
+    void MarkDirty();
+    bool IsFogZone( zCVob* vob );
     void Reset();
     const std::vector<Zone>& All();
 
