@@ -77,7 +77,8 @@ namespace {
 	}
 
 	// Skinned and arena-attachment casters: { b1 diffuse slot, b10 { VertexBase, InstanceBase }, DrawIndexed } through
-	// m_CasterCmdSig, so a light's run is one ExecuteIndirect per alpha partition (device-generated on Vulkan).
+	// m_CasterCmdSig, so a light's run is one ExecuteIndirect per alpha partition (CPU replay on Vulkan; the
+	// m_CasterStreamCmdSig twin is the native path).
 	// VobVertexPull.hlsl reads b10 for the pulled attachment casters; the IA skinned casters ignore it.
 	struct PointShadowCasterCommand {
 		uint32_t                     DiffuseIndex;   // @0 b1
@@ -232,7 +233,7 @@ bool D3D12PointShadows::Init() {
 		m_VobInstGpu[i] = m_VobInst[i]->GetGPUVirtualAddress();
 	}
 
-	// Skinned/attachment caster commands: b1 (param 1) + DrawIndexed, nothing else, so Vulkan can run them as DGC.
+	// Skinned/attachment caster commands: b1 (param 1) + DrawIndexed, plus the draw-only stream twin.
 	if ( !CreateCasterSignature() ) return false;
 	D3D12_RESOURCE_DESC argDesc = viDesc;
 	argDesc.Width = static_cast<UINT64>( kMaxCasterCommands ) * sizeof( PointShadowCasterCommand );

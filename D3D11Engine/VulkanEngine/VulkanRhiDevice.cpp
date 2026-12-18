@@ -273,7 +273,7 @@ namespace VulkanRhi {
         if ( VkCaps().MemoryBudget ) ci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
         if ( VkCaps().MemoryPriority ) ci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT;
         m_HeapMode = VkCaps().DescriptorHeap;
-        if ( VkCaps().DeviceGeneratedCommands || m_HeapMode ) ci.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+        if ( m_HeapMode ) ci.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
         VmaVulkanFunctions functions = {};
         if ( VkUtil::Failed( vmaImportVulkanFunctionsFromVolk( &ci, &functions ), "vmaImportVulkanFunctionsFromVolk" ) ) return false;
         ci.pVulkanFunctions = &functions;
@@ -307,7 +307,7 @@ namespace VulkanRhi {
         m_Caps.HeapConstantBuffers = vk.HeapUniformBuffers;
         m_Caps.ShaderStoresAllStages = vk.VertexStoresAndAtomics && vk.FragmentStoresAndAtomics;
         m_Caps.PushLayouts = vk.MaxPushConstantsSize >= 256;
-        m_Caps.GpuIndirectRootConstants = vk.DeviceGeneratedCommands && m_Caps.PushLayouts;
+        m_Caps.GpuIndirectRootConstants = false;   // per-draw root arguments only replay on the CPU (CommandListImpl::ReplayIndirect)
         m_Caps.PerDrawInstanceStreams = vk.InstanceDivisor && vk.InstanceDivisorZero;
         if ( !m_Caps.PushLayouts )
             Logging::Err( "Vulkan: the device has {} push-constant bytes, 256 needed: root constants fall back to uniform buffers "
@@ -524,15 +524,10 @@ namespace VulkanRhi {
         m_Stats.WritesRootCbv += s.WritesRootCbv;
         m_Stats.WritesRootBuffer += s.WritesRootBuffer;
         m_Stats.WritesTable += s.WritesTable;
-        m_Stats.DgcUboFallbacks += s.DgcUboFallbacks;
-        m_Stats.Generated += s.Generated;
         m_Stats.IndirectTicks += s.IndirectTicks;
         m_Stats.DrawTicks += s.DrawTicks;
         m_Stats.PushTicks += s.PushTicks;
         m_Stats.DriverDrawTicks += s.DriverDrawTicks;
-        m_Stats.DgcSetupTicks += s.DgcSetupTicks;
-        m_Stats.DgcPrepareTicks += s.DgcPrepareTicks;
-        m_Stats.DgcExecTicks += s.DgcExecTicks;
         m_Stats.HostMirrors += s.HostMirrors;
     }
 
@@ -631,25 +626,19 @@ namespace VulkanRhi {
             m_StatsGeneration = generation;
             Logging::Inf( "Vulkan per frame (avg of {}): {:.2f} ms, GPU busy {:.2f} ms; CPU blocked: fences {:.2f}, acquire {:.2f}, "
                 "present {:.2f}, submit {:.2f}, frame latency {:.2f} ms; {} draws ({} replayed indirect), {} descriptor pushes ({} descriptors), "
-                "{} push-constant updates, {} device-generated ExecuteIndirects, {} render scopes, {} submits; over all {} frames: "
+                "{} push-constant updates, {} buffer copies kept for a replay, {} render scopes, {} submits; over all {} frames: "
                 "{} pipelines created ({} PSOs shared an existing one), {} resources created, {} heap descriptor writes.",
                 f, ms( now.QuadPart - m_StatsStart ), gpuMs, waited( Wait::Fence ),
                 waited( Wait::Acquire ), waited( Wait::Present ), waited( Wait::Submit ), waited( Wait::Latency ),
-                s.Draws / f, s.Replayed / f, s.Pushes / f, s.Writes / f, s.PushConstants / f, s.Generated / f, s.Scopes / f, submits / f,
+                s.Draws / f, s.Replayed / f, s.Pushes / f, s.Writes / f, s.PushConstants / f, s.HostMirrors / f, s.Scopes / f, submits / f,
                 f, pipelines, m_SharedPipelineHits.exchange( 0 ), m_ResourcesCreated.exchange( 0 ), m_HeapWrites.exchange( 0 ) );
             Logging::Inf( "Vulkan root bindings per frame: {} root-constant UBO uploads ({} bytes), {} reused, {} rebinds skipped; descriptor "
-                "writes: {} root-constant UBOs, {} root CBVs, {} root SRV/UAVs, {} table slots; {} push-constant bytes; {} ExecuteIndirects replayed for UBO-read constants.",
+                "writes: {} root-constant UBOs, {} root CBVs, {} root SRV/UAVs, {} table slots; {} push-constant bytes.",
                 s.ConstUploads / f, s.ConstUploadBytes / f, s.ConstUboReused / f, s.ConstUboWritesSkipped / f, s.WritesConstUbo / f, s.WritesRootCbv / f, s.WritesRootBuffer / f,
-                s.WritesTable / f, s.PushConstantBytes / f, s.DgcUboFallbacks / f );
+                s.WritesTable / f, s.PushConstantBytes / f );
             if ( GpuDebug::VkRecordTicks() ) Logging::Inf( "Vulkan recording per frame, summed over threads: ExecuteIndirect {:.2f} ms, direct draws/dispatches {:.2f} ms; "
                 "of both, driver push descriptors {:.2f} ms and driver draw calls {:.2f} ms.",
                 ms( s.IndirectTicks ), ms( s.DrawTicks ), ms( s.PushTicks ), ms( s.DriverDrawTicks ) );
-            if ( s.Generated || s.HostMirrors ) {
-                Logging::Inf( "Vulkan device-generated ExecuteIndirect per frame: setup {:.3f} ms, draw preparation {:.3f} ms, "
-                    "vkCmdExecuteGeneratedCommandsEXT {:.3f} ms; {} buffer copies tracked for CPU replay{}.",
-                    ms( s.DgcSetupTicks ), ms( s.DgcPrepareTicks ), ms( s.DgcExecTicks ), s.HostMirrors / f,
-                    IndirectGpuOnly() ? " (every signature runs on the GPU)" : "" );
-            }
             if ( m_FrameSamples > 0 ) {
                 // Averages hide missed refreshes; the spread shows them.
                 float* first = m_FrameMs.data();
@@ -747,7 +736,7 @@ namespace VulkanRhi {
     }
 
     void DeviceImpl::LogBufferOwners( uint64_t address, uint64_t precision ) const {
-        // Live RHI buffers only (device addresses exist with device-generated commands).
+        // Live RHI buffers only (device addresses exist with descriptor heaps).
         const uint64_t lo = address > precision ? address - precision : 0;
         const uint64_t hi = address + precision;
         for ( uint32_t id = 1; id < m_NextBufferId && ( id >> kPageBits ) < kPageCount; ++id ) {
@@ -826,7 +815,7 @@ namespace VulkanRhi {
         }
         m_MarkerNames.assign( kMarkerSlots, nullptr );
         m_DrawCrumbs = GpuDebug::VkDrawCrumbs();
-        if ( m_DrawCrumbs ) Logging::Wrn( "Vulkan: -VKDRAWCRUMBS: a breadcrumb around every draw and dispatch (slower; DGC batches count as one)." );
+        if ( m_DrawCrumbs ) Logging::Wrn( "Vulkan: -VKDRAWCRUMBS: a breadcrumb around every draw and dispatch (slower)." );
         if ( !VkCaps().BufferMarkerAMD ) return;
         VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
         bi.size = kMarkerSlots * sizeof( uint32_t );
@@ -1331,7 +1320,7 @@ namespace VulkanRhi {
         if ( desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER ) {
             VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
             bi.size = std::max<UINT64>( desc->Width, 4 );
-            const bool addressed = VkCaps().DeviceGeneratedCommands || m_HeapMode;
+            const bool addressed = m_HeapMode;
             bi.usage = kBufferUsage | ( addressed ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0u );
             bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             if ( CheckResult( vmaCreateBuffer( m_Allocator, &bi, &ai, &r->m_Buffer, &r->m_Allocation, nullptr ), "vmaCreateBuffer" ) )

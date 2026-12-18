@@ -2980,7 +2980,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	{
 		const GothicRendererSettings& srs = Engine::GAPI->GetRendererState().RendererSettings;
 		const auto& cull = m_Pipelines.Cull;
-		// Without per-draw constants from GPU-written commands (Vulkan without device-generated commands) the GPU world
+		// Without per-draw constants from GPU-written commands (Vulkan) the GPU world
 		// and scene draw only through the command-stream pipelines, which need vertex pulling and per-draw instance streams
 		// (the VOB and cube commands). Without those they stay off.
 		const bool gpuCommandsDrawable = m_GpuIndirectRootConstants
@@ -4791,7 +4791,7 @@ bool D3D12GraphicsEngine::CreateSkeletalIndirect() {
     if ( !device || !m_Pipelines.Skeletal.RootSig || !m_Pipelines.World.RootSig ) return false;
 
     // Root constants and a draw, nothing else: the mesh comes from the arena (Base/StartIndex), the instance
-    // and bones from the skeletal ring row. On Vulkan both constants are push constants, so DGC can run it.
+    // and bones from the skeletal ring row. The draw-only twin (m_SkeletalDrawOnlyCmdSig) is the usual path.
     static_assert( sizeof( SkeletalDrawCommand ) == 44, "SkeletalDrawCommand must match the command signature arg layout (44 B stride)" );
     // D3D12 requires the arguments in increasing root-parameter order: b10 (param 2) before b6 (param 11).
     static_assert( offsetof( SkeletalDrawCommand, InstanceRow ) == 0, "SkeletalDrawCommand b10 must lead" );

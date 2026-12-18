@@ -1,8 +1,8 @@
 // Root constants of the World root signature (D3D12PipelineState::CreateWorld), shared by that C++ code and the
 // shaders on it: World.hlsl (opaque/quad-mark entry points), Vob.hlsl, DepthPrepass.hlsl. See include/PushLayout.hlsli.
 //
-// Pushed: the per-draw blocks (ExecuteIndirect tokens: material, wind / quad-mark rows, pulled VOB draw), first and
-// reaching VS/PS only so device-generated commands can push them, then the small per-pass blocks. 23 dwords = 92 of
+// Pushed: the per-draw blocks (material, wind / quad-mark rows, pulled VOB draw; ExecuteIndirect tokens on D3D12's
+// constant-argument fallbacks), first and reaching VS/PS only, then the small per-pass blocks. 23 dwords = 92 of
 // the 256 push-constant bytes. Uniform buffers: ViewProj and fog, set a few times per frame (per view) and read by
 // thousands of draws; the tessellation stages read only these, so they get no push range.
 #ifndef ROOTLAYOUT_WORLD_HLSLI

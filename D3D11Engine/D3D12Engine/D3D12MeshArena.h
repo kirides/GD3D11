@@ -11,8 +11,8 @@ struct GpuArenaSlot;
 
 /** One DEFAULT-heap vertex buffer + one R16 index buffer shared by meshes that come and go while a world is
     loaded (skinned NPC bodies, node attachments). A draw addresses its mesh through BaseVertexLocation/
-    StartIndexLocation, so an ExecuteIndirect command needs no buffer views — which is what lets Vulkan run it
-    as device-generated commands instead of a CPU replay.
+    StartIndexLocation, so an ExecuteIndirect command needs no buffer views: with a command stream instead of root
+    constants it is a native indirect draw on Vulkan too.
 
     Unlike D3D12VobArena, space is recycled: a released mesh's ranges go back to first-fit free lists once the
     frame that released them has retired on the GPU. The mesh holds its slot index (GpuArenaSlot), so a

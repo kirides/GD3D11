@@ -49,8 +49,6 @@ struct VulkanDeviceCaps {
     /** Heap-indexed ConstantBuffers can live in the mutable heap (feature + limits); else they need regular bindings. */
     bool HeapUniformBuffers = false;
     bool TimestampQueries = false;
-    /** VK_EXT_device_generated_commands (+ maintenance5, buffer device address): ExecuteIndirect runs on the GPU. */
-    bool DeviceGeneratedCommands = false;
     /** VK_EXT_descriptor_heap (+ shader untyped pointers, buffer device address): the D3D12 shader-visible heap is a
         Vulkan resource heap, root signatures become descriptor mappings and push data (-VKNODESCHEAP turns it off). */
     bool DescriptorHeap = false;
@@ -67,9 +65,6 @@ struct VulkanDeviceCaps {
     VkDeviceSize HeapSamplerReserved = 0;       // minSamplerHeapReservedRangeWithEmbedded (static samplers are embedded)
     VkDeviceSize HeapDescriptorAlignment = 0;   // max of the image/buffer/sampler descriptor alignments
     uint32_t MaxPushDataSize = 0;
-    uint32_t DgcMaxIndirectStride = 0;
-    uint32_t DgcMaxSequenceCount = 0;
-    VkShaderStageFlags DgcShaderStages = 0;
     // VK_EXT_extended_dynamic_state3: these become dynamic, so PSOs differing only in them share a VkPipeline.
     bool DynamicBlend = false;             // colour blend enable + equation + write mask
     bool DynamicDepthClamp = false;

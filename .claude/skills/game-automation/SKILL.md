@@ -31,7 +31,7 @@ python tools/gothic_auto.py sweep --api D3D12 --set-each "Shadows.EnableShadows=
   Without them the run starts in the main menu (use `--wait`, ~25-45 s with a cold shader cache).
 - **Launch settings:** `--set Section.Key=Value` (repeatable) is written to `UserSettings.ini` before launch and
   restored afterwards, `Gothic.ini` too. Needed for restart-only settings (GraphicsAPI, MSAA, resolution,
-  VisibilityBuffer, AccurateNormals). Extra command line: `--args "-GPUTIMERS -VKNODGC"`.
+  VisibilityBuffer, AccurateNormals). Extra command line: `--args "-GPUTIMERS -VKNODESCHEAP"`.
 - **Output:** `tools/auto_out/<run>/` (gitignored): screenshots, the run's slice of `Log.txt`, `events.txt`. Read PNGs
   with Read; downscale first when you only need layout.
 - Public-build-hidden features (world tessellation, snow, wakes) keep their ini values under `-GAUTOMATION`, so a

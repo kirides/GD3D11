@@ -610,13 +610,12 @@ namespace VulkanRhi {
         // at the header's offsets. Every other root constant is a uniform buffer: set once per frame or pass, it is
         // uploaded once per distinct value and bound when it changes (CommandListImpl::FlushBindings), and its shaders
         // keep their cbuffer. Without push layouts (< 256 B) nothing is pushed. A header puts per-draw blocks
-        // first, reaching VS/PS only: ExecuteIndirect's push-constant tokens address them, and no range of a stage DGC
-        // can't name (HS/DS/GS) may reach their bytes.
+        // first, reaching VS/PS only.
         const bool inputAssembler = ( desc.Flags & D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT ) != 0;
         auto pushStagesOf = [&]( uint32_t i, bool perDraw ) {
             VkShaderStageFlags s = StagesOf( desc.pParameters[i].ShaderVisibility );
-            // An ALL per-draw block of a vertex-input (graphics) signature only reaches VS and PS, which keeps it
-            // DGC-able; other ALL blocks reach every graphics stage (the tessellation DS reads ViewProj) and compute.
+            // An ALL per-draw block of a vertex-input (graphics) signature only reaches VS and PS; other ALL blocks
+            // reach every graphics stage (the tessellation DS reads ViewProj) and compute.
             if ( s == VK_SHADER_STAGE_ALL )
                 s = perDraw && inputAssembler ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
                     : VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_COMPUTE_BIT;
@@ -1070,84 +1069,6 @@ namespace VulkanRhi {
         return S_OK;
     }
 
-    CommandSignatureImpl::~CommandSignatureImpl() {
-        DeviceImpl* device = m_Device;
-        VkIndirectCommandsLayoutEXT layout = m_Generated;
-        if ( layout ) device->DeferDestroy( [device, layout]() { vkDestroyIndirectCommandsLayoutEXT( device->Vk(), layout, nullptr ); } );
-        if ( m_NeedsReplay ) device->m_ReplaySignatures.fetch_sub( 1, std::memory_order_relaxed );
-    }
-
-    VkMemoryRequirements PipelineStateImpl::PreprocessRequirements( VkIndirectCommandsLayoutEXT layout, uint32_t sequences ) {
-        // Size classes of 1/8 octave: at most 12.5% over, a handful of queries per layout for the whole run.
-        uint32_t cls = std::max( sequences, 16u );
-        const uint32_t shift = static_cast<uint32_t>( std::bit_width( cls ) ) - 4;
-        cls = ( ( cls + ( 1u << shift ) - 1 ) >> shift ) << shift;
-        cls = std::max( sequences, std::min( cls, m_Device->VkCaps().DgcMaxSequenceCount ) );
-        {
-            std::lock_guard<std::mutex> lock( m_PreprocessMutex );
-            for ( const PreprocessSize& p : m_PreprocessSizes )
-                if ( p.Layout == layout && p.Sequences == cls ) return p.Req;
-        }
-        VkGeneratedCommandsPipelineInfoEXT info = { VK_STRUCTURE_TYPE_GENERATED_COMMANDS_PIPELINE_INFO_EXT };
-        info.pipeline = m_Pipeline;
-        VkGeneratedCommandsMemoryRequirementsInfoEXT req = { VK_STRUCTURE_TYPE_GENERATED_COMMANDS_MEMORY_REQUIREMENTS_INFO_EXT };
-        req.pNext = &info;
-        req.indirectCommandsLayout = layout;
-        req.maxSequenceCount = cls;
-        VkMemoryRequirements2 mem = { VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2 };
-        vkGetGeneratedCommandsMemoryRequirementsEXT( m_Device->Vk(), &req, &mem );
-        std::lock_guard<std::mutex> lock( m_PreprocessMutex );
-        m_PreprocessSizes.push_back( { layout, cls, mem.memoryRequirements } );
-        return mem.memoryRequirements;
-    }
-
-    namespace {
-        /** Tokens for a signature of push-constant root constants followed by one draw; null if it has anything else. */
-        VkIndirectCommandsLayoutEXT CreateGeneratedLayout( DeviceImpl* device, const CommandSignatureImpl& sig ) {
-            const RootSignatureImpl* rs = sig.m_RootSig.Get();
-            if ( !device->VkCaps().DeviceGeneratedCommands || !rs || sig.m_Args.empty() || sig.m_Stride > device->VkCaps().DgcMaxIndirectStride )
-                return VK_NULL_HANDLE;
-            const bool heap = device->HeapMode();   // push data tokens, no pipeline layout
-            std::vector<VkIndirectCommandsLayoutTokenEXT> tokens;
-            std::vector<VkIndirectCommandsPushConstantTokenEXT> pushes( sig.m_Args.size() );
-            uint32_t offset = 0;
-            for ( size_t i = 0; i < sig.m_Args.size(); ++i ) {
-                const D3D12_INDIRECT_ARGUMENT_DESC& a = sig.m_Args[i];
-                const bool last = i + 1 == sig.m_Args.size();
-                VkIndirectCommandsLayoutTokenEXT t = { VK_STRUCTURE_TYPE_INDIRECT_COMMANDS_LAYOUT_TOKEN_EXT };
-                t.offset = offset;
-                if ( a.Type == D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT && !last ) {
-                    const UINT param = a.Constant.RootParameterIndex;
-                    if ( param >= rs->m_Params.size() || rs->m_Params[param].PushOffset == RootSignatureImpl::kNoPush ) return VK_NULL_HANDLE;
-                    const RootSignatureImpl::Param& p = rs->m_Params[param];
-                    if ( !heap && ( p.PushCmdStages & ~device->VkCaps().DgcShaderStages ) ) return VK_NULL_HANDLE;   // e.g. an ALL-visible block
-                    pushes[i].updateRange = { heap ? VkShaderStageFlags( VK_SHADER_STAGE_ALL ) : p.PushCmdStages,   // push data: ALL (VUID-11333)
-                        p.PushOffset + a.Constant.DestOffsetIn32BitValues * 4, a.Constant.Num32BitValuesToSet * 4 };
-                    t.type = heap ? VK_INDIRECT_COMMANDS_TOKEN_TYPE_PUSH_DATA_EXT : VK_INDIRECT_COMMANDS_TOKEN_TYPE_PUSH_CONSTANT_EXT;
-                    t.data.pPushConstant = &pushes[i];
-                    offset += a.Constant.Num32BitValuesToSet * 4;
-                } else if ( a.Type == D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED && last ) {
-                    t.type = VK_INDIRECT_COMMANDS_TOKEN_TYPE_DRAW_INDEXED_EXT;
-                } else if ( a.Type == D3D12_INDIRECT_ARGUMENT_TYPE_DRAW && last ) {
-                    t.type = VK_INDIRECT_COMMANDS_TOKEN_TYPE_DRAW_EXT;
-                } else {
-                    return VK_NULL_HANDLE;   // vertex/index/root-descriptor arguments stay on the CPU replay
-                }
-                tokens.push_back( t );
-            }
-            VkIndirectCommandsLayoutCreateInfoEXT ci = { VK_STRUCTURE_TYPE_INDIRECT_COMMANDS_LAYOUT_CREATE_INFO_EXT };
-            ci.shaderStages = device->VkCaps().DgcShaderStages;
-            ci.indirectStride = sig.m_Stride;
-            ci.pipelineLayout = heap ? VK_NULL_HANDLE : rs->m_Layout;
-            ci.tokenCount = static_cast<uint32_t>( tokens.size() );
-            ci.pTokens = tokens.data();
-            VkIndirectCommandsLayoutEXT layout = VK_NULL_HANDLE;
-            if ( device->CheckResult( vkCreateIndirectCommandsLayoutEXT( device->Vk(), &ci, nullptr, &layout ), "vkCreateIndirectCommandsLayoutEXT" ) )
-                return VK_NULL_HANDLE;
-            return layout;
-        }
-    }
-
     HRESULT DeviceImpl::CreateCommandSignature( const D3D12_COMMAND_SIGNATURE_DESC* desc, Rhi::RootSignature* rootSig,
         Rhi::CommandSignature** outSig ) {
         if ( !desc || !outSig ) return E_INVALIDARG;
@@ -1156,12 +1077,6 @@ namespace VulkanRhi {
         sig->m_Stride = desc->ByteStride;
         sig->m_Args.assign( desc->pArgumentDescs, desc->pArgumentDescs + desc->NumArgumentDescs );
         sig->m_RootSig = static_cast<RootSignatureImpl*>( rootSig );
-        for ( const D3D12_INDIRECT_ARGUMENT_DESC& a : sig->m_Args )
-            if ( a.Type == D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT && a.Constant.RootParameterIndex < 32 )
-                sig->m_ConstantParams |= 1u << a.Constant.RootParameterIndex;
-        sig->m_Generated = CreateGeneratedLayout( this, *sig.Get() );
-        sig->m_NeedsReplay = sig->m_Args.size() > 1 && !sig->m_Generated;
-        if ( sig->m_NeedsReplay ) m_ReplaySignatures.fetch_add( 1, std::memory_order_relaxed );
         *outSig = sig.Detach();
         return S_OK;
     }

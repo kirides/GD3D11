@@ -172,9 +172,6 @@ namespace VulkanRhi {
         bool PrepareDraw();
         void ReplayIndirect( const CommandSignatureImpl& s, UINT maxCount, ResourceImpl* args, UINT64 argOffset,
             ResourceImpl* count, UINT64 countOffset );
-        /** vkCmdExecuteGeneratedCommandsEXT for a signature with a generated layout; false to fall back to replay. */
-        bool ExecuteGenerated( const CommandSignatureImpl& s, UINT maxCount, ResourceImpl* args, UINT64 argOffset,
-            ResourceImpl* count, UINT64 countOffset );
 
         void BeginRenderingScope( const Descriptor* colors, uint32_t colorCount, const Descriptor* depth,
             const VkAttachmentLoadOp* colorLoad, const VkClearValue* colorClear, VkAttachmentLoadOp depthLoad,
@@ -275,7 +272,6 @@ namespace VulkanRhi {
         bool m_InIndirect = false;     // draws replayed by ExecuteIndirect count as its time
         int64_t m_UntimedTicks = 0;
         bool m_LoggedIndirect = false;
-        bool m_LoggedDgcFallback = false;
         bool m_LoggedBinding = false;
     };
 
@@ -994,13 +990,15 @@ namespace VulkanRhi {
         ResourceImpl* countBuf = ToImpl( count );
         if ( !s || !argBuf || !argBuf->m_Buffer ) return;
         TickScope timer( m_Stats.IndirectTicks );
-        // CPU replay crumbs each draw too; this one names the batch and covers DGC and native indirect.
+        // CPU replay crumbs each draw too; this one names the batch and covers native indirect.
         const bool dispatch = !s->m_Args.empty() && s->m_Args.back().Type == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
         const DrawCrumb crumb( m_Device, m_Cmd, dispatch ? m_Compute.Pso : m_Gfx.Pso );
         m_InIndirect = true;
         struct Leave { bool& Flag; ~Leave() { Flag = false; } } leave{ m_InIndirect };
+        // Draw-only signatures (the renderer's GPU-driven passes, include/WorldCmdStream.hlsl) map to the native
+        // indirect draws below. Per-draw root arguments are a D3D12-only feature: the fallback paths that still
+        // use them replay on the CPU.
         if ( s->m_Args.size() != 1 ) {
-            if ( s->m_Generated && ExecuteGenerated( *s, maxCount, argBuf, argOffset, countBuf, countOffset ) ) return;
             ReplayIndirect( *s, maxCount, argBuf, argOffset, countBuf, countOffset );
             return;
         }
@@ -1025,69 +1023,13 @@ namespace VulkanRhi {
         }
     }
 
-    bool CommandListImpl::ExecuteGenerated( const CommandSignatureImpl& s, UINT maxCount, ResourceImpl* args, UINT64 argOffset,
-        ResourceImpl* count, UINT64 countOffset ) {
-        // The layout's tokens target the signature's root signature; D3D12 requires the bound one to match anyway.
-        if ( !maxCount || m_Gfx.RootSig != s.m_RootSig.Get() || !m_Gfx.Pso || !args->m_DeviceAddress
-            || ( count && !count->m_DeviceAddress ) || argOffset >= args->m_Size ) {
-            return false;
-        }
-        // Tokens only write push constants. A stage that still reads one of them as a uniform buffer (a shader that
-        // disagrees with its layout header, logged at pipeline creation) would draw with stale values: replay instead.
-        if ( m_Gfx.Pso->m_UboFallback & s.m_ConstantParams ) {
-            ++m_Stats.DgcUboFallbacks;
-            if ( !m_LoggedDgcFallback ) {
-                m_LoggedDgcFallback = true;
-                Logging::Inf( "Vulkan: ExecuteIndirect replays on the CPU where a shader reads its root constants as uniform buffers "
-                    "(parameters 0x{:x}).", m_Gfx.Pso->m_UboFallback & s.m_ConstantParams );
-            }
-            return false;
-        }
-        const UINT64 fits = ( args->m_Size - argOffset ) / s.m_Stride;
-        const uint32_t sequences = static_cast<uint32_t>( std::min<UINT64>( { maxCount, fits, m_Device->VkCaps().DgcMaxSequenceCount } ) );
-        if ( !sequences ) return true;
-
-        VkMemoryRequirements mem;
-        VkDeviceAddress preprocess = 0;
-        {
-            TickScope setup( m_Stats.DgcSetupTicks );
-            mem = m_Gfx.Pso->PreprocessRequirements( s.m_Generated, sequences );
-            if ( mem.size && !m_Allocator->AllocatePreprocess( mem.size, mem.alignment, preprocess ) ) return false;
-        }
-        {
-            TickScope prepare( m_Stats.DgcPrepareTicks );
-            if ( !PrepareDraw() ) return true;
-        }
-
-        VkGeneratedCommandsPipelineInfoEXT pipeline = { VK_STRUCTURE_TYPE_GENERATED_COMMANDS_PIPELINE_INFO_EXT };
-        pipeline.pipeline = m_Gfx.Pso->m_Pipeline;
-        VkGeneratedCommandsInfoEXT info = { VK_STRUCTURE_TYPE_GENERATED_COMMANDS_INFO_EXT };
-        info.pNext = &pipeline;
-        info.shaderStages = m_Device->VkCaps().DgcShaderStages;
-        info.indirectCommandsLayout = s.m_Generated;
-        info.indirectAddress = args->m_DeviceAddress + argOffset;
-        info.indirectAddressSize = static_cast<VkDeviceSize>( sequences ) * s.m_Stride;
-        info.preprocessAddress = preprocess;
-        info.preprocessSize = mem.size;
-        info.maxSequenceCount = sequences;
-        info.sequenceCountAddress = count ? count->m_DeviceAddress + countOffset : 0;
-        {
-            TickScope driver( m_Stats.DriverDrawTicks );
-            TickScope exec( m_Stats.DgcExecTicks );
-            vkCmdExecuteGeneratedCommandsEXT( m_Cmd, VK_FALSE, &info );
-        }
-        // Push constants (push data) the tokens wrote are undefined afterwards.
-        m_Gfx.DirtyParams |= s.m_RootSig->m_PushConstantParams;
-        m_PushOwner = -1;
-        ++m_Stats.Generated;
-        ++m_Stats.Draws;
-        return true;
-    }
-
     void CommandListImpl::ReplayIndirect( const CommandSignatureImpl& s, UINT maxCount, ResourceImpl* args, UINT64 argOffset,
         ResourceImpl* count, UINT64 countOffset ) {
         // Per-draw root arguments have no core Vulkan equivalent: CPU-written commands are read back at record time
         // and replayed. A device-local copy replays from its host source, drawing from the GPU buffer (the cull patches it).
+        // Copies keep that host source only once the buffer has been replayed from (m_ReplayArgs), so the first
+        // replay of a device-local buffer has nothing to read and skips.
+        const bool firstReplay = !args->m_ReplayArgs.exchange( true, std::memory_order_relaxed );
         const uint8_t* cmds = nullptr;
         UINT64 available = 0;
         bool gpuDraws = false;
@@ -1099,7 +1041,7 @@ namespace VulkanRhi {
         }
         const uint8_t* countPtr = count ? count->HostPointer() : nullptr;
         if ( !cmds || ( count && !countPtr ) ) {
-            if ( !m_LoggedIndirect ) {
+            if ( !m_LoggedIndirect && !( firstReplay && !cmds ) ) {
                 m_LoggedIndirect = true;
                 Logging::Wrn( "Vulkan: ExecuteIndirect with per-draw root arguments in GPU-only memory fell back to CPU replay; skipped." );
             }
@@ -1597,9 +1539,9 @@ namespace VulkanRhi {
         EndRenderingScope();
         const VkBufferCopy region = { srcOffset, dstOffset, bytes };
         vkCmdCopyBuffer( m_Cmd, s->m_Buffer, d->m_Buffer, 1, &region );
-        // Staged indirect arguments: a CPU replay reads their root arguments from the host copy. With every
-        // signature device-generated nothing reads it back, so the copy stays GPU-only.
-        if ( d->m_HeapType == D3D12_HEAP_TYPE_DEFAULT && !m_Device->IndirectGpuOnly() ) {
+        // Staged indirect arguments: a CPU replay reads their root arguments from the host copy. Only buffers a
+        // replay has read keep one; the mirror holds its source buffer alive.
+        if ( d->m_HeapType == D3D12_HEAP_TYPE_DEFAULT && d->m_ReplayArgs.load( std::memory_order_relaxed ) ) {
             d->SetHostMirror( s->HostPointer() ? s : nullptr, srcOffset, dstOffset, bytes );
             ++m_Stats.HostMirrors;
         }

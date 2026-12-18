@@ -27,13 +27,15 @@ namespace {
         float Remap[4];
     };
 
-    /** One indirect command: b0 { instance, texture } then the draw. */
+    /** One indirect command: { instance, texture }, read by VSStaticStream as per-instance vertex data (slot 1,
+        the draw's StartInstanceLocation = the command's index), then the draw: a draw-only signature. */
     struct ItemDrawCommand {
         UINT InstanceIndex;
         UINT TextureIndex;
         D3D12_DRAW_INDEXED_ARGUMENTS Draw;
     };
     static_assert( sizeof( ItemDrawCommand ) == 28, "ItemDrawCommand must match the item command signature" );
+    static_assert( offsetof( ItemDrawCommand, Draw ) == 8, "the draw follows { instance, texture }" );
 
     // Root CBV addresses must be 256-byte aligned.
     UINT AlignCB( UINT offset ) { return ( offset + 255u ) & ~255u; }
@@ -56,6 +58,7 @@ bool D3D12PipelineState::CreateInventoryItem() {
     InventoryItem.Pipelines.clear();
 
     if ( !m_Shaders->CompileFromFile( "InventoryItem.hlsl", "VSStatic", Shadermodel_VS, InventoryItem.VsStaticBlob.ReleaseAndGetAddressOf() )
+        || !m_Shaders->CompileFromFile( "InventoryItem.hlsl", "VSStaticStream", Shadermodel_VS, InventoryItem.VsStaticStreamBlob.ReleaseAndGetAddressOf() )
         || !m_Shaders->CompileFromFile( "InventoryItem.hlsl", "VSSkinned", Shadermodel_VS, InventoryItem.VsSkinnedBlob.ReleaseAndGetAddressOf() )
         || !m_Shaders->CompileFromFile( "InventoryItem.hlsl", "PSMain", Shadermodel_PS, InventoryItem.PsBlob.ReleaseAndGetAddressOf() ) ) {
         InventoryItem.RootSig.Reset();
@@ -64,37 +67,35 @@ bool D3D12PipelineState::CreateInventoryItem() {
 
     rs.ValidateShaders( {
         { InventoryItem.VsStaticBlob.Get(),  "InventoryItem.hlsl:VSStatic",  D3D12_SHADER_VISIBILITY_VERTEX },
+        { InventoryItem.VsStaticStreamBlob.Get(), "InventoryItem.hlsl:VSStaticStream", D3D12_SHADER_VISIBILITY_VERTEX },
         { InventoryItem.VsSkinnedBlob.Get(), "InventoryItem.hlsl:VSSkinned", D3D12_SHADER_VISIBILITY_VERTEX },
         { InventoryItem.PsBlob.Get(),        "InventoryItem.hlsl:PSMain",    D3D12_SHADER_VISIBILITY_PIXEL  },
     } );
 
-    D3D12_INDIRECT_ARGUMENT_DESC args[2] = {};
-    args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
-    args[0].Constant.RootParameterIndex = 0;
-    args[0].Constant.DestOffsetIn32BitValues = 0;
-    args[0].Constant.Num32BitValuesToSet = 2;
-    args[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+    D3D12_INDIRECT_ARGUMENT_DESC args[1] = {};
+    args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
 
     D3D12_COMMAND_SIGNATURE_DESC sigDesc = {};
     sigDesc.ByteStride = sizeof( ItemDrawCommand );
     sigDesc.NumArgumentDescs = _countof( args );
     sigDesc.pArgumentDescs = args;
-    if ( FAILED( device->CreateCommandSignature( &sigDesc, InventoryItem.RootSig.Get(),
+    if ( FAILED( device->CreateCommandSignature( &sigDesc, nullptr,
         InventoryItem.CmdSig.ReleaseAndGetAddressOf() ) ) ) {
         Logging::Wrn( "D3D12: failed to create the inventory item command signature." );
         InventoryItem.RootSig.Reset();
         return false;
     }
 
-    if ( !GetOrCreateInventoryItemPipeline( false ) ) {
+    if ( !GetOrCreateInventoryItemPipeline( EInventoryItemVs::Static ) ) {
         InventoryItem.RootSig.Reset();
         return false;
     }
     return true;
 }
 
-Rhi::PipelineState* D3D12PipelineState::GetOrCreateInventoryItemPipeline( bool skinned ) {
-    const uint32_t key = skinned ? 1u : 0u;
+Rhi::PipelineState* D3D12PipelineState::GetOrCreateInventoryItemPipeline( EInventoryItemVs vs ) {
+    const uint32_t key = static_cast<uint32_t>( vs );
+    const bool skinned = vs == EInventoryItemVs::Skinned;
     if ( auto it = InventoryItem.Pipelines.find( key ); it != InventoryItem.Pipelines.end() ) return it->second.Get();
     if ( !InventoryItem.RootSig ) return nullptr;
 
@@ -102,6 +103,12 @@ Rhi::PipelineState* D3D12PipelineState::GetOrCreateInventoryItemPipeline( bool s
     static const D3D12_INPUT_ELEMENT_DESC staticLayout[] = {
         { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
         { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+    };
+    // The same plus the command stream: ItemDrawCommand { instance, texture } as vertex slot 1, one per draw.
+    static const D3D12_INPUT_ELEMENT_DESC streamLayout[] = {
+        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "ITEMCMD",  0, DXGI_FORMAT_R32G32_UINT,     1,  0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
     };
     // 76-byte ExSkelVertexStruct, same layout as CreatePreviewSkeletal.
     static const D3D12_INPUT_ELEMENT_DESC skinnedLayout[] = {
@@ -116,13 +123,16 @@ Rhi::PipelineState* D3D12PipelineState::GetOrCreateInventoryItemPipeline( bool s
         { "WEIGHTS",  0, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, 68, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
     };
 
-    ID3DBlob* vsBlob = skinned ? InventoryItem.VsSkinnedBlob.Get() : InventoryItem.VsStaticBlob.Get();
+    ID3DBlob* vsBlob = skinned ? InventoryItem.VsSkinnedBlob.Get()
+        : vs == EInventoryItemVs::StaticStream ? InventoryItem.VsStaticStreamBlob.Get() : InventoryItem.VsStaticBlob.Get();
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = InventoryItem.RootSig.Get();
     pso.VS = { vsBlob->GetBufferPointer(), vsBlob->GetBufferSize() };
     pso.PS = { InventoryItem.PsBlob->GetBufferPointer(), InventoryItem.PsBlob->GetBufferSize() };
     if ( skinned ) {
         pso.InputLayout = { skinnedLayout, _countof( skinnedLayout ) };
+    } else if ( vs == EInventoryItemVs::StaticStream ) {
+        pso.InputLayout = { streamLayout, _countof( streamLayout ) };
     } else {
         pso.InputLayout = { staticLayout, _countof( staticLayout ) };
     }
@@ -143,7 +153,7 @@ Rhi::PipelineState* D3D12PipelineState::GetOrCreateInventoryItemPipeline( bool s
 
     ComPtr<Rhi::PipelineState> state;
     if ( FAILED( m_Device->CreateGraphicsPipelineState( &pso, state.GetAddressOf() ) ) ) {
-        Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed for the inventory item pipeline (skinned={}).", skinned );
+        Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed for the inventory item pipeline (vertex shader {}).", key );
         return nullptr;
     }
     Rhi::PipelineState* raw = state.Get();
@@ -207,7 +217,8 @@ void D3D12GraphicsEngine::DrawUIItems( const UIItemFrame& items, const UIBatch2D
             ItemDrawCommand& command = commands.emplace_back();
             command.InstanceIndex = draw.Instance;
             command.TextureIndex = PackMaterialFx( GetUITextureIndex( draw.Texture ), draw.Material );
-            command.Draw = { range->IndexCount, 1, range->IndexStart, static_cast<INT>( range->BaseVertex ), 0 };
+            const UINT index = static_cast<UINT>( commands.size() - 1 );   // StartInstanceLocation: its row of the stream
+            command.Draw = { range->IndexCount, 1, range->IndexStart, static_cast<INT>( range->BaseVertex ), index };
         }
     }
     if ( commands.empty() && unbound.empty() && skinned.empty() ) return;
@@ -262,8 +273,7 @@ void D3D12GraphicsEngine::DrawUIItems( const UIItemFrame& items, const UIBatch2D
         rs.RendererInfo.FrameDrawnTriangles += args.IndexCountPerInstance / 3;
     };
 
-    // Bound draws go before the indirect submit: ExecuteIndirect leaves b0 behind the state cache's back.
-    Rhi::PipelineState* staticPso = m_Pipelines.GetOrCreateInventoryItemPipeline( false );
+    Rhi::PipelineState* staticPso = m_Pipelines.GetOrCreateInventoryItemPipeline( D3D12PipelineState::EInventoryItemVs::Static );
     if ( staticPso && !unbound.empty() ) {
         m_CmdList->SetPipelineState( staticPso );
         for ( const UIItemDraw* draw : unbound ) {
@@ -278,7 +288,7 @@ void D3D12GraphicsEngine::DrawUIItems( const UIItemFrame& items, const UIBatch2D
         }
     }
 
-    Rhi::PipelineState* skinnedPso = skinned.empty() ? nullptr : m_Pipelines.GetOrCreateInventoryItemPipeline( true );
+    Rhi::PipelineState* skinnedPso = skinned.empty() ? nullptr : m_Pipelines.GetOrCreateInventoryItemPipeline( D3D12PipelineState::EInventoryItemVs::Skinned );
     if ( skinnedPso ) {
         m_CmdList->SetPipelineState( skinnedPso );
 
@@ -314,18 +324,21 @@ void D3D12GraphicsEngine::DrawUIItems( const UIItemFrame& items, const UIBatch2D
         }
     }
 
-    if ( staticPso && !commands.empty() ) {
-        m_CmdList->SetPipelineState( staticPso );
-        const D3D12_VERTEX_BUFFER_VIEW vbv = {
-            m_VobArena->GetVertexBuffer()->GetGPUVirtualAddress(), m_VobArena->GetVertexBytes(), D3D12VobArena::VertexStride() };
+    Rhi::PipelineState* streamPso = commands.empty() ? nullptr : m_Pipelines.GetOrCreateInventoryItemPipeline( D3D12PipelineState::EInventoryItemVs::StaticStream );
+    if ( streamPso ) {
+        m_CmdList->SetPipelineState( streamPso );
+        const UINT commandBytes = static_cast<UINT>( commands.size() * sizeof( ItemDrawCommand ) );
+        const D3D12_VERTEX_BUFFER_VIEW vbv[2] = {
+            { m_VobArena->GetVertexBuffer()->GetGPUVirtualAddress(), m_VobArena->GetVertexBytes(), D3D12VobArena::VertexStride() },
+            { commandVA, commandBytes, sizeof( ItemDrawCommand ) } };
         const D3D12_INDEX_BUFFER_VIEW ibv = {
             m_VobArena->GetIndexBuffer()->GetGPUVirtualAddress(), m_VobArena->GetIndexBytes(), DXGI_FORMAT_R16_UINT };
-        m_CmdList->IASetVertexBuffers( 0, 1, &vbv );
+        m_CmdList->IASetVertexBuffers( 0, 2, vbv );
         m_CmdList->IASetIndexBuffer( &ibv );
 
         const UINT64 commandOffset = commandVA - m_UIVertexBuffer[m_FrameIndex]->GetGPUVirtualAddress();
         m_CmdList->ExecuteIndirect( pipeline.CmdSig.Get(), static_cast<UINT>( commands.size() ),
-            m_UIVertexBuffer[m_FrameIndex].Get(), commandOffset, nullptr, 0 );
+            m_UIVertexBuffer[m_FrameIndex].Get(), commandOffset + offsetof( ItemDrawCommand, Draw ), nullptr, 0 );
         for ( const ItemDrawCommand& command : commands ) {
             rs.RendererInfo.FrameDrawnTriangles += command.Draw.IndexCountPerInstance / 3;
         }

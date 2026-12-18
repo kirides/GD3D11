@@ -1172,7 +1172,7 @@ private:
     // world and VOB pass of the frame reads these, so prepass and lit pass always agree and the two never mix.
     // m_WorldVbSlot = the world VB's heap index = the stream table's base.
     bool m_VertexPullWorld = false;
-    // Rhi::Caps::GpuIndirectRootConstants: false (Vulkan without device-generated commands) leaves the GPU world and
+    // Rhi::Caps::GpuIndirectRootConstants: false (Vulkan) leaves the GPU world and
     // GPU scene only their command-stream pipelines, which need vertex pulling and Rhi::Caps::PerDrawInstanceStreams.
     bool m_GpuIndirectRootConstants = true;
     bool m_PerDrawInstanceStreams = true;
@@ -1316,7 +1316,7 @@ private:
     //
     // Neither command carries a buffer view or root descriptor: the meshes live in m_SkelArena/m_AttachArena
     // (Base/StartIndex in the draw) and per-vob data in the skeletal ring (t3, located by SkelInstanceRow) or
-    // the VOB instance ring (StartInstanceLocation). That keeps both signatures DGC-able on Vulkan.
+    // the VOB instance ring (StartInstanceLocation).
     // Argument order follows the root parameter order (D3D12 requires it increasing): b10 is param 2, b6 param 11.
     struct SkeletalDrawCommand {                     // 44 bytes
         uint32_t InstanceRow;                        // @0  b10.x SkeletalInstanceGPU row in the skeletal ring

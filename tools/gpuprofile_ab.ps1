@@ -60,7 +60,7 @@ param(
     # Folder laid out like the game's System folder (ddraw.dll, ddraw.pdb, GD3D11\shaders\...) to install for the run.
     [string]$Deploy = '',
     [switch]$KeepDeployed,
-    # Extra Gothic command line for every launch, e.g. '-VKNODGC'.
+    # Extra Gothic command line for every launch, e.g. '-VKNODESCHEAP'.
     [string]$ExtraArgs = '',
     [string]$Python = 'python',
     # Optional exclusive lock file shared with other runners on the same game folder.

@@ -7,7 +7,7 @@ SamplerState smp : register(s0);
 // CUBE_CMD_STREAM (VERTEX_PULL only): a GPU-built cube command's { DiffuseIndex, VertexBase, InstanceBase } come from the
 // command itself, bound as vertex slot 1 with one element per draw (step rate UINT_MAX, the element at
 // StartInstanceLocation = the command's index), instead of the b1 / b10 root constants. The draw-only signature then
-// needs no per-draw constants, which Vulkan without device-generated commands cannot take from GPU-written commands.
+// needs no per-draw constants, which Vulkan cannot take from GPU-written commands.
 // See the DECIDED note in include/WorldCmdStream.hlsl.
 #ifdef CUBE_CMD_STREAM
 static uint DiffuseIndex;

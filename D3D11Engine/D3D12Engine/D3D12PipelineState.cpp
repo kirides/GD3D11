@@ -2387,7 +2387,7 @@ bool D3D12PipelineState::CreateSkeletal() {
     rs.AddConstants( 0, 16, D3D12_SHADER_VISIBILITY_VERTEX );  // 0: b0 ViewProj
     // Volatile: the ring keeps receiving records (ghosts, inventory) after a pass binds it.
     rs.AddSRV( 3, D3D12_SHADER_VISIBILITY_VERTEX );                    // 1: t3 SkelData
-    // Per-draw, like b6: the skeletal ExecuteIndirect writes both, which keeps it DGC-able on Vulkan.
+    // Per-draw, like b6: the skeletal ExecuteIndirect's constant-argument fallback signature writes both.
     rs.AddPerDrawConstants( GdLayout_Skeletal::DRAW, D3D12_SHADER_VISIBILITY_VERTEX );  // 2: b10 SkelDrawCB { SkelInstanceRow, SkelVertexBase, SkelDrawKey }
     // 3: b3 fog — FogConstants (8 DWORDs); VS: CamPosWS; PS: color/near/far
     rs.AddConstants( 3, 8, D3D12_SHADER_VISIBILITY_ALL );
@@ -2592,7 +2592,7 @@ bool D3D12PipelineState::CreatePointShadow() {
     // PrepareShadowPasses resolves every face CB into the per-frame ring BEFORE BeginShadowRecording
     // launches the recorders that bind them; the recorders only ever replay already-final addresses.
     rs.AddCBV( 0, D3D12_SHADER_VISIBILITY_VERTEX, 0, D3D12RootLayout::RootDataStatic );   // 0: b0 PCR_ViewProj[6]
-    // Per draw, so the skinned/attachment casters' command signature stays DGC-able on Vulkan.
+    // Per draw: the casters' constant-argument fallback signature writes it.
     rs.AddPerDrawConstants( GdLayout_PointShadow::CASTER, D3D12_SHADER_VISIBILITY_PIXEL );   // 1: b1 CasterCB { DiffuseIndex }
     // 2: b9 WorldPullCB { stream-table base, PackedVobInfo } for the pulled casters, A/B-only. Not per draw.
     PointShadow.PullRootParam = rs.AddConstants( 9, 2, D3D12_SHADER_VISIBILITY_VERTEX );

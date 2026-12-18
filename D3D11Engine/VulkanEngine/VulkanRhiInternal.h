@@ -123,15 +123,10 @@ namespace VulkanRhi {
         uint32_t WritesRootCbv = 0;       // root CBVs, root SRV/UAVs, descriptor table slots
         uint32_t WritesRootBuffer = 0;
         uint32_t WritesTable = 0;
-        uint32_t DgcUboFallbacks = 0;     // ExecuteIndirects replayed because a shader reads a token's constants as a UBO
-        uint32_t Generated = 0;       // ExecuteIndirect calls run as device-generated commands
         int64_t IndirectTicks = 0;     // QPC ticks inside ExecuteIndirect, CPU replay included
         int64_t DrawTicks = 0;         // inside direct draws and dispatches
         int64_t PushTicks = 0;         // inside vkCmdPushDescriptorSetKHR
         int64_t DriverDrawTicks = 0;   // inside the vkCmdDraw*/vkCmdDispatch* calls
-        int64_t DgcSetupTicks = 0;     // device-generated ExecuteIndirect: preprocess size + allocation
-        int64_t DgcPrepareTicks = 0;   // its PrepareDraw (render scope, dynamic state, bindings)
-        int64_t DgcExecTicks = 0;      // inside vkCmdExecuteGeneratedCommandsEXT
         uint32_t HostMirrors = 0;      // buffer copies tracked for a CPU replay of their indirect arguments
     };
 
@@ -188,7 +183,8 @@ namespace VulkanRhi {
         void ReleaseViews();
         /** CPU address of a host-visible buffer, mapped on first use and kept; null for device-local memory. */
         const uint8_t* HostPointer();
-        /** Device-local buffers: the host buffer the last recorded copy filled [dstOffset, +size) from (null clears). */
+        /** Device-local buffers: the host buffer the last recorded copy filled [dstOffset, +size) from (null clears).
+            Kept only for m_ReplayArgs buffers: the mirror holds its source alive. */
         void SetHostMirror( ResourceImpl* source, UINT64 srcOffset, UINT64 dstOffset, UINT64 size );
         /** Host bytes behind `offset` per that copy, and how many follow; false if no mirror covers it. */
         bool MirroredHostPointer( UINT64 offset, const uint8_t*& outData, UINT64& outAvailable );
@@ -207,7 +203,10 @@ namespace VulkanRhi {
         VmaAllocation m_Allocation = VK_NULL_HANDLE;
         VkBuffer m_Buffer = VK_NULL_HANDLE;
         VkDeviceSize m_Size = 0;
-        VkDeviceAddress m_DeviceAddress = 0;   // with device-generated commands or descriptor heaps only
+        VkDeviceAddress m_DeviceAddress = 0;   // with descriptor heaps only
+        /** Was the argument buffer of an ExecuteIndirect with per-draw root arguments (CPU replay): copies into it
+            from then on keep a host mirror for the replay. */
+        std::atomic<bool> m_ReplayArgs{ false };
         uint32_t m_BufferId = 0;
         D3D12_GPU_VIRTUAL_ADDRESS m_Va = 0;
         VkImage m_Image = VK_NULL_HANDLE;
@@ -346,11 +345,6 @@ namespace VulkanRhi {
         bool m_DynamicStride = true;   // false without vertex bindings: binding it invalidates the strides set so far
         const wchar_t* m_CrumbName = nullptr;   // "File.hlsl:Entry" of its shaders (interned), for breadcrumbs
         uint32_t m_UboFallback = 0;  // push-constant parameters some stage still reads as a uniform buffer
-        /** vkCmdExecuteGeneratedCommandsEXT preprocess sizes by layout and size class, queried once each. */
-        VkMemoryRequirements PreprocessRequirements( VkIndirectCommandsLayoutEXT layout, uint32_t sequences );
-        struct PreprocessSize { VkIndirectCommandsLayoutEXT Layout; uint32_t Sequences; VkMemoryRequirements Req; };
-        std::mutex m_PreprocessMutex;
-        std::vector<PreprocessSize> m_PreprocessSizes;
 
         /** Graphics state set at bind time, so PSOs that differ only here share one VkPipeline. */
         struct Dynamic {
@@ -390,16 +384,11 @@ namespace VulkanRhi {
     class CommandSignatureImpl final : public Rhi::CommandSignature {
     public:
         explicit CommandSignatureImpl( DeviceImpl* device ) : m_Device( device ) {}
-        ~CommandSignatureImpl() override;
 
         DeviceImpl* m_Device;
         UINT m_Stride = 0;
         std::vector<D3D12_INDIRECT_ARGUMENT_DESC> m_Args;
         ComPtr<RootSignatureImpl> m_RootSig;
-        /** Push-constant and draw tokens for signatures made of per-draw constants plus one draw; else null (replayed). */
-        VkIndirectCommandsLayoutEXT m_Generated = VK_NULL_HANDLE;
-        uint32_t m_ConstantParams = 0;   // root parameters its CONSTANT arguments write
-        bool m_NeedsReplay = false;      // root arguments with no generated layout: only the CPU replay runs it
 
         LiveTag<Live::CommandSignature> m_LiveTag;
     };
@@ -461,8 +450,6 @@ namespace VulkanRhi {
         /** Upload memory valid until the next Reset(); false when the chunk cap is hit. */
         bool AllocateUpload( VkDeviceSize size, VkDeviceSize alignment, VkBuffer& outBuffer, VkDeviceSize& outOffset, void*& outCpu,
             VkDeviceAddress* outAddress = nullptr );
-        /** Device-local preprocess memory for one vkCmdExecuteGeneratedCommandsEXT, valid until the next Reset(). */
-        bool AllocatePreprocess( VkDeviceSize size, VkDeviceSize alignment, VkDeviceAddress& outAddress );
 
         struct Chunk {
             VkBuffer Buffer = VK_NULL_HANDLE;
@@ -482,18 +469,6 @@ namespace VulkanRhi {
         std::vector<Chunk> m_Chunks;
         size_t m_CurrentChunk = 0;
         bool m_LoggedCap = false;
-
-        struct PreprocessChunk {
-            VkBuffer Buffer = VK_NULL_HANDLE;
-            VmaAllocation Allocation = VK_NULL_HANDLE;
-            VkDeviceAddress Address = 0;
-            VkDeviceSize Size = 0;
-            VkDeviceSize Offset = 0;
-        };
-        static constexpr VkDeviceSize kPreprocessChunkSize = 4 * 1024 * 1024;
-        static constexpr size_t kMaxPreprocessChunks = 8;
-        std::vector<PreprocessChunk> m_Preprocess;
-        bool m_LoggedPreprocessCap = false;
         LiveTag<Live::CommandAllocator> m_LiveTag;
     };
 
@@ -691,9 +666,6 @@ namespace VulkanRhi {
         uint32_t TypedHeapBindings() const {
             return 0x3u | ( VkCaps().HeapStorageBuffers ? 0x4u : 0u ) | ( VkCaps().HeapUniformBuffers ? 0x8u : 0u );
         }
-        /** Every live command signature with root arguments runs as device-generated commands: no host mirrors. */
-        bool IndirectGpuOnly() const { return VkCaps().DeviceGeneratedCommands && m_ReplaySignatures.load( std::memory_order_relaxed ) == 0; }
-        std::atomic<int32_t> m_ReplaySignatures{ 0 };   // live signatures with m_NeedsReplay
         /** Binds the sampler heap (embedded static samplers) and `heap` as the resource heap. */
         void BindDescriptorHeaps( VkCommandBuffer cmd, const DescriptorHeapImpl* heap ) const;
         /** A zero-filled buffer for unbound root descriptors: push addresses have no null value. */

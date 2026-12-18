@@ -110,7 +110,9 @@ same goes for the host side (`SnowTracks`/`SnowTrackMap`, `ParticleWeather.h`, `
 - **Vulkan** is `new D3D12GraphicsEngine( Rhi::Backend::Vulkan )`: same renderer, same HLSL, volk + VMA. Root
   constants map to push constants at fixed offsets declared in `Shaders/D3D12/include/PushLayout.hlsli` +
   `RootLayout_*.hlsli` (must match `D3D12RootLayout` on the C++ side; `VulkanSpirvReflect.h` only reads SPIR-V).
-  Indirect draws run as `VK_EXT_device_generated_commands` (`-VKNODGC` = CPU replay). Native descriptor heaps
+  Indirect draws use draw-only command signatures (per-draw data in a command stream, the DECIDED note in
+  `Shaders/D3D12/include/WorldCmdStream.hlsl`): native `vkCmdDrawIndexed*Indirect*`. Signatures with per-draw root
+  constants are D3D12-side fallbacks that Vulkan replays on the CPU. Native descriptor heaps
   (`VK_EXT_descriptor_heap`) are opt-in with `-VKDESCHEAP` (slower on RDNA3). Validation is on in dev builds when
   a 32-bit layer is registered (`-VKVALIDATION`/`-VKNOVALIDATION`); messages go to Log.txt. Never read host-visible
   memory on the CPU unless it is cached (ReBAR/write-combined reads crawl).

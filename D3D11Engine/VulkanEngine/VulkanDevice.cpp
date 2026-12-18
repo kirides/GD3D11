@@ -86,7 +86,7 @@ namespace {
 
     /** -VKOFF=name[,name...]: pretend an optional feature is missing, to test the fallbacks on any GPU. Names:
         safe (only required extensions), mutable, fp16, heapubo, nulldesc, sparse, eds3, divisor, m5, swapm1,
-        dgc, budget, fault, timestamps, push128 (128 push-constant bytes, the spec minimum). */
+        budget, fault, timestamps, push128 (128 push-constant bytes, the spec minimum). */
     bool FeatureOff( const char* name ) {
         static const std::string list = [] {
             std::string cmd = GetCommandLineA();
@@ -336,8 +336,6 @@ namespace {
         VkPhysicalDeviceRobustness2FeaturesKHR Robustness2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR };
         VkPhysicalDeviceFaultFeaturesEXT Fault = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT };
         VkPhysicalDeviceAddressBindingReportFeaturesEXT AddressBinding = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT };
-        VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT Dgc = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_GENERATED_COMMANDS_FEATURES_EXT };
-        VkPhysicalDeviceDeviceGeneratedCommandsPropertiesEXT DgcProps = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_GENERATED_COMMANDS_PROPERTIES_EXT };
         VkPhysicalDeviceMaintenance5FeaturesKHR Maintenance5 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR };
         VkPhysicalDeviceMemoryPriorityFeaturesEXT MemoryPriority = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT };
         VkPhysicalDeviceExtendedDynamicState3FeaturesEXT Eds3 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT };
@@ -429,7 +427,6 @@ namespace {
         void** propsTail = &info.Props13.pNext;
         if ( info.Core14() ) { *propsTail = &info.Props14; propsTail = &info.Props14.pNext; }
         if ( info.Has( VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME ) ) { *propsTail = &info.PushProps; propsTail = &info.PushProps.pNext; }
-        if ( info.Has( VK_EXT_DEVICE_GENERATED_COMMANDS_EXTENSION_NAME ) ) { *propsTail = &info.DgcProps; propsTail = &info.DgcProps.pNext; }
         if ( info.Has( VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME ) ) { *propsTail = &info.HeapProps; propsTail = &info.HeapProps.pNext; }
         vkGetPhysicalDeviceProperties2( device, &info.Props );
 
@@ -442,7 +439,6 @@ namespace {
         if ( info.Robustness2Extension ) { *tail = &info.Robustness2; tail = &info.Robustness2.pNext; }
         if ( info.Has( VK_EXT_DEVICE_FAULT_EXTENSION_NAME ) ) { *tail = &info.Fault; tail = &info.Fault.pNext; }
         if ( info.Has( VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME ) ) { *tail = &info.AddressBinding; tail = &info.AddressBinding.pNext; }
-        if ( info.Has( VK_EXT_DEVICE_GENERATED_COMMANDS_EXTENSION_NAME ) ) { *tail = &info.Dgc; tail = &info.Dgc.pNext; }
         if ( info.Has( VK_KHR_MAINTENANCE_5_EXTENSION_NAME ) ) { *tail = &info.Maintenance5; tail = &info.Maintenance5.pNext; }
         if ( info.Has( VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME ) ) { *tail = &info.MemoryPriority; tail = &info.MemoryPriority.pNext; }
         if ( info.Has( VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME ) ) { *tail = &info.Eds3; tail = &info.Eds3.pNext; }
@@ -910,20 +906,6 @@ bool VulkanDevice::Init() {
         const bool noM5 = FeatureOff( "m5" );
         m_Caps.Maintenance5 = !noM5 && ( ( !safe && maintenance5Core ) || enableIf( !safe && info->Has( VK_KHR_MAINTENANCE_5_EXTENSION_NAME )
             && info->Maintenance5.maintenance5, VK_KHR_MAINTENANCE_5_EXTENSION_NAME ) );
-        // Device-generated commands draw the D3D12 command signatures without CPU replay; optional.
-        constexpr VkShaderStageFlags kDgcStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-        // -VKNODGC / GD3D11_VULKAN_NO_DGC=1 fall back to CPU replay, for A/B tests and driver trouble.
-        const bool dgcDisabled = safe || FeatureOff( "dgc" ) || CommandLineHas( "-VKNODGC", "-vknodgc" )
-            || GetEnvironmentVariableA( "GD3D11_VULKAN_NO_DGC", nullptr, 0 ) > 0;
-        m_Caps.DeviceGeneratedCommands = !dgcDisabled && info->Has( VK_EXT_DEVICE_GENERATED_COMMANDS_EXTENSION_NAME ) && info->Dgc.deviceGeneratedCommands
-            && m_Caps.Maintenance5 && info->Features12.bufferDeviceAddress
-            && ( info->DgcProps.supportedIndirectCommandsShaderStages & kDgcStages ) == kDgcStages;
-        if ( m_Caps.DeviceGeneratedCommands ) {
-            extensions.push_back( VK_EXT_DEVICE_GENERATED_COMMANDS_EXTENSION_NAME );
-            m_Caps.DgcMaxIndirectStride = info->DgcProps.maxIndirectCommandsIndirectStride;
-            m_Caps.DgcMaxSequenceCount = info->DgcProps.maxIndirectSequenceCount;
-            m_Caps.DgcShaderStages = kDgcStages;
-        }
         // Native descriptor heaps (VK_EXT_descriptor_heap) are opt-in: -VKDESCHEAP / GD3D11_VULKAN_DESCRIPTOR_HEAP=1.
         // On RDNA3 (driver 26.11.2) heap buffers (OpBufferPointerEXT) compile to per-lane descriptor loads plus
         // waterfall loops, which made the World passes up to 4x slower than the emulated heap (push descriptors + a
@@ -1039,7 +1021,7 @@ bool VulkanDevice::Init() {
         f12.shaderStorageBufferArrayNonUniformIndexing = sup12.shaderStorageBufferArrayNonUniformIndexing;
         f12.hostQueryReset = sup12.hostQueryReset;
         f12.samplerMirrorClampToEdge = sup12.samplerMirrorClampToEdge;
-        f12.bufferDeviceAddress = m_Caps.DeviceGeneratedCommands || m_Caps.DescriptorHeap;
+        f12.bufferDeviceAddress = m_Caps.DescriptorHeap;
         // -VKNOHEAPUBO (part of -VKPASCAL): no uniform buffers in the bindless heap, as on GTX 10xx (90 update-after-bind UBOs).
         m_Caps.HeapUniformBuffers = HeapUniformBuffersSupported( *info ) && !FeatureOff( "heapubo" ) && !CommandLineHas( "-VKPASCAL", "-vkpascal" )
             && !CommandLineHas( "-VKNOHEAPUBO", "-vknoheapubo" );
@@ -1071,8 +1053,6 @@ bool VulkanDevice::Init() {
         addressBinding.reportAddressBinding = VK_TRUE;
         VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR };
         maintenance5.maintenance5 = VK_TRUE;
-        VkPhysicalDeviceDeviceGeneratedCommandsFeaturesEXT dgc = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_GENERATED_COMMANDS_FEATURES_EXT };
-        dgc.deviceGeneratedCommands = VK_TRUE;
         VkPhysicalDeviceMemoryPriorityFeaturesEXT memoryPriority = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT };
         memoryPriority.memoryPriority = VK_TRUE;
         VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT pageable = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT };
@@ -1126,7 +1106,6 @@ bool VulkanDevice::Init() {
         if ( m_Caps.DeviceFault ) { *tail = &fault; tail = &fault.pNext; }
         if ( m_Caps.AddressBindingReport ) { *tail = &addressBinding; tail = &addressBinding.pNext; }
         if ( m_Caps.Maintenance5 && !core14 ) { *tail = &maintenance5; tail = &maintenance5.pNext; }
-        if ( m_Caps.DeviceGeneratedCommands ) { *tail = &dgc; tail = &dgc.pNext; }
         if ( m_Caps.MemoryPriority ) { *tail = &memoryPriority; tail = &memoryPriority.pNext; }
         if ( m_Caps.PageableMemory ) { *tail = &pageable; tail = &pageable.pNext; }
         if ( m_Caps.DynamicBlend || m_Caps.DynamicDepthClamp || m_Caps.DynamicPolygonMode || m_Caps.DynamicAlphaToCoverage ) {
@@ -1208,8 +1187,7 @@ bool VulkanDevice::Init() {
     if ( m_TransferQueue != m_GraphicsQueue )
         SetObjectName( VK_OBJECT_TYPE_QUEUE, VkUtil::HandleToU64( m_TransferQueue ), "TransferQueue" );
 
-    Logging::Inf( "Vulkan device created on: {}{}{}", m_DeviceDescription,
-        m_Caps.DeviceGeneratedCommands ? " (device-generated commands on)" : "", m_Caps.DescriptorHeap ? " (descriptor heaps on)" : "" );
+    Logging::Inf( "Vulkan device created on: {}{}", m_DeviceDescription, m_Caps.DescriptorHeap ? " (descriptor heaps on)" : "" );
     VkUtil::LogAddressSpace( "after Vulkan device creation" );
     return true;
 }

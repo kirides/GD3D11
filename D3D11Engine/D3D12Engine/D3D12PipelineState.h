@@ -147,8 +147,8 @@ public:
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassVobAttachGBufOpaquePSO, DepthPrepassVobAttachGBufOpaquePSOPull;
         // WORLD_CMD_STREAM twins of the pulled world prepass PSOs (include/WorldCmdStream.hlsl): the material comes
         // from the command buffer bound as instance stream 1, so the GPU world draws them through the draw-only
-        // signature. Optional: null keeps the b6 root-constant path. Vulkan without device-generated commands can only
-        // draw the GPU world through these (it cannot replay GPU-written root constants).
+        // signature. Optional: null keeps the b6 root-constant path. Vulkan can only draw the GPU world through these
+        // (it cannot replay GPU-written root constants).
         Microsoft::WRL::ComPtr<ID3DBlob>            StreamVsBlob, StreamCasterVsBlob, StreamGBufVsBlob;   // VSWorld, VSWorldCaster, VSWorldGBuf
         Microsoft::WRL::ComPtr<ID3DBlob>            StreamClipPsBlob, StreamShadowClipPsBlob, StreamClipGBufPsBlob, StreamOpaqueGBufPsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassPSOStream, DepthPrepassNoAlphaPSOStream, DepthPrepassGBufPSOStream, DepthPrepassGBufOpaquePSOStream;
@@ -252,15 +252,19 @@ public:
         Microsoft::WRL::ComPtr<ID3DBlob>            PsBlobHdr;   // LINEARIZE_OUTPUT, for UI drawn into the HDR scene target
         std::unordered_map<uint32_t, Microsoft::WRL::ComPtr<Rhi::PipelineState>> Pipelines; // key = EUIBlend2D | RtvIsHdr<<8
     };
+    /** The inventory item PSOs' vertex shaders: bound static meshes, the arena's static meshes through the
+        draw-only ExecuteIndirect (command stream), skinned meshes. */
+    enum class EInventoryItemVs : uint32_t { Static = 0, Skinned = 1, StaticStream = 2 };
     // Inventory item previews (UIRenderer2D item batches): one bindless root sig, static/skinned PSOs, and the
     // indirect signature the static sub-meshes are submitted through.
     struct InventoryItemPipeline {
         Microsoft::WRL::ComPtr<Rhi::RootSignature>    RootSig;
-        Microsoft::WRL::ComPtr<Rhi::CommandSignature> CmdSig;   // b0 { instance, texture } + DrawIndexed
+        Microsoft::WRL::ComPtr<Rhi::CommandSignature> CmdSig;   // DrawIndexed only; { instance, texture } via the stream
         Microsoft::WRL::ComPtr<ID3DBlob>               VsStaticBlob;
+        Microsoft::WRL::ComPtr<ID3DBlob>               VsStaticStreamBlob;   // reads the commands as vertex slot 1
         Microsoft::WRL::ComPtr<ID3DBlob>               VsSkinnedBlob;
         Microsoft::WRL::ComPtr<ID3DBlob>               PsBlob;
-        std::unordered_map<uint32_t, Microsoft::WRL::ComPtr<Rhi::PipelineState>> Pipelines; // key = skinned
+        std::unordered_map<uint32_t, Microsoft::WRL::ComPtr<Rhi::PipelineState>> Pipelines; // key = EInventoryItemVs
     };
     // Particle (PFX) billboards: one root sig + one VS/PS pair; PSOs built per BlendKey on demand.
     // Instance ring buffers stay in the engine.
@@ -819,7 +823,7 @@ public:
     bool CreatePreview();     // single-VOB inventory-item preview (own root sig: b0 ViewProj, b1 World, t0 diffuse)
     bool CreatePreviewSkeletal();   // same, for a skinned item visual (adds b2 bone palette)
     bool CreateInventoryItem();     // batched inventory item previews (D3D12InventoryItems.cpp); warms the static PSO
-    Rhi::PipelineState* GetOrCreateInventoryItemPipeline( bool skinned );
+    Rhi::PipelineState* GetOrCreateInventoryItemPipeline( EInventoryItemVs vs );
     bool CreateBloom();       // prefilter/downsample/upsample compute + additive composite graphics pipeline
     bool CreateGhost();       // ghost/transparency VOBs (own root sig: b0 ViewProj, b1 World, b2 GhostAlpha, t0 diffuse)
     bool CreateGhostSkeletal(); // skeletal ghost VOBs (invisible NPCs): own root sig (b0 ViewProj, b1 inst CBV,
