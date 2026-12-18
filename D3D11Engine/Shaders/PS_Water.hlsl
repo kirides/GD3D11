@@ -244,12 +244,8 @@ float WaterSceneRawDepthTexel( float2 uv )
 float WaterSurfaceRawDepth( float2 uv ) { return TX_WaterSurfaceDepth.SampleLevel( SS_Linear, uv, 0 ).r; }
 float WaterLinearDepth( float raw ) { return RI_Projection._43 / ( raw - RI_Projection._33 ); }
 float3 WaterWorldToView( float3 p ) { return mul( float4( p, 1.0f ), RI_View ).xyz; }
-bool WaterViewToUV( float3 posVS, out float2 uv )
-{
-	float4 clip = mul( float4( posVS, 1.0f ), RI_Projection );
-	uv = ( clip.xy / max( clip.w, 0.0001f ) ) * float2( 0.5f, -0.5f ) + 0.5f;
-	return clip.w > 0.0f;
-}
+float3 WaterWorldDirToView( float3 d ) { return mul( d, (float3x3)RI_View ); }
+float4 WaterViewToClip( float4 v ) { return mul( v, RI_Projection ); }
 float3 WaterSceneColor( float2 uv ) { return TX_Scene.SampleLevel( SS_Linear, uv, 0 ).rgb; }
 float3 WaterDistortion( float2 uv ) { return TX_Distortion.Sample( SS_Linear, uv ).xyz; }
 float3 WaterDiffuse( float2 uv ) { return TX_Diffuse.Sample( SS_Linear, uv ).rgb; }

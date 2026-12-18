@@ -3,12 +3,31 @@
 // Water surface shading shared by PS_Water (D3D11) and D3D12/Water.hlsl; model and constants from
 // MarcoMarwin's GD3D11 fork. Everything here works in D3D11's gamma space; D3D12 converts at its hooks.
 // The includer defines: WaterSceneRawDepth, WaterSceneRawDepthTexel, WaterSurfaceRawDepth, WaterLinearDepth, WaterWorldToView,
-// WaterViewToUV, WaterSceneColor, WaterDistortion, WaterDiffuse, WaterCube, WaterSunGlintColor, WaterSSREnabled,
+// WaterWorldDirToView, WaterViewToClip, WaterSceneColor, WaterDistortion, WaterDiffuse, WaterCube, WaterSunGlintColor, WaterSSREnabled,
 // WaterTraceSSR, WaterScatterGround, WaterLowClouds, WaterSkyAverage and WaterShoreField, plus the Atmosphere constants
 // (AC_LightPos, AC_RainFXWeight).
 
 #include "WaterWaves.hlsl"
 #include "WaterSurf.hlsl"
+
+// A world-space line in view and clip space, where it is affine too: march it with FMAs instead of two matrix products
+struct WaterLine { float3 vs; float3 vsDir; float4 clip; float4 clipDir; };
+WaterLine WaterLineFrom( float3 posWS, float3 dirWS )
+{
+    WaterLine l;
+    l.vs = WaterWorldToView( posWS );
+    l.vsDir = WaterWorldDirToView( dirWS );
+    l.clip = WaterViewToClip( float4( l.vs, 1.0f ) );
+    l.clipDir = WaterViewToClip( float4( l.vsDir, 0.0f ) );
+    return l;
+}
+
+// Screen UV of a clip-space point; false behind the camera
+bool WaterClipToUV( float4 clip, out float2 uv )
+{
+    uv = ( clip.xy / max( clip.w, 0.0001f ) ) * float2( 0.5f, -0.5f ) + 0.5f;
+    return clip.w > 0.0f;
+}
 
 static const float3 WATER_LUMA = float3( 0.2126f, 0.7152f, 0.0722f );
 
@@ -104,15 +123,23 @@ float WaterShoreProbeException( float3 surfaceWS, float3 cameraWS )
         float2( 0.70710678f, -0.70710678f ), float2( -0.70710678f, -0.70710678f )
     };
 
+    // The ring in view and clip space: centre plus the world X and Z axes scaled by the radius
+    const float3 vsC = WaterWorldToView( surfaceWS );
+    const float3 vsX = WaterWorldDirToView( float3( WATER_SHORE_RING_RADIUS, 0.0f, 0.0f ) );
+    const float3 vsZ = WaterWorldDirToView( float3( 0.0f, 0.0f, WATER_SHORE_RING_RADIUS ) );
+    const float4 clipC = WaterViewToClip( float4( vsC, 1.0f ) );
+    const float4 clipX = WaterViewToClip( float4( vsX, 0.0f ) );
+    const float4 clipZ = WaterViewToClip( float4( vsZ, 0.0f ) );
+
     float waterProbes = 0.0f;
     float deepProbes = 0.0f;
     [unroll]
     for ( int i = 0; i < 8; ++i )
     {
         float3 probeWS = surfaceWS + float3( ring[i].x, 0.0f, ring[i].y ) * WATER_SHORE_RING_RADIUS;
-        float3 probeVS = WaterWorldToView( probeWS );
+        float3 probeVS = vsC + vsX * ring[i].x + vsZ * ring[i].y;
         float2 uv;
-        if ( probeVS.z <= 1.0f || !WaterViewToUV( probeVS, uv ) || any( uv < 0.0f ) || any( uv > 1.0f ) )
+        if ( probeVS.z <= 1.0f || !WaterClipToUV( clipC + clipX * ring[i].x + clipZ * ring[i].y, uv ) || any( uv < 0.0f ) || any( uv > 1.0f ) )
             continue;
 
         // Covered: the water prepass left a surface at least one unit in front of the scene here.
@@ -161,16 +188,16 @@ float WaterSkyMarch( float3 worldPos, float3 skyDir, out float2 skyUV )
 {
     skyUV = float2( 0.0f, 0.0f );
     float valid = 0.0f;
-    float3 pos = worldPos;
+    const WaterLine l = WaterLineFrom( worldPos, skyDir );
+    float t = 0.0f;
     float stepSize = 180.0f;
     [loop]
     for ( int k = 0; k < 14; ++k )
     {
-        pos += skyDir * stepSize;
+        t += stepSize;
         stepSize *= 1.42f;
-        float3 posVS = WaterWorldToView( pos );
         float2 uv;
-        if ( posVS.z <= 0.001f || !WaterViewToUV( posVS, uv ) || any( uv < 0.0f ) || any( uv > 1.0f ) )
+        if ( l.vs.z + l.vsDir.z * t <= 0.001f || !WaterClipToUV( l.clip + l.clipDir * t, uv ) || any( uv < 0.0f ) || any( uv > 1.0f ) )
             break;
         if ( WaterSceneRawDepth( uv ) <= 0.000001f )
         {
@@ -281,20 +308,21 @@ static const float  WATER_FOAM_BUMP = 3.0f;                 // world units of fo
 
 // 1 = inside the underwater scene, `gap` view units behind it; 0 = in front of it; -1 = off screen or hidden
 // behind something nearer or above the water (a swimmer's head must not read as a shallow floor)
-float WaterProbeSolid( float3 posWS, float3 cameraWS, float waterY, float thickness, out float gap )
+// The probe is `t` down the plumb line `down` (WaterLineFrom( surface, (0,-1,0) )), at world height posY
+float WaterProbeSolid( WaterLine down, float t, float posY, float3 cameraWS, float waterY, float thickness, out float gap )
 {
     gap = 0.0f;
-    float3 posVS = WaterWorldToView( posWS );
+    float viewZ = down.vs.z + down.vsDir.z * t;
     float2 uv;
-    if ( posVS.z <= 1.0f || !WaterViewToUV( posVS, uv ) || any( uv < 0.0f ) || any( uv > 1.0f ) )
+    if ( viewZ <= 1.0f || !WaterClipToUV( down.clip + down.clipDir * t, uv ) || any( uv < 0.0f ) || any( uv > 1.0f ) )
         return -1.0f;
     // Unfiltered: filtered depth at a silhouette is a phantom surface the probe would "hit"
     float raw = WaterSceneRawDepthTexel( uv );
     if ( raw <= 0.000001f ) return 0.0f;
     float sceneZ = WaterLinearDepth( raw );
-    gap = posVS.z - sceneZ;
+    gap = viewZ - sceneZ;
     if ( gap < 0.0f ) return 0.0f;
-    float sceneY = cameraWS.y + ( posWS.y - cameraWS.y ) * ( sceneZ / posVS.z );
+    float sceneY = cameraWS.y + ( posY - cameraWS.y ) * ( sceneZ / viewZ );
     return ( gap < thickness && sceneY < waterY + 4.0f ) ? 1.0f : -1.0f;
 }
 
@@ -307,6 +335,7 @@ float WaterPlumbDepth( float3 surfaceWS, float3 cameraWS, float maxDepth, float 
     // A view ray grazing a flat floor runs far through it per unit of depth; one texel spans `footprint`
     float rayStretch = 1.0f / max( abs( viewDirY ), 0.04f );
     float thickness = clamp( stepLen * 1.5f * rayStretch + footprint, 20.0f, 400.0f );
+    const WaterLine down = WaterLineFrom( surfaceWS, float3( 0.0f, -1.0f, 0.0f ) );
     float lo = 0.0f;
     float hi = maxDepth * 2.0f;
     float gap = 0.0f;
@@ -314,7 +343,7 @@ float WaterPlumbDepth( float3 surfaceWS, float3 cameraWS, float maxDepth, float 
     for ( int i = 1; i <= steps; ++i )
     {
         float t = stepLen * i;
-        float state = WaterProbeSolid( surfaceWS - float3( 0.0f, t, 0.0f ), cameraWS, surfaceWS.y, thickness, gap );
+        float state = WaterProbeSolid( down, t, surfaceWS.y - t, cameraWS, surfaceWS.y, thickness, gap );
         if ( state < 0.0f ) return -1.0f;
         if ( state > 0.0f ) { hi = t; break; }
         lo = t;
@@ -327,7 +356,7 @@ float WaterPlumbDepth( float3 surfaceWS, float3 cameraWS, float maxDepth, float 
     {
         float mid = ( lo + hi ) * 0.5f;
         float midGap;
-        if ( WaterProbeSolid( surfaceWS - float3( 0.0f, mid, 0.0f ), cameraWS, surfaceWS.y, thickness, midGap ) > 0.0f )
+        if ( WaterProbeSolid( down, mid, surfaceWS.y - mid, cameraWS, surfaceWS.y, thickness, midGap ) > 0.0f )
         {
             hi = mid;
             hiGap = midGap;

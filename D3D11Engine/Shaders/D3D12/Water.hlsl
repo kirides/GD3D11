@@ -222,13 +222,14 @@ float SSR_SceneZ( float2 uv )
 #define SSR_START_BIAS      2.0f      // push off the surface to avoid self-intersection
 #define SSR_MAX_RADIANCE    4096.0f   // linear cap: the gamma-space shading's ^2.2 must stay inside fp16
 
-bool SSR_ProjectToUV( float3 posVS, out float2 uv )
+bool SSR_ClipToUV( float4 clip, out float2 uv )
 {
-    float4 clip = mul( float4( posVS, 1.0f ), RI_Projection );
     if ( clip.w <= 0.0f ) { uv = float2( 0.0f, 0.0f ); return false; }
     uv = ( clip.xy / clip.w ) * float2( 0.5f, -0.5f ) + 0.5f;
     return true;
 }
+
+bool SSR_ProjectToUV( float3 posVS, out float2 uv ) { return SSR_ClipToUV( mul( float4( posVS, 1.0f ), RI_Projection ), uv ); }
 
 static float2 g_WaterScreenUV;   // set first thing in PSMain
 
@@ -290,44 +291,47 @@ float3 TraceWaterSSR( float3 worldPos, float3 reflectDirWS, out float confidence
     // Binary search recovers precision at the hit.
     float startBias = max( SSR_START_BIAS, originVS.z * 0.002f );
 
-    float3 prevPos = originVS + dirVS * startBias;
+    // The ray is linear in clip space: project its origin and direction once, then step with FMAs
+    const float4 clipOrigin = mul( float4( originVS, 1.0f ), RI_Projection );
+    const float4 clipDir = mul( float4( dirVS, 0.0f ), RI_Projection );
+    float prevT = startBias;
 
     [loop]
     for ( uint i = 0; i < SsrMaxSteps; ++i )
     {
         float s = (float)( i + 1 ) / (float)SsrMaxSteps;
         float travelled = startBias + SSR_MAX_DISTANCE * s * s;
-        float3 curPos = originVS + dirVS * travelled;
+        float curZ = originVS.z + dirVS.z * travelled;
 
         float2 uv;
-        if ( !SSR_ProjectToUV( curPos, uv ) )
+        if ( !SSR_ClipToUV( clipOrigin + clipDir * travelled, uv ) )
             return float3( 0.0f, 0.0f, 0.0f ); // behind camera -> fall back to cube
         if ( any( uv < 0.0f ) || any( uv > 1.0f ) )
             return float3( 0.0f, 0.0f, 0.0f ); // left the screen -> fall back to cube
 
         float sceneZ = SSR_SceneZ( uv );
-        float curDelta = curPos.z - sceneZ;
+        float curDelta = curZ - sceneZ;
 
         // Behind a surface no nearer than the previous sample: a crossing. A much nearer surface is a foreground
         // occluder (player, thin branches) the ray passes behind; the march stays "in front" and continues.
-        if ( curDelta >= 0.0f && sceneZ >= prevPos.z - SSR_THICKNESS )
+        if ( curDelta >= 0.0f && sceneZ >= originVS.z + dirVS.z * prevT - SSR_THICKNESS )
         {
             // Binary-search refine; samples behind a foreground occluder count as in front.
-            float3 lo = prevPos;
-            float3 hi = curPos;
+            float lo = prevT;
+            float hi = travelled;
             float2 hitUV = uv;
             float hitGap = curDelta;
             [loop]
             for ( uint j = 0; j < SsrRefineSteps; ++j )
             {
-                float3 mid = ( lo + hi ) * 0.5f;
+                float mid = ( lo + hi ) * 0.5f;
                 float2 midUV;
-                if ( !SSR_ProjectToUV( mid, midUV ) )
+                if ( !SSR_ClipToUV( clipOrigin + clipDir * mid, midUV ) )
                     break;
                 float midSceneZ = SSR_SceneZ( midUV );
-                float midGap = mid.z - midSceneZ;
-                if ( midGap >= 0.0f && midSceneZ >= lo.z - SSR_THICKNESS ) { hi = mid; hitUV = midUV; hitGap = midGap; }
-                else                                                        { lo = mid; }
+                float midGap = originVS.z + dirVS.z * mid - midSceneZ;
+                if ( midGap >= 0.0f && midSceneZ >= originVS.z + dirVS.z * lo - SSR_THICKNESS ) { hi = mid; hitUV = midUV; hitGap = midGap; }
+                else                                                                              { lo = mid; }
             }
 
             // After refinement a real surface converges to a small residual gap. A large residual means
@@ -351,7 +355,7 @@ float3 TraceWaterSSR( float3 worldPos, float3 reflectDirWS, out float confidence
             }
         }
 
-        prevPos = curPos;
+        prevT = travelled;
     }
 
     return float3( 0.0f, 0.0f, 0.0f ); // nothing hit -> fall back to cube
@@ -385,13 +389,9 @@ float WaterSurfaceRawDepth( float2 uv )
 
 float WaterLinearDepth( float raw ) { return LinearizeWaterDepth( raw ); }
 float3 WaterWorldToView( float3 p ) { return mul( float4( p, 1.0f ), RI_View ).xyz; }
+float3 WaterWorldDirToView( float3 d ) { return mul( d, (float3x3)RI_View ); }
+float4 WaterViewToClip( float4 v ) { return mul( v, RI_Projection ); }
 
-bool WaterViewToUV( float3 posVS, out float2 uv )
-{
-    float4 clip = mul( float4( posVS, 1.0f ), RI_Projection );
-    uv = ( clip.xy / max( clip.w, 0.0001f ) ) * float2( 0.5f, -0.5f ) + 0.5f;
-    return clip.w > 0.0f;
-}
 
 float3 WaterSceneColor( float2 uv )
 {
