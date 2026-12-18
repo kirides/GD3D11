@@ -104,7 +104,7 @@ void D3D12GraphicsEngine::GenerateFogZones() {
         v.RadiusInner = XMFLOAT4( radius.x, radius.y, radius.z, z.InnerRange );
         // Deep mist: a scale height of a third of the box above the ground, 6 to 30 m
         const float scaleHeight = std::clamp( ( z.Max.y - z.GroundY ) * 0.33f, 600.0f, 3000.0f );
-        v.Ground = XMFLOAT4( z.GroundY, 1.0f / scaleHeight, 0.0f, 0.0f );
+        v.Ground = XMFLOAT4( z.GroundY, 1.0f / scaleHeight, 1.0f - std::clamp( settings.FogZoneAbsorption, 0.0f, 1.0f ), 0.0f );
 
         XMFLOAT3 color = ZoneFogColor( z, sceneFog );
         XMStoreFloat3( &color, XMVectorLerp( XMLoadFloat3( &color ), XMLoadFloat3( &settings.RainFogColor ), rainMix ) );

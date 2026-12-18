@@ -14,7 +14,7 @@ struct FogZoneVolume
     float4 CenterSigma;   // xyz = centre, w = extinction per world unit at density 1
     float4 RadiusInner;   // xyz = radii, w = innerRangePerc
     float4 ColorFade;     // rgb = fog colour, w = distance fade
-    float4 Ground;        // x = ground height, y = 1 / scale height of the mist above it
+    float4 Ground;        // x = ground height, y = 1 / scale height of the mist above it, z = scattering albedo
 };
 
 cbuffer FogZoneCB : register( b2 )
@@ -79,8 +79,8 @@ float FogZoneDensity( FogZoneVolume z, float3 p, out float heightN )
 
     // The edge is displaced by the noise, so the volume has no box or ball outline
     float r = length( q ) + ( base.g - 0.5f ) * 0.45f + ( detail.b - 0.5f ) * 0.12f;
-    float inner = min( z.RadiusInner.w, 0.85f );
-    float edge = 1.0f - smoothstep( inner * 0.6f, 1.0f, r );
+    // innerRangePerc: full thickness inside it, so a low value thickens slowly all the way to the centre
+    float edge = 1.0f - smoothstep( min( z.RadiusInner.w, 0.9f ), 1.0f, r );
     [branch] if ( edge <= 0.0f ) return 0.0f;
 
     float clumps = saturate( ( base.r * 0.65f + base.g * 0.35f - 0.38f ) * 2.4f );
@@ -117,7 +117,8 @@ float4 MarchFogZones( float3 rayDir, float sceneDistance, int steps, float jitte
         if ( hit.y <= hit.x ) continue;
 
         float stepLength = ( hit.y - hit.x ) / steps;
-        float3 haze = FogZoneHaze( z, FZ_CameraPos + rayDir * ( 0.5f * ( hit.x + hit.y ) ), rayDir );
+        // Albedo below 1: the mist swallows part of the light it blocks, so a zone darkens what lies in and behind it
+        float3 haze = FogZoneHaze( z, FZ_CameraPos + rayDir * ( 0.5f * ( hit.x + hit.y ) ), rayDir ) * z.Ground.z;
         float sigma = z.CenterSigma.w * z.ColorFade.w;
         [loop]
         for ( int s = 0; s < steps; ++s )
