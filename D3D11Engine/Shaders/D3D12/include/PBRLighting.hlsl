@@ -1083,9 +1083,8 @@ static const float SSR_OPAQUE_STEP_LENGTH = 40.0;
 
 float SsrLinearizeDepth( float raw ) { return ProjB / max( raw - ProjA, 1e-8 ); }
 
-bool SsrProjectToPrevUV( float3 posWS, out float2 uv, out float rawDepth )
+bool SsrClipToPrevUV( float4 clip, out float2 uv, out float rawDepth )
 {
-    float4 clip = mul( float4( posWS, 1.0 ), SsrPrevViewProj );
     if ( clip.w <= 0.0 ) { uv = float2( 0.0, 0.0 ); rawDepth = 0.0; return false; }
     uv = ( clip.xy / clip.w ) * float2( 0.5, -0.5 ) + 0.5;
     rawDepth = clip.z / clip.w;
@@ -1124,23 +1123,27 @@ float3 EvaluateOpaqueSSR( float3 wpos, float3 N, float3 V, float roughness, out 
     // Effective reach for this quality tier — Low/Medium/High trade MAX DISTANCE, never step coarseness.
     const float maxDistance = stepLen * (float)maxSteps;
 
+    // The ray is linear in clip space: project its origin and direction once, then step with one FMA per component
+    const float4 clipOrigin = mul( float4( origin, 1.0 ), SsrPrevViewProj );
+    const float4 clipDir = mul( float4( R, 0.0 ), SsrPrevViewProj );
+
     float2 prevUV; float rawAtOrigin;
-    if ( !SsrProjectToPrevUV( origin, prevUV, rawAtOrigin ) ) return float3( 0.0, 0.0, 0.0 );
+    if ( !SsrClipToPrevUV( clipOrigin, prevUV, rawAtOrigin ) ) return float3( 0.0, 0.0, 0.0 );
     float prevLinPos = SsrLinearizeDepth( rawAtOrigin );
     float prevLinScene = SsrLinearizeDepth( prevDepthTex.SampleLevel( smpAoClamp, prevUV, 0 ) );
     float prevDelta = prevLinPos - prevLinScene;
 
-    float3 curPos = origin;
+    float t = 0.0;   // distance along R from origin
     float travelled = SSR_OPAQUE_START_BIAS;
 
     [loop]
     for ( uint i = 0; i < maxSteps; ++i )
     {
-        curPos += R * stepLen;
+        t += stepLen;
         travelled += stepLen;
 
         float2 uv; float rawPos;
-        if ( !SsrProjectToPrevUV( curPos, uv, rawPos ) ) return float3( 0.0, 0.0, 0.0 );
+        if ( !SsrClipToPrevUV( clipOrigin + clipDir * t, uv, rawPos ) ) return float3( 0.0, 0.0, 0.0 );
         if ( any( uv < 0.0 ) || any( uv > 1.0 ) ) return float3( 0.0, 0.0, 0.0 );
 
         float linPos = SsrLinearizeDepth( rawPos );
@@ -1155,16 +1158,16 @@ float3 EvaluateOpaqueSSR( float3 wpos, float3 N, float3 V, float roughness, out 
         if ( prevDelta < 0.0 && curDelta >= 0.0 && linScene >= prevLinPos - SSR_OPAQUE_THICKNESS
             && travelled >= SSR_OPAQUE_MIN_HIT_DISTANCE )
         {
-            float3 lo = curPos - R * stepLen;
-            float3 hi = curPos;
+            float lo = t - stepLen;
+            float hi = t;
             float2 hitUV = uv;
             float hitGap = curDelta;
             [loop]
             for ( uint j = 0; j < refineSteps; ++j )
             {
-                float3 mid = ( lo + hi ) * 0.5;
+                float mid = ( lo + hi ) * 0.5;
                 float2 midUV; float midRaw;
-                if ( !SsrProjectToPrevUV( mid, midUV, midRaw ) ) break;
+                if ( !SsrClipToPrevUV( clipOrigin + clipDir * mid, midUV, midRaw ) ) break;
                 float midGap = SsrLinearizeDepth( midRaw ) - SsrLinearizeDepth( prevDepthTex.SampleLevel( smpAoClamp, midUV, 0 ) );
                 if ( midGap >= 0.0 ) { hi = mid; hitUV = midUV; hitGap = midGap; }
                 else                 { lo = mid; }
