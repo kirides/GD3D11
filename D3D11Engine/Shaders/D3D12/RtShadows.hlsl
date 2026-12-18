@@ -125,10 +125,12 @@ uint PenumbraCode( float worldRadius, float footprint, float levels )
 float ContactBlocker( float3 start, float3 N, float3 dir, float length, uint steps, float jitter )
 {
     float stepLen = length / float( steps );
+    const float4 clipStart = mul( float4( start, 1.0 ), ViewProjRel );   // the march is affine in clip space
+    const float4 clipDir = mul( float4( dir, 0.0 ), ViewProjRel );
     [loop] for ( uint i = 0u; i < steps; ++i )
     {
         float t = ( float( i ) + 0.5 + 0.5 * jitter ) * stepLen;
-        float4 clip = mul( float4( start + dir * t, 1.0 ), ViewProjRel );
+        float4 clip = clipStart + clipDir * t;
         if ( clip.w <= 0.0 ) break;
         float2 ndc = clip.xy / clip.w;
         if ( any( abs( ndc ) >= 1.0 ) ) break;
