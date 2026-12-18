@@ -46,7 +46,7 @@ TARGET_ALIASES = {"Shadermodel_VS": "vs_6_6", "Shadermodel_PS": "ps_6_6", "Shade
                   "Shadermodel_HS": "hs_6_6", "Shadermodel_DS": "ds_6_6"}
 
 # Call name -> index of the defines argument.
-CALLS = {"CompileFromFile": 4, "makeComputePSO": 5}
+CALLS = {"CompileFromFile": 4, "makeComputePSO": 5, "CompileWorldPullVs": 2}
 
 
 def find_tool(explicit, name):
@@ -117,6 +117,8 @@ def collect_entries():
                 target = TARGET_ALIASES.get(args[2], args[2].strip('"'))
                 if call == "makeComputePSO":
                     target = "cs_6_6"
+                elif call == "CompileWorldPullVs":
+                    target = "vs_6_6"
                 expr = args[defines_index] if len(args) > defines_index else ""
                 # `cond ? a : b` (a PSO variant chosen at runtime): compile both branches.
                 tern = re.fullmatch(r"[^?]+\?\s*(\w+)\s*:\s*(\w+)", expr)

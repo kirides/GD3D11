@@ -878,7 +878,7 @@ bool D3D12PointShadows::BeginPrepare() {
 	// draw out of the attachment arena.
 	g_In.skelArena = m_E->m_SkelArena.get();
 	g_In.attachArena = m_E->m_AttachArena.get();
-	g_In.haveSkel = pipe.CasterSkeletalPSO && !Engine::GAPI->GetSkeletalMeshVobs().empty()
+	g_In.haveSkel = pipe.CasterSkeletalPSOStream && m_E->m_VertexPullWorld && !Engine::GAPI->GetSkeletalMeshVobs().empty()
 		&& m_E->m_SkinnedPosUv && g_In.skelArena->Ready();
 	g_PsPosedVbv = g_In.haveSkel ? m_E->SkinnedPosUvView() : D3D12_VERTEX_BUFFER_VIEW{};
 	g_PsSkelIbv = g_In.haveSkel ? g_In.skelArena->IndexBufferView() : D3D12_INDEX_BUFFER_VIEW{};
@@ -1501,7 +1501,7 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 		};
 
 	// GPU-built cube commands (GPU world, GPU scene) draw through the draw-only signature with CUBE_CMD_STREAM pipelines
-	// when they exist: pulled frames only (the IA VOB caster needs StartInstanceLocation for its instances).
+	// when they exist, and only with the world's stream table (m_VertexPullWorld).
 	const bool cubeStream = m_CasterStreamCmdSig && m_E->m_VertexPullWorld;
 	constexpr UINT kCubeDrawOffset = offsetof( PointShadowCasterCommand, Draw );
 	// A light's skinned/attachment run: one ExecuteIndirect per alpha partition. The commands only write b1, so
@@ -1525,8 +1525,7 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 	auto drawSkinned = [&]( const PointShadowLightRecord& L, const CasterRun& run ) {
 		if ( !casterArgs || !g_PsCasterStream || !g_PsPosedVbv.BufferLocation ) return;
 		beginRun( L );
-		if ( m_E->m_VertexPullWorld ) m_E->BindWorldPull( cmdList, psPipe.PullRootParam );   // b9 = stream base; b10.x = each command's posed vertex base
-		else                          cmdList->IASetVertexBuffers( 0, 1, &g_PsPosedVbv );
+		m_E->BindWorldPull( cmdList, psPipe.PullRootParam );   // b9 = stream base; b10.x = each command's posed vertex base
 		cmdList->IASetIndexBuffer( &g_PsSkelIbv );
 		submitRun( run, psPipe.CasterSkeletalPSOStream.Get(), psPipe.CasterSkeletalNoAlphaPSOStream.Get() );
 		};
@@ -1534,7 +1533,7 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 		if ( !casterArgs || !g_PsCasterStream ) return;
 		beginRun( L );
 		// Attachment arena + the whole VOB ring; StartInstanceLocation picks the attachment's world matrix.
-		if ( !m_E->BindAttachArenaIA( cmdList, &psPipe.VobPull ) ) return;
+		if ( !m_E->BindAttachArena( cmdList, psPipe.VobPull ) ) return;
 		submitRun( run, psPipe.CasterVobPSOStream.Get(), psPipe.CasterVobNoAlphaPSOStream.Get() );
 		};
 
@@ -1586,7 +1585,7 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 			cmdList->OMSetRenderTargets( 0, nullptr, FALSE, &dsv );
 			cmdList->ClearDepthStencilView( dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
 
-			if ( L.staticWorldEnd > L.staticWorldBegin ) {
+			if ( L.staticWorldEnd > L.staticWorldBegin && m_E->m_VertexPullWorld ) {
 				DX_ZONE( cmdList.Get(), "World Mesh" );
 				TracyD3D12ZoneCGX( cmdList.Get(), "World Mesh" );
 				cmdList->SetGraphicsRootSignature( psPipe.RootSig.Get() );
@@ -1595,8 +1594,8 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 				resetBindCache();
 				for ( UINT i = L.staticWorldBegin; i < L.staticWorldEnd; ++i ) {
 					const PointShadowDraw& d = g_PsStaticWorldDraws[i];
-					bindCasterPso( m_E->PullPick( psPipe.CasterWorldPSO.Get(), psPipe.CasterWorldPSOPull.Get() ),
-						m_E->PullPick( psPipe.CasterWorldNoAlphaPSO.Get(), psPipe.CasterWorldNoAlphaPSOPull.Get() ), d.alphaTested );
+					bindCasterPso( psPipe.CasterWorldPSO.Get(),
+						psPipe.CasterWorldNoAlphaPSO.Get(), d.alphaTested );
 					bindDiffuse( d.diffuseSlot );
 					emitGeometry( d );
 				}
@@ -1627,7 +1626,7 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 				cmdList->SetGraphicsRootSignature( psPipe.RootSig.Get() );
 				cmdList->SetGraphicsRootConstantBufferView( 0, L.faceCb );
 				const D3D12GpuScene& scene = *m_E->m_GpuScene;
-				if ( m_E->BindVobArenaIA( cmdList, scene.PointInstances(), scene.PointInstanceBytes(), D3D12GpuScene::kCasterInstanceStride, &psPipe.VobPull ) ) {
+				if ( m_E->BindVobArena( cmdList, scene.PointInstances(), scene.PointInstanceBytes(), D3D12GpuScene::kCasterInstanceStride, psPipe.VobPull ) ) {
 					const UINT view = static_cast<UINT>( L.gpuVobView );
 					if ( cubeStream && psPipe.CasterVobPSOStream ) {   // CUBE_CMD_STREAM (the cull wrote StartInstanceLocation = index)
 						m_E->BindGpuScenePointStream( cmdList, view );

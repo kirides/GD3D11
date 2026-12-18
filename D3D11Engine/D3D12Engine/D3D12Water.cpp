@@ -421,7 +421,7 @@ void D3D12GraphicsEngine::ResolveWaterModes() {
     The water CB is filled later in the frame; the GPU reads it at execution. */
 void D3D12GraphicsEngine::DrawWaterVisibility() {
     const D3D12PipelineState::WaterPipeline& wp = m_Pipelines.Water;
-    if ( !m_FrameOpen || !wp.PSO || !wp.RootSig || !m_DepthBuffer || FrameWaterSurfacesEmpty() || !wp.VisPSO
+    if ( !m_FrameOpen || !m_VertexPullWorld || !wp.PSO || !wp.RootSig || !m_DepthBuffer || FrameWaterSurfacesEmpty() || !wp.VisPSO
         || !SsrGateReady() || !m_WaterCBMapped[m_FrameIndex] || m_SsrPrevColorSrvSlot == UINT_MAX || m_SsrPrevDepthSrvSlot == UINT_MAX )
         return;
     MeshInfo* wm = Engine::GAPI->GetWrappedWorldMesh();
@@ -433,9 +433,9 @@ void D3D12GraphicsEngine::DrawWaterVisibility() {
     ResolveWaterModes();
     // DrawWaterSurfaces then reuses the gated snapshot, so its copies are ready: the same PSO choice as its prepass.
     auto pickVis = [&]( UINT ocean ) -> Rhi::PipelineState* {
-        if ( ocean == 1 && m_WaterOceanSimulated ) return wp.OceanVisPSO ? PullPick( wp.OceanVisPSO.Get(), wp.OceanVisPSOPull.Get() ) : nullptr;
-        if ( m_WaterTessWaves ) return wp.TessVisPSO ? PullPick( wp.TessVisPSO.Get(), wp.TessVisPSOPull.Get() ) : nullptr;
-        return PullPick( wp.VisPSO.Get(), wp.VisPSOPull.Get() );
+        if ( ocean == 1 && m_WaterOceanSimulated ) return wp.OceanVisPSO ? wp.OceanVisPSO.Get() : nullptr;
+        if ( m_WaterTessWaves ) return wp.TessVisPSO ? wp.TessVisPSO.Get() : nullptr;
+        return wp.VisPSO.Get();
     };
     auto isTessellated = [&]( UINT ocean ) { return ( ocean == 1 && m_WaterOceanSimulated ) || m_WaterTessWaves; };
     for ( UINT ocean = 0; ocean < 2; ++ocean )
@@ -470,10 +470,8 @@ void D3D12GraphicsEngine::DrawWaterVisibility() {
         const D3D12_CPU_DESCRIPTOR_HANDLE dsv = SceneDsv();
         m_CmdList->OMSetRenderTargets( 1, &m_SceneColorRtv, FALSE, &dsv );
     }
-    const D3D12_VERTEX_BUFFER_VIEW vbv = { vb->GetGpuVirtualAddress(), vb->GetSizeInBytes(), sizeof( ExVertexStructGPU ) };
     const D3D12_INDEX_BUFFER_VIEW  ibv = { ib->GetGpuVirtualAddress(), ib->GetSizeInBytes(), DXGI_FORMAT_R32_UINT };
-    m_CmdList->IASetVertexBuffers( 0, 1, &vbv );
-    m_CmdList->IASetIndexBuffer( &ibv );
+    m_CmdList->IASetIndexBuffer( &ibv );   // the VS pulls the world VB through the stream table (b9)
 
     m_CmdList->UAVBarrier( m_SsrGate.Get() );   // after CSBegin cleared the flag
     for ( UINT ocean = 0; ocean < 2; ++ocean ) {
@@ -498,7 +496,7 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
     DX_ZONE( m_CmdList.Get(), "DrawWaterSurfaces" );
 
     MeshInfo* wm = Engine::GAPI->GetWrappedWorldMesh();
-    if ( !wm || !wm->GetMeshVertexBuffer() || !wm->GetMeshIndexBuffer() ) { ClearFrameWaterSurfaces(); return; }
+    if ( !m_VertexPullWorld || !wm || !wm->GetMeshVertexBuffer() || !wm->GetMeshIndexBuffer() ) { ClearFrameWaterSurfaces(); return; }
     D3D12VertexBuffer* vb = D3D12VertexBuffer::From( wm->GetMeshVertexBuffer() );
     D3D12VertexBuffer* ib = D3D12VertexBuffer::From( wm->GetMeshIndexBuffer() );
     if ( !vb->GetResource() || !ib->GetResource() ) { ClearFrameWaterSurfaces(); return; }
@@ -748,10 +746,8 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
         m_CmdList->OMSetRenderTargets( 1, &m_SceneColorRtv, FALSE, &dsv );
     }
 
-    D3D12_VERTEX_BUFFER_VIEW vbv = { vb->GetGpuVirtualAddress(), vb->GetSizeInBytes(), sizeof( ExVertexStructGPU ) };
     D3D12_INDEX_BUFFER_VIEW  ibv = { ib->GetGpuVirtualAddress(), ib->GetSizeInBytes(), DXGI_FORMAT_R32_UINT };
-    m_CmdList->IASetVertexBuffers( 0, 1, &vbv );
-    m_CmdList->IASetIndexBuffer( &ibv );
+    m_CmdList->IASetIndexBuffer( &ibv );   // the VS pulls the world VB through the stream table (b9)
     m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 
     const D3D12_GPU_DESCRIPTOR_HANDLE blackSrv = GetSrvGpuHandle( m_BlackTexture->GetSrvSlot() );
@@ -763,13 +759,13 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
     // Per bucket: 0 = triangles, 1 = FFT ocean, 2 = tessellated wave water. Both passes ask here, so they always agree.
     auto pickWaterPso = [&]( UINT ocean, bool depth ) -> Rhi::PipelineState* {
         if ( ocean == 1 && oceanSimulated && copiesReady )
-            return depth ? PullPick( m_Pipelines.Water.OceanDepthPrepassPSO.Get(), m_Pipelines.Water.OceanDepthPrepassPSOPull.Get() )
-                         : PullPick( m_Pipelines.Water.OceanPSO.Get(), m_Pipelines.Water.OceanPSOPull.Get() );
+            return depth ? m_Pipelines.Water.OceanDepthPrepassPSO.Get()
+                         : m_Pipelines.Water.OceanPSO.Get();
         if ( waveWaterTess && copiesReady )
-            return depth ? PullPick( m_Pipelines.Water.TessDepthPrepassPSO.Get(), m_Pipelines.Water.TessDepthPrepassPSOPull.Get() )
-                         : PullPick( m_Pipelines.Water.TessPSO.Get(), m_Pipelines.Water.TessPSOPull.Get() );
-        return depth ? PullPick( m_Pipelines.Water.DepthPrepassPSO.Get(), m_Pipelines.Water.DepthPrepassPSOPull.Get() )
-                     : PullPick( m_Pipelines.Water.PSO.Get(), m_Pipelines.Water.PSOPull.Get() );
+            return depth ? m_Pipelines.Water.TessDepthPrepassPSO.Get()
+                         : m_Pipelines.Water.TessPSO.Get();
+        return depth ? m_Pipelines.Water.DepthPrepassPSO.Get()
+                     : m_Pipelines.Water.PSO.Get();
     };
     auto isTessellated = [&]( UINT ocean ) { return copiesReady && ( ( ocean == 1 && oceanSimulated ) || waveWaterTess ); };
 

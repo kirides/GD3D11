@@ -56,11 +56,10 @@ struct VS_IN
     // Per-instance model matrix (world*offset*scale), applied as mul(M, v). row_major so element k is row k in
     // both DXIL and SPIR-V: DXC's SPIR-V ignores column_major on stage inputs.
     row_major float4x4 iworld : INSTANCE_WORLD_MATRIX;
-    float4   icolor : INSTANCE_COLOR;          // .a = ghost alpha, .r = shade-lit flag, .g = VERTEX_PULL: asuint SRV heap slot of the texture, .b unused
+    float4   icolor : INSTANCE_COLOR;          // .a = ghost alpha, .r = shade-lit flag, .g = asuint SRV heap slot of the texture, .b unused
 };
-// VERTEX_PULL: the shared 20 B quad ({pos, uv}, 6 verts) and the frame's 80 B DecalInstanceInfo ring ({row_major world, color}) are root
+// Vertex pulling: the shared 20 B quad ({pos, uv}, 6 verts) and the frame's 80 B DecalInstanceInfo ring ({row_major world, color}) are root
 // SRVs bound at offset 0; b8 = the draw's instance element (SV_InstanceID excludes StartInstanceLocation).
-#ifdef VERTEX_PULL
 #include "include/VertexFetch.hlsl"
 ByteAddressBuffer DecalQuadVb    : register(t6);
 ByteAddressBuffer DecalInstances : register(t7);
@@ -77,10 +76,6 @@ VS_IN FetchDecal( VS_ENTRY_IN e )
     i.icolor = asfloat( DecalInstances.Load4( a + 64 ) );
     return i;
 }
-#else
-typedef VS_IN VS_ENTRY_IN;
-VS_IN FetchDecal( VS_ENTRY_IN e ) { return e; }
-#endif
 
 struct VS_OUT
 {
@@ -91,18 +86,11 @@ struct VS_OUT
     float3 wnrm    : TEXCOORD3;
     float  fogDist : TEXCOORD4;
     float  lit     : TEXCOORD5;
-#if defined( VERTEX_PULL ) || defined( DECAL_BINDLESS )
     nointerpolation uint texSlot : TEXCOORD6;   // bindless: consecutive decals with different textures share one draw
-#endif
 };
-// The pulled VS writes texSlot; DECAL_BINDLESS is the pixel-shader twin that reads it (the PS is compiled without
-// VERTEX_PULL, so the pulled PSOs take their own PS blobs, Decal.LitPsBlobPull / BlendPsBlobPull).
-#ifdef DECAL_BINDLESS
-// Non-uniform: one draw now spans decals with different textures, and a wave can hold pixels of several.
+// The VS writes texSlot and the pixel shaders read the texture from the heap through it.
+// Non-uniform: one draw spans decals with different textures, and a wave can hold pixels of several.
 #define DECAL_TEXTURE_DECL( name, i ) Texture2D name = GD_HEAP_NONUNIFORM( i.texSlot )
-#else
-#define DECAL_TEXTURE_DECL( name, i ) Texture2D name = tx
-#endif
 
 VS_OUT VSMain( VS_ENTRY_IN e )
 {
@@ -113,9 +101,7 @@ VS_OUT VSMain( VS_ENTRY_IN e )
     o.uv    = i.uv;
     o.alpha = i.icolor.a;
     o.lit   = i.icolor.r;
-#ifdef VERTEX_PULL
     o.texSlot = asuint( i.icolor.g );
-#endif
     o.wpos  = worldPos;
     // The quad lies in its local XY plane, so +Z is its face normal. The instance matrix's non-uniform XY
     // scale (DecalSize * 2, y negated) doesn't rotate that axis, so transforming it by the 3x3 is exact up to

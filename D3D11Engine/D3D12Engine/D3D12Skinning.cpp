@@ -204,17 +204,9 @@ D3D12_VERTEX_BUFFER_VIEW D3D12GraphicsEngine::SkinnedPosUvView() const {
 
 
 bool D3D12GraphicsEngine::BindSkinnedGeometry( D3D12CmdList& cmdList, UINT skelDataParam, UINT pullParam ) {
-    if ( !m_SkelArena->Ready() || !m_SkinnedPosUv || !m_SkeletalCBBuffer[m_FrameIndex] ) return false;
+    if ( !m_VertexPullWorld || pullParam == UINT_MAX || !m_SkelArena->Ready() || !m_SkinnedPosUv || !m_SkeletalCBBuffer[m_FrameIndex] ) return false;
     const D3D12_INDEX_BUFFER_VIEW ibv = m_SkelArena->IndexBufferView();
-    if ( m_VertexPullWorld && pullParam != UINT_MAX ) {
-        BindSkelPull( cmdList, pullParam );
-    } else {
-        const D3D12_VERTEX_BUFFER_VIEW views[2] = {
-            SkinnedPosUvView(),
-            { m_SkinnedNrmPrev->GetGPUVirtualAddress(), m_SkinnedCapacity * kSkinnedNrmPrevStride, kSkinnedNrmPrevStride },
-        };
-        cmdList->IASetVertexBuffers( 0, 2, views );
-    }
+    BindSkelPull( cmdList, pullParam );   // the VSs pull the posed streams through the stream table
     cmdList->IASetIndexBuffer( &ibv );
     cmdList->SetGraphicsRootShaderResourceView( skelDataParam, m_SkeletalCBBuffer[m_FrameIndex]->GetGPUVirtualAddress() );
     return true;

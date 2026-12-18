@@ -92,8 +92,7 @@ float4 DecodeTangent( float4 packed )
 
 // vid indexes the static-light far field: the world mesh is one vertex buffer drawn with BaseVertexLocation 0
 struct VS_IN  { float3 pos : POSITION; float2 nrm : NORMAL; float4 tan : TANGENT; float2 uv : TEXCOORD0; float4 col : DIFFUSE; uint vid : SV_VertexID; };
-// VERTEX_PULL: the VS entry points take only the vertex id and read the same fields from the world VB (include/WorldVertexPull.hlsl).
-#ifdef VERTEX_PULL
+// Vertex pulling: the VS entry points take only the vertex id and read the same fields from the world VB (include/WorldVertexPull.hlsl).
 #include "include/WorldVertexPull.hlsl"
 #include "include/WorldTessStream.hlsl"
 struct VS_ENTRY_IN { uint vid : SV_VertexID; WORLD_CMD_IN };
@@ -104,10 +103,6 @@ VS_IN FetchWorldVertex( VS_ENTRY_IN e )
     i.pos = v.pos; i.nrm = v.nrm; i.tan = v.tan; i.uv = v.uv; i.col = v.col; i.vid = e.vid;
     return i;
 }
-#else
-typedef VS_IN VS_ENTRY_IN;
-VS_IN FetchWorldVertex( VS_ENTRY_IN e ) { return e; }
-#endif
 // `precise` (here and in DepthPrepass.hlsl) keeps clip bit-identical to the prepass, which PSMainOpaque's EQUAL test needs.
 struct VS_OUT { precise float4 clip : SV_POSITION; precise float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; precise float3 wpos : TEXCOORD3; precise float3 wnrm : TEXCOORD4; precise float4 wtan : TEXCOORD5;
                 float4 farField : TEXCOORD7;      // baked static-light irradiance, w = 1 when present
@@ -130,15 +125,10 @@ VS_OUT VSMain( VS_ENTRY_IN e )
     o.wtan = DecodeTangent( i.tan );         // already world-space, same basis as wnrm
     o.fogDist = distance(wpos, CamPosWS);
     o.farField = LoadWorldFarField( i.vid );
-#ifdef VERTEX_PULL
     o.pom = LoadWorldPom( i.vid );
-#else
-    o.pom = 0.0;
-#endif
     return o;
 }
 
-#ifdef VERTEX_PULL
 // Tessellated world (main view): the VS only fetches; transform and waves happen in the DS at the tessellated position.
 #define WORLD_TESS_HULL
 #include "include/WorldTess.hlsl"
@@ -203,7 +193,6 @@ VS_OUT DSWorld( WorldTessPatch t, float3 bary : SV_DomainLocation, const OutputP
     [branch] if ( TessDebug > 0.5 && TessDebug < 1.5 ) o.pom = WorldTessDebugPom( p, bary );
     return o;
 }
-#endif
 
 // Quad marks (zCQuadMark — blood splatter, spell ground marks). Same lit path as the world mesh: this VS only
 // differs in its INPUT, so PSMain below is reused verbatim (which is what gets quad marks the identical

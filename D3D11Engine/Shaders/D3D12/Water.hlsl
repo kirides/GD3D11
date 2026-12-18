@@ -111,8 +111,7 @@ float3 DecodeOctNormal( float2 e )
 }
 
 struct VS_IN  { float3 pos : POSITION; float2 nrm : NORMAL; float2 uv : TEXCOORD0; float2 scroll : TEXCOORD1; float4 col : DIFFUSE; };
-// VERTEX_PULL: the VS entry points take only the vertex id and read the same fields from the world VB (include/WorldVertexPull.hlsl).
-#ifdef VERTEX_PULL
+// Vertex pulling: the VS entry points take only the vertex id and read the same fields from the world VB (include/WorldVertexPull.hlsl).
 #include "include/WorldVertexPull.hlsl"
 struct VS_ENTRY_IN { uint vid : SV_VertexID; };
 VS_IN FetchWaterVertex( VS_ENTRY_IN e )
@@ -122,10 +121,6 @@ VS_IN FetchWaterVertex( VS_ENTRY_IN e )
     i.pos = v.pos; i.nrm = v.nrm; i.uv = v.uv; i.scroll = v.scroll; i.col = v.col;
     return i;
 }
-#else
-typedef VS_IN VS_ENTRY_IN;
-VS_IN FetchWaterVertex( VS_ENTRY_IN e ) { return e; }
-#endif
 struct VS_OUT
 {
     float4 clip    : SV_POSITION;

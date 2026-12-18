@@ -2526,8 +2526,7 @@ bool D3D12GraphicsEngine::SetEditorHighlight( const EditorHighlight& highlight )
 
 XRESULT D3D12GraphicsEngine::OnBeginFrame() {
     if ( !m_SwapChainReady ) return XR_SUCCESS;
-    m_VertexPullWorld = false;   // re-latched in OnStartWorldRendering; a frame without it stays on the IA path
-    m_Pipelines.VertexPullActive = false;
+    m_VertexPullWorld = false;   // re-latched in OnStartWorldRendering; a frame without a world skips the world-family passes
     m_WorldTessActive = false;
 
     if ( !g_MainLoopFramePacingInstalled ) {
@@ -4225,7 +4224,6 @@ void D3D12GraphicsEngine::FinishPipelineSwap() {
     // previous frame's command list is already Closed+Executed+Presented at this OnBeginFrame checkpoint, so this
     // flush drains exactly the in-flight work.
     WaitForGpuIdle();
-    next->VertexPullActive = m_Pipelines.VertexPullActive;   // a debug toggle may have flipped while it was being built
     m_Pipelines = *next;
     RebuildRootSignatureDependents();
     D3D12ShaderBackend::LogAndResetCacheStats( "reload" );

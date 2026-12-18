@@ -93,10 +93,9 @@ struct VS_POSED_IN
 struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; float3 wpos : TEXCOORD3; float3 wnrm : TEXCOORD4;
                 nointerpolation uint actor : TEXCOORD5; float snowMask : TEXCOORD6; SKEL_CMD_LIT_VARYING };
 
-// VERTEX_PULL: the posed-stream VS entry points take only SV_VertexID and read the streams SkinVertices.hlsl wrote
-// (include/SkinnedVertexPull.hlsl); the body below each entry is shared with the input-assembler variant.
+// Vertex pulling: the posed-stream VS entry points take only SV_VertexID and read the streams SkinVertices.hlsl wrote
+// (include/SkinnedVertexPull.hlsl).
 // b11 = stream-table base, b10.y (SkelVertexBase) = the draw's first posed vertex.
-#ifdef VERTEX_PULL
 #include "include/SkinnedVertexPull.hlsl"
 cbuffer SkelPullCB : register(b11) { uint SkelStreamBase; };
 struct VS_POSED_ENTRY_IN { uint vid : SV_VertexID; SKEL_CMD_IN };
@@ -119,12 +118,6 @@ VS_POSED_DEPTH_IN FetchPosedDepth( VS_POSED_DEPTH_ENTRY_IN e )
     LoadPosUv( PosedPosUvVb( SkelStreamBase ), VF_POSED, e.vid + SkelVertexBase, i.pos, i.uv );
     return i;
 }
-#else
-typedef VS_POSED_IN VS_POSED_ENTRY_IN;
-typedef VS_POSED_DEPTH_IN VS_POSED_DEPTH_ENTRY_IN;
-VS_POSED_IN FetchPosed( VS_POSED_ENTRY_IN e ) { return e; }
-VS_POSED_DEPTH_IN FetchPosedDepth( VS_POSED_DEPTH_ENTRY_IN e ) { return e; }
-#endif
 
 VS_OUT VSMain( VS_POSED_ENTRY_IN e )
 {
@@ -277,8 +270,7 @@ struct VS_SKIN_IN
     uint4  boneIndices    : BONEIDS;
     float4 weights        : WEIGHTS;
 };
-// VERTEX_PULL: the raw 76 B arena vertex at SV_VertexID + SkelVertexBase (b10.y), same loader as SkinVertices.hlsl.
-#ifdef VERTEX_PULL
+// Vertex pulling: the raw 76 B arena vertex at SV_VertexID + SkelVertexBase (b10.y), same loader as SkinVertices.hlsl.
 struct VS_SKIN_ENTRY_IN { uint vid : SV_VertexID; };
 VS_SKIN_IN FetchSkinVertex( VS_SKIN_ENTRY_IN e )
 {
@@ -288,10 +280,6 @@ VS_SKIN_IN FetchSkinVertex( VS_SKIN_ENTRY_IN e )
     i.boneIndices = v.bones; i.weights = v.weights;
     return i;
 }
-#else
-typedef VS_SKIN_IN VS_SKIN_ENTRY_IN;
-VS_SKIN_IN FetchSkinVertex( VS_SKIN_ENTRY_IN e ) { return e; }
-#endif
 VS_DEPTH_OUT VSGhost( VS_SKIN_ENTRY_IN e )
 {
     const VS_SKIN_IN i = FetchSkinVertex( e );

@@ -75,9 +75,8 @@ struct VS_IN
     // row k in both DXIL and SPIR-V: DXC's SPIR-V ignores column_major on stage inputs.
     row_major float4x4 iworld : INSTANCE_WORLD_MATRIX;
 };
-// VERTEX_PULL: the entries take SV_VertexID/SV_InstanceID and read the box's mesh VB (20 B {pos, uv}) and its 64 B matrix
+// Vertex pulling: the entries take SV_VertexID/SV_InstanceID and read the box's mesh VB (20 B {pos, uv}) and its 64 B matrix
 // stream through root SRVs bound at offset 0; every grass draw has base vertex/instance 0.
-#ifdef VERTEX_PULL
 #include "include/VertexFetch.hlsl"
 ByteAddressBuffer GrassMeshVb    : register(t7);
 ByteAddressBuffer GrassInstances : register(t8);
@@ -91,12 +90,6 @@ VS_IN FetchGrass( VS_ENTRY_IN e )
 }
 uint GrassInstanceId( VS_ENTRY_IN e ) { return e.iid; }
 #define GRASS_ENTRY_ARGS VS_ENTRY_IN e
-#else
-typedef VS_IN VS_ENTRY_IN;
-VS_IN FetchGrass( VS_ENTRY_IN e ) { return e; }
-#define GRASS_ENTRY_ARGS VS_ENTRY_IN e, uint iid : SV_InstanceID
-#define GrassInstanceId( e ) iid
-#endif
 // `clip` is `precise`: VSMain/VSDepth/VSDepthGBuf independently compute the same `mul(GrassWorldPos(...),
 // ViewProj)`, but nothing guarantees bit-identical FP rounding across separately-compiled entry points -
 // without `precise`, wind-swayed grass could fail the lit pass's GREATER_EQUAL depth test and get clipped.

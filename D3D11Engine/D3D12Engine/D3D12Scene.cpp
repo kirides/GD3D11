@@ -1976,10 +1976,9 @@ XRESULT D3D12GraphicsEngine::DrawParticleEffects() {
 	m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
 	m_CmdList->SetGraphicsRoot32BitConstants( 1, 4, camConsts, 0 );
 
-	// Pulled: the whole frame ring is the t1 root SRV; each batch passes its first element in b3.
-	const bool pulled = m_VertexPullWorld && m_Pipelines.Particle.VsBlobPull;
+	// Vertex-pulled: the whole frame ring is the t1 root SRV; each batch passes its first element in b3.
 	const UINT pullParam = m_Pipelines.Particle.PullRootParam;
-	if ( pulled ) m_CmdList->SetGraphicsRootShaderResourceView( pullParam, m_ParticleInstanceBuffer[m_FrameIndex]->GetGPUVirtualAddress() );
+	m_CmdList->SetGraphicsRootShaderResourceView( pullParam, m_ParticleInstanceBuffer[m_FrameIndex]->GetGPUVirtualAddress() );
 
 	D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>(m_Resolution.x), static_cast<float>(m_Resolution.y), 0.0f, 1.0f };
 	D3D12_RECT     sc = { 0, 0, m_Resolution.x, m_Resolution.y };
@@ -1999,11 +1998,11 @@ XRESULT D3D12GraphicsEngine::DrawParticleEffects() {
 		// Blend mode for this texture bucket (falls back to alpha blend if somehow unlisted).
 		auto infoIt = info.find( tex );
 		Rhi::PipelineState* pso = infoIt != info.end()
-			? m_Pipelines.GetOrCreateParticlePipeline( infoIt->second.BlendState, pulled )
+			? m_Pipelines.GetOrCreateParticlePipeline( infoIt->second.BlendState )
 			: nullptr;
 		if ( !pso ) {
 			GothicBlendStateInfo alpha; alpha.SetAlphaBlending();
-			pso = m_Pipelines.GetOrCreateParticlePipeline( alpha, pulled );
+			pso = m_Pipelines.GetOrCreateParticlePipeline( alpha );
 		}
 		if ( !pso ) continue;
 		if ( pso != lastPso ) { m_CmdList->SetPipelineState( pso ); lastPso = pso; }
@@ -2031,14 +2030,8 @@ XRESULT D3D12GraphicsEngine::DrawParticleEffects() {
 		const UINT instOffset = m_ParticleInstanceBufferOffset;
 		memcpy( m_ParticleInstanceBufferPtr[frame] + instOffset, instances.data(), instBytes );
 		m_ParticleInstanceBufferOffset += instBytes;
-		if ( pulled ) {
-			const UINT firstInstance = instOffset / static_cast<UINT>( sizeof( ParticleInstanceInfo ) );   // the ring advances in whole instances
-			m_CmdList->SetGraphicsRoot32BitConstants( pullParam + 1, 1, &firstInstance, 0 );
-		} else {
-			const D3D12_VERTEX_BUFFER_VIEW instView = {
-				m_ParticleInstanceBuffer[frame]->GetGPUVirtualAddress() + instOffset, instBytes, sizeof( ParticleInstanceInfo ) };
-			m_CmdList->IASetVertexBuffers( 0, 1, &instView );
-		}
+		const UINT firstInstance = instOffset / static_cast<UINT>( sizeof( ParticleInstanceInfo ) );   // the ring advances in whole instances
+		m_CmdList->SetGraphicsRoot32BitConstants( pullParam + 1, 1, &firstInstance, 0 );
 
 		D3D12_GPU_DESCRIPTOR_HANDLE srv = whiteSrv;
 		if ( tex && tex->CacheIn( 0.6f ) == zRES_CACHED_IN ) {
@@ -2102,7 +2095,6 @@ bool D3D12GraphicsEngine::CreateDecalQuadVB() {
 	if ( FAILED( m_DecalQuadVB->Map( 0, &noRead, &mapped ) ) ) return false;
 	memcpy( mapped, quad, sizeof( quad ) );
 	m_DecalQuadVB->Unmap( 0, nullptr );
-	m_DecalQuadVBV = { m_DecalQuadVB->GetGPUVirtualAddress(), sizeof( quad ), sizeof( DecalQuadVertex ) };
 	return true;
 }
 
@@ -2259,9 +2251,8 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 	// Resolve each decal's texture once per run of the same texture: not-yet-cached surfaces are SKIPPED, never
 	// drawn with a fallback (the 1x1 OPAQUE BLACK texture would rasterize as a solid black quad, since alpha 1
 	// passes both the lit pass's clip and the blend pass's alpha; D3D11's draw loop `continue`s likewise).
-	// Pulled (VERTEX_PULL): the texture's heap slot rides in the instance (Color.y, Decal.hlsl texSlot), so decals
-	// with different textures share a draw and only a PSO change splits it.
-	const bool pulled = m_VertexPullWorld && m_Pipelines.Decal.LitPSOPull;
+	// The texture's heap slot rides in the instance (Color.y, Decal.hlsl texSlot), so decals with different
+	// textures share a draw and only a PSO change splits it.
 	static std::vector<UINT> texSlot;   // UINT_MAX: not drawable this frame
 	texSlot.assign( gpu.size(), UINT_MAX );
 	{
@@ -2280,12 +2271,12 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 				}
 			}
 			texSlot[i] = prevSlot;
-			if ( pulled && prevSlot != UINT_MAX ) memcpy( &gpu[i].Color.y, &prevSlot, sizeof( UINT ) );
+			if ( prevSlot != UINT_MAX ) memcpy( &gpu[i].Color.y, &prevSlot, sizeof( UINT ) );
 		}
 	}
 
-	// Snapshot the instances into this frame's ring; bind as the slot-1 stream (StartInstanceLocation picks
-	// each decal, so we keep the exact submission order without splitting the memcpy).
+	// Snapshot the instances into this frame's ring (each draw addresses its first decal through b8, so we keep the
+	// exact submission order without splitting the memcpy).
 	const UINT frame = m_FrameIndex;
 	const UINT instBytes = static_cast<UINT>(gpu.size() * sizeof( DecalInstanceInfo ));
 	if ( m_DecalInstanceBufferOffset + instBytes > m_DecalInstanceBufferCapacity ) {
@@ -2328,41 +2319,30 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 	m_CmdList->RSSetScissorRects( 1, &sc );
 	m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 
-	// Pulled: quad VB + the whole frame ring are the t6/t7 root SRVs; b8 carries this pass's first element, and each draw adds its own index.
+	// Vertex-pulled: quad VB + the whole frame ring are the t6/t7 root SRVs; b8 carries each draw's first element.
 	const UINT pullParam = m_Pipelines.Decal.PullRootParam;
 	const UINT firstInstance = instOffset / static_cast<UINT>( sizeof( DecalInstanceInfo ) );   // the ring advances in whole instances
-	if ( pulled ) {
-		m_CmdList->SetGraphicsRootShaderResourceView( pullParam, m_DecalQuadVB->GetGPUVirtualAddress() );
-		m_CmdList->SetGraphicsRootShaderResourceView( pullParam + 1, m_DecalInstanceBuffer[frame]->GetGPUVirtualAddress() );
-	} else {
-		const D3D12_VERTEX_BUFFER_VIEW instView = {
-			m_DecalInstanceBuffer[frame]->GetGPUVirtualAddress() + instOffset, instBytes, sizeof( DecalInstanceInfo ) };
-		const D3D12_VERTEX_BUFFER_VIEW views[2] = { m_DecalQuadVBV, instView };
-		m_CmdList->IASetVertexBuffers( 0, 2, views );
-	}
+	m_CmdList->SetGraphicsRootShaderResourceView( pullParam, m_DecalQuadVB->GetGPUVirtualAddress() );
+	m_CmdList->SetGraphicsRootShaderResourceView( pullParam + 1, m_DecalInstanceBuffer[frame]->GetGPUVirtualAddress() );
 
 	Rhi::PipelineState* lastPso = nullptr;
 	if ( lighting ) {
-		lastPso = pulled ? m_Pipelines.Decal.LitPSOPull.Get() : m_Pipelines.Decal.LitPSO.Get();
+		lastPso = m_Pipelines.Decal.LitPSO.Get();
 		m_CmdList->SetPipelineState( lastPso );
 	}
 
 	zCTexture* lastTex = nullptr;
 	unsigned int drawnTris = 0;
 
-	// Consecutive decals with the same blend PSO (and, on the input assembler, the same texture) go out as ONE
+	// Consecutive decals with the same blend PSO go out as ONE
 	// instanced draw: instances rasterize in order, so back-to-front blending is unchanged, and each draw costs
 	// real CPU time (about 3x on Vulkan, cpu1).
 	UINT runFirst = 0, runCount = 0;
 	auto flushRun = [&]() {
 		if ( runCount == 0 ) return;
-		if ( pulled ) {
-			const UINT instance = firstInstance + runFirst;
-			m_CmdList->SetGraphicsRoot32BitConstants( pullParam + 2, 1, &instance, 0 );
-			m_CmdList->DrawInstanced( 6, runCount, 0, 0 );
-		} else {
-			m_CmdList->DrawInstanced( 6, runCount, 0, runFirst );
-		}
+		const UINT instance = firstInstance + runFirst;
+		m_CmdList->SetGraphicsRoot32BitConstants( pullParam + 2, 1, &instance, 0 );
+		m_CmdList->DrawInstanced( 6, runCount, 0, 0 );
 		drawnTris += 2 * runCount;
 		runCount = 0;
 	};
@@ -2382,20 +2362,20 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 			// D3D11 skips those too rather than falling back to alpha blending.
 			default: continue;
 			}
-			pso = m_Pipelines.GetOrCreateDecalBlendPipeline( blend, pulled );
+			pso = m_Pipelines.GetOrCreateDecalBlendPipeline( blend );
 			if ( !pso ) continue;
 		}
 
 		zCTexture* tex = meta[i].texture;
-		const bool sameState = pso == lastPso && ( pulled || tex == lastTex );
+		const bool sameState = pso == lastPso;
 		if ( sameState && runCount > 0 && runFirst + runCount == i ) {
 			++runCount;   // extends the open run
 			continue;
 		}
 		flushRun();
 		if ( pso != lastPso ) { m_CmdList->SetPipelineState( pso ); lastPso = pso; }
-		// Pulled: the table is never sampled (the PS reads the heap slot), but stays bound to a valid texture once.
-		if ( tex != lastTex && ( !pulled || !lastTex ) ) {
+		// The table is never sampled (the PS reads the heap slot), but stays bound to a valid texture once.
+		if ( !lastTex ) {
 			m_CmdList->SetGraphicsRootDescriptorTable( 1, GetSrvGpuHandle( texSlot[i] ) );
 			lastTex = tex;
 		}
@@ -2512,14 +2492,13 @@ void D3D12GraphicsEngine::DrawGhostRun( std::span<const TransparentItem> items )
 			memcpy( ringBase + boneOff, ghostBoneCache.data(), boneSize );
 			m_SkeletalCBBufferOffset = boneOff + boneSize;
 
-			const bool ghostPull = m_VertexPullWorld && m_Pipelines.GhostSkeletal.PSOPull;
-			m_CmdList->SetPipelineState( ghostPull ? m_Pipelines.GhostSkeletal.PSOPull.Get() : m_Pipelines.GhostSkeletal.PSO.Get() );
+			m_CmdList->SetPipelineState( m_Pipelines.GhostSkeletal.PSO.Get() );
 			m_CmdList->SetGraphicsRootSignature( m_Pipelines.GhostSkeletal.RootSig.Get() );
 			m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
 			m_CmdList->SetGraphicsRootShaderResourceView( 1, m_SkeletalCBBuffer[frame]->GetGPUVirtualAddress() );   // t3
 			m_CmdList->SetGraphicsRoot32BitConstants( 2, 1, &instRow, 0 );                                       // b10.x
 			m_CmdList->SetGraphicsRoot32BitConstants( 3, 1, &info.alpha, 0 );
-			if ( ghostPull ) BindSkelPull( m_CmdList, m_Pipelines.GhostSkeletal.PullRootParam );
+			BindSkelPull( m_CmdList, m_Pipelines.GhostSkeletal.PullRootParam );
 
 			for ( auto const& [mat, meshList] : visual->SkeletalMeshes ) {
 				zCTexture* tex = mat ? mat->GetAniTexture() : nullptr;
@@ -2530,11 +2509,9 @@ void D3D12GraphicsEngine::DrawGhostRun( std::span<const TransparentItem> items )
 					mat ? Engine::GAPI->GetMaterialInfoFrom( mat ) : nullptr );
 				for ( auto const& mesh : meshList ) {
 					D3D12_DRAW_INDEXED_ARGUMENTS draw;
-					if ( !BindSkinnedMesh( mesh.get(), draw, ghostPull ) ) continue;
-					if ( ghostPull ) {
-						const UINT vertexBase = static_cast<UINT>( draw.BaseVertexLocation );
-						m_CmdList->SetGraphicsRoot32BitConstants( 2, 1, &vertexBase, 1 );   // b10.y
-					}
+					if ( !BindSkinnedMesh( mesh.get(), draw, true ) ) continue;
+					const UINT vertexBase = static_cast<UINT>( draw.BaseVertexLocation );
+					m_CmdList->SetGraphicsRoot32BitConstants( 2, 1, &vertexBase, 1 );   // b10.y
 					m_CmdList->DrawIndexedInstanced( draw.IndexCountPerInstance, 1, draw.StartIndexLocation, draw.BaseVertexLocation, 0 );
 					drawnTris += draw.IndexCountPerInstance / 3;
 				}
@@ -2708,9 +2685,6 @@ void D3D12GraphicsEngine::DrawVegetationDepthPrepass() {
 	Rhi::PipelineState* pso = gbuf ? m_Pipelines.Grass.DepthPrepassGBufPSO.Get()
 	                                : m_Pipelines.Grass.DepthPrepassPSO.Get();
 	if ( !pso ) return;
-	Rhi::PipelineState* pullPso = gbuf ? m_Pipelines.Grass.DepthPrepassGBufPSOPull.Get() : m_Pipelines.Grass.DepthPrepassPSOPull.Get();
-	const bool pulled = m_VertexPullWorld && pullPso;
-	pso = PullPick( pso, pullPso );
 
 	const auto& vegetationBoxes = Engine::GAPI->GetVegetationBoxes();
 	if ( vegetationBoxes.empty() ) return;
@@ -2798,7 +2772,7 @@ void D3D12GraphicsEngine::DrawVegetationDepthPrepass() {
 		const UINT numInstances = static_cast<UINT>( box->GetSpotCount() );
 		const D3D12_VERTEX_BUFFER_VIEW vbv = { mvb->GetGpuVirtualAddress(), mvb->GetSizeInBytes(), sizeof( SimpleObjectVertexStruct ) };
 		const D3D12_VERTEX_BUFFER_VIEW instVbv = { mib_inst->GetGpuVirtualAddress(), mib_inst->GetSizeInBytes(), sizeof( XMFLOAT4X4 ) };
-		BindGrassBuffers( m_CmdList, pulled, m_Pipelines.Grass.PullRootParam, vbv, instVbv );
+		BindGrassBuffers( m_CmdList, m_Pipelines.Grass.PullRootParam, vbv, instVbv );
 		const D3D12_INDEX_BUFFER_VIEW ibv = { mib->GetGpuVirtualAddress(), mib->GetSizeInBytes(), DXGI_FORMAT_R16_UINT };
 		m_CmdList->IASetIndexBuffer( &ibv );
 		m_CmdList->DrawIndexedInstanced( numIndices, numInstances, 0, 0, 0 );
@@ -2846,7 +2820,6 @@ void D3D12GraphicsEngine::DrawVegetation() {
 	const FogConstants fog = MakeFogConstants();
 
 	const GrassCBData gcb = MakeGrassConstants();
-	const bool pulled = m_VertexPullWorld && m_Pipelines.Grass.PSOPull;
 
 	const D3D12_GPU_DESCRIPTOR_HANDLE whiteSrv = GetSrvGpuHandle( m_BlackTexture->GetSrvSlot() );
 	const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( m_Resolution.x ), static_cast<float>( m_Resolution.y ), 0.0f, 1.0f };
@@ -2875,7 +2848,7 @@ void D3D12GraphicsEngine::DrawVegetation() {
 
 		if ( !bound ) {
 			bound = true;
-			m_CmdList->SetPipelineState( PullPick( m_Pipelines.Grass.PSO.Get(), m_Pipelines.Grass.PSOPull.Get() ) );
+			m_CmdList->SetPipelineState( m_Pipelines.Grass.PSO.Get() );
 			m_CmdList->SetGraphicsRootSignature( m_Pipelines.Grass.RootSig.Get() );
 			m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
 			m_CmdList->SetGraphicsRoot32BitConstants( 3, 8, &gcb, 0 );
@@ -2911,7 +2884,7 @@ void D3D12GraphicsEngine::DrawVegetation() {
 		const UINT numInstances = static_cast<UINT>( box->GetSpotCount() );
 		const D3D12_VERTEX_BUFFER_VIEW vbv = { mvb->GetGpuVirtualAddress(), mvb->GetSizeInBytes(), sizeof( SimpleObjectVertexStruct ) };
 		const D3D12_VERTEX_BUFFER_VIEW instVbv = { mib_inst->GetGpuVirtualAddress(), mib_inst->GetSizeInBytes(), sizeof( XMFLOAT4X4 ) };
-		BindGrassBuffers( m_CmdList, pulled, m_Pipelines.Grass.PullRootParam, vbv, instVbv );
+		BindGrassBuffers( m_CmdList, m_Pipelines.Grass.PullRootParam, vbv, instVbv );
 		const D3D12_INDEX_BUFFER_VIEW ibv = { mib->GetGpuVirtualAddress(), mib->GetSizeInBytes(), DXGI_FORMAT_R16_UINT };
 		m_CmdList->IASetIndexBuffer( &ibv );
 		m_CmdList->DrawIndexedInstanced( numIndices, numInstances, 0, 0, 0 );
@@ -2980,9 +2953,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	{
 		const GothicRendererSettings& srs = Engine::GAPI->GetRendererState().RendererSettings;
 		const auto& cull = m_Pipelines.Cull;
-		// Both draw through the command-stream pipelines only, which are vertex-pulled.
-		const bool gpuCommandsDrawable = !m_Pipelines.VertexPullFailed;
-		const bool sceneWanted = srs.GpuScene && gpuCommandsDrawable && srs.DrawVOBs && m_FrameOpen && m_VobCullReady && m_VobDrawOnlyCmdSig
+		const bool sceneWanted = srs.GpuScene && srs.DrawVOBs && m_FrameOpen && m_VobCullReady && m_VobDrawOnlyCmdSig
 			&& cull.VobCullPSO && cull.VobCullNoMotionPSO && cull.VobCullRootSig && cull.PatchPSO && cull.PatchRootSig
 			&& cull.VobCullScenePSO && cull.VobCullSceneNoMotionPSO && cull.SceneArgsRootSig && cull.SceneArgsPSO
 			&& cull.SceneClearPSO;
@@ -2997,7 +2968,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		if ( m_GpuSceneActive && oCGame::GetHighlightInteractFocus() && oCGame::GetPlayer() )
 			m_GpuSceneFocusSlot = m_GpuScene->SlotOf( oCGame::GetPlayer()->GetFocusVob() );
 		// GPU world (D3D12GpuWorld.h): the world mesh is culled per view on the GPU.
-		m_GpuWorldActive = srs.GpuWorld && gpuCommandsDrawable && m_FrameOpen && m_WorldCmdSig && cull.WorldCullPSO && cull.WorldClearPSO
+		m_GpuWorldActive = srs.GpuWorld && m_FrameOpen && m_WorldCmdSig && cull.WorldCullPSO && cull.WorldClearPSO
 			&& m_GpuWorld->BeginFrame( m_CmdList );
 	}
 
@@ -3063,8 +3034,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		MeshInfo* wm = Engine::GAPI->GetWrappedWorldMesh();
 		D3D12VertexBuffer* wvb = wm && wm->GetMeshVertexBuffer() ? D3D12VertexBuffer::From( wm->GetMeshVertexBuffer() ) : nullptr;
 		m_WorldVbSlot = m_GeometryStreams->Slot( D3D12GeometryStreams::Stream::WorldVB );
-		m_VertexPullWorld = !m_Pipelines.VertexPullFailed && m_WorldVbSlot != UINT_MAX && wvb && wvb->GetResource();
-		m_Pipelines.VertexPullActive = m_VertexPullWorld;
+		m_VertexPullWorld = m_WorldVbSlot != UINT_MAX && wvb && wvb->GetResource();
 		m_WorldTessActive = m_VertexPullWorld && Engine::GAPI->GetRendererState().RendererSettings.WorldTessellation
 			&& m_Pipelines.World.TessReady() && m_Pipelines.World.TessRootParam != UINT_MAX
 			&& wm && wm->GetMeshTessBuffer() != nullptr && m_WorldTessTable;
@@ -4294,44 +4264,25 @@ void D3D12GraphicsEngine::RefreshDynamicVobArena() {
 }
 
 
-bool D3D12GraphicsEngine::BindVobArenaIA( D3D12CmdList& cmdList, Rhi::Resource* instances, UINT instanceBytes,
-    UINT instanceStride, const D3D12PipelineState::VobPullRoots* pull ) {
-    if ( !m_VobArena->Ready() || !instances || instanceBytes == 0 ) return false;
+bool D3D12GraphicsEngine::BindVobArena( D3D12CmdList& cmdList, Rhi::Resource* instances, UINT instanceBytes,
+    UINT instanceStride, const D3D12PipelineState::VobPullRoots& pull ) {
+    if ( !m_VertexPullWorld || pull.InstSrv == UINT_MAX || !m_VobArena->Ready() || !instances || instanceBytes == 0 ) return false;
 
-    // The whole buffer is bound once: a VOB command addresses its sub-mesh through
-    // BaseVertexLocation/StartIndexLocation and its instances through StartInstanceLocation, so nothing
-    // per-draw is left in the IA state. That is what replaces ~560 binds with this one.
-    const UINT stride = instanceStride ? instanceStride : VobInstanceStride();
+    // Bound once: a VOB command addresses its sub-mesh through BaseVertexLocation/StartIndexLocation and its
+    // instances through StartInstanceLocation, so nothing per draw is left to bind.
     const D3D12_INDEX_BUFFER_VIEW ibv = {
         m_VobArena->GetIndexBuffer()->GetGPUVirtualAddress(), m_VobArena->GetIndexBytes(), DXGI_FORMAT_R16_UINT };
-    if ( m_VertexPullWorld && pull && pull->InstSrv != UINT_MAX ) {
-        BindVobPull( cmdList, *pull, instances, stride, false );
-    } else {
-        const D3D12_VERTEX_BUFFER_VIEW views[2] = {
-            { m_VobArena->GetVertexBuffer()->GetGPUVirtualAddress(), m_VobArena->GetVertexBytes(),
-              D3D12VobArena::VertexStride() },
-            { instances->GetGPUVirtualAddress(), instanceBytes, stride },
-        };
-        cmdList->IASetVertexBuffers( 0, 2, views );
-    }
+    BindVobPull( cmdList, pull, instances, instanceStride ? instanceStride : VobInstanceStride(), false );
     cmdList->IASetIndexBuffer( &ibv );
     return true;
 }
 
 
-bool D3D12GraphicsEngine::BindAttachArenaIA( D3D12CmdList& cmdList, const D3D12PipelineState::VobPullRoots* pull ) {
-    if ( !m_AttachArena->Ready() || !m_VobInstanceBuffer[m_FrameIndex] ) return false;
+bool D3D12GraphicsEngine::BindAttachArena( D3D12CmdList& cmdList, const D3D12PipelineState::VobPullRoots& pull ) {
+    if ( !m_VertexPullWorld || pull.InstSrv == UINT_MAX || !m_AttachArena->Ready() || !m_VobInstanceBuffer[m_FrameIndex] ) return false;
     // StartInstanceLocation is an element index into the whole ring (see BuildSkeletalDrawCommands).
     const D3D12_INDEX_BUFFER_VIEW ibv = m_AttachArena->IndexBufferView();
-    if ( m_VertexPullWorld && pull && pull->InstSrv != UINT_MAX ) {
-        BindVobPull( cmdList, *pull, m_VobInstanceBuffer[m_FrameIndex].Get(), VobInstanceStride(), true );
-    } else {
-        const D3D12_VERTEX_BUFFER_VIEW views[2] = {
-            m_AttachArena->VertexBufferView(),
-            { m_VobInstanceBuffer[m_FrameIndex]->GetGPUVirtualAddress(), m_VobInstanceBufferCapacity, VobInstanceStride() },
-        };
-        cmdList->IASetVertexBuffers( 0, 2, views );
-    }
+    BindVobPull( cmdList, pull, m_VobInstanceBuffer[m_FrameIndex].Get(), VobInstanceStride(), true );
     cmdList->IASetIndexBuffer( &ibv );
     return true;
 }
@@ -5125,15 +5076,10 @@ void D3D12GraphicsEngine::BindSkelPull( D3D12CmdList& cmdList, UINT rootParam ) 
     if ( m_VertexPullWorld && rootParam != UINT_MAX ) cmdList->SetGraphicsRoot32BitConstants( rootParam, 1, &m_WorldVbSlot, 0 );
 }
 
-void D3D12GraphicsEngine::BindGrassBuffers( D3D12CmdList& cmdList, bool pulled, UINT rootParam, const D3D12_VERTEX_BUFFER_VIEW& mesh,
-    const D3D12_VERTEX_BUFFER_VIEW& instances ) const {
-    if ( pulled ) {
-        cmdList->SetGraphicsRootShaderResourceView( rootParam, mesh.BufferLocation );
-        cmdList->SetGraphicsRootShaderResourceView( rootParam + 1, instances.BufferLocation );
-    } else {
-        const D3D12_VERTEX_BUFFER_VIEW views[2] = { mesh, instances };
-        cmdList->IASetVertexBuffers( 0, 2, views );
-    }
+void D3D12GraphicsEngine::BindGrassBuffers( D3D12CmdList& cmdList, UINT rootParam, const D3D12_VERTEX_BUFFER_VIEW& mesh,
+    const D3D12_VERTEX_BUFFER_VIEW& instances ) {
+    cmdList->SetGraphicsRootShaderResourceView( rootParam, mesh.BufferLocation );
+    cmdList->SetGraphicsRootShaderResourceView( rootParam + 1, instances.BufferLocation );
 }
 
 void D3D12GraphicsEngine::BindVobPull( D3D12CmdList& cmdList, const D3D12PipelineState::VobPullRoots& pull, Rhi::Resource* instances,
@@ -5196,12 +5142,12 @@ void D3D12GraphicsEngine::DrawDepthPrepass( bool lateWorld ) {
     const D3D12PipelineState::WorldPipeline& wp = m_Pipelines.World;
     // Tessellated (patch) twins while m_WorldTessActive; the clipping PSO is also the alpha-suffix PSO below.
     // With the G-buffer on, the opaque prefix gets the clip-free twin (no diffuse fetch, early depth) when it exists.
-    Rhi::PipelineState* clipPso = gbuf ? WorldTessPick( PullPick( wp.DepthPrepassGBufPSO.Get(), wp.DepthPrepassGBufPSOPull.Get() ), wp.TessDepthPrepassGBufPSO.Get() )
-                                       : WorldTessPick( PullPick( wp.DepthPrepassPSO.Get(), wp.DepthPrepassPSOPull.Get() ), wp.TessDepthPrepassPSO.Get() );
+    Rhi::PipelineState* clipPso = gbuf ? WorldTessPick( wp.DepthPrepassGBufPSO.Get(), wp.TessDepthPrepassGBufPSO.Get() )
+                                       : WorldTessPick( wp.DepthPrepassPSO.Get(), wp.TessDepthPrepassPSO.Get() );
     Rhi::PipelineState* opaquePso = gbuf
-        ? OpaqueGBufPick( wp.DepthPrepassGBufPSO.Get(), wp.DepthPrepassGBufPSOPull.Get(), wp.TessDepthPrepassGBufPSO.Get(),
-                          wp.DepthPrepassGBufOpaquePSO.Get(), wp.DepthPrepassGBufOpaquePSOPull.Get(), wp.TessDepthPrepassGBufOpaquePSO.Get() )
-        : ( splitAlpha ? WorldTessPick( PullPick( wp.DepthPrepassNoAlphaPSO.Get(), wp.DepthPrepassNoAlphaPSOPull.Get() ), wp.TessDepthPrepassNoAlphaPSO.Get() )
+        ? OpaqueGBufPick( wp.DepthPrepassGBufPSO.Get(), wp.TessDepthPrepassGBufPSO.Get(),
+                          wp.DepthPrepassGBufOpaquePSO.Get(), wp.TessDepthPrepassGBufOpaquePSO.Get() )
+        : ( splitAlpha ? WorldTessPick( wp.DepthPrepassNoAlphaPSO.Get(), wp.TessDepthPrepassNoAlphaPSO.Get() )
                        : clipPso );
     const bool splitPso = opaquePso != clipPso;
     m_CmdList->SetPipelineState( opaquePso );
@@ -5433,11 +5379,11 @@ XRESULT D3D12GraphicsEngine::DrawWorldMesh( bool /*noTextures*/ ) {
     // Opaque run depth-EQUAL against the prepass (no clip, early depth); alpha-tested run keeps PSO's clip.
     // Tessellated (patch) twins while m_WorldTessActive, matching the prepass of this frame.
     const D3D12PipelineState::WorldPipeline& wp = m_Pipelines.World;
-    Rhi::PipelineState* clipPso = WorldTessPick( PullPick( wp.PSO.Get(), wp.PSOPull.Get() ), wp.TessPSO.Get() );
+    Rhi::PipelineState* clipPso = WorldTessPick( wp.PSO.Get(), wp.TessPSO.Get() );
     // [Display] WorldTessDebug=2 (test only): the tessellated opaque run keeps GREATER_EQUAL instead of EQUAL
     const bool tessNoEqual = m_WorldTessActive && Engine::GAPI->GetRendererState().RendererSettings.WorldTessDebug == 2;
     Rhi::PipelineState* opaquePso = m_WorldPrepassDrawn && wp.OpaquePSO && !tessNoEqual
-        ? WorldTessPick( PullPick( wp.OpaquePSO.Get(), wp.OpaquePSOPull.Get() ), wp.TessOpaquePSO.Get() )
+        ? WorldTessPick( wp.OpaquePSO.Get(), wp.TessOpaquePSO.Get() )
         : clipPso;
     m_WorldPrepassDrawn = false;
     m_CmdList->SetPipelineState( opaquePso );
@@ -5774,12 +5720,12 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
     // See DrawDepthPrepass: opaque prefix with no pixel shader (G-buffer: the clip-free twin), alpha-tested suffix
     // with the clipping one.
     const D3D12PipelineState::WorldPipeline& wp = m_Pipelines.World;
-    Rhi::PipelineState* clipPso = gbuf ? PullPick( wp.DepthPrepassVobGBufPSO.Get(), wp.DepthPrepassVobGBufPSOPull.Get() )
-                                       : PullPick( wp.DepthPrepassVobIndirectPSO.Get(), wp.DepthPrepassVobIndirectPSOPull.Get() );
+    Rhi::PipelineState* clipPso = gbuf ? wp.DepthPrepassVobGBufPSO.Get()
+                                       : wp.DepthPrepassVobIndirectPSO.Get();
     Rhi::PipelineState* opaquePso = gbuf
-        ? OpaqueGBufPick( wp.DepthPrepassVobGBufPSO.Get(), wp.DepthPrepassVobGBufPSOPull.Get(), nullptr,
-                          wp.DepthPrepassVobGBufOpaquePSO.Get(), wp.DepthPrepassVobGBufOpaquePSOPull.Get(), nullptr )
-        : ( wp.DepthPrepassVobNoAlphaPSO ? PullPick( wp.DepthPrepassVobNoAlphaPSO.Get(), wp.DepthPrepassVobNoAlphaPSOPull.Get() ) : clipPso );
+        ? OpaqueGBufPick( wp.DepthPrepassVobGBufPSO.Get(), nullptr,
+                          wp.DepthPrepassVobGBufOpaquePSO.Get(), nullptr )
+        : ( wp.DepthPrepassVobNoAlphaPSO ? wp.DepthPrepassVobNoAlphaPSO.Get() : clipPso );
     const bool splitAlpha = opaquePso != clipPso;
 
     // VOB_CMD_STREAM (vertex pulling): the same split through the stream twins, no per-draw constants; the command
@@ -5804,7 +5750,7 @@ void D3D12GraphicsEngine::DrawVobDepthPrepass() {
     m_CmdList->RSSetViewports( 1, &vp );
     m_CmdList->RSSetScissorRects( 1, &sc );
     m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
-    if ( !BindVobArenaIA( m_CmdList, GetVobInstanceBufferForDraws(), GetVobInstanceBytesForDraws(), 0, &m_Pipelines.World.VobPull ) )
+    if ( !BindVobArena( m_CmdList, GetVobInstanceBufferForDraws(), GetVobInstanceBytesForDraws(), 0, m_Pipelines.World.VobPull ) )
         return;
 
     // One GPU-driven submit over the shared command set BuildVobDrawCommands filled (same set the color pass draws),
@@ -5900,7 +5846,7 @@ XRESULT D3D12GraphicsEngine::DrawVobsInstanced() {
     m_CmdList->RSSetViewports( 1, &vp );
     m_CmdList->RSSetScissorRects( 1, &sc );
     m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
-    if ( !BindVobArenaIA( m_CmdList, GetVobInstanceBufferForDraws(), GetVobInstanceBytesForDraws(), 0, &m_Pipelines.World.VobPull ) )
+    if ( !BindVobArena( m_CmdList, GetVobInstanceBufferForDraws(), GetVobInstanceBytesForDraws(), 0, m_Pipelines.World.VobPull ) )
         return XR_SUCCESS;
 
     static_assert( sizeof( VS_ExConstantBuffer_Wind ) == 48, "WindCB (b4) layout must match Vob.hlsl's WindCB" );
@@ -6416,12 +6362,12 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         // See DrawDepthPrepass: opaque prefix with no pixel shader (G-buffer: the clip-free twin), alpha-tested
         // suffix with the clipping one.
         const D3D12PipelineState::SkeletalPipeline& sp = m_Pipelines.Skeletal;
-        Rhi::PipelineState* const clipPso = skelGbuf ? PullPick( sp.DepthPrepassGBufPSO.Get(), sp.DepthPrepassGBufPSOPull.Get() )
-                                                     : PullPick( sp.DepthPrepassPSO.Get(), sp.DepthPrepassPSOPull.Get() );
+        Rhi::PipelineState* const clipPso = skelGbuf ? sp.DepthPrepassGBufPSO.Get()
+                                                     : sp.DepthPrepassPSO.Get();
         Rhi::PipelineState* const opaquePso = skelGbuf
-            ? OpaqueGBufPick( sp.DepthPrepassGBufPSO.Get(), sp.DepthPrepassGBufPSOPull.Get(), nullptr,
-                              sp.DepthPrepassGBufOpaquePSO.Get(), sp.DepthPrepassGBufOpaquePSOPull.Get(), nullptr )
-            : ( sp.DepthPrepassNoAlphaPSO ? PullPick( sp.DepthPrepassNoAlphaPSO.Get(), sp.DepthPrepassNoAlphaPSOPull.Get() ) : clipPso );
+            ? OpaqueGBufPick( sp.DepthPrepassGBufPSO.Get(), nullptr,
+                              sp.DepthPrepassGBufOpaquePSO.Get(), nullptr )
+            : ( sp.DepthPrepassNoAlphaPSO ? sp.DepthPrepassNoAlphaPSO.Get() : clipPso );
         const bool splitAlpha = opaquePso != clipPso;
         // SKEL_CMD_STREAM twins: draw-only commands, the per-draw data from the command stream (slot 2).
         Rhi::PipelineState* const streamClip = skelGbuf ? sp.DepthPrepassGBufPSOStream.Get() : sp.DepthPrepassPSOStream.Get();
@@ -6473,12 +6419,12 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         // See DrawDepthPrepass: opaque prefix with no pixel shader (G-buffer: the clip-free twin), alpha-tested
         // suffix with the clipping one.
         const D3D12PipelineState::WorldPipeline& wp = m_Pipelines.World;
-        Rhi::PipelineState* const clipPso = attachGbuf ? PullPick( wp.DepthPrepassVobAttachGBufPSO.Get(), wp.DepthPrepassVobAttachGBufPSOPull.Get() )
-                                                       : PullPick( wp.DepthPrepassVobAttachPSO.Get(), wp.DepthPrepassVobAttachPSOPull.Get() );
+        Rhi::PipelineState* const clipPso = attachGbuf ? wp.DepthPrepassVobAttachGBufPSO.Get()
+                                                       : wp.DepthPrepassVobAttachPSO.Get();
         Rhi::PipelineState* const opaquePso = attachGbuf
-            ? OpaqueGBufPick( wp.DepthPrepassVobAttachGBufPSO.Get(), wp.DepthPrepassVobAttachGBufPSOPull.Get(), nullptr,
-                              wp.DepthPrepassVobAttachGBufOpaquePSO.Get(), wp.DepthPrepassVobAttachGBufOpaquePSOPull.Get(), nullptr )
-            : ( wp.DepthPrepassVobAttachNoAlphaPSO ? PullPick( wp.DepthPrepassVobAttachNoAlphaPSO.Get(), wp.DepthPrepassVobAttachNoAlphaPSOPull.Get() ) : clipPso );
+            ? OpaqueGBufPick( wp.DepthPrepassVobAttachGBufPSO.Get(), nullptr,
+                              wp.DepthPrepassVobAttachGBufOpaquePSO.Get(), nullptr )
+            : ( wp.DepthPrepassVobAttachNoAlphaPSO ? wp.DepthPrepassVobAttachNoAlphaPSO.Get() : clipPso );
         const bool attachSplit = opaquePso != clipPso;
         // VOB_CMD_STREAM: per-draw data from the attachment list itself (vertex slot 2), draw-only signature.
         Rhi::PipelineState* const streamClip = attachGbuf ? wp.DepthPrepassVobAttachGBufPSOStream.Get() : wp.DepthPrepassVobAttachPSOStream.Get();
@@ -6499,7 +6445,7 @@ void D3D12GraphicsEngine::DrawSkeletalDepthPrepass() {
         m_CmdList->RSSetViewports( 1, &vp );
         m_CmdList->RSSetScissorRects( 1, &sc );
         m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
-        BindAttachArenaIA( m_CmdList, &m_Pipelines.World.VobPull );
+        BindAttachArena( m_CmdList, m_Pipelines.World.VobPull );
         BindVobCmdStream( m_AttachDrawArgs[m_FrameIndex].Get() );
         if ( !attachSplit ) {
             m_CmdList->ExecuteIndirect( sig, m_AttachDrawCount, m_AttachDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
@@ -6596,7 +6542,7 @@ void D3D12GraphicsEngine::DrawSkeletalColor() {
         m_CmdList->RSSetScissorRects( 1, &sc );
         m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
         // Draw-only commands into the arena; each one's { normal, ORM, diffuse } material from the command stream.
-        BindAttachArenaIA( m_CmdList, &m_Pipelines.World.VobPull );
+        BindAttachArena( m_CmdList, m_Pipelines.World.VobPull );
         BindVobCmdStream( m_AttachDrawArgs[m_FrameIndex].Get() );
         m_CmdList->ExecuteIndirect( m_VobDrawOnlyCmdSig.Get(), m_AttachDrawCount,
             m_AttachDrawArgs[m_FrameIndex].Get(), offsetof( VobDrawCommand, Draw ), nullptr, 0 );

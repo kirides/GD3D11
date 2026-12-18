@@ -1163,7 +1163,6 @@ private:
     // World tessellation latch (OnStartWorldRendering): main-view world prepass + lit opaque pass use the patch PSOs.
     bool m_WorldTessActive = false;
     Rhi::PipelineState* WorldTessPick( Rhi::PipelineState* flat, Rhi::PipelineState* tess ) const { return m_WorldTessActive && tess ? tess : flat; }
-    Rhi::PipelineState* PullPick( Rhi::PipelineState* ia, Rhi::PipelineState* pulled ) const { return m_VertexPullWorld && pulled ? pulled : ia; }
     /** Whether the GPU world's pulled draws may take the WORLD_CMD_STREAM pipelines (include/WorldCmdStream.hlsl)
         this frame, given they exist: no per-draw constants, the command buffer as instance stream 1. */
     bool WorldCmdStreamAllowed() const { return m_VertexPullWorld && m_WorldCmdSig; }
@@ -1182,20 +1181,20 @@ private:
     static void SetWorldCommandIndices( WorldDrawCommand* cmds, UINT count ) {
         for ( UINT i = 0; i < count; ++i ) cmds[i].Draw.StartInstanceLocation = i;
     }
-    /** The opaque twin of a G-buffer prepass PSO, picked IA / pulled / tessellated exactly like PullPick + WorldTessPick
-        pick the clipping one (`clip*`); the clipping PSO itself when that twin is missing or -GPUCLIPOPAQUEGBUF is set. */
-    Rhi::PipelineState* OpaqueGBufPick( Rhi::PipelineState* clipIa, Rhi::PipelineState* clipPull, Rhi::PipelineState* clipTess,
-                                        Rhi::PipelineState* opIa, Rhi::PipelineState* opPull, Rhi::PipelineState* opTess ) const {
-        Rhi::PipelineState* clip = WorldTessPick( PullPick( clipIa, clipPull ), clipTess );
-        Rhi::PipelineState* op = ( clip && clip == clipTess ) ? opTess : ( clip && clip == clipPull ) ? opPull : opIa;
+    /** The opaque twin of a G-buffer prepass PSO, picked flat / tessellated exactly like WorldTessPick picks the clipping
+        one (`clip*`); the clipping PSO itself when that twin is missing or -GPUCLIPOPAQUEGBUF is set. */
+    Rhi::PipelineState* OpaqueGBufPick( Rhi::PipelineState* clipFlat, Rhi::PipelineState* clipTess,
+                                        Rhi::PipelineState* opFlat, Rhi::PipelineState* opTess ) const {
+        Rhi::PipelineState* clip = WorldTessPick( clipFlat, clipTess );
+        Rhi::PipelineState* op = ( clip && clip == clipTess ) ? opTess : opFlat;
         return op && !GpuDebug::ClipOpaqueGBuf() ? op : clip;
     }
-    /** Sets b9 { world VB heap index, no VOB info } of the root signature's `rootParam`; no-op while the frame is on the IA path. */
+    /** Sets b9 { world VB heap index, no VOB info } of the root signature's `rootParam`; no-op without a world (m_VertexPullWorld). */
     void BindWorldPull( D3D12CmdList& cmdList, UINT rootParam ) const;
-    /** Sets the stream-table base (b11 of the Skeletal/GhostSkeletal root signatures) at `rootParam`; no-op while the frame is on the IA path. */
+    /** Sets the stream-table base (b11 of the Skeletal/GhostSkeletal root signatures) at `rootParam`; no-op without a world. */
     void BindSkelPull( D3D12CmdList& cmdList, UINT rootParam ) const;
-    /** Binds one grass box's mesh VB (slot 0) and 64 B matrix stream (slot 1): as the IA vertex buffers, or (`pulled`) as the t7/t8 root SRVs at `rootParam`/+1 (offset 0). */
-    void BindGrassBuffers( D3D12CmdList& cmdList, bool pulled, UINT rootParam, const D3D12_VERTEX_BUFFER_VIEW& mesh, const D3D12_VERTEX_BUFFER_VIEW& instances ) const;
+    /** Binds one grass box's mesh VB and 64 B matrix stream as the t7/t8 root SRVs at `rootParam`/+1 (offset 0). */
+    static void BindGrassBuffers( D3D12CmdList& cmdList, UINT rootParam, const D3D12_VERTEX_BUFFER_VIEW& mesh, const D3D12_VERTEX_BUFFER_VIEW& instances );
     /** The pulled VOB draw bind: b9 { stream base, instance stride | VB stream offset << 16 } and `instances` as the t6 root SRV (buffer start). */
     void BindVobPull( D3D12CmdList& cmdList, const D3D12PipelineState::VobPullRoots& pull, Rhi::Resource* instances, UINT instanceStride,
         bool attachArena ) const;
@@ -1227,15 +1226,14 @@ private:
     // Re-uploads the arena ranges of animated static VOBs (.MMS morph meshes) from their own vertex buffers.
     // Runs right after DispatchMorphFold, which is what produces this frame's deformed vertices.
     void RefreshDynamicVobArena();
-    /** The one bind every instanced-VOB ExecuteIndirect needs: the mega-buffers on slot 0 / the index
-        stream, and `instances` (the per-instance VobInstanceInfo stream this pass draws from — the raw
-        upload ring for the shadow/rain passes, the GPU-compacted buffer for a culled main view) on slot 1.
-        While the frame is vertex-pulled (m_VertexPullWorld) the vertex slots are not bound; `pull` (the root signature's
-        VobPullRoots) then gets the b9 stream info and `instances` as a root SRV at its start, which is what the
-        commands' element indices address. Returns false when the arena holds nothing, in which case the caller must
-        not submit: its commands would index a buffer that doesn't exist. instanceStride 0 = VobInstanceStride(). */
-    bool BindVobArenaIA( D3D12CmdList& cmdList, Rhi::Resource* instances, UINT instanceBytes, UINT instanceStride = 0,
-        const D3D12PipelineState::VobPullRoots* pull = nullptr );
+    /** The one bind every instanced-VOB ExecuteIndirect needs: the arena index buffer, and for the pulled VS `pull` (the
+        root signature's VobPullRoots) gets the b9 stream info and `instances` (the per-instance VobInstanceInfo stream this
+        pass draws from — the raw upload ring for the shadow/rain passes, the GPU-compacted buffer for a culled main view)
+        as a root SRV at its start, which is what the commands' element indices address. Returns false when the arena
+        holds nothing or there is no world stream table, in which case the caller must not submit: its commands would
+        index a buffer that doesn't exist. instanceStride 0 = VobInstanceStride(). */
+    bool BindVobArena( D3D12CmdList& cmdList, Rhi::Resource* instances, UINT instanceBytes, UINT instanceStride,
+        const D3D12PipelineState::VobPullRoots& pull );
     Microsoft::WRL::ComPtr<Rhi::Resource> m_VobDrawArgs[kBackBufferMax];   // main-view (prepass+color share it)
     uint8_t* m_VobDrawArgsPtr[kBackBufferMax] = {};
     UINT m_VobDrawCount = 0;                          // commands built this frame (shared by both main-view VOB passes)
@@ -1375,10 +1373,10 @@ private:
     UINT m_AttachOpaqueDrawCount = 0;                // alpha-test partition — see m_WorldOpaqueDrawCount
     unsigned int m_SkeletalDrawnTriangles = 0;       // triangles in this frame's skeletal+attachment command set (stats)
     bool m_SkeletalDrawArgsOverflowLogged = false;
-    /** Binds the skeletal arena's indices and the skeletal ring at root parameter `skelDataParam`, plus the posed skinned
-        streams on slots 0/1 on the IA path. While the frame is vertex-pulled the streams come from the stream table instead:
-        `pullParam` (the root signature's b11 stream-base constant) is set. False (and nothing bound) when there is nothing to draw from yet. */
-    bool BindSkinnedGeometry( D3D12CmdList& cmdList, UINT skelDataParam, UINT pullParam = UINT_MAX );
+    /** Binds the skeletal arena's indices and the skeletal ring at root parameter `skelDataParam`; the posed skinned streams
+        come from the stream table, whose base goes to `pullParam` (the root signature's b11 constant). False (and nothing
+        bound) when there is nothing to draw from yet or no world stream table. */
+    bool BindSkinnedGeometry( D3D12CmdList& cmdList, UINT skelDataParam, UINT pullParam );
 
     // ---- Compute skinning (D3D12Skinning.cpp, Shaders/D3D12/SkinVertices.hlsl) ----------------------------------
     // PrepareFrameSkeletals reserves each prepared sub-mesh a range of the two posed streams (ReserveSkinned,
@@ -1403,8 +1401,8 @@ private:
     D3D12_VERTEX_BUFFER_VIEW SkinnedPosUvView() const;
     /** Resting state of the two posed streams: vertex input, and a VS reading them through the stream table. */
     static constexpr D3D12_RESOURCE_STATES kSkinnedRead = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    /** Binds the attachment arena on slot 0/the index stream and the whole VOB instance ring on slot 1 (BindVobArenaIA's `pull` rules). */
-    bool BindAttachArenaIA( D3D12CmdList& cmdList, const D3D12PipelineState::VobPullRoots* pull = nullptr );
+    /** Binds the attachment arena's index buffer and the whole VOB instance ring for the pulled VS (BindVobArena's rules). */
+    bool BindAttachArena( D3D12CmdList& cmdList, const D3D12PipelineState::VobPullRoots& pull );
     /** Direct draws on m_CmdList (ghosts, item previews): bind one mesh out of its arena, requesting it on
         first sight. False until a flush has uploaded it; on true, `draw` holds the mesh's draw arguments. */
     /** `pulled`: the VS reads the arena vertices itself (b10.y = draw.BaseVertexLocation), so no vertex buffer is bound. */
@@ -2839,7 +2837,6 @@ private:
     // alpha. The root sig, shaders, fixed lit PSO, and per-BlendKey transparent PSO cache now live in
     // m_Pipelines.Decal. The shared unit-quad VB + per-frame instance ring stay here (GPU resources).
     Microsoft::WRL::ComPtr<Rhi::Resource> m_DecalQuadVB;          // shared unit quad (6 verts), static
-    D3D12_VERTEX_BUFFER_VIEW m_DecalQuadVBV = {};
     Microsoft::WRL::ComPtr<Rhi::Resource> m_DecalInstanceBuffer[kBackBufferMax]; // persistently-mapped upload ring
     uint8_t* m_DecalInstanceBufferPtr[kBackBufferMax] = {};
     UINT m_DecalInstanceBufferCapacity = 0;

@@ -66,8 +66,16 @@ the engine call into it.
   `include/WorldCmdStream.hlsl`; `VobCmdStream.hlsl` / `SkelCmdStream.hlsl` follow it, and so do the lit and tessellated
   world passes (`WORLD_CMD_FULL`, `WORLD_CMD_CP`) and all point-light cube casters (`CUBE_CMD_STREAM` in PointShadow.hlsl, GPU-built and the CPU ring of skinned/attachment
   casters). There is no constant-argument fallback any more: D3D12 and Vulkan create draw-only (or dispatch-only)
-  signatures only (the Vulkan RHI rejects anything else), and vertex pulling is required (no `[Debug] VertexPulling`).
-  A new indirect draw must use a draw-only signature plus a command stream.
+  signatures only (the Vulkan RHI rejects anything else). A new indirect draw must use a draw-only signature plus a
+  command stream.
+- **Vertex pulling is the only path** for the world family (world, water, sky dome, grass, VOBs and attachments from
+  the arenas, skinned bodies, ghosts, particles, decals, every shadow caster): the VSs read vertices through the
+  stream table (`include/WorldVertexPull.hlsl`, `VobVertexPull.hlsl`, `SkinnedVertexPull.hlsl`) or root SRVs, and
+  their PSOs have no input layout. There are no input-assembler twins and no `PullPick`. `m_VertexPullWorld` now only
+  means "this frame has a world VB in the stream table"; passes that need it skip without it. What still uses the
+  input assembler draws its own per-mesh VB: blended VOBs (`World.VobAlphaVsBlob`), the per-mesh point-light VOB
+  caster (`VSCubeVob`), inventory items, previews, UI, video, lines and quad marks. Vulkan floor: 1.3 plus the
+  zero vertex-attribute divisor (1.4 core or `VK_KHR/EXT_vertex_attribute_divisor`).
 - Visibility buffer (`[Display] VisibilityBuffer`, restart): R32G32_UINT draw key (`kind<<28 | cmd index`) +
   primitive. The resolve (`VisBufferResolve`) is opt-in. Tessellated world, grass, decals, water and blended
   geometry stay forward. Editor picking reads the vis buffer back.

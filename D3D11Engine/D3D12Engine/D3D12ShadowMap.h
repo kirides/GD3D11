@@ -123,22 +123,22 @@ public:
     // The rain shadowmap (D3D12Rain.cpp) renders its own single-slice depth map with the same normal-Z
     // caster state, so it reuses these PSOs rather than duplicating them — the VOB one likewise submits
     // through the engine's shared VOB command signature, so the two passes are byte-compatible.
-    Rhi::PipelineState* GetWorldCasterPSO() const;   // the pulled twin while the frame's world mesh is pulled
-    Rhi::PipelineState* GetVobIndirectCasterPSO() const;   // ...likewise for the VOB / attachment arena casters
+    Rhi::PipelineState* GetWorldCasterPSO() const { return m_CasterWorldPSO.Get(); }
+    Rhi::PipelineState* GetVobIndirectCasterPSO() const { return m_CasterVobIndirectPSO.Get(); }
     // ...and their no-pixel-shader twins, for the leading opaque run of a partitioned caster command set.
     // Null when PSO creation failed, in which case the caller submits everything through the clipping PSO.
-    Rhi::PipelineState* GetWorldCasterNoAlphaPSO() const;
+    Rhi::PipelineState* GetWorldCasterNoAlphaPSO() const { return m_CasterWorldNoAlphaPSO.Get(); }
     /** CULL_NONE, no-PS world caster for MaterialInfo::MT_SunBlocker shells (null if it failed to build). */
     Rhi::PipelineState* GetWorldCasterTwoSidedPSO() const { return m_CasterWorldTwoSidedPSO.Get(); }
-    Rhi::PipelineState* GetVobIndirectCasterNoAlphaPSO() const;
+    Rhi::PipelineState* GetVobIndirectCasterNoAlphaPSO() const { return m_CasterVobIndirectNoAlphaPSO.Get(); }
     // The command-stream casters (include/WorldCmdStream.hlsl, VobCmdStream.hlsl), for the rain map too.
     /** Whether VOB caster lists draw through the VOB_CMD_STREAM twins this frame (StartInstanceLocation = command index). */
     bool VobStreamCasters() const;
     Rhi::PipelineState* GetVobCasterStreamPSO( bool noAlpha ) const { return noAlpha ? m_CasterVobNoAlphaPSOStream.Get() : m_CasterVobPSOStream.Get(); }
     /** The GPU world's WORLD_CMD_STREAM casters; null when unavailable. */
     Rhi::PipelineState* GetWorldCasterStreamPSO( bool noAlpha ) const { return noAlpha ? m_CasterWorldNoAlphaPSOStream.Get() : m_CasterWorldPSOStream.Get(); }
-    Rhi::PipelineState* GetVobAttachCasterPSO() const;
-    Rhi::PipelineState* GetVobAttachCasterNoAlphaPSO() const;
+    Rhi::PipelineState* GetVobAttachCasterPSO() const { return m_CasterVobAttachPSO.Get(); }
+    Rhi::PipelineState* GetVobAttachCasterNoAlphaPSO() const { return m_CasterVobAttachNoAlphaPSO.Get(); }
 
     // ---- Per-cascade caster records, filled by the engine's shared collectors ----
     // The skeletal/attachment records are written by D3D12GraphicsEngine::PrepareFrameSkeletals (multi-cascade
@@ -165,22 +165,16 @@ private:
     UINT m_SrvSlot = UINT_MAX;         // R32_FLOAT Texture2DArray SRV (all cascades), bound by the lit passes
     bool m_InPixelState = false;       // DEPTH_WRITE (casters write) <-> PIXEL_SHADER_RESOURCE (lit reads)
 
-    // Caster PSOs. All reuse the depth-prepass VS blobs (m_Pipelines.World/Skeletal.DepthPrepass*) with a
+    // Caster PSOs. All reuse the vertex-pulled depth-prepass VS blobs (m_Pipelines.World/Skeletal/Grass) with a
     // normal-Z, front-cull, depth-biased state and a void PS (PSShadowClip, alpha-clip only), fed the
     // per-cascade light view-proj instead of the camera's.
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterWorldPSO;
     Microsoft::WRL::ComPtr<ID3DBlob>            m_CasterPsBlob;
-    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobPSO;
-    Microsoft::WRL::ComPtr<ID3DBlob>            m_CasterVobPsBlob;
-    // Bindless-diffuse VOB caster (PSShadowClipBindless): lets a cascade's instanced-VOB casters submit as one
-    // ExecuteIndirect through the engine's VOB command signature.
+    // Bindless-diffuse VOB caster (PSShadowClipBindless) over the VOB arena, through the engine's VOB command signature.
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobIndirectPSO;
-    // Node-attachment variant (VSDepthAttach: Fatness/Scaling inflate instead of wind — needs NORMAL in the
-    // layout). Reuses m_CasterVobPsBlob.
+    // Node-attachment variant (VSDepthAttach: Fatness/Scaling inflate instead of wind).
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobAttachPSO;
-    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterSkeletalPSO;
-    Microsoft::WRL::ComPtr<ID3DBlob>            m_CasterSkeletalPsBlob;
-    // NO-PIXEL-SHADER caster twins (`PS = {}`) of the four above. A caster whose diffuse has no alpha channel
+    // NO-PIXEL-SHADER caster twins (`PS = {}`) of the ones above. A caster whose diffuse has no alpha channel
     // cannot be clipped by PSShadowClip's `clip(a - 0.5)` — binding a PS that merely *might* discard costs the
     // whole draw the hardware's double-rate depth-only path, over three cascades plus the rain map plus the
     // point-shadow cubes. Every caster list is partitioned opaque-first so each pass can submit the leading
@@ -189,29 +183,19 @@ private:
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterWorldNoAlphaPSO;
     // CULL_NONE twin of m_CasterWorldNoAlphaPSO for the SUN_BLOCKER shells (MaterialInfo::MT_SunBlocker).
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterWorldTwoSidedPSO;
-    // [Debug] VertexPulling A/B twins of the two world casters (World.DepthPrepassVsBlobPull, no input layout).
-    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterWorldPSOPull, m_CasterWorldNoAlphaPSOPull;
-    // WORLD_CMD_STREAM twins of the pulled world casters (World.DepthPrepassPSOStream); the GPU world's cascades
+    // WORLD_CMD_STREAM twins of the world casters (World.DepthPrepassPSOStream); the GPU world's cascades
     // draw through them with the draw-only signature. Null keeps the b6 root constants.
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterWorldPSOStream, m_CasterWorldNoAlphaPSOStream;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobIndirectNoAlphaPSO;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobAttachNoAlphaPSO;
-    // ...and of the VOB / attachment casters (World.DepthPrepassVob[Attach]VsBlobPull, no input layout).
-    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobIndirectPSOPull, m_CasterVobIndirectNoAlphaPSOPull;
-    // VOB_CMD_STREAM twins of the pulled VOB casters (World.DepthPrepassVobIndirectPSOStream): the cascades' CPU and
+    // VOB_CMD_STREAM twins of the VOB casters (World.DepthPrepassVobIndirectPSOStream): the cascades' CPU and
     // GPU scene lists draw through them with the draw-only signature (VobStreamCasters). Null keeps the root constants.
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobPSOStream, m_CasterVobNoAlphaPSOStream;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobAttachPSOStream, m_CasterVobAttachNoAlphaPSOStream;   // ...for node attachments
-    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterVobAttachPSOPull, m_CasterVobAttachNoAlphaPSOPull;
-    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterSkeletalNoAlphaPSO;
-    // [Debug] VertexPulling A/B twins of the two skeletal casters (Skeletal.DepthPrepassVsBlobPull).
-    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterSkeletalPSOPull, m_CasterSkeletalNoAlphaPSOPull;
-    // SKEL_CMD_STREAM twins (draw-only commands, include/SkelCmdStream.hlsl).
+    // Skinned bodies: SKEL_CMD_STREAM only (draw-only commands, include/SkelCmdStream.hlsl).
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterSkeletalPSOStream, m_CasterSkeletalNoAlphaPSOStream;
     // CULL_NONE (not front-cull): grass cards are thin double-sided planes, matching Grass.PSO's own culling.
-    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterGrassPSO;
-    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterGrassPSOPull;   // [Debug] VertexPulling A/B twin (Grass.DepthVsBlobPull)
-    Microsoft::WRL::ComPtr<ID3DBlob>            m_CasterGrassVsBlob;   // VSDepth (Vegetation.hlsl)
+    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_CasterGrassPSO;   // Grass.DepthVsBlob (VSDepth, pulled)
     Microsoft::WRL::ComPtr<ID3DBlob>            m_CasterGrassPsBlob;   // PSShadowClip (Vegetation.hlsl)
 
     DirectX::XMFLOAT4X4 m_CascadeViewProj[kShadowCascades] = {};   // light-space view*proj per cascade (this frame)

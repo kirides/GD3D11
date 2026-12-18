@@ -1031,8 +1031,8 @@ void D3D12GraphicsEngine::RecordRainShadowmap( D3D12CmdList& cmdList ) {
         cmdList->SetGraphicsRoot32BitConstants( 11, 12, &m_WindBuffer, 0 );   // b4 frame-global wind baseline
         // One IA bind for the pass: the VOB mega-buffers + the shadow instance ring this pass' UploadVobs
         // slot wrote into (CPU-culled, never compacted — StartInstanceLocation is the command's index).
-        BindVobArenaIA( cmdList, m_ShadowVobInstanceBuffer[m_FrameIndex].Get(),
-            m_ShadowInstanceSliceCapacity * kShadowInstanceRingSlots, 0, &m_Pipelines.World.VobPull );
+        BindVobArena( cmdList, m_ShadowVobInstanceBuffer[m_FrameIndex].Get(),
+            m_ShadowInstanceSliceCapacity * kShadowInstanceRingSlots, 0, m_Pipelines.World.VobPull );
         BindVobCmdStream( cmdList, m_RainVobDrawArgs[m_FrameIndex].Get(), 0 );
         if ( m_RainVobOpaqueDrawCount > 0 ) {
             cmdList->ExecuteIndirect( sig, m_RainVobOpaqueDrawCount, m_RainVobDrawArgs[m_FrameIndex].Get(), off, nullptr, 0 );
@@ -1058,7 +1058,7 @@ void D3D12GraphicsEngine::RecordRainShadowmap( D3D12CmdList& cmdList ) {
         cmdList->SetGraphicsRoot32BitConstants( 0, 16, &m_RainShadowViewProj, 0 );
         cmdList->SetGraphicsRoot32BitConstants( 11, 12, &m_WindBuffer, 0 );
         const D3D12GpuScene& scene = *m_GpuScene;
-        if ( BindVobArenaIA( cmdList, scene.CasterInstances(), scene.CasterInstanceBytes(), D3D12GpuScene::kCasterInstanceStride, &m_Pipelines.World.VobPull ) ) {
+        if ( BindVobArena( cmdList, scene.CasterInstances(), scene.CasterInstanceBytes(), D3D12GpuScene::kCasterInstanceStride, m_Pipelines.World.VobPull ) ) {
             DrawGpuSceneCasters( cmdList, D3D12GpuScene::kCasterViewRain, false );
             cmdList->SetPipelineState( m_ShadowMap.GetVobCasterStreamPSO( false ) );
             DrawGpuSceneCasters( cmdList, D3D12GpuScene::kCasterViewRain, true );

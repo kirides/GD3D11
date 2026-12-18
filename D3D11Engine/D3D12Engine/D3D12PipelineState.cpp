@@ -50,19 +50,6 @@ namespace {
         k |= (static_cast<uint32_t>(d.DepthBufferCompareFunc) & 0x0F) << 2;
         return k;
     }
-
-    // The decal input layout is shared by the lit + every transparent PSO: slot 0 = the unit quad
-    // (POSITION @0, TEXCOORD0 @12, stride 20), slot 1 = per-instance DecalInstanceInfo (world rows
-    // @0/16/32/48, color @64, stride 80). Duplicated from the engine TU (internal linkage, no ODR concern).
-    const D3D12_INPUT_ELEMENT_DESC kDecalInputLayout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "INSTANCE_WORLD_MATRIX", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1,  0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WORLD_MATRIX", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WORLD_MATRIX", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WORLD_MATRIX", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 48, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_COLOR",        0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 64, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-    };
 }
 
 bool D3D12PipelineState::Init( Rhi::Device* device, D3D12ShaderBackend* shaders ) {
@@ -71,7 +58,7 @@ bool D3D12PipelineState::Init( Rhi::Device* device, D3D12ShaderBackend* shaders 
     return m_Device != nullptr && m_Shaders != nullptr;
 }
 
-// [Debug] VertexPulling A/B: the pulled VS variants (Shaders/D3D12/include/WorldVertexPull.hlsl).
+// Vertex pulling: every world-family VS reads its vertices through the stream table (Shaders/D3D12/include/WorldVertexPull.hlsl).
 static const D3D_SHADER_MACRO kVertexPullDefines[] = { { "VERTEX_PULL", "1" }, { nullptr, nullptr } };
 // Preview.hlsl's root-signature selectors (include/RootLayout_Passes.hlsli).
 static const D3D_SHADER_MACRO kPreviewGhostDefines[] = { { "PREVIEW_GHOST", "1" }, { nullptr, nullptr } };
@@ -142,15 +129,6 @@ static void SetGBufTargets( Rhi::GraphicsPipelineStateDesc& pso, bool visBuffer,
     if ( visBuffer && !velocity ) pso.BlendState.RenderTarget[0].RenderTargetWriteMask = 0;
 }
 
-void D3D12PipelineState::CreatePullTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* pulledVs, Rhi::PipelineState** out, const char* what ) {
-    desc.InputLayout = { nullptr, 0 };
-    if ( pulledVs ) desc.VS = { pulledVs->GetBufferPointer(), pulledVs->GetBufferSize() };
-    if ( !pulledVs || FAILED( m_Device->CreateGraphicsPipelineState( &desc, out ) ) ) {
-        Logging::Wrn( "D3D12: vertex-pulling PSO unavailable ({}); geometry stays on the input assembler.", what );
-        VertexPullFailed = true;
-    }
-}
-
 bool D3D12PipelineState::CompileWorldStream( const char* entry, const char* model, bool vis, Microsoft::WRL::ComPtr<ID3DBlob>& out,
                                              D3D12_SHADER_VISIBILITY visibility, bool vob, const char* fileOverride ) {
     const char* file = fileOverride ? fileOverride : vob ? "Vob.hlsl" : "DepthPrepass.hlsl";
@@ -206,32 +184,25 @@ void D3D12PipelineState::CreateSkelStreamTwin( Rhi::GraphicsPipelineStateDesc de
     }
 }
 
-void D3D12PipelineState::CreateOpaqueGBufTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* ps, ID3DBlob* pulledVs,
-                                               Rhi::PipelineState** ia, Rhi::PipelineState** pulled, const char* what ) {
+void D3D12PipelineState::CreateOpaqueGBufTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* ps, Rhi::PipelineState** out, const char* what ) {
     if ( !ps ) return;
     desc.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
-    if ( FAILED( m_Device->CreateGraphicsPipelineState( &desc, ia ) ) ) {
+    if ( FAILED( m_Device->CreateGraphicsPipelineState( &desc, out ) ) ) {
         Logging::Wrn( "D3D12: opaque G-buffer prepass PSO unavailable ({}); the clipping one draws opaque geometry too.", what );
-        *ia = nullptr;
-        return;
-    }
-    if ( !pulledVs ) return;
-    desc.InputLayout = { nullptr, 0 };
-    desc.VS = { pulledVs->GetBufferPointer(), pulledVs->GetBufferSize() };
-    if ( FAILED( m_Device->CreateGraphicsPipelineState( &desc, pulled ) ) ) {
-        Logging::Wrn( "D3D12: pulled opaque G-buffer prepass PSO unavailable ({}).", what );
-        *pulled = nullptr;
+        *out = nullptr;
     }
 }
 
-// Records the outcome of a pulled Vob.hlsl VS compile and validates it against the World root signature; a failure keeps the frame on the IA.
-bool D3D12PipelineState::VobPullCompiled( bool compiled, const Microsoft::WRL::ComPtr<ID3DBlob>& blob, const char* name ) {
-    if ( !compiled ) {
-        VertexPullFailed = true;
+// Compiles a vertex-pulled world-family VS (`file`:`entry`) and validates it against the World root signature.
+bool D3D12PipelineState::CompileWorldPullVs( const char* file, const char* entry, const D3D_SHADER_MACRO* defines, Microsoft::WRL::ComPtr<ID3DBlob>& out ) {
+    if ( !m_Shaders->CompileFromFile( file, entry, Shadermodel_VS, out.ReleaseAndGetAddressOf(), defines ) ) {
+        out.Reset();
         return false;
     }
-    if ( D3D12RootLayout* layout = GetLayout( "World" ) )
-        layout->ValidateShaders( { { blob.Get(), name, D3D12_SHADER_VISIBILITY_VERTEX } } );
+    if ( D3D12RootLayout* layout = GetLayout( "World" ) ) {
+        const std::string name = std::string( file ) + ":" + entry;
+        layout->ValidateShaders( { { out.Get(), name.c_str(), D3D12_SHADER_VISIBILITY_VERTEX } } );
+    }
     return true;
 }
 
@@ -407,12 +378,10 @@ bool D3D12PipelineState::CreateWorld() {
         return false;
     World.RootSig = rs.RootSig();
 
-    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSMain", Shadermodel_VS, World.VsBlob.ReleaseAndGetAddressOf() ) ) {
+    // Vertex pulling: the world VB is read through the stream table (include/WorldVertexPull.hlsl), no input layout.
+    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSMain", Shadermodel_VS, World.VsBlob.ReleaseAndGetAddressOf(), kVertexPullDefines ) ) {
         return false;
     }
-    VertexPullFailed = false;
-    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSMain", Shadermodel_VS, World.VsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
-        VertexPullFailed = true;
     if ( !m_Shaders->CompileFromFile( "World.hlsl", "PSMain", Shadermodel_PS, World.PsBlob.ReleaseAndGetAddressOf() ) ) {
         return false;
     }
@@ -434,38 +403,16 @@ bool D3D12PipelineState::CreateWorld() {
 
     rs.ValidateShaders( {
         { World.VsBlob.Get(),        "World.hlsl:VSMain",     D3D12_SHADER_VISIBILITY_VERTEX },
-        { World.VsBlobPull.Get(),    "World.hlsl:VSMain[pull]", D3D12_SHADER_VISIBILITY_VERTEX },
         { World.PsBlob.Get(),        "World.hlsl:PSMain",     D3D12_SHADER_VISIBILITY_PIXEL  },
         { World.OpaquePsBlob.Get(),  "World.hlsl:PSMainOpaque", D3D12_SHADER_VISIBILITY_PIXEL },
         { World.QuadMarkVsBlob.Get(),"World.hlsl:VSQuadMark", D3D12_SHADER_VISIBILITY_VERTEX },
         { World.QuadMarkPsBlob.Get(),"World.hlsl:PSQuadMark", D3D12_SHADER_VISIBILITY_PIXEL  },
     } );
 
-    // Bind Position/Normal/Tangent/TexCoord0/Color from the packed 36-byte ExVertexStructGPU via explicit
-    // offsets; uv2 (@28) is still skipped (not read by this PS). TANGENT feeds PerturbNormal's tangent-space
-    // overload (PBRLighting.hlsl) — the real, precomputed MikkTSpace basis D3D11's PS_Diffuse.hlsl uses via
-    // VS_ExPacked, instead of the screen-space ddx/ddy CotangentFrame fallback, which degenerates (ill-
-    // conditioned T/B, rsqrt blow-up) at grazing view angles across near-planar sun-facing ground — see
-    // World.hlsl's VSMain/PSMain for the decode + call site.
-    //   Position float3   @ 0
-    //   Normal   i16x2    @12   (octahedral, world-space)
-    //   Tangent  R10G10B10A2 @16   (xyz unit tangent, w = handedness; world-space, matches Normal)
-    //   TexCoord float2   @20
-    //   [TexCoord2 half2  @28]                              (skipped)
-    //   Color    R8G8B8A8 @32
-    const D3D12_INPUT_ELEMENT_DESC layout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT,     0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "NORMAL",   0, DXGI_FORMAT_R16G16_SNORM,        0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },  // octahedral, world-space
-        { "TANGENT",  0, DXGI_FORMAT_R10G10B10A2_UNORM,   0, 16, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,        0, 20, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "DIFFUSE",  0, DXGI_FORMAT_R8G8B8A8_UNORM,      0, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-    };
-
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = World.RootSig.Get();
     pso.VS = { World.VsBlob->GetBufferPointer(), World.VsBlob->GetBufferSize() };
     pso.PS = { World.PsBlob->GetBufferPointer(), World.PsBlob->GetBufferSize() };
-    pso.InputLayout = { layout, _countof( layout ) };
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
@@ -500,7 +447,6 @@ bool D3D12PipelineState::CreateWorld() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (world)." );
         return false;
     }
-    CreatePullTwin( pso, World.VsBlobPull.Get(), World.PSOPull.ReleaseAndGetAddressOf(), "world lit" );
 
     // Opaque run: EQUAL is safe because VSMain and the prepass VSs compute a `precise` SV_Position from the same
     // expression. The prepass already cut alpha holes, so no clip and forced early depth.
@@ -511,20 +457,18 @@ bool D3D12PipelineState::CreateWorld() {
         if ( FAILED( device->CreateGraphicsPipelineState( &pso, World.OpaquePSO.ReleaseAndGetAddressOf() ) ) ) {
             Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (world opaque EQUAL) — opaque world draws keep the alpha-test PSO." );
             World.OpaquePSO.Reset();
-        } else {
-            CreatePullTwin( pso, World.VsBlobPull.Get(), World.OpaquePSOPull.ReleaseAndGetAddressOf(), "world opaque" );
         }
     }
 
     // WORLD_CMD_STREAM twins of the lit pass (the GPU world draws them through the draw-only signature).
     World.PSOStream.Reset();
     World.OpaquePSOStream.Reset();
-    if ( World.PSOPull && CompileWorldStream( "VSMain", Shadermodel_VS, false, World.StreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, false, "World.hlsl" )
+    if ( World.PSO && CompileWorldStream( "VSMain", Shadermodel_VS, false, World.StreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, false, "World.hlsl" )
         && CompileWorldStream( "PSMain", Shadermodel_PS, false, World.StreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl" ) ) {
         Rhi::GraphicsPipelineStateDesc lit = pso;
         lit.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
         CreateWorldStreamTwin( lit, World.StreamLitVsBlob.Get(), World.StreamLitPsBlob.Get(), World.PSOStream.ReleaseAndGetAddressOf(), "world lit" );
-        if ( World.OpaquePSOPull && CompileWorldStream( "PSMainOpaque", Shadermodel_PS, false, World.StreamLitOpaquePsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl" ) ) {
+        if ( World.OpaquePSO && CompileWorldStream( "PSMainOpaque", Shadermodel_PS, false, World.StreamLitOpaquePsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl" ) ) {
             lit.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
             CreateWorldStreamTwin( lit, World.StreamLitVsBlob.Get(), World.StreamLitOpaquePsBlob.Get(), World.OpaquePSOStream.ReleaseAndGetAddressOf(), "world opaque" );
         }
@@ -534,7 +478,7 @@ bool D3D12PipelineState::CreateWorld() {
     World.TessVsBlob.Reset();
     World.TessHsBlob.Reset();
     World.TessDsBlob.Reset();
-    if ( !device->GetCaps().Tessellation || VertexPullFailed || !World.OpaquePSO ) {
+    if ( !device->GetCaps().Tessellation || !World.OpaquePSO ) {
         World.TessFailed = true;
     } else if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSWorldTess", Shadermodel_VS, World.TessVsBlob.ReleaseAndGetAddressOf(), kVertexPullDefines )
              || !m_Shaders->CompileFromFile( "World.hlsl", "HSWorldTess", Shadermodel_HS, World.TessHsBlob.ReleaseAndGetAddressOf(), kVertexPullDefines )
@@ -596,7 +540,7 @@ bool D3D12PipelineState::CreateWorldTransparency() {
     rs.AddPerDrawConstants( GdLayout_WorldTransparency::MATERIAL, D3D12_SHADER_VISIBILITY_ALL );   // 2: b6 MaterialCB { normal, orm, diffuse, normalStrength }
     // 3: b4 TransparencyViewCB { float4x4 View } — portal VS only
     rs.AddConstants( 4, 16, D3D12_SHADER_VISIBILITY_VERTEX );
-    // 4: b9 WorldPullCB { world VB heap index } — [Debug] VertexPulling A/B (include/WorldVertexPull.hlsl)
+    // 4: b9 WorldPullCB { world VB heap index } (include/WorldVertexPull.hlsl)
     WorldTransparency.PullRootParam = rs.AddConstants( 9, 2, D3D12_SHADER_VISIBILITY_VERTEX );
 
     // s0 diffuse: same 16x anisotropic wrap sampler the opaque world pass uses.
@@ -611,10 +555,8 @@ bool D3D12PipelineState::CreateWorldTransparency() {
         return false;
     WorldTransparency.RootSig = rs.RootSig();
     WorldTransparency.BlendPipelines.clear();   // built on the old root sig; DepthFillPSO below comes from this cache
-    WorldTransparency.BlendPipelinesPull.clear();
-    WorldTransparency.DepthFillPSOPull.Reset();
 
-    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparent", Shadermodel_VS, WorldTransparency.VsBlob.ReleaseAndGetAddressOf(), kWorldTransparencyDefines ) ) {
+    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparent", Shadermodel_VS, WorldTransparency.VsBlob.ReleaseAndGetAddressOf(), kVertexPullWorldTransparencyDefines ) ) {
         return false;
     }
     if ( !m_Shaders->CompileFromFile( "World.hlsl", "PSTransparent", Shadermodel_PS, WorldTransparency.PsBlob.ReleaseAndGetAddressOf(), kWorldTransparencyDefines ) ) {
@@ -627,7 +569,7 @@ bool D3D12PipelineState::CreateWorldTransparency() {
         Logging::Wrn( "D3D12: PSTransparentFoam failed to compile — waterfall foam falls back to the plain transparent shader." );
         WorldTransparency.FoamPsBlob.Reset();
     }
-    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparentPortal", Shadermodel_VS, WorldTransparency.PortalVsBlob.ReleaseAndGetAddressOf(), kWorldTransparencyDefines )
+    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparentPortal", Shadermodel_VS, WorldTransparency.PortalVsBlob.ReleaseAndGetAddressOf(), kVertexPullWorldTransparencyDefines )
       || !m_Shaders->CompileFromFile( "World.hlsl", "PSTransparentPortal", Shadermodel_PS, WorldTransparency.PortalPsBlob.ReleaseAndGetAddressOf(), kWorldTransparencyDefines ) ) {
         Logging::Wrn( "D3D12: the portal transparency shaders failed to compile — G1 forest portals will not be drawn." );
         WorldTransparency.PortalVsBlob.Reset();
@@ -639,22 +581,14 @@ bool D3D12PipelineState::CreateWorldTransparency() {
     WorldTransparency.EnvRayQuery = device->GetCaps().RayQuery;
     const D3D_SHADER_MACRO envDefines[] = { { "WORLD_TRANSPARENCY", "1" },
         { "RT_TRANSPARENT_REFLECT", WorldTransparency.EnvRayQuery ? "1" : "0" }, { nullptr, nullptr } };
-    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparentEnv", Shadermodel_VS, WorldTransparency.EnvVsBlob.ReleaseAndGetAddressOf(), kWorldTransparencyDefines )
+    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparentEnv", Shadermodel_VS, WorldTransparency.EnvVsBlob.ReleaseAndGetAddressOf(), kVertexPullWorldTransparencyDefines )
       || !m_Shaders->CompileFromFile( "World.hlsl", "PSTransparentEnv", Shadermodel_PS, WorldTransparency.EnvPsBlob.ReleaseAndGetAddressOf(), envDefines ) ) {
         Logging::Wrn( "D3D12: the env-map transparency shaders failed to compile — env-mapped surfaces lose their sheen." );
         WorldTransparency.EnvVsBlob.Reset();
         WorldTransparency.EnvPsBlob.Reset();
     }
 
-    if ( !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparent", Shadermodel_VS, WorldTransparency.VsBlobPull.ReleaseAndGetAddressOf(), kVertexPullWorldTransparencyDefines )
-      || !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparentPortal", Shadermodel_VS, WorldTransparency.PortalVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullWorldTransparencyDefines )
-      || !m_Shaders->CompileFromFile( "World.hlsl", "VSTransparentEnv", Shadermodel_VS, WorldTransparency.EnvVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullWorldTransparencyDefines ) )
-        VertexPullFailed = true;
-
     rs.ValidateShaders( {
-        { WorldTransparency.VsBlobPull.Get(),       "World.hlsl:VSTransparent[pull]",       D3D12_SHADER_VISIBILITY_VERTEX },
-        { WorldTransparency.PortalVsBlobPull.Get(), "World.hlsl:VSTransparentPortal[pull]", D3D12_SHADER_VISIBILITY_VERTEX },
-        { WorldTransparency.EnvVsBlobPull.Get(),    "World.hlsl:VSTransparentEnv[pull]",    D3D12_SHADER_VISIBILITY_VERTEX },
         { WorldTransparency.VsBlob.Get(),       "World.hlsl:VSTransparent",       D3D12_SHADER_VISIBILITY_VERTEX },
         { WorldTransparency.PsBlob.Get(),       "World.hlsl:PSTransparent",       D3D12_SHADER_VISIBILITY_PIXEL  },
         { WorldTransparency.FoamPsBlob.Get(),   "World.hlsl:PSTransparentFoam",   D3D12_SHADER_VISIBILITY_PIXEL  },
@@ -681,14 +615,6 @@ bool D3D12PipelineState::CreateWorldTransparency() {
         Logging::Wrn( "D3D12: failed to create the world-transparency depth-fill pipeline." );
         return false;
     }
-    {
-        const bool prev = VertexPullActive;
-        VertexPullActive = true;   // warm the pulled twins too
-        GetOrCreateWorldTransparencyPipeline( alpha, false );
-        WorldTransparency.DepthFillPSOPull = GetOrCreateWorldTransparencyPipeline( depthOnly, true );
-        VertexPullActive = prev;
-        if ( VertexPullFailed ) WorldTransparency.DepthFillPSOPull.Reset();
-    }
     return true;
 }
 
@@ -696,46 +622,32 @@ Rhi::PipelineState* D3D12PipelineState::GetOrCreateWorldTransparencyPipeline( co
     WorldTransparencyPipeline::EKind kind ) {
     // BlendKey occupies bits 0..28, so the material kind takes 29..30 and the depth-write flag the top bit.
     const uint32_t key = BlendKey( blend ) | (static_cast<uint32_t>(kind) << 29) | (depthWrite ? (1u << 31) : 0u);
-    const bool pulled = VertexPullActive && !VertexPullFailed;   // [Debug] VertexPulling A/B
-    auto& cache = pulled ? WorldTransparency.BlendPipelinesPull : WorldTransparency.BlendPipelines;
+    auto& cache = WorldTransparency.BlendPipelines;
     auto it = cache.find( key );
     if ( it != cache.end() ) return it->second.Get();
     if ( !WorldTransparency.RootSig || !WorldTransparency.VsBlob || !WorldTransparency.PsBlob ) return nullptr;
 
     // Per-kind shader selection; a kind whose blobs failed to compile degrades to the plain variant rather
     // than dropping the geometry (the portal caller checks the blobs itself and skips instead).
-    ID3DBlob* vs = pulled ? WorldTransparency.VsBlobPull.Get() : WorldTransparency.VsBlob.Get();
+    ID3DBlob* vs = WorldTransparency.VsBlob.Get();
     ID3DBlob* ps = WorldTransparency.PsBlob.Get();
     if ( kind == WorldTransparencyPipeline::EKind::Foam && WorldTransparency.FoamPsBlob ) {
         ps = WorldTransparency.FoamPsBlob.Get();
     } else if ( kind == WorldTransparencyPipeline::EKind::Portal
         && WorldTransparency.PortalVsBlob && WorldTransparency.PortalPsBlob ) {
-        vs = pulled ? WorldTransparency.PortalVsBlobPull.Get() : WorldTransparency.PortalVsBlob.Get();
+        vs = WorldTransparency.PortalVsBlob.Get();
         ps = WorldTransparency.PortalPsBlob.Get();
     } else if ( kind == WorldTransparencyPipeline::EKind::Env
         && WorldTransparency.EnvVsBlob && WorldTransparency.EnvPsBlob ) {
-        vs = pulled ? WorldTransparency.EnvVsBlobPull.Get() : WorldTransparency.EnvVsBlob.Get();
+        vs = WorldTransparency.EnvVsBlob.Get();
         ps = WorldTransparency.EnvPsBlob.Get();
     }
 
-    // Same packed 36-byte world vertex the opaque pass consumes; VSTransparent just doesn't read NORMAL/TANGENT.
-    // (Kept as a superset of what the VS declares so the color and depth-fill PSOs are byte-identical apart
-    // from blend/depth state — see the water Z-prepass lesson about ULP-divergent depth.) VS_IN in World.hlsl
-    // (shared by VSTransparent/VSTransparentEnv/VSTransparentPortal) now declares TANGENT — must match or
-    // CreateGraphicsPipelineState fails E_INVALIDARG (signature/layout mismatch).
-    const D3D12_INPUT_ELEMENT_DESC layout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT,   0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "NORMAL",   0, DXGI_FORMAT_R16G16_SNORM,      0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TANGENT",  0, DXGI_FORMAT_R10G10B10A2_UNORM, 0, 16, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,      0, 20, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "DIFFUSE",  0, DXGI_FORMAT_R8G8B8A8_UNORM,    0, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-    };
-
+    // Vertex-pulled: the world VB through the stream table, no input layout.
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = WorldTransparency.RootSig.Get();
     pso.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
     pso.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
-    pso.InputLayout = pulled ? D3D12_INPUT_LAYOUT_DESC{ nullptr, 0 } : D3D12_INPUT_LAYOUT_DESC{ layout, _countof( layout ) };
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
@@ -1022,7 +934,7 @@ bool D3D12PipelineState::CreateGhostSkeletal() {
     // PSGhost shares SampleSkelDiffuse with the lit/prepass/shadow entry points and no skeletal pass needs a
     // diffuse descriptor table any more. PSGhost only reads the diffuse index; the other two ride along.
     rs.AddPerDrawConstants( GdLayout_GhostSkeletal::MATERIAL, D3D12_SHADER_VISIBILITY_PIXEL );
-    // 5: b11 SkelPullCB { stream-table base } for the pulled VSGhost, A/B-only.
+    // 5: b11 SkelPullCB { stream-table base } for the pulled VSGhost.
     GhostSkeletal.PullRootParam = rs.AddConstants( 11, 1, D3D12_SHADER_VISIBILITY_VERTEX );
     rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
 
@@ -1031,40 +943,23 @@ bool D3D12PipelineState::CreateGhostSkeletal() {
         return false;
     GhostSkeletal.RootSig = rs.RootSig();
 
-    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSGhost", Shadermodel_VS, GhostSkeletal.VsBlob.ReleaseAndGetAddressOf(), kSkeletalGhostDefines ) ) {
+    // Vertex-pulled: the raw arena vertex through the stream table (b11 stream base), no input layout.
+    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSGhost", Shadermodel_VS, GhostSkeletal.VsBlob.ReleaseAndGetAddressOf(), kSkeletalGhostPullDefines ) ) {
         return false;
     }
     if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "PSGhost", Shadermodel_PS, GhostSkeletal.PsBlob.ReleaseAndGetAddressOf(), kSkeletalGhostDefines ) ) {
         return false;
     }
 
-    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSGhost", Shadermodel_VS, GhostSkeletal.VsBlobPull.ReleaseAndGetAddressOf(), kSkeletalGhostPullDefines ) )
-        VertexPullFailed = true;
-
     rs.ValidateShaders( {
-        { GhostSkeletal.VsBlobPull.Get(), "Skeletal.hlsl:VSGhost[pull]", D3D12_SHADER_VISIBILITY_VERTEX },
         { GhostSkeletal.VsBlob.Get(), "Skeletal.hlsl:VSGhost", D3D12_SHADER_VISIBILITY_VERTEX },
         { GhostSkeletal.PsBlob.Get(), "Skeletal.hlsl:PSGhost", D3D12_SHADER_VISIBILITY_PIXEL  },
     } );
-
-    // Same skinned-vertex layout as Skeletal.RootSig's PSOs — VSDepth (VS_IN) needs BONEIDS/WEIGHTS too.
-    const D3D12_INPUT_ELEMENT_DESC layout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R16G16B16A16_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "POSITION", 1, DXGI_FORMAT_R16G16B16A16_FLOAT, 0,  8, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "POSITION", 2, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, 16, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "POSITION", 3, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT,    0, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT,    0, 44, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT,       0, 56, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "BONEIDS",  0, DXGI_FORMAT_R8G8B8A8_UINT,      0, 64, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "WEIGHTS",  0, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, 68, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-    };
 
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = GhostSkeletal.RootSig.Get();
     pso.VS = { GhostSkeletal.VsBlob->GetBufferPointer(), GhostSkeletal.VsBlob->GetBufferSize() };
     pso.PS = { GhostSkeletal.PsBlob->GetBufferPointer(), GhostSkeletal.PsBlob->GetBufferSize() };
-    pso.InputLayout = { layout, _countof( layout ) };
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
@@ -1095,7 +990,6 @@ bool D3D12PipelineState::CreateGhostSkeletal() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (ghost skeletal)." );
         return false;
     }
-    CreatePullTwin( pso, GhostSkeletal.VsBlobPull.Get(), GhostSkeletal.PSOPull.ReleaseAndGetAddressOf(), "ghost skeletal" );
     return true;
 }
 
@@ -1149,38 +1043,23 @@ bool D3D12PipelineState::CreateGrass() {
         return false;
     Grass.RootSig = rs.RootSig();
 
-    if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "VSMain", Shadermodel_VS, Grass.VsBlob.ReleaseAndGetAddressOf() ) ) {
+    // Vertex-pulled: mesh VB (t7) and instance matrices (t8) as root SRVs, no input layout.
+    if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "VSMain", Shadermodel_VS, Grass.VsBlob.ReleaseAndGetAddressOf(), kVertexPullDefines ) ) {
         return false;
     }
     if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "PSMain", Shadermodel_PS, Grass.PsBlob.ReleaseAndGetAddressOf() ) ) {
         return false;
     }
 
-    if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "VSMain", Shadermodel_VS, Grass.VsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
-        VertexPullFailed = true;
-
     rs.ValidateShaders( {
         { Grass.VsBlob.Get(), "Vegetation.hlsl:VSMain", D3D12_SHADER_VISIBILITY_VERTEX },
         { Grass.PsBlob.Get(), "Vegetation.hlsl:PSMain", D3D12_SHADER_VISIBILITY_PIXEL  },
-        { Grass.VsBlobPull.Get(), "Vegetation.hlsl:VSMain[pull]", D3D12_SHADER_VISIBILITY_VERTEX },
     } );
-
-    // Slot 0 = SimpleObjectVertexStruct (Position@0, TexCoord@12, stride 20); slot 1 = per-instance world matrix
-    // (GVegetationBox::VegetationSpots, stride 64, already transposed on upload).
-    const D3D12_INPUT_ELEMENT_DESC layout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT,    0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,       0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "INSTANCE_WORLD_MATRIX", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1,  0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WORLD_MATRIX", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WORLD_MATRIX", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WORLD_MATRIX", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 48, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-    };
 
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = Grass.RootSig.Get();
     pso.VS = { Grass.VsBlob->GetBufferPointer(), Grass.VsBlob->GetBufferSize() };
     pso.PS = { Grass.PsBlob->GetBufferPointer(), Grass.PsBlob->GetBufferSize() };
-    pso.InputLayout = { layout, _countof( layout ) };
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
@@ -1204,9 +1083,8 @@ bool D3D12PipelineState::CreateGrass() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (grass)." );
         return false;
     }
-    CreatePullTwin( pso, Grass.VsBlobPull.Get(), Grass.PSOPull.ReleaseAndGetAddressOf(), "grass lit" );
 
-    if ( !CreateGrassDepthPrepass( layout, _countof( layout ) ) ) {
+    if ( !CreateGrassDepthPrepass() ) {
         // Non-fatal by design, exactly like the World-family G-buffer prepass PSOs: the lit grass PSO above is
         // untouched, and DrawVegetationDepthPrepass just skips itself. Cost is grass being absent from the depth
         // prepass again, i.e. no AO on the blades — never a broken frame.
@@ -1218,27 +1096,23 @@ bool D3D12PipelineState::CreateGrass() {
 }
 
 /** The two Forward+ depth-prepass PSOs for grass (see GrassPipeline). Split out of CreateGrass so a failure here
-    can be swallowed without also losing the lit grass pass. `layout`/`layoutCount` are CreateGrass's input
-    layout, reused verbatim: both prepass vertex shaders read the same POSITION/TEXCOORD + instance matrix. */
-bool D3D12PipelineState::CreateGrassDepthPrepass( const D3D12_INPUT_ELEMENT_DESC* layout, UINT layoutCount ) {
+    can be swallowed without also losing the lit grass pass. */
+bool D3D12PipelineState::CreateGrassDepthPrepass() {
     Rhi::Device* device = m_Device;
     if ( !Grass.RootSig ) return false;
 
-    if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "VSDepth", Shadermodel_VS, Grass.DepthVsBlob.ReleaseAndGetAddressOf() ) )
+    if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "VSDepth", Shadermodel_VS, Grass.DepthVsBlob.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
         return false;
     if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "PSShadowClip", Shadermodel_PS, Grass.DepthPsBlob.ReleaseAndGetAddressOf() ) )
         return false;
-    if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "VSDepthGBuf", Shadermodel_VS, Grass.DepthGBufVsBlob.ReleaseAndGetAddressOf() ) )
+    if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "VSDepthGBuf", Shadermodel_VS, Grass.DepthGBufVsBlob.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
         return false;
     if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "PSDepthClipGBuf", Shadermodel_PS, Grass.DepthGBufPsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferVelocityDefines : nullptr ) )
         return false;
-    if ( !m_Shaders->CompileFromFile( "Vegetation.hlsl", "VSDepth", Shadermodel_VS, Grass.DepthVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines )
-        || !m_Shaders->CompileFromFile( "Vegetation.hlsl", "VSDepthGBuf", Shadermodel_VS, Grass.DepthGBufVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
-        VertexPullFailed = true;
     if ( D3D12RootLayout* grassLayout = GetLayout( "Grass" ) )
         grassLayout->ValidateShaders( {
-            { Grass.DepthVsBlobPull.Get(), "Vegetation.hlsl:VSDepth[pull]", D3D12_SHADER_VISIBILITY_VERTEX },
-            { Grass.DepthGBufVsBlobPull.Get(), "Vegetation.hlsl:VSDepthGBuf[pull]", D3D12_SHADER_VISIBILITY_VERTEX },
+            { Grass.DepthVsBlob.Get(), "Vegetation.hlsl:VSDepth", D3D12_SHADER_VISIBILITY_VERTEX },
+            { Grass.DepthGBufVsBlob.Get(), "Vegetation.hlsl:VSDepthGBuf", D3D12_SHADER_VISIBILITY_VERTEX },
         } );
 
     // Shared state: identical to the LIT grass PSO's (CULL_NONE for the crossed double-sided cards, reversed-Z
@@ -1246,7 +1120,6 @@ bool D3D12PipelineState::CreateGrassDepthPrepass( const D3D12_INPUT_ELEMENT_DESC
     // write — which is the whole point, since the lit pass then re-tests GREATER_EQUAL against it.
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = Grass.RootSig.Get();
-    pso.InputLayout = { layout, layoutCount };
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     pso.SampleDesc.Count = 1;
@@ -1270,7 +1143,6 @@ bool D3D12PipelineState::CreateGrassDepthPrepass( const D3D12_INPUT_ELEMENT_DESC
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (grass depth prepass)." );
         return false;
     }
-    CreatePullTwin( pso, Grass.DepthVsBlobPull.Get(), Grass.DepthPrepassPSOPull.ReleaseAndGetAddressOf(), "grass prepass" );
 
     // G-buffer variant: the two real prepass targets instead.
     pso.VS = { Grass.DepthGBufVsBlob->GetBufferPointer(), Grass.DepthGBufVsBlob->GetBufferSize() };
@@ -1280,7 +1152,6 @@ bool D3D12PipelineState::CreateGrassDepthPrepass( const D3D12_INPUT_ELEMENT_DESC
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (grass G-buffer depth prepass)." );
         return false;
     }
-    CreatePullTwin( pso, Grass.DepthGBufVsBlobPull.Get(), Grass.DepthPrepassGBufPSOPull.ReleaseAndGetAddressOf(), "grass G-buffer prepass" );
     return true;
 }
 
@@ -1365,24 +1236,20 @@ bool D3D12PipelineState::CreateDepthPrepass() {
     Rhi::Device* device = m_Device;
     if ( !World.RootSig ) { Logging::Wrn( "D3D12: depth prepass needs the world root sig." ); return false; }
 
-    if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "VSWorld", Shadermodel_VS, World.DepthPrepassVsBlob.ReleaseAndGetAddressOf() ) ) {
+    // Vertex-pulled (the world VB through the stream table); the same blob also builds the CSM / rain world casters (D3D12ShadowMap).
+    if ( !CompileWorldPullVs( "DepthPrepass.hlsl", "VSWorld", kVertexPullDefines, World.DepthPrepassVsBlob ) ) {
         return false;
     }
     if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "PSClip", Shadermodel_PS, World.DepthPrepassPsBlob.ReleaseAndGetAddressOf() ) ) {
         return false;
     }
-
-    // Only Position (@0) + TexCoord0 (@20) from the packed 36-byte ExVertexStructGPU (stride comes from the VBV).
-    const D3D12_INPUT_ELEMENT_DESC layout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 20, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-    };
+    if ( !CompileWorldPullVs( "DepthPrepass.hlsl", "VSWorldCaster", kVertexPullDefines, World.CasterVsBlob ) )
+        World.CasterVsBlob.Reset();   // the casters fall back to the prepass VS
 
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = World.RootSig.Get();
     pso.VS = { World.DepthPrepassVsBlob->GetBufferPointer(), World.DepthPrepassVsBlob->GetBufferSize() };
     pso.PS = { World.DepthPrepassPsBlob->GetBufferPointer(), World.DepthPrepassPsBlob->GetBufferSize() };
-    pso.InputLayout = { layout, _countof( layout ) };
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     // Keep NumRenderTargets=1 with the HDR scene-color format so the PSO matches the RTV bound during the world
     // pass (OnStartWorldRendering) — but mask off all color writes so only depth is touched.
@@ -1407,14 +1274,6 @@ bool D3D12PipelineState::CreateDepthPrepass() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (depth prepass)." );
         return false;
     }
-    // [Debug] VertexPulling A/B twins; the same blob also builds the CSM / rain world casters (D3D12ShadowMap).
-    if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "VSWorld", Shadermodel_VS, World.DepthPrepassVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
-        VertexPullFailed = true;
-    else if ( GetLayout( "World" ) )
-        GetLayout( "World" )->ValidateShaders( { { World.DepthPrepassVsBlobPull.Get(), "DepthPrepass.hlsl:VSWorld[pull]", D3D12_SHADER_VISIBILITY_VERTEX } } );
-    CreatePullTwin( pso, World.DepthPrepassVsBlobPull.Get(), World.DepthPrepassPSOPull.ReleaseAndGetAddressOf(), "world prepass" );
-    if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "VSWorldCaster", Shadermodel_VS, World.CasterVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
-        World.CasterVsBlobPull.Reset();   // the casters fall back to the prepass VS
 
     // ...and the same with NO pixel shader, for the majority of materials that don't need the cutout. PSClip
     // can `discard`, forcing the draw onto the late-Z path; with no PS the rasterizer runs depth-only at
@@ -1425,8 +1284,6 @@ bool D3D12PipelineState::CreateDepthPrepass() {
         if ( FAILED( device->CreateGraphicsPipelineState( &noAlpha, World.DepthPrepassNoAlphaPSO.ReleaseAndGetAddressOf() ) ) ) {
             Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (depth prepass, no-alpha) — the world prepass keeps alpha-clipping every material." );
             World.DepthPrepassNoAlphaPSO.Reset();
-        } else {
-            CreatePullTwin( noAlpha, World.DepthPrepassVsBlobPull.Get(), World.DepthPrepassNoAlphaPSOPull.ReleaseAndGetAddressOf(), "world prepass no-alpha" );
         }
     }
 
@@ -1469,113 +1326,53 @@ bool D3D12PipelineState::CreateDepthPrepass() {
         CreateWorldTessStreamPso( clip, World.StreamTessDepthDsBlob.Get(), World.TessDepthPrepassNoAlphaPSOStream.ReleaseAndGetAddressOf(), "world prepass no-alpha" );
     }
 
-    // Instanced-VOB depth prepass PSO (P2.9b-4a): same depth-only state, but the VOB two-stream input layout
-    // (packed vertex slot 0 + per-instance world matrix slot 1) and the VOB shader's VSDepth/PSDepthClip.
-    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepth", Shadermodel_VS, World.DepthPrepassVobVsBlob.ReleaseAndGetAddressOf() ) ) {
+    // Arena VOB depth prepass: same depth-only state, the VOB shader's vertex-pulled VSDepth (arena vertex + instance
+    // buffer, wind sway as in VSMain) and the bindless-diffuse PSDepthClipBindless (b6.MatDiffuseIndex, no t0 table).
+    if ( !CompileWorldPullVs( "Vob.hlsl", "VSDepth", kVertexPullDefines, World.DepthPrepassVobVsBlob ) ) {
         return false;
     }
-    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "PSDepthClip", Shadermodel_PS, World.DepthPrepassVobPsBlob.ReleaseAndGetAddressOf() ) ) {
-        return false;
-    }
-
-    // Position (@0) + TexCoord0 (@24) from ExVertexStruct (stride 60 bytes). VSDepth now applies the same wind
-    // sway as VSMain (ApplyVobWind, Vob.hlsl) so the prepass depth matches the color pass exactly for swaying
-    // VOBs — it unconditionally reads INSTANCE_WINDFLUENCE, so every PSO built from this VS blob needs the
-    // element (node attachments/non-wind VOBs just carry zeroes there, a no-op per ApplyVobWind's iwind>0 gate).
-    const D3D12_INPUT_ELEMENT_DESC vobLayout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "INSTANCE_WORLD_MATRIX", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1,  0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WORLD_MATRIX", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WORLD_MATRIX", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WINDFLUENCE",  0, DXGI_FORMAT_R32G32_FLOAT,       1, 52, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-    };
-
-    // pso still carries the depth-only state (color mask 0, GREATER_EQUAL depth-write) — only swap VS/PS/layout.
-    pso.VS = { World.DepthPrepassVobVsBlob->GetBufferPointer(), World.DepthPrepassVobVsBlob->GetBufferSize() };
-    pso.PS = { World.DepthPrepassVobPsBlob->GetBufferPointer(), World.DepthPrepassVobPsBlob->GetBufferSize() };
-    pso.InputLayout = { vobLayout, _countof( vobLayout ) };
-    if ( FAILED( device->CreateGraphicsPipelineState( &pso, World.DepthPrepassVobPSO.ReleaseAndGetAddressOf() ) ) ) {
-        Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (VOB depth prepass)." );
-        return false;
-    }
-
-    // Bindless-diffuse VOB depth-prepass PS (PSDepthClipBindless): the diffuse alpha-clip texture comes from the
-    // SRV heap by b6.MatDiffuseIndex instead of the t0 table. Compiled here (before the attachment PSO) because
-    // BOTH the ExecuteIndirect VOB prepass PSO below and the node-attachment prepass PSO use it.
     if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "PSDepthClipBindless", Shadermodel_PS, World.DepthPrepassVobIndirectPsBlob.ReleaseAndGetAddressOf() ) ) {
         return false;
     }
 
-    // Node-attachment depth-prepass variant (VSDepthAttach: Fatness/Scaling inflate-along-normal instead of
-    // wind — see Vob.hlsl). Needs NORMAL in the layout (the plain VOB depth prepass doesn't read it at all),
-    // so this is its own input layout, not a reuse of vobLayout above. Bindless like every other attachment
-    // pass (PSDepthClipBindless) — the alpha cutout reads b6.MatDiffuseIndex, so no t0 descriptor table is
-    // bound for attachments anywhere.
-    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthAttach", Shadermodel_VS, World.DepthPrepassVobAttachVsBlob.ReleaseAndGetAddressOf() ) ) {
+    // Node-attachment variant (VSDepthAttach: Fatness/Scaling inflate-along-normal instead of wind — see Vob.hlsl).
+    // Bindless like every other attachment pass (PSDepthClipBindless).
+    if ( !CompileWorldPullVs( "Vob.hlsl", "VSDepthAttach", kVertexPullDefines, World.DepthPrepassVobAttachVsBlob ) ) {
         return false;
     }
-    const D3D12_INPUT_ELEMENT_DESC vobAttachLayout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "INSTANCE_WORLD_MATRIX", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1,  0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WORLD_MATRIX", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WORLD_MATRIX", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_COLOR",        0, DXGI_FORMAT_R8G8B8A8_UNORM,     1, 48, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WINDFLUENCE",  0, DXGI_FORMAT_R32G32_FLOAT,       1, 52, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        // VSDepthAttach takes the full VS_IN (Vob.hlsl), which declares INSTANCE_GP_SLOT — required here too.
-        { "INSTANCE_GP_SLOT",      0, DXGI_FORMAT_R32_UINT,           1, 60, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-    };
     pso.VS = { World.DepthPrepassVobAttachVsBlob->GetBufferPointer(), World.DepthPrepassVobAttachVsBlob->GetBufferSize() };
     pso.PS = { World.DepthPrepassVobIndirectPsBlob->GetBufferPointer(), World.DepthPrepassVobIndirectPsBlob->GetBufferSize() };
-    pso.InputLayout = { vobAttachLayout, _countof( vobAttachLayout ) };
     if ( FAILED( device->CreateGraphicsPipelineState( &pso, World.DepthPrepassVobAttachPSO.ReleaseAndGetAddressOf() ) ) ) {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (VOB attachment depth prepass)." );
         return false;
     }
-    // Pulled twins (VertexPulling A/B): the arena VOB / attachment draws, with the same VS body fed from the arena and the instance buffer.
-    const bool pullAttach = VobPullCompiled( m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthAttach", Shadermodel_VS, World.DepthPrepassVobAttachVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ), World.DepthPrepassVobAttachVsBlobPull, "Vob.hlsl:VSDepthAttach[pull]" );
-    if ( pullAttach )
-        CreatePullTwin( pso, World.DepthPrepassVobAttachVsBlobPull.Get(), World.DepthPrepassVobAttachPSOPull.ReleaseAndGetAddressOf(), "VOB attachment depth prepass" );
     {
         Rhi::GraphicsPipelineStateDesc noAlpha = pso;
         noAlpha.PS = {};
         if ( FAILED( device->CreateGraphicsPipelineState( &noAlpha, World.DepthPrepassVobAttachNoAlphaPSO.ReleaseAndGetAddressOf() ) ) ) {
             Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (VOB attachment depth prepass, no-alpha)." );
             World.DepthPrepassVobAttachNoAlphaPSO.Reset();
-        } else if ( pullAttach ) {
-            CreatePullTwin( noAlpha, World.DepthPrepassVobAttachVsBlobPull.Get(), World.DepthPrepassVobAttachNoAlphaPSOPull.ReleaseAndGetAddressOf(), "VOB attachment depth prepass no-alpha" );
         }
     }
 
-    // Bindless-diffuse VOB depth-prepass PSO (ExecuteIndirect, P2.12): same VSDepth blob + wind-only vobLayout +
-    // depth-only state as DepthPrepassVobPSO, only the PS swapped to PSDepthClipBindless (compiled above, shared
-    // with the attachment prepass PSO). Consumed by the one ExecuteIndirect the VOB depth prepass now issues.
     pso.VS = { World.DepthPrepassVobVsBlob->GetBufferPointer(), World.DepthPrepassVobVsBlob->GetBufferSize() };
     pso.PS = { World.DepthPrepassVobIndirectPsBlob->GetBufferPointer(), World.DepthPrepassVobIndirectPsBlob->GetBufferSize() };
-    pso.InputLayout = { vobLayout, _countof( vobLayout ) };
     if ( FAILED( device->CreateGraphicsPipelineState( &pso, World.DepthPrepassVobIndirectPSO.ReleaseAndGetAddressOf() ) ) ) {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (VOB depth prepass, indirect)." );
         return false;
     }
-    const bool pullVobDepth = VobPullCompiled( m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepth", Shadermodel_VS, World.DepthPrepassVobVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ), World.DepthPrepassVobVsBlobPull, "Vob.hlsl:VSDepth[pull]" );
-    if ( pullVobDepth )
-        CreatePullTwin( pso, World.DepthPrepassVobVsBlobPull.Get(), World.DepthPrepassVobIndirectPSOPull.ReleaseAndGetAddressOf(), "VOB depth prepass" );
     {
         Rhi::GraphicsPipelineStateDesc noAlpha = pso;
         noAlpha.PS = {};
         if ( FAILED( device->CreateGraphicsPipelineState( &noAlpha, World.DepthPrepassVobNoAlphaPSO.ReleaseAndGetAddressOf() ) ) ) {
             Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (VOB depth prepass, no-alpha)." );
             World.DepthPrepassVobNoAlphaPSO.Reset();
-        } else if ( pullVobDepth ) {
-            CreatePullTwin( noAlpha, World.DepthPrepassVobVsBlobPull.Get(), World.DepthPrepassVobNoAlphaPSOPull.ReleaseAndGetAddressOf(), "VOB depth prepass no-alpha" );
         }
     }
     // VOB_CMD_STREAM twins (see World.DepthPrepassVobIndirectPSOStream). Optional.
     World.DepthPrepassVobIndirectPSOStream.Reset();
     World.DepthPrepassVobNoAlphaPSOStream.Reset();
-    if ( pullVobDepth && CompileWorldStream( "VSDepth", Shadermodel_VS, false, World.VobStreamDepthVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) ) {
+    if ( CompileWorldStream( "VSDepth", Shadermodel_VS, false, World.VobStreamDepthVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) ) {
         if ( CompileWorldStream( "PSDepthClipBindless", Shadermodel_PS, false, World.VobStreamClipPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true ) )
             CreateWorldStreamTwin( pso, World.VobStreamDepthVsBlob.Get(), World.VobStreamClipPsBlob.Get(), World.DepthPrepassVobIndirectPSOStream.ReleaseAndGetAddressOf(), "VOB depth prepass", true );
         // The shadow casters' clip PS (D3D12ShadowMap builds their PSOs over VobStreamDepthVsBlob).
@@ -1591,7 +1388,7 @@ bool D3D12PipelineState::CreateDepthPrepass() {
     World.DepthPrepassVobAttachPSOStream.Reset();
     World.DepthPrepassVobAttachNoAlphaPSOStream.Reset();
     World.VobStreamAttachDepthVsBlob.Reset();
-    if ( World.DepthPrepassVobAttachPSOPull && World.VobStreamClipPsBlob
+    if ( World.VobStreamClipPsBlob
         && CompileWorldStream( "VSDepthAttach", Shadermodel_VS, false, World.VobStreamAttachDepthVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) ) {
         CreateWorldStreamTwin( pso, World.VobStreamAttachDepthVsBlob.Get(), World.VobStreamClipPsBlob.Get(), World.DepthPrepassVobAttachPSOStream.ReleaseAndGetAddressOf(), "VOB attachment depth prepass", true );
         if ( World.DepthPrepassVobAttachNoAlphaPSO ) {
@@ -1608,11 +1405,11 @@ bool D3D12PipelineState::CreateDepthPrepass() {
         World.DepthPrepassGBufPSO.Reset();
         World.DepthPrepassVobGBufPSO.Reset();
         World.DepthPrepassVobAttachGBufPSO.Reset();
-        World.DepthPrepassGBufOpaquePSO.Reset(); World.DepthPrepassGBufOpaquePSOPull.Reset(); World.TessDepthPrepassGBufOpaquePSO.Reset();
+        World.DepthPrepassGBufOpaquePSO.Reset(); World.TessDepthPrepassGBufOpaquePSO.Reset();
         World.DepthPrepassGBufPSOStream.Reset(); World.DepthPrepassGBufOpaquePSOStream.Reset();
         World.DepthPrepassVobGBufPSOStream.Reset(); World.DepthPrepassVobGBufOpaquePSOStream.Reset();
-        World.DepthPrepassVobGBufOpaquePSO.Reset(); World.DepthPrepassVobGBufOpaquePSOPull.Reset();
-        World.DepthPrepassVobAttachGBufOpaquePSO.Reset(); World.DepthPrepassVobAttachGBufOpaquePSOPull.Reset();
+        World.DepthPrepassVobGBufOpaquePSO.Reset();
+        World.DepthPrepassVobAttachGBufOpaquePSO.Reset();
         World.DepthPrepassVobAttachGBufPSOStream.Reset(); World.DepthPrepassVobAttachGBufOpaquePSOStream.Reset();
     }
     return true;
@@ -1625,13 +1422,13 @@ bool D3D12PipelineState::CreateDepthPrepassGBuf() {
     Rhi::Device* device = m_Device;
     if ( !World.RootSig ) return false;
 
-    if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "VSWorldGBuf", Shadermodel_VS, World.DepthPrepassGBufVsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) )
+    if ( !CompileWorldPullVs( "DepthPrepass.hlsl", "VSWorldGBuf", VisBuffer ? kVisBufferPullDefines : kVertexPullDefines, World.DepthPrepassGBufVsBlob ) )
         return false;
     if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "PSClipGBuf", Shadermodel_PS, World.DepthPrepassGBufPsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) )
         return false;
-    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthGBuf", Shadermodel_VS, World.DepthPrepassVobGBufVsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) )
+    if ( !CompileWorldPullVs( "Vob.hlsl", "VSDepthGBuf", VisBuffer ? kVisBufferPullDefines : kVertexPullDefines, World.DepthPrepassVobGBufVsBlob ) )
         return false;
-    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthAttachGBuf", Shadermodel_VS, World.DepthPrepassVobAttachGBufVsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) )
+    if ( !CompileWorldPullVs( "Vob.hlsl", "VSDepthAttachGBuf", VisBuffer ? kVisBufferPullDefines : kVertexPullDefines, World.DepthPrepassVobAttachGBufVsBlob ) )
         return false;
     if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "PSDepthClipBindlessGBuf", Shadermodel_PS, World.DepthPrepassVobGBufPsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) )
         return false;
@@ -1659,23 +1456,12 @@ bool D3D12PipelineState::CreateDepthPrepassGBuf() {
     pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
     pso.DepthStencilState.StencilEnable = FALSE;
 
-    // World mesh: Position (@0) + the packed OCTAHEDRAL normal (@12, R16G16_SNORM — already world-space, so
-    // PSClipGBuf forwards it to the normal target without a decode/encode round trip) + TexCoord0 (@20).
-    const D3D12_INPUT_ELEMENT_DESC worldLayout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "NORMAL",   0, DXGI_FORMAT_R16G16_SNORM,    0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 20, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-    };
     pso.VS = { World.DepthPrepassGBufVsBlob->GetBufferPointer(), World.DepthPrepassGBufVsBlob->GetBufferSize() };
     pso.PS = { World.DepthPrepassGBufPsBlob->GetBufferPointer(), World.DepthPrepassGBufPsBlob->GetBufferSize() };
-    pso.InputLayout = { worldLayout, _countof( worldLayout ) };
     if ( FAILED( device->CreateGraphicsPipelineState( &pso, World.DepthPrepassGBufPSO.ReleaseAndGetAddressOf() ) ) ) {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (world G-buffer prepass)." );
         return false;
     }
-    if ( !m_Shaders->CompileFromFile( "DepthPrepass.hlsl", "VSWorldGBuf", Shadermodel_VS, World.DepthPrepassGBufVsBlobPull.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferPullDefines : kVertexPullDefines ) )
-        VertexPullFailed = true;
-    CreatePullTwin( pso, World.DepthPrepassGBufVsBlobPull.Get(), World.DepthPrepassGBufPSOPull.ReleaseAndGetAddressOf(), "world G-buffer prepass" );
 
     // World tessellation G-buffer prepass (non-fatal): DSWorldGBuf + PSClipGBuf.
     World.TessGBufDsBlob.Reset();
@@ -1696,8 +1482,7 @@ bool D3D12PipelineState::CreateDepthPrepassGBuf() {
     } else if ( D3D12RootLayout* layout = GetLayout( "World" ) ) {
         layout->ValidateShaders( { { World.DepthPrepassGBufOpaquePsBlob.Get(), "DepthPrepass.hlsl:PSOpaqueGBuf", D3D12_SHADER_VISIBILITY_PIXEL } } );
     }
-    CreateOpaqueGBufTwin( pso, World.DepthPrepassGBufOpaquePsBlob.Get(), World.DepthPrepassGBufPSOPull ? World.DepthPrepassGBufVsBlobPull.Get() : nullptr,
-        World.DepthPrepassGBufOpaquePSO.ReleaseAndGetAddressOf(), World.DepthPrepassGBufOpaquePSOPull.ReleaseAndGetAddressOf(), "world" );
+    CreateOpaqueGBufTwin( pso, World.DepthPrepassGBufOpaquePsBlob.Get(), World.DepthPrepassGBufOpaquePSO.ReleaseAndGetAddressOf(), "world" );
     World.DepthPrepassGBufPSOStream.Reset();
     World.DepthPrepassGBufOpaquePSOStream.Reset();
     if ( CompileWorldStream( "VSWorldGBuf", Shadermodel_VS, VisBuffer, World.StreamGBufVsBlob, D3D12_SHADER_VISIBILITY_VERTEX ) ) {
@@ -1726,36 +1511,17 @@ bool D3D12PipelineState::CreateDepthPrepassGBuf() {
             World.TessDepthPrepassGBufOpaquePSO.Reset();   // optional: the clipping tess PSO draws the opaque prefix
     }
 
-    // Instanced VOBs + node attachments share one layout: the full ExVertexStruct (stride 60) triple plus the
-    // instance world matrix @0, the PREVIOUS-frame world matrix @64 and the wind/fatness pair @132. prevWorld has
-    // always been in the uploaded VobInstanceInfo (D3D12RenderQueue::PushStaticVob writes it); declaring it here
-    // is what finally makes it reach a shader, at zero bandwidth cost.
-    const D3D12_INPUT_ELEMENT_DESC vobLayout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "INSTANCE_WORLD_MATRIX",      0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1,  0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WORLD_MATRIX",      1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WORLD_MATRIX",      2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WINDFLUENCE",       0, DXGI_FORMAT_R32G32_FLOAT,       1, 52, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_PREV_WORLD_MATRIX", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 64, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_PREV_WORLD_MATRIX", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 80, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_PREV_WORLD_MATRIX", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 96, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-    };
+    // Arena VOBs + node attachments (vertex-pulled: arena vertex + instance buffer incl. the previous-frame world matrix).
     pso.PS = { World.DepthPrepassVobGBufPsBlob->GetBufferPointer(), World.DepthPrepassVobGBufPsBlob->GetBufferSize() };
-    pso.InputLayout = { vobLayout, _countof( vobLayout ) };
     pso.VS = { World.DepthPrepassVobGBufVsBlob->GetBufferPointer(), World.DepthPrepassVobGBufVsBlob->GetBufferSize() };
     if ( FAILED( device->CreateGraphicsPipelineState( &pso, World.DepthPrepassVobGBufPSO.ReleaseAndGetAddressOf() ) ) ) {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (VOB G-buffer prepass)." );
         return false;
     }
-    if ( VobPullCompiled( m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthGBuf", Shadermodel_VS, World.DepthPrepassVobGBufVsBlobPull.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferPullDefines : kVertexPullDefines ), World.DepthPrepassVobGBufVsBlobPull, "Vob.hlsl:VSDepthGBuf[pull]" ) )
-        CreatePullTwin( pso, World.DepthPrepassVobGBufVsBlobPull.Get(), World.DepthPrepassVobGBufPSOPull.ReleaseAndGetAddressOf(), "VOB G-buffer prepass" );
-    CreateOpaqueGBufTwin( pso, World.DepthPrepassVobGBufOpaquePsBlob.Get(), World.DepthPrepassVobGBufPSOPull ? World.DepthPrepassVobGBufVsBlobPull.Get() : nullptr,
-        World.DepthPrepassVobGBufOpaquePSO.ReleaseAndGetAddressOf(), World.DepthPrepassVobGBufOpaquePSOPull.ReleaseAndGetAddressOf(), "VOB" );
+    CreateOpaqueGBufTwin( pso, World.DepthPrepassVobGBufOpaquePsBlob.Get(), World.DepthPrepassVobGBufOpaquePSO.ReleaseAndGetAddressOf(), "VOB" );
     World.DepthPrepassVobGBufPSOStream.Reset();
     World.DepthPrepassVobGBufOpaquePSOStream.Reset();
-    if ( World.DepthPrepassVobGBufPSOPull && CompileWorldStream( "VSDepthGBuf", Shadermodel_VS, VisBuffer, World.VobStreamGBufVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) ) {
+    if ( CompileWorldStream( "VSDepthGBuf", Shadermodel_VS, VisBuffer, World.VobStreamGBufVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) ) {
         if ( CompileWorldStream( "PSDepthClipBindlessGBuf", Shadermodel_PS, VisBuffer, World.VobStreamClipGBufPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true ) )
             CreateWorldStreamTwin( pso, World.VobStreamGBufVsBlob.Get(), World.VobStreamClipGBufPsBlob.Get(), World.DepthPrepassVobGBufPSOStream.ReleaseAndGetAddressOf(), "VOB G-buffer prepass", true );
         if ( World.DepthPrepassVobGBufPSOStream
@@ -1767,13 +1533,10 @@ bool D3D12PipelineState::CreateDepthPrepassGBuf() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (VOB attachment G-buffer prepass)." );
         return false;
     }
-    if ( VobPullCompiled( m_Shaders->CompileFromFile( "Vob.hlsl", "VSDepthAttachGBuf", Shadermodel_VS, World.DepthPrepassVobAttachGBufVsBlobPull.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferPullDefines : kVertexPullDefines ), World.DepthPrepassVobAttachGBufVsBlobPull, "Vob.hlsl:VSDepthAttachGBuf[pull]" ) )
-        CreatePullTwin( pso, World.DepthPrepassVobAttachGBufVsBlobPull.Get(), World.DepthPrepassVobAttachGBufPSOPull.ReleaseAndGetAddressOf(), "VOB attachment G-buffer prepass" );
-    CreateOpaqueGBufTwin( pso, World.DepthPrepassVobGBufOpaquePsBlob.Get(), World.DepthPrepassVobAttachGBufPSOPull ? World.DepthPrepassVobAttachGBufVsBlobPull.Get() : nullptr,
-        World.DepthPrepassVobAttachGBufOpaquePSO.ReleaseAndGetAddressOf(), World.DepthPrepassVobAttachGBufOpaquePSOPull.ReleaseAndGetAddressOf(), "VOB attachment" );
+    CreateOpaqueGBufTwin( pso, World.DepthPrepassVobGBufOpaquePsBlob.Get(), World.DepthPrepassVobAttachGBufOpaquePSO.ReleaseAndGetAddressOf(), "VOB attachment" );
     World.DepthPrepassVobAttachGBufPSOStream.Reset();
     World.DepthPrepassVobAttachGBufOpaquePSOStream.Reset();
-    if ( World.DepthPrepassVobAttachGBufPSOPull && World.VobStreamClipGBufPsBlob
+    if ( World.VobStreamClipGBufPsBlob
         && CompileWorldStream( "VSDepthAttachGBuf", Shadermodel_VS, VisBuffer, World.VobStreamAttachGBufVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) ) {
         CreateWorldStreamTwin( pso, World.VobStreamAttachGBufVsBlob.Get(), World.VobStreamClipGBufPsBlob.Get(), World.DepthPrepassVobAttachGBufPSOStream.ReleaseAndGetAddressOf(), "VOB attachment G-buffer prepass", true );
         if ( World.DepthPrepassVobAttachGBufPSOStream && World.VobStreamOpaqueGBufPsBlob )
@@ -1787,34 +1550,19 @@ bool D3D12PipelineState::CreateVob() {
     // needs). GPU RESOURCE creation (the per-instance upload ring) stays in the engine, called after this.
     Rhi::Device* device = m_Device;
 
-    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "VSMain", Shadermodel_VS, World.VobVsBlob.ReleaseAndGetAddressOf() ) ) {
+    // Vertex-pulled: the arena vertex + the VobInstanceInfo instance buffer (Vob.hlsl VERTEX_PULL).
+    if ( !CompileWorldPullVs( "Vob.hlsl", "VSMain", kVertexPullDefines, World.VobVsBlob ) ) {
             return false;
     }
-    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "PSMain", Shadermodel_PS, World.VobPsBlob.ReleaseAndGetAddressOf() ) ) {
-            return false;
+    // Bindless-diffuse VOB pixel shader (PSMainBindless): diffuse sampled from the SRV heap by b6.MatDiffuseIndex.
+    // Shared by the VOB color PSO and the node-attachment color PSO.
+    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "PSMainBindless", Shadermodel_PS, World.VobIndirectPsBlob.ReleaseAndGetAddressOf() ) ) {
+        return false;
     }
-
-    // Slot 0 = ExVertexStruct (Position@0, Normal@12, TexCoord0@24); slot 1 = per-instance data
-    // read from VobInstanceInfo (stride 112): world matrix rows @0/16/32, instance color @48,
-    // {windStrenth, canBeAffectedByPlayer} @52, GP_Slot @60 (bit 31 = focus highlight).
-    const D3D12_INPUT_ELEMENT_DESC layout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "INSTANCE_WORLD_MATRIX", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1,  0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WORLD_MATRIX", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WORLD_MATRIX", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_COLOR",        0, DXGI_FORMAT_R8G8B8A8_UNORM,     1, 48, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_WINDFLUENCE",  0, DXGI_FORMAT_R32G32_FLOAT,       1, 52, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "INSTANCE_GP_SLOT",      0, DXGI_FORMAT_R32_UINT,           1, 60, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-    };
 
     // Reuse the world root signature (b0 ViewProj + t0 SRV + static sampler s0 — identical needs).
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = World.RootSig.Get();
-    pso.VS = { World.VobVsBlob->GetBufferPointer(), World.VobVsBlob->GetBufferSize() };
-    pso.PS = { World.VobPsBlob->GetBufferPointer(), World.VobPsBlob->GetBufferSize() };
-    pso.InputLayout = { layout, _countof( layout ) };
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
@@ -1834,22 +1582,8 @@ bool D3D12PipelineState::CreateVob() {
     pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;  // reversed-Z
     pso.DepthStencilState.StencilEnable = FALSE;
 
-    if ( FAILED( device->CreateGraphicsPipelineState( &pso, World.VobPSO.ReleaseAndGetAddressOf() ) ) ) {
-        Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (VOB)." );
-        return false;
-    }
-
-    // Bindless-diffuse VOB pixel shader (PSMainBindless): diffuse sampled from the SRV heap by
-    // b6.MatDiffuseIndex instead of the t0 table. Shared by the ExecuteIndirect VOB color PSO below and by the
-    // node-attachment color PSO — compiled before both.
-    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "PSMainBindless", Shadermodel_PS, World.VobIndirectPsBlob.ReleaseAndGetAddressOf() ) ) {
-        return false;
-    }
-
-    // Node-attachment color variant (VSMainAttach: Fatness/Scaling instead of wind — see Vob.hlsl). Reuses this
-    // same input `layout` (already has NORMAL, needed for the fatness-along-normal inflate); PS is the bindless
-    // variant so node attachments need no t0 descriptor table (see DrawSkeletalColor's attachment pass).
-    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "VSMainAttach", Shadermodel_VS, World.VobAttachVsBlob.ReleaseAndGetAddressOf() ) ) {
+    // Node-attachment color variant (VSMainAttach: Fatness/Scaling instead of wind — see Vob.hlsl).
+    if ( !CompileWorldPullVs( "Vob.hlsl", "VSMainAttach", kVertexPullDefines, World.VobAttachVsBlob ) ) {
         return false;
     }
     pso.VS = { World.VobAttachVsBlob->GetBufferPointer(), World.VobAttachVsBlob->GetBufferSize() };
@@ -1858,28 +1592,21 @@ bool D3D12PipelineState::CreateVob() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (VOB attachment)." );
         return false;
     }
-    if ( VobPullCompiled( m_Shaders->CompileFromFile( "Vob.hlsl", "VSMainAttach", Shadermodel_VS, World.VobAttachVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ), World.VobAttachVsBlobPull, "Vob.hlsl:VSMainAttach[pull]" ) )
-        CreatePullTwin( pso, World.VobAttachVsBlobPull.Get(), World.VobAttachPSOPull.ReleaseAndGetAddressOf(), "VOB attachment" );
 
-    // Bindless-diffuse instanced-VOB color PSO (ExecuteIndirect, P2.12): identical to VobPSO (VSMain + the
-    // wind-carrying `layout` + lit reversed-Z state) except for that same PSMainBindless PS. Lets the whole
-    // instanced-VOB color pass submit as one ExecuteIndirect. Restore pso.VS (the attach block moved it).
+    // The instanced-VOB color PSO: VSMain (wind) + PSMainBindless.
     pso.VS = { World.VobVsBlob->GetBufferPointer(), World.VobVsBlob->GetBufferSize() };
     pso.PS = { World.VobIndirectPsBlob->GetBufferPointer(), World.VobIndirectPsBlob->GetBufferSize() };
-    pso.InputLayout = { layout, _countof( layout ) };
     if ( FAILED( device->CreateGraphicsPipelineState( &pso, World.VobIndirectPSO.ReleaseAndGetAddressOf() ) ) ) {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (VOB, indirect)." );
         return false;
     }
-    if ( VobPullCompiled( m_Shaders->CompileFromFile( "Vob.hlsl", "VSMain", Shadermodel_VS, World.VobVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ), World.VobVsBlobPull, "Vob.hlsl:VSMain[pull]" ) )
-        CreatePullTwin( pso, World.VobVsBlobPull.Get(), World.VobIndirectPSOPull.ReleaseAndGetAddressOf(), "VOB lit" );
     // VOB_CMD_STREAM twins of the lit VOB and attachment PSOs: the material comes from the command stream.
     World.VobIndirectPSOStream.Reset();
     World.VobAttachPSOStream.Reset();
-    if ( World.VobIndirectPSOPull && CompileWorldStream( "PSMainBindless", Shadermodel_PS, false, World.VobStreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true ) ) {
+    if ( CompileWorldStream( "PSMainBindless", Shadermodel_PS, false, World.VobStreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true ) ) {
         if ( CompileWorldStream( "VSMain", Shadermodel_VS, false, World.VobStreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) )
             CreateWorldStreamTwin( pso, World.VobStreamLitVsBlob.Get(), World.VobStreamLitPsBlob.Get(), World.VobIndirectPSOStream.ReleaseAndGetAddressOf(), "VOB lit", true );
-        if ( World.VobAttachPSOPull && CompileWorldStream( "VSMainAttach", Shadermodel_VS, false, World.VobStreamAttachLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) )
+        if ( CompileWorldStream( "VSMainAttach", Shadermodel_VS, false, World.VobStreamAttachLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) )
             CreateWorldStreamTwin( pso, World.VobStreamAttachLitVsBlob.Get(), World.VobStreamLitPsBlob.Get(), World.VobAttachPSOStream.ReleaseAndGetAddressOf(), "VOB attachment lit", true );
     }
 
@@ -1895,6 +1622,28 @@ bool D3D12PipelineState::CreateVob() {
         World.VobAlphaPsBlob.Reset();
         return true;
     }
+    // These draw each peeled mesh's own VB + instance range through the input assembler (DrawVobAlphaRun), so
+    // they take the plain VSMain and its two-stream layout. Slot 0 = ExVertexStruct (Position@0, Normal@12,
+    // TexCoord0@24); slot 1 = VobInstanceInfo (stride 112): world matrix rows @0/16/32, instance color @48,
+    // {windStrenth, canBeAffectedByPlayer} @52, GP_Slot @60 (bit 31 = focus highlight).
+    if ( !m_Shaders->CompileFromFile( "Vob.hlsl", "VSMain", Shadermodel_VS, World.VobAlphaVsBlob.ReleaseAndGetAddressOf() ) ) {
+        Logging::Wrn( "D3D12: Vob.hlsl VSMain (input assembler) failed to compile — blended VOBs stay alpha-clipped in the opaque pass." );
+        World.VobAlphaVsBlob.Reset();
+        return true;
+    }
+    static const D3D12_INPUT_ELEMENT_DESC alphaLayout[] = {
+        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "INSTANCE_WORLD_MATRIX", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1,  0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
+        { "INSTANCE_WORLD_MATRIX", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
+        { "INSTANCE_WORLD_MATRIX", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
+        { "INSTANCE_COLOR",        0, DXGI_FORMAT_R8G8B8A8_UNORM,     1, 48, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
+        { "INSTANCE_WINDFLUENCE",  0, DXGI_FORMAT_R32G32_FLOAT,       1, 52, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
+        { "INSTANCE_GP_SLOT",      0, DXGI_FORMAT_R32_UINT,           1, 60, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
+    };
+    pso.VS = { World.VobAlphaVsBlob->GetBufferPointer(), World.VobAlphaVsBlob->GetBufferSize() };
+    pso.InputLayout = { alphaLayout, _countof( alphaLayout ) };
     pso.PS = { World.VobAlphaPsBlob->GetBufferPointer(), World.VobAlphaPsBlob->GetBufferSize() };
     // Depth-tested against the finished opaque scene but never written — blended geometry must not occlude the
     // blended geometry behind it (and these were already excluded from the VOB depth prepass).
@@ -2112,20 +1861,17 @@ bool D3D12PipelineState::CreateParticle() {
         return false;
     Particle.RootSig = rs.RootSig();
 
-    if ( !m_Shaders->CompileFromFile( "Particle.hlsl", "VSMain", Shadermodel_VS, Particle.VsBlob.ReleaseAndGetAddressOf() ) ) {
+    // Vertex-pulled: the VS reads its ParticleInstanceInfo from the t1 instance ring (b3 = first instance).
+    if ( !m_Shaders->CompileFromFile( "Particle.hlsl", "VSMain", Shadermodel_VS, Particle.VsBlob.ReleaseAndGetAddressOf(), kVertexPullDefines ) ) {
         return false;
     }
     if ( !m_Shaders->CompileFromFile( "Particle.hlsl", "PSMain", Shadermodel_PS, Particle.PsBlob.ReleaseAndGetAddressOf() ) ) {
         return false;
     }
 
-    if ( !m_Shaders->CompileFromFile( "Particle.hlsl", "VSMain", Shadermodel_VS, Particle.VsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
-        VertexPullFailed = true;
-
     rs.ValidateShaders( {
         { Particle.VsBlob.Get(), "Particle.hlsl:VSMain", D3D12_SHADER_VISIBILITY_VERTEX },
         { Particle.PsBlob.Get(), "Particle.hlsl:PSMain", D3D12_SHADER_VISIBILITY_PIXEL  },
-        { Particle.VsBlobPull.Get(), "Particle.hlsl:VSMain[pull]", D3D12_SHADER_VISIBILITY_VERTEX },
     } );
 
     // PSOs are built per blend state on demand (GetOrCreateParticlePipeline). Warm the alpha-blend one so
@@ -2136,33 +1882,20 @@ bool D3D12PipelineState::CreateParticle() {
         Logging::Wrn( "D3D12: failed to create the default particle pipeline." );
         return false;
     }
-    if ( !GetOrCreateParticlePipeline( defaultBlend, true ) )
-        VertexPullFailed = true;
     return true;
 }
 
-Rhi::PipelineState* D3D12PipelineState::GetOrCreateParticlePipeline( const GothicBlendStateInfo& blend, bool pulled ) {
-    const uint32_t key = BlendKey( blend ) | ( pulled ? 1u << 31 : 0u );
+Rhi::PipelineState* D3D12PipelineState::GetOrCreateParticlePipeline( const GothicBlendStateInfo& blend ) {
+    const uint32_t key = BlendKey( blend );
     auto it = Particle.Pipelines.find( key );
     if ( it != Particle.Pipelines.end() ) return it->second.Get();
 
-    // Fully per-instance layout: one ParticleInstanceInfo (56B) per particle, the VS expands the quad from
-    // SV_VertexID. DIFFUSE is a real float4 here (not a packed DWORD), so R32G32B32A32_FLOAT.
-    const D3D12_INPUT_ELEMENT_DESC layout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT,    0, D3D12_APPEND_ALIGNED_ELEMENT, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "DIFFUSE",  0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, D3D12_APPEND_ALIGNED_ELEMENT, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "SIZE",     0, DXGI_FORMAT_R32G32B32_FLOAT,    0, D3D12_APPEND_ALIGNED_ELEMENT, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "TYPE",     0, DXGI_FORMAT_R32_UINT,           0, D3D12_APPEND_ALIGNED_ELEMENT, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "VELOCITY", 0, DXGI_FORMAT_R32G32B32_FLOAT,    0, D3D12_APPEND_ALIGNED_ELEMENT, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-    };
-
+    // No input layout: one ParticleInstanceInfo (56B) per particle from the instance ring, the VS expands the quad from SV_VertexID.
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = Particle.RootSig.Get();
-    ID3DBlob* vs = pulled ? Particle.VsBlobPull.Get() : Particle.VsBlob.Get();
-    if ( !vs ) return nullptr;
-    pso.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
+    if ( !Particle.VsBlob ) return nullptr;
+    pso.VS = { Particle.VsBlob->GetBufferPointer(), Particle.VsBlob->GetBufferSize() };
     pso.PS = { Particle.PsBlob->GetBufferPointer(), Particle.PsBlob->GetBufferSize() };
-    pso.InputLayout = pulled ? D3D12_INPUT_LAYOUT_DESC{ nullptr, 0 } : D3D12_INPUT_LAYOUT_DESC{ layout, _countof( layout ) };
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;   // strips still use the TRIANGLE type
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
@@ -2243,36 +1976,20 @@ bool D3D12PipelineState::CreateDecal() {
         return false;
     Decal.RootSig = rs.RootSig();
 
-    if ( !m_Shaders->CompileFromFile( "Decal.hlsl", "VSMain", Shadermodel_VS, Decal.VsBlob.ReleaseAndGetAddressOf() ) ) {
-        return false;
-    }
-    if ( !m_Shaders->CompileFromFile( "Decal.hlsl", "PSMainLit", Shadermodel_PS, Decal.LitPsBlob.ReleaseAndGetAddressOf() ) ) {
-        return false;
-    }
+    // Vertex-pulled (t6 quad VB + t7 instance ring); the pixel shaders read each decal's texture slot from the
+    // instance, so a whole run of decals draws without a descriptor-table change.
     // With ray queries the blended decals trace their own sun ray (RtSunInline.hlsl)
-    const D3D_SHADER_MACRO rtSunDefines[] = { { "RT_SUN_INLINE", device->GetCaps().RayQuery ? "1" : "0" }, { nullptr, nullptr } };
-    if ( !m_Shaders->CompileFromFile( "Decal.hlsl", "PSMainBlend", Shadermodel_PS, Decal.BlendPsBlob.ReleaseAndGetAddressOf(),
-        rtSunDefines ) ) {
+    const D3D_SHADER_MACRO rtDefines[] = { { "RT_SUN_INLINE", device->GetCaps().RayQuery ? "1" : "0" }, { nullptr, nullptr } };
+    if ( !m_Shaders->CompileFromFile( "Decal.hlsl", "VSMain", Shadermodel_VS, Decal.VsBlob.ReleaseAndGetAddressOf(), kVertexPullDefines )
+        || !m_Shaders->CompileFromFile( "Decal.hlsl", "PSMainLit", Shadermodel_PS, Decal.LitPsBlob.ReleaseAndGetAddressOf() )
+        || !m_Shaders->CompileFromFile( "Decal.hlsl", "PSMainBlend", Shadermodel_PS, Decal.BlendPsBlob.ReleaseAndGetAddressOf(), rtDefines ) ) {
         return false;
-    }
-
-    // The pulled PSOs' pixel shaders read each decal's texture slot from the instance (DECAL_BINDLESS).
-    const D3D_SHADER_MACRO bindlessDefines[] = { { "DECAL_BINDLESS", "1" }, { nullptr, nullptr } };
-    const D3D_SHADER_MACRO bindlessRtDefines[] = { { "DECAL_BINDLESS", "1" }, { "RT_SUN_INLINE", device->GetCaps().RayQuery ? "1" : "0" }, { nullptr, nullptr } };
-    if ( !m_Shaders->CompileFromFile( "Decal.hlsl", "VSMain", Shadermodel_VS, Decal.VsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines )
-        || !m_Shaders->CompileFromFile( "Decal.hlsl", "PSMainLit", Shadermodel_PS, Decal.LitPsBlobPull.ReleaseAndGetAddressOf(), bindlessDefines )
-        || !m_Shaders->CompileFromFile( "Decal.hlsl", "PSMainBlend", Shadermodel_PS, Decal.BlendPsBlobPull.ReleaseAndGetAddressOf(), bindlessRtDefines ) ) {
-        Decal.VsBlobPull.Reset();
-        VertexPullFailed = true;
     }
 
     rs.ValidateShaders( {
-        { Decal.VsBlobPull.Get(),  "Decal.hlsl:VSMain[pull]", D3D12_SHADER_VISIBILITY_VERTEX },
         { Decal.VsBlob.Get(),      "Decal.hlsl:VSMain",      D3D12_SHADER_VISIBILITY_VERTEX },
         { Decal.LitPsBlob.Get(),   "Decal.hlsl:PSMainLit",   D3D12_SHADER_VISIBILITY_PIXEL  },
         { Decal.BlendPsBlob.Get(), "Decal.hlsl:PSMainBlend", D3D12_SHADER_VISIBILITY_PIXEL  },
-        { Decal.LitPsBlobPull.Get(),   "Decal.hlsl:PSMainLit[bindless]",   D3D12_SHADER_VISIBILITY_PIXEL },
-        { Decal.BlendPsBlobPull.Get(), "Decal.hlsl:PSMainBlend[bindless]", D3D12_SHADER_VISIBILITY_PIXEL },
     } );
 
     // Lit / opaque PSO: alpha-test cutout, depth test GREATER_EQUAL + WRITE (draws with the opaque scene).
@@ -2281,7 +1998,6 @@ bool D3D12PipelineState::CreateDecal() {
     pso.pRootSignature = Decal.RootSig.Get();
     pso.VS = { Decal.VsBlob->GetBufferPointer(), Decal.VsBlob->GetBufferSize() };
     pso.PS = { Decal.LitPsBlob->GetBufferPointer(), Decal.LitPsBlob->GetBufferSize() };
-    pso.InputLayout = { kDecalInputLayout, _countof( kDecalInputLayout ) };
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
@@ -2300,11 +2016,6 @@ bool D3D12PipelineState::CreateDecal() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (decal lit)." );
         return false;
     }
-    if ( Decal.LitPsBlobPull ) {
-        Rhi::GraphicsPipelineStateDesc pull = pso;
-        pull.PS = { Decal.LitPsBlobPull->GetBufferPointer(), Decal.LitPsBlobPull->GetBufferSize() };
-        CreatePullTwin( pull, Decal.VsBlobPull.Get(), Decal.LitPSOPull.ReleaseAndGetAddressOf(), "decal lit" );
-    }
 
     // Warm the common transparent (alpha) PSO so the first blended decal never stalls.
     GothicBlendStateInfo defaultBlend;
@@ -2313,25 +2024,19 @@ bool D3D12PipelineState::CreateDecal() {
         Logging::Wrn( "D3D12: failed to create the default decal blend pipeline." );
         return false;
     }
-    if ( !GetOrCreateDecalBlendPipeline( defaultBlend, true ) )
-        VertexPullFailed = true;
     return true;
 }
 
-Rhi::PipelineState* D3D12PipelineState::GetOrCreateDecalBlendPipeline( const GothicBlendStateInfo& blend, bool pulled ) {
-    const uint32_t key = BlendKey( blend ) | ( pulled ? 1u << 31 : 0u );
+Rhi::PipelineState* D3D12PipelineState::GetOrCreateDecalBlendPipeline( const GothicBlendStateInfo& blend ) {
+    const uint32_t key = BlendKey( blend );
     auto it = Decal.BlendPipelines.find( key );
     if ( it != Decal.BlendPipelines.end() ) return it->second.Get();
 
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = Decal.RootSig.Get();
-    ID3DBlob* vs = pulled ? Decal.VsBlobPull.Get() : Decal.VsBlob.Get();
-    if ( !vs ) return nullptr;
-    pso.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
-    ID3DBlob* ps = pulled ? Decal.BlendPsBlobPull.Get() : Decal.BlendPsBlob.Get();
-    if ( !ps ) return nullptr;
-    pso.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
-    pso.InputLayout = pulled ? D3D12_INPUT_LAYOUT_DESC{ nullptr, 0 } : D3D12_INPUT_LAYOUT_DESC{ kDecalInputLayout, _countof( kDecalInputLayout ) };
+    if ( !Decal.VsBlob || !Decal.BlendPsBlob ) return nullptr;
+    pso.VS = { Decal.VsBlob->GetBufferPointer(), Decal.VsBlob->GetBufferSize() };
+    pso.PS = { Decal.BlendPsBlob->GetBufferPointer(), Decal.BlendPsBlob->GetBufferSize() };
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
@@ -2369,17 +2074,6 @@ Rhi::PipelineState* D3D12PipelineState::GetOrCreateDecalBlendPipeline( const Got
     Rhi::PipelineState* raw = state.Get();
     Decal.BlendPipelines.emplace( key, std::move( state ) );
     return raw;
-}
-
-D3D12_INPUT_LAYOUT_DESC D3D12PipelineState::PosedSkinLayout( bool withNormalStream ) {
-    // The two streams SkinVertices.hlsl writes: {pos, uv} (20 B) and {octahedral normal, previous pos} (16 B).
-    static const D3D12_INPUT_ELEMENT_DESC layout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "NORMAL",   0, DXGI_FORMAT_R16G16_SNORM,    1,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 1, DXGI_FORMAT_R32G32B32_FLOAT, 1,  4, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-    };
-    return { layout, withNormalStream ? 4u : 2u };
 }
 
 bool D3D12PipelineState::CreateSkeletal() {
@@ -2421,7 +2115,7 @@ bool D3D12PipelineState::CreateSkeletal() {
     // GhostSkeletal root sig/PSO, not this one). Set once per frame by DrawSkeletalColor before the base-mesh
     // draws; Skeletal.hlsl's PSMain reads it via ResourceDescriptorHeap[AoMaskIndex].
     rs.AddConstants( 8, 1, D3D12_SHADER_VISIBILITY_PIXEL );    // 12: b8 AOCB { AoMaskIndex }
-    // 13: b11 SkelPullCB { stream-table base } for the pulled posed-stream VSs, A/B-only. Not per draw.
+    // 13: b11 SkelPullCB { stream-table base } for the pulled posed-stream VSs. Not per draw.
     Skeletal.PullRootParam = rs.AddConstants( 11, 1, D3D12_SHADER_VISIBILITY_VERTEX );
 
     // s0 diffuse: anisotropic per RendererSettings.AnisotropicFiltering (matches D3D11's main texture sampler).
@@ -2437,23 +2131,18 @@ bool D3D12PipelineState::CreateSkeletal() {
         return false;
     Skeletal.RootSig = rs.RootSig();
 
-    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSMain", Shadermodel_VS, Skeletal.VsBlob.ReleaseAndGetAddressOf() ) ) {
+    // Vertex-pulled: every pass reads the vertices SkinVertices.hlsl posed through the stream table (b11 stream base).
+    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSMain", Shadermodel_VS, Skeletal.VsBlob.ReleaseAndGetAddressOf(), kVertexPullDefines ) ) {
         return false;
     }
     if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "PSMain", Shadermodel_PS, Skeletal.PsBlob.ReleaseAndGetAddressOf() ) ) {
         return false;
     }
-    // [Debug] VertexPulling A/B twins: the same entries with VERTEX_PULL=1 (the pulled blobs are validated below).
-    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSMain", Shadermodel_VS, Skeletal.VsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
-        VertexPullFailed = true;
 
-    // Every pass draws the vertices SkinVertices.hlsl posed (see PosedSkinLayout); the depth-only ones fetch
-    // just the {pos, uv} stream.
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = Skeletal.RootSig.Get();
     pso.VS = { Skeletal.VsBlob->GetBufferPointer(), Skeletal.VsBlob->GetBufferSize() };
     pso.PS = { Skeletal.PsBlob->GetBufferPointer(), Skeletal.PsBlob->GetBufferSize() };
-    pso.InputLayout = PosedSkinLayout( true );
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
@@ -2476,29 +2165,23 @@ bool D3D12PipelineState::CreateSkeletal() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (skeletal)." );
         return false;
     }
-    CreatePullTwin( pso, Skeletal.VsBlobPull.Get(), Skeletal.PSOPull.ReleaseAndGetAddressOf(), "skeletal lit" );
     // SKEL_CMD_STREAM twin of the lit PSO: the material comes from the command stream.
     Skeletal.PSOStream.Reset();
-    if ( Skeletal.PSOPull && CompileSkelStream( "VSMain", Shadermodel_VS, false, Skeletal.StreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX )
+    if ( CompileSkelStream( "VSMain", Shadermodel_VS, false, Skeletal.StreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX )
         && CompileSkelStream( "PSMain", Shadermodel_PS, false, Skeletal.StreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL ) )
         CreateSkelStreamTwin( pso, Skeletal.StreamLitVsBlob.Get(), Skeletal.StreamLitPsBlob.Get(), Skeletal.PSOStream.ReleaseAndGetAddressOf(), "skeletal lit" );
 
     // Skeletal depth-prepass PSO (P2.9b-4b): same root sig + depth state, but VSDepth/PSDepthClip, the {pos, uv}
     // stream only, and color writes masked off. Lays down NPC/monster depth so the light cull bounds tiles to
     // them (fixing the near-skeletal cutoff).
-    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSDepth", Shadermodel_VS, Skeletal.DepthPrepassVsBlob.ReleaseAndGetAddressOf() ) ) {
+    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSDepth", Shadermodel_VS, Skeletal.DepthPrepassVsBlob.ReleaseAndGetAddressOf(), kVertexPullDefines ) ) {
         return false;
     }
     if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "PSDepthClip", Shadermodel_PS, Skeletal.DepthPrepassPsBlob.ReleaseAndGetAddressOf() ) ) {
         return false;
     }
 
-    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSDepth", Shadermodel_VS, Skeletal.DepthPrepassVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
-        VertexPullFailed = true;
-
     rs.ValidateShaders( {
-        { Skeletal.VsBlobPull.Get(),             "Skeletal.hlsl:VSMain[pull]",  D3D12_SHADER_VISIBILITY_VERTEX },
-        { Skeletal.DepthPrepassVsBlobPull.Get(), "Skeletal.hlsl:VSDepth[pull]", D3D12_SHADER_VISIBILITY_VERTEX },
         { Skeletal.VsBlob.Get(),             "Skeletal.hlsl:VSMain",      D3D12_SHADER_VISIBILITY_VERTEX },
         { Skeletal.PsBlob.Get(),             "Skeletal.hlsl:PSMain",      D3D12_SHADER_VISIBILITY_PIXEL  },
         { Skeletal.DepthPrepassVsBlob.Get(), "Skeletal.hlsl:VSDepth",     D3D12_SHADER_VISIBILITY_VERTEX },
@@ -2507,7 +2190,6 @@ bool D3D12PipelineState::CreateSkeletal() {
 
     pso.VS = { Skeletal.DepthPrepassVsBlob->GetBufferPointer(), Skeletal.DepthPrepassVsBlob->GetBufferSize() };
     pso.PS = { Skeletal.DepthPrepassPsBlob->GetBufferPointer(), Skeletal.DepthPrepassPsBlob->GetBufferSize() };
-    pso.InputLayout = PosedSkinLayout( false );
     pso.BlendState.RenderTarget[0].RenderTargetWriteMask = 0;   // DEPTH ONLY — discard color
     // ...and depth write back ON: the color PSO above leaves it OFF, and inheriting that would make the
     // prepass write nothing. Every PSO built from `pso` from here down is a prepass/G-buffer variant.
@@ -2516,22 +2198,19 @@ bool D3D12PipelineState::CreateSkeletal() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (skeletal depth prepass)." );
         return false;
     }
-    CreatePullTwin( pso, Skeletal.DepthPrepassVsBlobPull.Get(), Skeletal.DepthPrepassPSOPull.ReleaseAndGetAddressOf(), "skeletal depth prepass" );
     {
         Rhi::GraphicsPipelineStateDesc noAlpha = pso;
         noAlpha.PS = {};
         if ( FAILED( device->CreateGraphicsPipelineState( &noAlpha, Skeletal.DepthPrepassNoAlphaPSO.ReleaseAndGetAddressOf() ) ) ) {
             Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (skeletal depth prepass, no-alpha)." );
             Skeletal.DepthPrepassNoAlphaPSO.Reset();
-        } else {
-            CreatePullTwin( noAlpha, Skeletal.DepthPrepassVsBlobPull.Get(), Skeletal.DepthPrepassNoAlphaPSOPull.ReleaseAndGetAddressOf(), "skeletal depth prepass no-alpha" );
         }
     }
-    // SKEL_CMD_STREAM twins (see Skeletal.DepthPrepassPSOStream). Optional; only with the pulled PSOs.
+    // SKEL_CMD_STREAM twins (see Skeletal.DepthPrepassPSOStream). Optional.
     Skeletal.DepthPrepassPSOStream.Reset();
     Skeletal.DepthPrepassNoAlphaPSOStream.Reset();
     Skeletal.StreamShadowClipPsBlob.Reset();
-    if ( Skeletal.DepthPrepassPSOPull && CompileSkelStream( "VSDepth", Shadermodel_VS, false, Skeletal.StreamDepthVsBlob, D3D12_SHADER_VISIBILITY_VERTEX ) ) {
+    if ( CompileSkelStream( "VSDepth", Shadermodel_VS, false, Skeletal.StreamDepthVsBlob, D3D12_SHADER_VISIBILITY_VERTEX ) ) {
         if ( CompileSkelStream( "PSDepthClip", Shadermodel_PS, false, Skeletal.StreamDepthClipPsBlob, D3D12_SHADER_VISIBILITY_PIXEL ) )
             CreateSkelStreamTwin( pso, Skeletal.StreamDepthVsBlob.Get(), Skeletal.StreamDepthClipPsBlob.Get(), Skeletal.DepthPrepassPSOStream.ReleaseAndGetAddressOf(), "skeletal depth prepass" );
         // The shadow casters' clip PS (D3D12ShadowMap builds their PSOs over StreamDepthVsBlob).
@@ -2547,7 +2226,7 @@ bool D3D12PipelineState::CreateSkeletal() {
     // posed from SkinVertices.hlsl, in the second stream). Optional —
     // on failure DrawSkeletalDepthPrepass falls back to the depth-only PSO above and NPCs simply contribute no
     // per-vertex motion (they still get camera velocity from FillCameraVelocity). Never fails the whole pipeline.
-    if ( m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSDepthGBuf", Shadermodel_VS, Skeletal.DepthPrepassGBufVsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr )
+    if ( m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSDepthGBuf", Shadermodel_VS, Skeletal.DepthPrepassGBufVsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferPullDefines : kVertexPullDefines )
         && m_Shaders->CompileFromFile( "Skeletal.hlsl", "PSDepthClipGBuf", Shadermodel_PS, Skeletal.DepthPrepassGBufPsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) ) {
         rs.ValidateShaders( {
             { Skeletal.DepthPrepassGBufVsBlob.Get(), "Skeletal.hlsl:VSDepthGBuf",     D3D12_SHADER_VISIBILITY_VERTEX },
@@ -2555,21 +2234,15 @@ bool D3D12PipelineState::CreateSkeletal() {
         } );
         pso.VS = { Skeletal.DepthPrepassGBufVsBlob->GetBufferPointer(), Skeletal.DepthPrepassGBufVsBlob->GetBufferSize() };
         pso.PS = { Skeletal.DepthPrepassGBufPsBlob->GetBufferPointer(), Skeletal.DepthPrepassGBufPsBlob->GetBufferSize() };
-        pso.InputLayout = PosedSkinLayout( true );
         SetGBufTargets( pso, VisBuffer, NormalFormat );
         if ( FAILED( device->CreateGraphicsPipelineState( &pso, Skeletal.DepthPrepassGBufPSO.ReleaseAndGetAddressOf() ) ) ) {
             Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (skeletal G-buffer prepass) — NPCs will have no per-vertex motion vectors." );
             Skeletal.DepthPrepassGBufPSO.Reset();
-        } else if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", "VSDepthGBuf", Shadermodel_VS, Skeletal.DepthPrepassGBufVsBlobPull.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferPullDefines : kVertexPullDefines ) ) {
-            VertexPullFailed = true;
-        } else {
-            rs.ValidateShaders( { { Skeletal.DepthPrepassGBufVsBlobPull.Get(), "Skeletal.hlsl:VSDepthGBuf[pull]", D3D12_SHADER_VISIBILITY_VERTEX } } );
-            CreatePullTwin( pso, Skeletal.DepthPrepassGBufVsBlobPull.Get(), Skeletal.DepthPrepassGBufPSOPull.ReleaseAndGetAddressOf(), "skeletal G-buffer prepass" );
         }
-        // SKEL_CMD_STREAM twins of the pulled G-buffer prepass (clipping and opaque).
+        // SKEL_CMD_STREAM twins of the G-buffer prepass (clipping and opaque).
         Skeletal.DepthPrepassGBufPSOStream.Reset();
         Skeletal.DepthPrepassGBufOpaquePSOStream.Reset();
-        if ( Skeletal.DepthPrepassGBufPSOPull && CompileSkelStream( "VSDepthGBuf", Shadermodel_VS, VisBuffer, Skeletal.StreamGBufVsBlob, D3D12_SHADER_VISIBILITY_VERTEX ) ) {
+        if ( Skeletal.DepthPrepassGBufPSO && CompileSkelStream( "VSDepthGBuf", Shadermodel_VS, VisBuffer, Skeletal.StreamGBufVsBlob, D3D12_SHADER_VISIBILITY_VERTEX ) ) {
             if ( CompileSkelStream( "PSDepthClipGBuf", Shadermodel_PS, VisBuffer, Skeletal.StreamClipGBufPsBlob, D3D12_SHADER_VISIBILITY_PIXEL ) )
                 CreateSkelStreamTwin( pso, Skeletal.StreamGBufVsBlob.Get(), Skeletal.StreamClipGBufPsBlob.Get(), Skeletal.DepthPrepassGBufPSOStream.ReleaseAndGetAddressOf(), "skeletal G-buffer prepass" );
             if ( Skeletal.DepthPrepassGBufPSOStream
@@ -2578,12 +2251,10 @@ bool D3D12PipelineState::CreateSkeletal() {
         }
         // Opaque-prefix twin (PSDepthOpaqueGBuf: no cutout, early depth). Optional.
         Skeletal.DepthPrepassGBufOpaquePSO.Reset();
-        Skeletal.DepthPrepassGBufOpaquePSOPull.Reset();
         if ( Skeletal.DepthPrepassGBufPSO
             && m_Shaders->CompileFromFile( "Skeletal.hlsl", "PSDepthOpaqueGBuf", Shadermodel_PS, Skeletal.DepthPrepassGBufOpaquePsBlob.ReleaseAndGetAddressOf(), VisBuffer ? kVisBufferDefines : nullptr ) ) {
             rs.ValidateShaders( { { Skeletal.DepthPrepassGBufOpaquePsBlob.Get(), "Skeletal.hlsl:PSDepthOpaqueGBuf", D3D12_SHADER_VISIBILITY_PIXEL } } );
-            CreateOpaqueGBufTwin( pso, Skeletal.DepthPrepassGBufOpaquePsBlob.Get(), Skeletal.DepthPrepassGBufPSOPull ? Skeletal.DepthPrepassGBufVsBlobPull.Get() : nullptr,
-                Skeletal.DepthPrepassGBufOpaquePSO.ReleaseAndGetAddressOf(), Skeletal.DepthPrepassGBufOpaquePSOPull.ReleaseAndGetAddressOf(), "skeletal" );
+            CreateOpaqueGBufTwin( pso, Skeletal.DepthPrepassGBufOpaquePsBlob.Get(), Skeletal.DepthPrepassGBufOpaquePSO.ReleaseAndGetAddressOf(), "skeletal" );
         }
     } else {
         Logging::Wrn( "D3D12: Skeletal.hlsl VSDepthGBuf/PSDepthClipGBuf failed to compile — NPCs will have no per-vertex motion vectors." );
@@ -2608,7 +2279,7 @@ bool D3D12PipelineState::CreatePointShadow() {
     rs.AddCBV( 0, D3D12_SHADER_VISIBILITY_VERTEX, 0, D3D12RootLayout::RootDataStatic );   // 0: b0 PCR_ViewProj[6]
     // Per draw: the casters' constant-argument fallback signature writes it.
     rs.AddPerDrawConstants( GdLayout_PointShadow::CASTER, D3D12_SHADER_VISIBILITY_PIXEL );   // 1: b1 CasterCB { DiffuseIndex }
-    // 2: b9 WorldPullCB { stream-table base, PackedVobInfo } for the pulled casters, A/B-only. Not per draw.
+    // 2: b9 WorldPullCB { stream-table base, PackedVobInfo } for the pulled casters. Not per draw.
     PointShadow.PullRootParam = rs.AddConstants( 9, 2, D3D12_SHADER_VISIBILITY_VERTEX );
     PointShadow.VobPull.Cb = PointShadow.PullRootParam;
     // 3: b10 { VertexBase, InstanceBase } per draw (the cube command signature writes it), 4: t6 the instance buffer (VSCubeVobPull).
@@ -2625,41 +2296,26 @@ bool D3D12PipelineState::CreatePointShadow() {
     // --- Caster shader: single-pass 6-face via instancing. instanceID (0..5) picks the face view-proj AND is
     // written to SV_RenderTargetArrayIndex to route the primitive to that cube face slice (no geometry shader —
     // needs VS-stage RT-array-index support, present on the target AMD GPU). World verts are already world-space.
-    if ( !m_Shaders->CompileFromFile( "PointShadow.hlsl", "VSCube", Shadermodel_VS, PointShadow.VsBlob.ReleaseAndGetAddressOf() ) )
+    // VSCubeWorldPull reads the world VB through the stream table; VSCubeVob is the per-mesh-VB VOB caster (input assembler).
+    if ( !m_Shaders->CompileFromFile( "PointShadow.hlsl", "VSCubeWorldPull", Shadermodel_VS, PointShadow.WorldVsBlob.ReleaseAndGetAddressOf() ) )
         return false;
     if ( !m_Shaders->CompileFromFile( "PointShadow.hlsl", "VSCubeVob", Shadermodel_VS, PointShadow.VobVsBlob.ReleaseAndGetAddressOf() ) )
         return false;
     if ( !m_Shaders->CompileFromFile( "PointShadow.hlsl", "PSCubeClip", Shadermodel_PS, PointShadow.PsBlob.ReleaseAndGetAddressOf() ) )
         return false;
 
-    // The pulled twins: the world caster and the skinned casters (posed streams through the stream table).
-    if ( !m_Shaders->CompileFromFile( "PointShadow.hlsl", "VSCubeWorldPull", Shadermodel_VS, PointShadow.WorldVsBlobPull.ReleaseAndGetAddressOf() ) )
-        VertexPullFailed = true;
-    if ( !m_Shaders->CompileFromFile( "PointShadow.hlsl", "VSCubeVobPull", Shadermodel_VS, PointShadow.VobVsBlobPull.ReleaseAndGetAddressOf() ) )
-        VertexPullFailed = true;
-    if ( !m_Shaders->CompileFromFile( "PointShadow.hlsl", "VSCubeSkinnedPull", Shadermodel_VS, PointShadow.SkinnedVsBlobPull.ReleaseAndGetAddressOf() ) )
-        VertexPullFailed = true;
-
     rs.ValidateShaders( {
-        { PointShadow.WorldVsBlobPull.Get(), "PointShadow.hlsl:VSCubeWorldPull", D3D12_SHADER_VISIBILITY_VERTEX },
-        { PointShadow.VobVsBlobPull.Get(), "PointShadow.hlsl:VSCubeVobPull", D3D12_SHADER_VISIBILITY_VERTEX },
-        { PointShadow.SkinnedVsBlobPull.Get(), "PointShadow.hlsl:VSCubeSkinnedPull", D3D12_SHADER_VISIBILITY_VERTEX },
-        { PointShadow.VsBlob.Get(),    "PointShadow.hlsl:VSCube",     D3D12_SHADER_VISIBILITY_VERTEX },
+        { PointShadow.WorldVsBlob.Get(), "PointShadow.hlsl:VSCubeWorldPull", D3D12_SHADER_VISIBILITY_VERTEX },
         { PointShadow.VobVsBlob.Get(), "PointShadow.hlsl:VSCubeVob",  D3D12_SHADER_VISIBILITY_VERTEX },
         { PointShadow.PsBlob.Get(),    "PointShadow.hlsl:PSCubeClip", D3D12_SHADER_VISIBILITY_PIXEL  },
     } );
 
-    // Caster PSO. Single stream: Position + TexCoord0 from the packed 36-byte world vertex. Depth-only (no RTV),
-    // NORMAL-Z LESS_EQUAL, CULL_NONE (D3D11 renders cubes with cullFront=false; bias is applied at sample time).
-    const D3D12_INPUT_ELEMENT_DESC layout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 20, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-    };
+    // World caster PSO (vertex-pulled, no input layout). Depth-only (no RTV), NORMAL-Z LESS_EQUAL, CULL_NONE
+    // (D3D11 renders cubes with cullFront=false; bias is applied at sample time).
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = PointShadow.RootSig.Get();
-    pso.VS = { PointShadow.VsBlob->GetBufferPointer(), PointShadow.VsBlob->GetBufferSize() };
+    pso.VS = { PointShadow.WorldVsBlob->GetBufferPointer(), PointShadow.WorldVsBlob->GetBufferSize() };
     pso.PS = { PointShadow.PsBlob->GetBufferPointer(), PointShadow.PsBlob->GetBufferSize() };
-    pso.InputLayout = { layout, _countof( layout ) };
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pso.NumRenderTargets = 0;
     pso.DSVFormat = DXGI_FORMAT_D16_UNORM;
@@ -2689,12 +2345,6 @@ bool D3D12PipelineState::CreatePointShadow() {
             PointShadow.CasterWorldNoAlphaPSO.Reset();
         }
     }
-    CreatePullTwin( pso, PointShadow.WorldVsBlobPull.Get(), PointShadow.CasterWorldPSOPull.ReleaseAndGetAddressOf(), "point-shadow world caster" );
-    {
-        Rhi::GraphicsPipelineStateDesc noAlpha = pso;
-        noAlpha.PS = {};
-        CreatePullTwin( noAlpha, PointShadow.WorldVsBlobPull.Get(), PointShadow.CasterWorldNoAlphaPSOPull.ReleaseAndGetAddressOf(), "point-shadow world caster no-alpha" );
-    }
 
     // --- VOB caster PSO (P2.10e): same root sig (per-instance world rides the vertex stream, not the root) + the
     // same caster state, but VSCubeVob and a two-stream layout whose instance rows carry InstanceDataStepRate=6 —
@@ -2720,44 +2370,20 @@ bool D3D12PipelineState::CreatePointShadow() {
             Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (point-shadow VOB caster)." );
             return false;
         }
-        CreatePullTwin( pso, PointShadow.VobVsBlobPull.Get(), PointShadow.CasterVobPSOPull.ReleaseAndGetAddressOf(), "point-shadow VOB caster" );
         {
             Rhi::GraphicsPipelineStateDesc noAlpha = pso;
             noAlpha.PS = {};
             if ( FAILED( device->CreateGraphicsPipelineState( &noAlpha, PointShadow.CasterVobNoAlphaPSO.ReleaseAndGetAddressOf() ) ) ) {
                 Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (point-shadow VOB caster, no-alpha)." );
                 PointShadow.CasterVobNoAlphaPSO.Reset();
-            } else {
-                CreatePullTwin( noAlpha, PointShadow.VobVsBlobPull.Get(), PointShadow.CasterVobNoAlphaPSOPull.ReleaseAndGetAddressOf(), "point-shadow VOB caster no-alpha" );
             }
         }
     }
 
-    // --- Skeletal caster: the world caster's VSCube and root sig over the {pos, uv} stream SkinVertices.hlsl
-    // posed in world space (VSCubeSkinnedPull reads the same stream through the stream table).
-    {
-        pso.pRootSignature = PointShadow.RootSig.Get();
-        pso.VS = { PointShadow.VsBlob->GetBufferPointer(), PointShadow.VsBlob->GetBufferSize() };
-        pso.PS = { PointShadow.PsBlob->GetBufferPointer(), PointShadow.PsBlob->GetBufferSize() };
-        pso.InputLayout = PosedSkinLayout( false );
-        if ( FAILED( device->CreateGraphicsPipelineState( &pso, PointShadow.CasterSkeletalPSO.ReleaseAndGetAddressOf() ) ) ) {
-            Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (point-shadow skeletal caster)." );
-            return false;
-        }
-        CreatePullTwin( pso, PointShadow.SkinnedVsBlobPull.Get(), PointShadow.CasterSkeletalPSOPull.ReleaseAndGetAddressOf(), "point-shadow skeletal caster" );
-        {
-            Rhi::GraphicsPipelineStateDesc noAlpha = pso;
-            noAlpha.PS = {};
-            if ( FAILED( device->CreateGraphicsPipelineState( &noAlpha, PointShadow.CasterSkeletalNoAlphaPSO.ReleaseAndGetAddressOf() ) ) ) {
-                Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (point-shadow skeletal caster, no-alpha)." );
-                PointShadow.CasterSkeletalNoAlphaPSO.Reset();
-            } else {
-                CreatePullTwin( noAlpha, PointShadow.SkinnedVsBlobPull.Get(), PointShadow.CasterSkeletalNoAlphaPSOPull.ReleaseAndGetAddressOf(), "point-shadow skeletal caster no-alpha" );
-            }
-        }
-    }
+    // The skinned bodies and node attachments cast through the CUBE_CMD_STREAM twins below only.
 
-    // CUBE_CMD_STREAM twins of the pulled world and VOB casters (optional: null keeps the b1 / b10 signature).
+    // CUBE_CMD_STREAM twins of the world, VOB and skinned casters: the GPU-built and CPU-written cube commands draw
+    // through the draw-only signature. Optional: without them those casters are skipped.
     PointShadow.CasterWorldPSOStream.Reset();
     PointShadow.CasterWorldNoAlphaPSOStream.Reset();
     PointShadow.CasterVobPSOStream.Reset();
@@ -3315,7 +2941,7 @@ bool D3D12PipelineState::CreateWater() {
     rs.AddCBV( 2, D3D12_SHADER_VISIBILITY_ALL, 0, D3D12RootLayout::RootDataStatic );
     rs.AddCBV( 1, D3D12_SHADER_VISIBILITY_PIXEL, 0, D3D12RootLayout::RootDataStatic );   // 3: b1 AtmosphereConstantBuffer
     rs.AddPerDrawConstants( GdLayout_Water::BATCH, D3D12_SHADER_VISIBILITY_PIXEL );   // 4: b3 IsOcean, per texture batch
-    // 5: b9 WorldPullCB { world VB heap index }, A/B-only (include/WorldVertexPull.hlsl)
+    // 5: b9 WorldPullCB { world VB heap index } (include/WorldVertexPull.hlsl)
     Water.PullRootParam = rs.AddConstants( 9, 2, D3D12_SHADER_VISIBILITY_VERTEX );
 
     // s0 — diffuse + the world-space distortion lookups.
@@ -3331,38 +2957,23 @@ bool D3D12PipelineState::CreateWater() {
         return false;
     Water.RootSig = rs.RootSig();
 
-    if ( !m_Shaders->CompileFromFile( "Water.hlsl", "VSMain", Shadermodel_VS, Water.VsBlob.ReleaseAndGetAddressOf() ) ) {
+    // Vertex-pulled: water lives in the world VB, read through the stream table (b9).
+    if ( !m_Shaders->CompileFromFile( "Water.hlsl", "VSMain", Shadermodel_VS, Water.VsBlob.ReleaseAndGetAddressOf(), kVertexPullDefines ) ) {
             return false;
     }
     if ( !m_Shaders->CompileFromFile( "Water.hlsl", "PSMain", Shadermodel_PS, Water.PsBlob.ReleaseAndGetAddressOf() ) ) {
             return false;
     }
 
-    if ( !m_Shaders->CompileFromFile( "Water.hlsl", "VSMain", Shadermodel_VS, Water.VsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
-        VertexPullFailed = true;
-
     rs.ValidateShaders( {
-        { Water.VsBlobPull.Get(), "Water.hlsl:VSMain[pull]", D3D12_SHADER_VISIBILITY_VERTEX },
         { Water.VsBlob.Get(), "Water.hlsl:VSMain", D3D12_SHADER_VISIBILITY_VERTEX },
         { Water.PsBlob.Get(), "Water.hlsl:PSMain", D3D12_SHADER_VISIBILITY_PIXEL  },
     } );
-
-    // Same packed 36-byte ExVertexStructGPU as the world mesh; here TexCoord2 (@28, half2) is the water
-    // UV-scroll delta (bound as TEXCOORD1), and DIFFUSE (@32) is the baked vertex tint. NORMAL (@12,
-    // octahedral) feeds the PS's waterfall test — near-vertical water surfaces suppress their reflection.
-    const D3D12_INPUT_ELEMENT_DESC layout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "NORMAL",   0, DXGI_FORMAT_R16G16_SNORM,    0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },  // octahedral, world-space
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 20, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 1, DXGI_FORMAT_R16G16_FLOAT,    0, 28, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "DIFFUSE",  0, DXGI_FORMAT_R8G8B8A8_UNORM,  0, 32, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-    };
 
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = Water.RootSig.Get();
     pso.VS = { Water.VsBlob->GetBufferPointer(), Water.VsBlob->GetBufferSize() };
     pso.PS = { Water.PsBlob->GetBufferPointer(), Water.PsBlob->GetBufferSize() };
-    pso.InputLayout = { layout, _countof( layout ) };
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
@@ -3401,7 +3012,6 @@ bool D3D12PipelineState::CreateWater() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (water)." );
         return false;
     }
-    CreatePullTwin( pso, Water.VsBlobPull.Get(), Water.PSOPull.ReleaseAndGetAddressOf(), "water" );
     const Rhi::GraphicsPipelineStateDesc colorDesc = pso;
 
     // Water depth-only prepass PSO (mirrors D3D11's DrawWaterSurfaces Z-prepass). Everything about the color
@@ -3426,48 +3036,33 @@ bool D3D12PipelineState::CreateWater() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (water depth prepass)." );
         return false;
     }
-    CreatePullTwin( pso, Water.VsBlobPull.Get(), Water.DepthPrepassPSOPull.ReleaseAndGetAddressOf(), "water prepass" );
 
     // Visibility twins (PSVisible, depth test only). A failure only costs the GPU water test.
-    Water.VisPSO.Reset(); Water.VisPSOPull.Reset(); Water.OceanVisPSO.Reset(); Water.OceanVisPSOPull.Reset();
-    Water.TessVisPSO.Reset(); Water.TessVisPSOPull.Reset();
+    Water.VisPSO.Reset(); Water.OceanVisPSO.Reset(); Water.TessVisPSO.Reset();
     if ( !m_Shaders->CompileFromFile( "Water.hlsl", "PSVisible", Shadermodel_PS, Water.VisiblePsBlob.ReleaseAndGetAddressOf() ) )
         Water.VisiblePsBlob.Reset();
-    // Builds the visibility twin of prepass desc `d` (and of its pulled twin when `pullVs` is set).
-    auto buildVis = [&]( Rhi::GraphicsPipelineStateDesc d, ID3DBlob* pullVs, Microsoft::WRL::ComPtr<Rhi::PipelineState>& vis,
-                         Microsoft::WRL::ComPtr<Rhi::PipelineState>& visPull ) {
+    // Builds the visibility twin of prepass desc `d`.
+    auto buildVis = [&]( Rhi::GraphicsPipelineStateDesc d, Microsoft::WRL::ComPtr<Rhi::PipelineState>& vis ) {
         if ( !Water.VisiblePsBlob ) return;
         d.PS = { Water.VisiblePsBlob->GetBufferPointer(), Water.VisiblePsBlob->GetBufferSize() };
         d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-        if ( FAILED( device->CreateGraphicsPipelineState( &d, vis.ReleaseAndGetAddressOf() ) ) ) { vis.Reset(); return; }
-        if ( pullVs ) {
-            d.InputLayout = { nullptr, 0 };
-            d.VS = { pullVs->GetBufferPointer(), pullVs->GetBufferSize() };
-            if ( FAILED( device->CreateGraphicsPipelineState( &d, visPull.ReleaseAndGetAddressOf() ) ) ) visPull.Reset();
-        }
+        if ( FAILED( device->CreateGraphicsPipelineState( &d, vis.ReleaseAndGetAddressOf() ) ) ) vis.Reset();
         };
-    buildVis( pso, Water.DepthPrepassPSOPull ? Water.VsBlobPull.Get() : nullptr, Water.VisPSO, Water.VisPSOPull );
+    buildVis( pso, Water.VisPSO );
 
     // Simulated ocean variants (optional): the same state, tessellated
     Water.OceanPSO.Reset();
     Water.OceanDepthPrepassPSO.Reset();
-    Water.OceanPSOPull.Reset();
-    Water.OceanDepthPrepassPSOPull.Reset();
     Water.TessPSO.Reset();
     Water.TessDepthPrepassPSO.Reset();
-    Water.TessPSOPull.Reset();
-    Water.TessDepthPrepassPSOPull.Reset();
     if ( device->GetCaps().Tessellation
-        && m_Shaders->CompileFromFile( "Water.hlsl", "VSOcean", Shadermodel_VS, Water.OceanVsBlob.ReleaseAndGetAddressOf() ) ) {
-        const bool pullVs = m_Shaders->CompileFromFile( "Water.hlsl", "VSOcean", Shadermodel_VS, Water.OceanVsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines );
-        if ( !pullVs ) VertexPullFailed = true;
+        && m_Shaders->CompileFromFile( "Water.hlsl", "VSOcean", Shadermodel_VS, Water.OceanVsBlob.ReleaseAndGetAddressOf(), kVertexPullDefines ) ) {
         rs.ValidateShaders( { { Water.OceanVsBlob.Get(), "Water.hlsl:VSOcean", D3D12_SHADER_VISIBILITY_VERTEX } } );
 
-        // Colour + depth-prepass PSOs (and pull twins) for one HS/DS pair over the shared VSOcean control points
+        // Colour + depth-prepass PSOs for one HS/DS pair over the shared VSOcean control points
         auto buildTess = [&]( Microsoft::WRL::ComPtr<ID3DBlob>& hs, Microsoft::WRL::ComPtr<ID3DBlob>& ds,
                               Microsoft::WRL::ComPtr<Rhi::PipelineState>& color, Microsoft::WRL::ComPtr<Rhi::PipelineState>& depth,
-                              Microsoft::WRL::ComPtr<Rhi::PipelineState>& colorPull, Microsoft::WRL::ComPtr<Rhi::PipelineState>& depthPull,
-                              Microsoft::WRL::ComPtr<Rhi::PipelineState>& vis, Microsoft::WRL::ComPtr<Rhi::PipelineState>& visPull, const char* what ) {
+                              Microsoft::WRL::ComPtr<Rhi::PipelineState>& vis, const char* what ) {
             rs.ValidateShaders( {
                 { hs.Get(), "Water.hlsl:HS", D3D12_SHADER_VISIBILITY_HULL },
                 { ds.Get(), "Water.hlsl:DS", D3D12_SHADER_VISIBILITY_DOMAIN },
@@ -3489,22 +3084,14 @@ bool D3D12PipelineState::CreateWater() {
                 depth.Reset();
                 return;
             }
-            // od still holds the prepass state; the color twin restores PS/blend/depth from colorDesc.
-            CreatePullTwin( od, pullVs ? Water.OceanVsBlobPull.Get() : nullptr, depthPull.ReleaseAndGetAddressOf(), what );
-            buildVis( od, depthPull && pullVs ? Water.OceanVsBlobPull.Get() : nullptr, vis, visPull );
-            od.PS = colorDesc.PS;
-            od.BlendState = colorDesc.BlendState;
-            od.DepthStencilState = colorDesc.DepthStencilState;
-            CreatePullTwin( od, pullVs ? Water.OceanVsBlobPull.Get() : nullptr, colorPull.ReleaseAndGetAddressOf(), what );
+            buildVis( od, vis );   // od still holds the prepass state
         };
         if ( m_Shaders->CompileFromFile( "Water.hlsl", "HSOcean", Shadermodel_HS, Water.OceanHsBlob.ReleaseAndGetAddressOf() )
             && m_Shaders->CompileFromFile( "Water.hlsl", "DSOcean", Shadermodel_DS, Water.OceanDsBlob.ReleaseAndGetAddressOf() ) )
-            buildTess( Water.OceanHsBlob, Water.OceanDsBlob, Water.OceanPSO, Water.OceanDepthPrepassPSO,
-                Water.OceanPSOPull, Water.OceanDepthPrepassPSOPull, Water.OceanVisPSO, Water.OceanVisPSOPull, "ocean" );
+            buildTess( Water.OceanHsBlob, Water.OceanDsBlob, Water.OceanPSO, Water.OceanDepthPrepassPSO, Water.OceanVisPSO, "ocean" );
         if ( m_Shaders->CompileFromFile( "Water.hlsl", "HSWater", Shadermodel_HS, Water.TessHsBlob.ReleaseAndGetAddressOf() )
             && m_Shaders->CompileFromFile( "Water.hlsl", "DSWater", Shadermodel_DS, Water.TessDsBlob.ReleaseAndGetAddressOf() ) )
-            buildTess( Water.TessHsBlob, Water.TessDsBlob, Water.TessPSO, Water.TessDepthPrepassPSO,
-                Water.TessPSOPull, Water.TessDepthPrepassPSOPull, Water.TessVisPSO, Water.TessVisPSOPull, "wave water" );
+            buildTess( Water.TessHsBlob, Water.TessDsBlob, Water.TessPSO, Water.TessDepthPrepassPSO, Water.TessVisPSO, "wave water" );
     }
     return true;
 }
@@ -4703,33 +4290,22 @@ bool D3D12PipelineState::CreateSky() {
         return false;
     Sky.RootSig = rs.RootSig();
 
-    if ( !m_Shaders->CompileFromFile( "Sky.hlsl", "VSMain", Shadermodel_VS, Sky.VsBlob.ReleaseAndGetAddressOf() )
+    // Vertex-pulled: the dome VB (raw ExVertexStruct, stride 60) is the t0 root SRV.
+    if ( !m_Shaders->CompileFromFile( "Sky.hlsl", "VSMain", Shadermodel_VS, Sky.VsBlob.ReleaseAndGetAddressOf(), kVertexPullDefines )
         || !m_Shaders->CompileFromFile( "Sky.hlsl", "PSMain", Shadermodel_PS, Sky.PsBlob.ReleaseAndGetAddressOf() )
         || !m_Shaders->CompileFromFile( "Sky.hlsl", "PSMainOuter", Shadermodel_PS, Sky.OuterPsBlob.ReleaseAndGetAddressOf() ) )
         return false;
 
-    if ( !m_Shaders->CompileFromFile( "Sky.hlsl", "VSMain", Shadermodel_VS, Sky.VsBlobPull.ReleaseAndGetAddressOf(), kVertexPullDefines ) )
-        VertexPullFailed = true;
-
     rs.ValidateShaders( {
-        { Sky.VsBlobPull.Get(),  "Sky.hlsl:VSMain[pull]", D3D12_SHADER_VISIBILITY_VERTEX },
         { Sky.VsBlob.Get(),      "Sky.hlsl:VSMain",      D3D12_SHADER_VISIBILITY_VERTEX },
         { Sky.PsBlob.Get(),      "Sky.hlsl:PSMain",      D3D12_SHADER_VISIBILITY_PIXEL  },
         { Sky.OuterPsBlob.Get(), "Sky.hlsl:PSMainOuter", D3D12_SHADER_VISIBILITY_PIXEL  },
     } );
 
-    // GSky's dome is a raw ExVertexStruct buffer (stride 60, Position at offset 0) — MeshInfo::Create uploads
-    // the CPU struct unpacked, unlike the world/VOB paths' 36-byte ExVertexStructGPU. Only POSITION is read:
-    // the cloud layers are sampled by world XZ, so the dome's own UVs/normals/colour are all unused.
-    const D3D12_INPUT_ELEMENT_DESC layout[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-    };
-
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = Sky.RootSig.Get();
     pso.VS = { Sky.VsBlob->GetBufferPointer(), Sky.VsBlob->GetBufferSize() };
     pso.PS = { Sky.PsBlob->GetBufferPointer(), Sky.PsBlob->GetBufferSize() };
-    pso.InputLayout = { layout, _countof( layout ) };
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;   // the HDR scene target; the dome writes linear radiance
@@ -4753,14 +4329,12 @@ bool D3D12PipelineState::CreateSky() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (sky dome)." );
         return false;
     }
-    CreatePullTwin( pso, Sky.VsBlobPull.Get(), Sky.PSOPull.ReleaseAndGetAddressOf(), "sky dome" );
 
     pso.PS = { Sky.OuterPsBlob->GetBufferPointer(), Sky.OuterPsBlob->GetBufferSize() };
     if ( FAILED( device->CreateGraphicsPipelineState( &pso, Sky.OuterPSO.ReleaseAndGetAddressOf() ) ) ) {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (sky dome, outer)." );
         return false;
     }
-    CreatePullTwin( pso, Sky.VsBlobPull.Get(), Sky.OuterPSOPull.ReleaseAndGetAddressOf(), "sky dome (outer)" );
     return true;
 }
 

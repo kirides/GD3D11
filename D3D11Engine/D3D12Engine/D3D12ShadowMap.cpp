@@ -223,32 +223,8 @@ bool D3D12ShadowMap::Init() {
 }
 
 
-Rhi::PipelineState* D3D12ShadowMap::GetWorldCasterPSO() const {
-	return m_E->PullPick( m_CasterWorldPSO.Get(), m_CasterWorldPSOPull.Get() );
-}
-
-Rhi::PipelineState* D3D12ShadowMap::GetWorldCasterNoAlphaPSO() const {
-	return m_E->PullPick( m_CasterWorldNoAlphaPSO.Get(), m_CasterWorldNoAlphaPSOPull.Get() );
-}
-
-Rhi::PipelineState* D3D12ShadowMap::GetVobIndirectCasterPSO() const {
-	return m_E->PullPick( m_CasterVobIndirectPSO.Get(), m_CasterVobIndirectPSOPull.Get() );
-}
-
-Rhi::PipelineState* D3D12ShadowMap::GetVobIndirectCasterNoAlphaPSO() const {
-	return m_E->PullPick( m_CasterVobIndirectNoAlphaPSO.Get(), m_CasterVobIndirectNoAlphaPSOPull.Get() );
-}
-
 bool D3D12ShadowMap::VobStreamCasters() const {
 	return m_E->m_VertexPullWorld && m_CasterVobPSOStream && m_CasterVobNoAlphaPSOStream && m_E->m_VobDrawOnlyCmdSig;
-}
-
-Rhi::PipelineState* D3D12ShadowMap::GetVobAttachCasterPSO() const {
-	return m_E->PullPick( m_CasterVobAttachPSO.Get(), m_CasterVobAttachPSOPull.Get() );
-}
-
-Rhi::PipelineState* D3D12ShadowMap::GetVobAttachCasterNoAlphaPSO() const {
-	return m_E->PullPick( m_CasterVobAttachNoAlphaPSO.Get(), m_CasterVobAttachNoAlphaPSOPull.Get() );
 }
 
 /** The caster PSOs, built on m_Pipelines.World/Skeletal root signatures: rebuilt whenever those are. */
@@ -258,15 +234,13 @@ bool D3D12ShadowMap::CreateCasterPipelines() {
 	if ( !m_E->m_ShaderBackend.CompileFromFile( "DepthPrepass.hlsl", "PSShadowClip", Shadermodel_PS, m_CasterPsBlob.ReleaseAndGetAddressOf() ) )
 		return false;
 
-	const D3D12_INPUT_ELEMENT_DESC layout[] = {
-		{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-		{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 20, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-	};
+	// Vertex-pulled world VS, no input layout: VSWorldCaster when it built, else the prepass VSWorld.
+	const D3D12PipelineState::WorldPipeline& wp = m_E->m_Pipelines.World;
+	ID3DBlob* worldVs = wp.CasterVsBlob ? wp.CasterVsBlob.Get() : wp.DepthPrepassVsBlob.Get();
 	Rhi::GraphicsPipelineStateDesc pso = {};
-	pso.pRootSignature = m_E->m_Pipelines.World.RootSig.Get();
-	pso.VS = { m_E->m_Pipelines.World.DepthPrepassVsBlob->GetBufferPointer(), m_E->m_Pipelines.World.DepthPrepassVsBlob->GetBufferSize() };
+	pso.pRootSignature = wp.RootSig.Get();
+	pso.VS = { worldVs->GetBufferPointer(), worldVs->GetBufferSize() };
 	pso.PS = { m_CasterPsBlob->GetBufferPointer(), m_CasterPsBlob->GetBufferSize() };
-	pso.InputLayout = { layout, _countof( layout ) };
 	pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 	pso.NumRenderTargets = 0;                    // depth-only shadow pass (no color target bound)
 	pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
@@ -309,24 +283,8 @@ bool D3D12ShadowMap::CreateCasterPipelines() {
 		}
 	}
 
-	// [Debug] VertexPulling A/B twins of the two world casters.
+	// WORLD_CMD_STREAM twins of the two world casters (optional).
 	{
-		Rhi::GraphicsPipelineStateDesc pull = pso;
-		pull.InputLayout = { nullptr, 0 };
-		ID3DBlob* vs = m_E->m_Pipelines.World.CasterVsBlobPull ? m_E->m_Pipelines.World.CasterVsBlobPull.Get() : m_E->m_Pipelines.World.DepthPrepassVsBlobPull.Get();
-		bool ok = vs != nullptr;
-		if ( ok ) {
-			pull.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
-			ok = SUCCEEDED( m_E->m_Rhi->CreateGraphicsPipelineState( &pull, m_CasterWorldPSOPull.ReleaseAndGetAddressOf() ) );
-			pull.PS = {};
-			ok = ok && SUCCEEDED( m_E->m_Rhi->CreateGraphicsPipelineState( &pull, m_CasterWorldNoAlphaPSOPull.ReleaseAndGetAddressOf() ) );
-		}
-		if ( !ok ) {
-			Logging::Wrn( "D3D12: vertex-pulling PSO unavailable (shadow world casters); the world mesh stays on the input assembler." );
-			m_E->m_Pipelines.VertexPullFailed = true;
-		}
-		// ...and their WORLD_CMD_STREAM twins (optional).
-		const D3D12PipelineState::WorldPipeline& wp = m_E->m_Pipelines.World;
 		ID3DBlob* streamVs = wp.StreamCasterVsBlob ? wp.StreamCasterVsBlob.Get() : wp.StreamVsBlob.Get();
 		m_CasterWorldPSOStream.Reset();
 		m_CasterWorldNoAlphaPSOStream.Reset();
@@ -337,58 +295,15 @@ bool D3D12ShadowMap::CreateCasterPipelines() {
 		if ( !m_CasterWorldPSOStream || !m_CasterWorldNoAlphaPSOStream ) { m_CasterWorldPSOStream.Reset(); m_CasterWorldNoAlphaPSOStream.Reset(); }
 	}
 
-	// [Debug] VertexPulling A/B twins of the arena VOB casters: `desc` with the pulled VS and no input layout, plus its no-PS twin.
-	auto pullCaster = [this]( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* pulledVs, ComPtr<Rhi::PipelineState>& clip,
-		ComPtr<Rhi::PipelineState>& noAlpha, const char* what ) {
-		desc.InputLayout = { nullptr, 0 };
-		bool ok = pulledVs != nullptr;
-		if ( ok ) {
-			desc.VS = { pulledVs->GetBufferPointer(), pulledVs->GetBufferSize() };
-			ok = SUCCEEDED( m_E->m_Rhi->CreateGraphicsPipelineState( &desc, clip.ReleaseAndGetAddressOf() ) );
-			desc.PS = {};
-			ok = ok && SUCCEEDED( m_E->m_Rhi->CreateGraphicsPipelineState( &desc, noAlpha.ReleaseAndGetAddressOf() ) );
-		}
-		if ( !ok ) {
-			Logging::Wrn( "D3D12: vertex-pulling PSO unavailable (shadow {} casters); geometry stays on the input assembler.", what );
-			m_E->m_Pipelines.VertexPullFailed = true;
-		}
-	};
-
-	// VOB caster PSO (P2.9c-2): reuse the VOB depth-prepass VSDepth (two-stream: packed vertex + per-instance
-	// world matrix) + m_Pipelines.World.RootSig, with the same caster state (front cull, bias, LESS_EQUAL, no RTV). Also
-	// used for node attachments (weapons/heads) which are packed vertex + instance like ordinary VOBs.
-	// vobIndirectShadowPs is declared out here so the node-attachment block below can reuse the bindless PS.
+	// VOB caster PSOs (P2.9c-2): the vertex-pulled VOB depth-prepass VSDepth (arena vertices + instance buffer) over
+	// m_Pipelines.World.RootSig, with the same caster state (front cull, bias, LESS_EQUAL, no RTV) and the bindless
+	// alpha-clip PS (PSShadowClipBindless). vobIndirectShadowPs is declared out here so the node-attachment block
+	// below can reuse it.
 	ComPtr<ID3DBlob> vobIndirectShadowPs;
-	if ( m_E->m_Pipelines.World.DepthPrepassVobVsBlob ) {
-		if ( !m_E->m_ShaderBackend.CompileFromFile( "Vob.hlsl", "PSShadowClip", Shadermodel_PS, m_CasterVobPsBlob.ReleaseAndGetAddressOf() ) )
-			return false;
-		// Same VSDepth blob as the opaque depth prepass — it now unconditionally reads INSTANCE_WINDFLUENCE
-		// (Vob.hlsl's ApplyVobWind), so this layout needs the element too (node attachments carry zeroes there,
-		// a no-op; genuinely wind-flagged VOB casters need it for their shadow silhouette to sway like their lit
-		// geometry — see the WindCB bind at the "Vobs" caster draw site in RecordCascade).
-		const D3D12_INPUT_ELEMENT_DESC vobLayout[] = {
-			{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-			{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-			{ "INSTANCE_WORLD_MATRIX", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1,  0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			{ "INSTANCE_WORLD_MATRIX", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			{ "INSTANCE_WORLD_MATRIX", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			{ "INSTANCE_WINDFLUENCE",  0, DXGI_FORMAT_R32G32_FLOAT,       1, 52, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-		};
-		pso.pRootSignature = m_E->m_Pipelines.World.RootSig.Get();
-		pso.VS = { m_E->m_Pipelines.World.DepthPrepassVobVsBlob->GetBufferPointer(), m_E->m_Pipelines.World.DepthPrepassVobVsBlob->GetBufferSize() };
-		pso.PS = { m_CasterVobPsBlob->GetBufferPointer(), m_CasterVobPsBlob->GetBufferSize() };
-		pso.InputLayout = { vobLayout, _countof( vobLayout ) };
-		if ( FAILED( m_E->m_Rhi->CreateGraphicsPipelineState( &pso, m_CasterVobPSO.ReleaseAndGetAddressOf() ) ) ) {
-			Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (VOB shadow caster)." );
-			return false;
-		}
-
-		// Bindless-diffuse VOB shadow-caster PSO (ExecuteIndirect, P2.12): same VSDepth + wind-only vobLayout +
-		// caster state as m_CasterVobPSO, only the void PS swapped to PSShadowClipBindless (diffuse alpha-clip
-		// from the SRV heap). Lets each CSM cascade's instanced-VOB casters submit as one ExecuteIndirect. The
-		// attach block below reuses this same blob and resets pso.VS/PS/layout for itself.
+	if ( wp.DepthPrepassVobVsBlob ) {
 		if ( !m_E->m_ShaderBackend.CompileFromFile( "Vob.hlsl", "PSShadowClipBindless", Shadermodel_PS, vobIndirectShadowPs.ReleaseAndGetAddressOf() ) )
 			return false;
+		pso.VS = { wp.DepthPrepassVobVsBlob->GetBufferPointer(), wp.DepthPrepassVobVsBlob->GetBufferSize() };
 		pso.PS = { vobIndirectShadowPs->GetBufferPointer(), vobIndirectShadowPs->GetBufferSize() };
 		if ( FAILED( m_E->m_Rhi->CreateGraphicsPipelineState( &pso, m_CasterVobIndirectPSO.ReleaseAndGetAddressOf() ) ) ) {
 			Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (VOB shadow caster, indirect)." );
@@ -402,9 +317,7 @@ bool D3D12ShadowMap::CreateCasterPipelines() {
 				m_CasterVobIndirectNoAlphaPSO.Reset();
 			}
 		}
-		pullCaster( pso, m_E->m_Pipelines.World.DepthPrepassVobVsBlobPull.Get(), m_CasterVobIndirectPSOPull, m_CasterVobIndirectNoAlphaPSOPull, "VOB" );
 		// ...and their VOB_CMD_STREAM twins (optional; both or neither).
-		const D3D12PipelineState::WorldPipeline& wp = m_E->m_Pipelines.World;
 		m_CasterVobPSOStream.Reset();
 		m_CasterVobNoAlphaPSOStream.Reset();
 		m_E->m_Pipelines.CreateWorldStreamTwin( pso, wp.VobStreamDepthVsBlob.Get(), wp.VobStreamShadowClipPsBlob.Get(),
@@ -417,28 +330,12 @@ bool D3D12ShadowMap::CreateCasterPipelines() {
 	}
 
 	// Node-attachment CSM caster variant (VSDepthAttach: Fatness/Scaling inflate-along-normal instead of wind —
-	// see Vob.hlsl and World.VobAttachPSO/DepthPrepassVobAttachPSO). Needs NORMAL in the layout, unlike the
-	// plain VOB caster above, so it reuses World.DepthPrepassVobAttachVsBlob (already compiled with that
-	// layout in CreateWorld) rather than DepthPrepassVobVsBlob. Reuses PSShadowClipBindless — attachments are
-	// fully bindless now (b6.MatDiffuseIndex, pushed per draw from FrameAttachDraw::srvSlot), so this pass
-	// binds no t0 descriptor table at all.
-	if ( m_E->m_Pipelines.World.DepthPrepassVobAttachVsBlob && vobIndirectShadowPs ) {
-		const D3D12_INPUT_ELEMENT_DESC vobAttachLayout[] = {
-			{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-			{ "NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-			{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-			{ "INSTANCE_WORLD_MATRIX", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1,  0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			{ "INSTANCE_WORLD_MATRIX", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			{ "INSTANCE_WORLD_MATRIX", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			{ "INSTANCE_COLOR",        0, DXGI_FORMAT_R8G8B8A8_UNORM,     1, 48, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			{ "INSTANCE_WINDFLUENCE",  0, DXGI_FORMAT_R32G32_FLOAT,       1, 52, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-			// VSDepthAttach takes the full VS_IN (Vob.hlsl), which declares INSTANCE_GP_SLOT — required here too.
-			{ "INSTANCE_GP_SLOT",      0, DXGI_FORMAT_R32_UINT,           1, 60, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-		};
-		pso.pRootSignature = m_E->m_Pipelines.World.RootSig.Get();
-		pso.VS = { m_E->m_Pipelines.World.DepthPrepassVobAttachVsBlob->GetBufferPointer(), m_E->m_Pipelines.World.DepthPrepassVobAttachVsBlob->GetBufferSize() };
+	// see Vob.hlsl and World.VobAttachPSO/DepthPrepassVobAttachPSO), vertex-pulled like the VOB caster above.
+	// Reuses PSShadowClipBindless — attachments are fully bindless (b6.MatDiffuseIndex), so this pass binds no
+	// t0 descriptor table at all.
+	if ( wp.DepthPrepassVobAttachVsBlob && vobIndirectShadowPs ) {
+		pso.VS = { wp.DepthPrepassVobAttachVsBlob->GetBufferPointer(), wp.DepthPrepassVobAttachVsBlob->GetBufferSize() };
 		pso.PS = { vobIndirectShadowPs->GetBufferPointer(), vobIndirectShadowPs->GetBufferSize() };
-		pso.InputLayout = { vobAttachLayout, _countof( vobAttachLayout ) };
 		if ( FAILED( m_E->m_Rhi->CreateGraphicsPipelineState( &pso, m_CasterVobAttachPSO.ReleaseAndGetAddressOf() ) ) ) {
 			Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (VOB attachment shadow caster)." );
 			return false;
@@ -451,8 +348,6 @@ bool D3D12ShadowMap::CreateCasterPipelines() {
 				m_CasterVobAttachNoAlphaPSO.Reset();
 			}
 		}
-		pullCaster( pso, m_E->m_Pipelines.World.DepthPrepassVobAttachVsBlobPull.Get(), m_CasterVobAttachPSOPull, m_CasterVobAttachNoAlphaPSOPull, "VOB attachment" );
-		const D3D12PipelineState::WorldPipeline& wp = m_E->m_Pipelines.World;
 		m_CasterVobAttachPSOStream.Reset();
 		m_CasterVobAttachNoAlphaPSOStream.Reset();
 		m_E->m_Pipelines.CreateWorldStreamTwin( pso, wp.VobStreamAttachDepthVsBlob.Get(), wp.VobStreamShadowClipPsBlob.Get(),
@@ -464,40 +359,20 @@ bool D3D12ShadowMap::CreateCasterPipelines() {
 		if ( !m_CasterVobAttachPSOStream || !m_CasterVobAttachNoAlphaPSOStream ) { m_CasterVobAttachPSOStream.Reset(); m_CasterVobAttachNoAlphaPSOStream.Reset(); }
 	}
 
-	// Skeletal caster PSO (P2.9c-2): reuse the skeletal depth-prepass VSDepth + m_Pipelines.Skeletal.RootSig over the
-	// {pos, uv} stream SkinVertices.hlsl posed, same caster state.
-	if ( m_E->m_Pipelines.Skeletal.DepthPrepassVsBlob && m_E->m_Pipelines.Skeletal.RootSig ) {
-		if ( !m_E->m_ShaderBackend.CompileFromFile( "Skeletal.hlsl", "PSShadowClip", Shadermodel_PS, m_CasterSkeletalPsBlob.ReleaseAndGetAddressOf() ) )
-			return false;
-		pso.pRootSignature = m_E->m_Pipelines.Skeletal.RootSig.Get();
-		pso.VS = { m_E->m_Pipelines.Skeletal.DepthPrepassVsBlob->GetBufferPointer(), m_E->m_Pipelines.Skeletal.DepthPrepassVsBlob->GetBufferSize() };
-		pso.PS = { m_CasterSkeletalPsBlob->GetBufferPointer(), m_CasterSkeletalPsBlob->GetBufferSize() };
-		pso.InputLayout = D3D12PipelineState::PosedSkinLayout( false );
-		if ( FAILED( m_E->m_Rhi->CreateGraphicsPipelineState( &pso, m_CasterSkeletalPSO.ReleaseAndGetAddressOf() ) ) ) {
-			Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (skeletal shadow caster)." );
-			return false;
-		}
-		{
-			Rhi::GraphicsPipelineStateDesc noAlpha = pso;
-			noAlpha.PS = {};
-			if ( FAILED( m_E->m_Rhi->CreateGraphicsPipelineState( &noAlpha, m_CasterSkeletalNoAlphaPSO.ReleaseAndGetAddressOf() ) ) ) {
-				Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (skeletal shadow caster, no-alpha)." );
-				m_CasterSkeletalNoAlphaPSO.Reset();
-			}
-		}
-		pullCaster( pso, m_E->m_Pipelines.Skeletal.DepthPrepassVsBlobPull.Get(), m_CasterSkeletalPSOPull, m_CasterSkeletalNoAlphaPSOPull, "skeletal" );
-		const D3D12PipelineState::SkeletalPipeline& sp = m_E->m_Pipelines.Skeletal;
-		m_CasterSkeletalPSOStream.Reset();
-		m_CasterSkeletalNoAlphaPSOStream.Reset();
-		if ( m_CasterSkeletalPSOPull ) {
-			m_E->m_Pipelines.CreateSkelStreamTwin( pso, sp.StreamDepthVsBlob.Get(), sp.StreamShadowClipPsBlob.Get(),
-				m_CasterSkeletalPSOStream.ReleaseAndGetAddressOf(), "shadow skeletal caster" );
-			Rhi::GraphicsPipelineStateDesc noAlpha = pso;
-			noAlpha.PS = {};
-			m_E->m_Pipelines.CreateSkelStreamTwin( noAlpha, sp.StreamDepthVsBlob.Get(), nullptr,
-				m_CasterSkeletalNoAlphaPSOStream.ReleaseAndGetAddressOf(), "shadow skeletal caster no-alpha" );
-			if ( !m_CasterSkeletalPSOStream || !m_CasterSkeletalNoAlphaPSOStream ) { m_CasterSkeletalPSOStream.Reset(); m_CasterSkeletalNoAlphaPSOStream.Reset(); }
-		}
+	// Skeletal casters (P2.9c-2): SKEL_CMD_STREAM only (draw-only commands over the posed vertex streams), with the
+	// caster state above on m_Pipelines.Skeletal.RootSig. Optional: null leaves the skinned bodies out of the cascades.
+	m_CasterSkeletalPSOStream.Reset();
+	m_CasterSkeletalNoAlphaPSOStream.Reset();
+	if ( const D3D12PipelineState::SkeletalPipeline& sp = m_E->m_Pipelines.Skeletal; sp.RootSig && sp.StreamShadowClipPsBlob ) {
+		pso.pRootSignature = sp.RootSig.Get();
+		pso.PS = { sp.StreamShadowClipPsBlob->GetBufferPointer(), sp.StreamShadowClipPsBlob->GetBufferSize() };
+		m_E->m_Pipelines.CreateSkelStreamTwin( pso, sp.StreamDepthVsBlob.Get(), sp.StreamShadowClipPsBlob.Get(),
+			m_CasterSkeletalPSOStream.ReleaseAndGetAddressOf(), "shadow skeletal caster" );
+		Rhi::GraphicsPipelineStateDesc noAlpha = pso;
+		noAlpha.PS = {};
+		m_E->m_Pipelines.CreateSkelStreamTwin( noAlpha, sp.StreamDepthVsBlob.Get(), nullptr,
+			m_CasterSkeletalNoAlphaPSOStream.ReleaseAndGetAddressOf(), "shadow skeletal caster no-alpha" );
+		if ( !m_CasterSkeletalPSOStream || !m_CasterSkeletalNoAlphaPSOStream ) { m_CasterSkeletalPSOStream.Reset(); m_CasterSkeletalNoAlphaPSOStream.Reset(); }
 	}
 	return true;
 }
@@ -512,29 +387,17 @@ bool D3D12ShadowMap::CreateGrassCaster() {
 	// doesn't touch any shadow-map GPU resource, just the DXGI_FORMAT_D32_FLOAT DSV format constant, so the
 	// Init() ordering doesn't matter here. Non-fatal: DrawVegetation's shadow contribution is simply skipped
 	// (grass casts no shadow) if this fails.
-	if ( !m_E || !m_E->m_Pipelines.Grass.RootSig ) return false;
+	if ( !m_E || !m_E->m_Pipelines.Grass.RootSig || !m_E->m_Pipelines.Grass.DepthVsBlob ) return false;
 
-	if ( !m_E->m_ShaderBackend.CompileFromFile( "Vegetation.hlsl", "VSDepth", Shadermodel_VS, m_CasterGrassVsBlob.ReleaseAndGetAddressOf() ) )
-		return false;
 	if ( !m_E->m_ShaderBackend.CompileFromFile( "Vegetation.hlsl", "PSShadowClip", Shadermodel_PS, m_CasterGrassPsBlob.ReleaseAndGetAddressOf() ) )
 		return false;
 
-	// Slot 0 = SimpleObjectVertexStruct (Position@0, TexCoord@12); slot 1 = per-instance world matrix — identical
-	// layout to Grass.PSO's (see CreateGrass), VSDepth just skips the lighting-only fields the color VS reads.
-	const D3D12_INPUT_ELEMENT_DESC layout[] = {
-		{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT,    0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-		{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,       0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-		{ "INSTANCE_WORLD_MATRIX", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1,  0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-		{ "INSTANCE_WORLD_MATRIX", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-		{ "INSTANCE_WORLD_MATRIX", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-		{ "INSTANCE_WORLD_MATRIX", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 48, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-	};
-
+	// The prepass's vertex-pulled VSDepth (t7 mesh VB, t8 instance matrices), no input layout.
+	ID3DBlob* vs = m_E->m_Pipelines.Grass.DepthVsBlob.Get();
 	Rhi::GraphicsPipelineStateDesc pso = {};
 	pso.pRootSignature = m_E->m_Pipelines.Grass.RootSig.Get();
-	pso.VS = { m_CasterGrassVsBlob->GetBufferPointer(), m_CasterGrassVsBlob->GetBufferSize() };
+	pso.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
 	pso.PS = { m_CasterGrassPsBlob->GetBufferPointer(), m_CasterGrassPsBlob->GetBufferSize() };
-	pso.InputLayout = { layout, _countof( layout ) };
 	pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 	pso.NumRenderTargets = 0;   // depth-only shadow pass (no color target bound)
 	pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
@@ -555,16 +418,6 @@ bool D3D12ShadowMap::CreateGrassCaster() {
 	if ( FAILED( m_E->m_Rhi->CreateGraphicsPipelineState( &pso, m_CasterGrassPSO.ReleaseAndGetAddressOf() ) ) ) {
 		Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (grass shadow caster)." );
 		return false;
-	}
-	{
-		Rhi::GraphicsPipelineStateDesc pulled = pso;
-		ID3DBlob* pulledVs = m_E->m_Pipelines.Grass.DepthVsBlobPull.Get();
-		pulled.InputLayout = { nullptr, 0 };
-		if ( pulledVs ) pulled.VS = { pulledVs->GetBufferPointer(), pulledVs->GetBufferSize() };
-		if ( !pulledVs || FAILED( m_E->m_Rhi->CreateGraphicsPipelineState( &pulled, m_CasterGrassPSOPull.ReleaseAndGetAddressOf() ) ) ) {
-			Logging::Wrn( "D3D12: vertex-pulling PSO unavailable (shadow grass casters); geometry stays on the input assembler." );
-			m_E->m_Pipelines.VertexPullFailed = true;
-		}
 	}
 	return true;
 }
@@ -1730,8 +1583,8 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 		// One IA bind for the cascade: the VOB mega-buffers plus the SHADOW instance ring (cascades are
 		// CPU-culled and never GPU-compacted, so this is the raw upload ring, and each command's
 		// StartInstanceLocation is its own index into the command stream).
-		m_E->BindVobArenaIA( cmdList, m_E->m_ShadowVobInstanceBuffer[frame].Get(),
-			m_E->m_ShadowInstanceSliceCapacity * D3D12GraphicsEngine::kShadowInstanceRingSlots, 0, &m_E->m_Pipelines.World.VobPull );
+		m_E->BindVobArena( cmdList, m_E->m_ShadowVobInstanceBuffer[frame].Get(),
+			m_E->m_ShadowInstanceSliceCapacity * D3D12GraphicsEngine::kShadowInstanceRingSlots, 0, m_E->m_Pipelines.World.VobPull );
 		D3D12GraphicsEngine::BindVobCmdStream( cmdList, m_VobDrawArgs[c][frame].Get(), 0 );
 		if ( m_VobOpaqueDrawCount[c] > 0 ) {
 			cmdList->ExecuteIndirect( sig, m_VobOpaqueDrawCount[c], m_VobDrawArgs[c][frame].Get(), off, nullptr, 0 );
@@ -1754,8 +1607,8 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 		cmdList->SetGraphicsRootSignature( m_E->m_Pipelines.World.RootSig.Get() );
 		cmdList->SetGraphicsRoot32BitConstants( 0, 16, &m_CascadeViewProj[c], 0 );
 		cmdList->SetGraphicsRoot32BitConstants( 11, 12, &m_E->m_WindBuffer, 0 );
-		if ( m_E->BindVobArenaIA( cmdList, scene.CasterInstances(), scene.CasterInstanceBytes(),
-			D3D12GpuScene::kCasterInstanceStride, &m_E->m_Pipelines.World.VobPull ) ) {
+		if ( m_E->BindVobArena( cmdList, scene.CasterInstances(), scene.CasterInstanceBytes(),
+			D3D12GpuScene::kCasterInstanceStride, m_E->m_Pipelines.World.VobPull ) ) {
 			m_E->DrawGpuSceneCasters( cmdList, c, false );
 			cmdList->SetPipelineState( m_CasterVobPSOStream.Get() );
 			m_E->DrawGpuSceneCasters( cmdList, c, true );
@@ -1795,7 +1648,7 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 		cmdList->SetGraphicsRoot32BitConstants( 0, 16, &m_CascadeViewProj[c], 0 );
 		// Bind the frame wind baseline so b4 is defined.
 		cmdList->SetGraphicsRoot32BitConstants( 11, 12, &m_E->m_WindBuffer, 0 );
-		if ( m_E->BindAttachArenaIA( cmdList, &m_E->m_Pipelines.World.VobPull ) ) {
+		if ( m_E->BindAttachArena( cmdList, m_E->m_Pipelines.World.VobPull ) ) {
 			// VOB_CMD_STREAM: per-draw data from the attachment list itself, draw-only signature.
 			D3D12GraphicsEngine::BindVobCmdStream( cmdList, m_AttachDrawArgs[c][frame].Get(), 0 );
 			ExecuteIndirectAlphaSplit( cmdList, m_E->m_VobDrawOnlyCmdSig.Get(), m_AttachDrawArgs[c][frame].Get(),
@@ -1812,7 +1665,6 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 		TracyD3D12ZoneCGX( cmdList.Get(), "Grass" );
 
 		bool grassBound = false;
-		const bool grassPulled = m_E->m_VertexPullWorld && m_CasterGrassPSOPull;
 		for ( GVegetationBox* box : g_GrassBoxes[c] ) {
 			GMeshSimple* mesh = box->GetVegetationMesh();
 			GfxVertexBuffer* instBuf = box->GetInstancingBuffer();
@@ -1824,7 +1676,7 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 
 			if ( !grassBound ) {
 				grassBound = true;
-				cmdList->SetPipelineState( grassPulled ? m_CasterGrassPSOPull.Get() : m_CasterGrassPSO.Get() );
+				cmdList->SetPipelineState( m_CasterGrassPSO.Get() );
 				cmdList->SetGraphicsRootSignature( m_E->m_Pipelines.Grass.RootSig.Get() );
 				cmdList->SetGraphicsRoot32BitConstants( 0, 16, &m_CascadeViewProj[c], 0 );
 				cmdList->SetGraphicsRoot32BitConstants( 3, 8, &g_GrassCB, 0 );   // b1 GrassCB (wind sway)
@@ -1841,7 +1693,7 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 			const UINT numInstances = static_cast<UINT>( box->GetSpotCount() );
 			const D3D12_VERTEX_BUFFER_VIEW vbv = { mvb->GetGpuVirtualAddress(), mvb->GetSizeInBytes(), sizeof( SimpleObjectVertexStruct ) };
 			const D3D12_VERTEX_BUFFER_VIEW instVbv = { mib_inst->GetGpuVirtualAddress(), mib_inst->GetSizeInBytes(), sizeof( XMFLOAT4X4 ) };
-			m_E->BindGrassBuffers( cmdList, grassPulled, m_E->m_Pipelines.Grass.PullRootParam, vbv, instVbv );
+			m_E->BindGrassBuffers( cmdList, m_E->m_Pipelines.Grass.PullRootParam, vbv, instVbv );
 			const D3D12_INDEX_BUFFER_VIEW ibv = { mib->GetGpuVirtualAddress(), mib->GetSizeInBytes(), DXGI_FORMAT_R16_UINT };
 			cmdList->IASetIndexBuffer( &ibv );
 			cmdList->DrawIndexedInstanced( numIndices, numInstances, 0, 0, 0 );

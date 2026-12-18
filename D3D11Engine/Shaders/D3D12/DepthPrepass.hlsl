@@ -30,8 +30,7 @@ float4 DecodeTangent( float4 packed )
 // World mesh: single stream, packed 36-byte ExVertexStructGPU. Only Position (@0) + TexCoord0 (@20) are
 // fetched here; the normal/tangent/uv2/color fields are not needed for a depth+alpha-clip pass.
 struct VS_IN  { float3 pos : POSITION; float2 uv : TEXCOORD0; uint vid : SV_VertexID; };   // vid: the world mesh is drawn at base vertex 0
-// VERTEX_PULL: the VS entry points take only the vertex id and read the same fields from the world VB.
-#ifdef VERTEX_PULL
+// Vertex pulling: the VS entry points take only the vertex id and read the same fields from the world VB.
 #include "include/WorldVertexPull.hlsl"
 #include "include/WorldTessStream.hlsl"
 struct VS_ENTRY_IN { uint vid : SV_VertexID; WORLD_CMD_IN };
@@ -42,10 +41,6 @@ VS_IN FetchWorldVertex( VS_ENTRY_IN e )
     i.pos = v.pos; i.uv = v.uv; i.vid = e.vid;
     return i;
 }
-#else
-typedef VS_IN VS_ENTRY_IN;
-VS_IN FetchWorldVertex( VS_ENTRY_IN e ) { return e; }
-#endif
 // precise: see World.hlsl VS_OUT. wpos/wnrm/wtan/pom feed PomResolve (PSClip) and match World.hlsl's VS_OUT; PSShadowClip ignores them.
 struct VS_OUT { precise float4 clip : SV_POSITION; precise float2 uv : TEXCOORD0; precise float3 wpos : TEXCOORD1; precise float3 wnrm : TEXCOORD2; precise float4 wtan : TEXCOORD3; precise float4 pom : TEXCOORD4; WORLD_CMD_VARYING };
 
@@ -60,15 +55,13 @@ VS_OUT WorldDepthVS( VS_ENTRY_IN e, bool pom )
     o.clip = mul( float4( wpos, 1.0 ), ViewProj );
     o.uv   = i.uv;
     o.wpos = wpos;
-    o.wnrm = 0.0; o.wtan = 0.0; o.pom = 0.0;   // no POM on the IA path or for shadow casters
-#ifdef VERTEX_PULL
+    o.wnrm = 0.0; o.wtan = 0.0; o.pom = 0.0;   // no POM for shadow casters
     if ( pom ) {
         const WorldRawVertex v = LoadWorldRaw( e.vid );
         o.wnrm = DecodeOctNormalMV( v.nrm );
         o.wtan = DecodeTangent( v.tan );
         o.pom  = LoadWorldPom( e.vid );
     }
-#endif
     return o;
 }
 
@@ -123,7 +116,6 @@ struct VS_GBUF_OUT
     WORLD_CMD_VARYING
 };
 
-#ifdef VERTEX_PULL
 typedef VS_ENTRY_IN VS_GBUF_ENTRY_IN;
 VS_GBUF_IN FetchWorldGBufVertex( VS_GBUF_ENTRY_IN e )
 {
@@ -132,10 +124,6 @@ VS_GBUF_IN FetchWorldGBufVertex( VS_GBUF_ENTRY_IN e )
     i.pos = v.pos; i.nrm = v.nrm; i.uv = v.uv; i.vid = e.vid;
     return i;
 }
-#else
-typedef VS_GBUF_IN VS_GBUF_ENTRY_IN;
-VS_GBUF_IN FetchWorldGBufVertex( VS_GBUF_IN e ) { return e; }
-#endif
 
 VS_GBUF_OUT VSWorldGBuf( VS_GBUF_ENTRY_IN e )
 {
@@ -155,16 +143,11 @@ VS_GBUF_OUT VSWorldGBuf( VS_GBUF_ENTRY_IN e )
     o.prevClip = mul( float4( prevPos, 1.0 ), PrevViewProj );
 #endif
     o.wpos     = wpos;
-#ifdef VERTEX_PULL
     o.wtan     = DecodeTangent( LoadWorldRaw( e.vid ).tan );
     o.pom      = LoadWorldPom( e.vid );
-#else
-    o.wtan     = 0.0; o.pom = 0.0;   // no POM on the IA path
-#endif
     return o;
 }
 
-#ifdef VERTEX_PULL
 // Tessellated main-view prepass: the HS blob comes from World.hlsl (same WorldTessCP), position from the shared WorldTessPosition.
 #include "include/WorldTess.hlsl"
 
@@ -208,7 +191,6 @@ VS_GBUF_OUT DSWorldGBuf( WorldTessPatch t, float3 bary : SV_DomainLocation, cons
     o.pom      = WorldTessInterpPom( p, bary );
     return o;
 }
-#endif
 
 GBUF_OUT PSClipGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
 {
