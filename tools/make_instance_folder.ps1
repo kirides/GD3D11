@@ -48,9 +48,10 @@ function Remove-Tree([string]$p) {
     # Junctions/symlinks are deleted as links; hard links just drop a name. Nothing in the source is touched.
     if (-not (Test-Path -LiteralPath $p)) { return }
     $i = Get-Item -LiteralPath $p -Force
-    if ($i.LinkType -in 'Junction', 'SymbolicLink') { [IO.Directory]::Delete($p, $false); return }
-    if (-not $i.PSIsContainer) { [IO.File]::Delete($p); return }
+    if ($i.LinkType -in 'Junction', 'SymbolicLink') { $i.Attributes = 'Directory, ReparsePoint'; [IO.Directory]::Delete($p, $false); return }
+    if (-not $i.PSIsContainer) { [IO.File]::SetAttributes($p, 'Normal'); [IO.File]::Delete($p); return }  # Union marks asmcl.dll read-only
     Get-ChildItem -LiteralPath $p -Force | ForEach-Object { Remove-Tree $_.FullName }
+    $i.Attributes = 'Directory'  # $Templates$ is read-only/hidden
     [IO.Directory]::Delete($p, $false)
 }
 
