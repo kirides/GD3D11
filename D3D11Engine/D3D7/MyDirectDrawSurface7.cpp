@@ -219,16 +219,16 @@ GfxTexture* MyDirectDrawSurface7::GetEngineTexture() {
 
 /** Returns the engine texture of this surface. Null until the async load publishes it. */
 GfxTexture* MyDirectDrawSurface7::GetNormalmap() {
-    return Normalmap.load( std::memory_order_acquire );
+    return IfContentReady( Normalmap.load( std::memory_order_acquire ) );
 }
 
 GfxTexture* MyDirectDrawSurface7::GetHeightmap() {
-    return Heightmap.load( std::memory_order_acquire );
+    return IfContentReady( Heightmap.load( std::memory_order_acquire ) );
 }
 
 /** Returns the fx-map for this surface. Null until the async load publishes it. */
 GfxTexture* MyDirectDrawSurface7::GetFxMap() {
-    return FxMap.load( std::memory_order_acquire );
+    return IfContentReady( FxMap.load( std::memory_order_acquire ) );
 }
 
 /** Binds this texture */
@@ -239,7 +239,7 @@ void MyDirectDrawSurface7::BindToSlot( int slot ) {
         return;
     }
 
-    Engine::GraphicsEngine->BindSurfaceTextures( slot, EngineTexture, Normalmap, 2 );
+    Engine::GraphicsEngine->BindSurfaceTextures( slot, EngineTexture, GetNormalmap(), 2 );
 }
 
 namespace {

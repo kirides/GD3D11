@@ -8,6 +8,7 @@
     "directxtex",
     "directx-headers",
     "directx12-agility",
+    "dstorage",
     "sqlite3",
     "volk",
     "vulkan-headers",

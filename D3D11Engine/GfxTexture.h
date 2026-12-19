@@ -1,5 +1,7 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <dxgiformat.h>
 
@@ -84,4 +86,12 @@ public:
     virtual bool IsTiled() const { return false; }
     /** Memory backing the texture now (tiles for a tiled texture). */
     virtual uint64_t GetResidentBytes() const { return 0; }
+
+    /** Content written asynchronously (DirectStorage): 1 until the writes finish, 0 then, 2 if they failed.
+        Set before the texture is published, never replaced. Readers bind it only once ContentReady. */
+    std::shared_ptr<std::atomic<uint8_t>> AsyncState;
+    bool ContentReady() const { return !AsyncState || AsyncState->load( std::memory_order_acquire ) == 0; }
 };
+
+/** `t` if its content is there to be sampled, else null (see GfxTexture::AsyncState). */
+inline GfxTexture* IfContentReady( GfxTexture* t ) { return t && t->ContentReady() ? t : nullptr; }

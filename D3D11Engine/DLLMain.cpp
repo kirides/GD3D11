@@ -652,6 +652,12 @@ static void PreloadGameFolderDlls() {
             preload( corePath );
         }
     }
+    // DirectStorage (optional, .ZTX textures): dstoragecore.dll first, dstorage.dll then binds to it by name.
+    for ( const char* ds : { "GD3D11\\DirectStorage\\dstoragecore.dll", "GD3D11\\DirectStorage\\dstorage.dll" } ) {
+        char path[MAX_PATH];
+        const DWORD n = GetModuleFileNameA( nullptr, path, MAX_PATH );
+        if ( n && n < MAX_PATH && PathRemoveFileSpecA( path ) && PathAppendA( path, ds ) && PathFileExistsA( path ) ) preload( path );
+    }
 }
 
 /** Makes the process per-monitor DPI aware before Gothic creates its window. DPI-unaware, Windows hands

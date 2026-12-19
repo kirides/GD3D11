@@ -62,6 +62,7 @@ using Microsoft::WRL::ComPtr;
 #include "../D3D7/MyDirectDrawSurface7.h"
 #include "../WaterWakes.h"
 #include "../SnowTracks.h"
+#include "D3D12DirectStorage.h"
 
 namespace {
     static constexpr UINT64 kCopyBatchFlushThresholdBytes = 32ull * 1024 * 1024;
@@ -156,6 +157,7 @@ D3D12GraphicsEngine::~D3D12GraphicsEngine() {
     // world reset that follows) have no D3D12 cache left to drop.
     for ( uint64_t id : m_LifetimeSubs ) EngineLifetime::Unsubscribe( id );
     m_LifetimeSubs.clear();
+    D3D12DirectStorage::Shutdown();   // waits for .ZTX loads in flight
     D3D12ShaderBackend::CancelPrecompile();   // join the shader workers before anything they could touch goes away
     if ( m_PipelineBuildThread.joinable() ) m_PipelineBuildThread.join();
     // Pooled/transient render targets queue their releases, and both containers outlive the cleanup queue.
@@ -260,6 +262,7 @@ XRESULT D3D12GraphicsEngine::Init() {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to initialize the copy queue." );
         return XR_FAILED;
     }
+    if ( m_Api == Rhi::Backend::D3D12 ) D3D12DirectStorage::Init( GetD3DDevice() );
     LogAddressSpace( "init: after the copy queue", false );
     if ( !CreateSrvHeap() ) {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to create SRV heap." );

@@ -357,6 +357,7 @@
     <CustomBuildStep>
       <Command>Xcopy "shaders\*" "$(G2_SYSTEM_PATH)\GD3D11\shaders" /y /s
 copy "$(OutDir)$(TargetName)$(TargetExt)" "$(G2_SYSTEM_PATH)\ddraw.dll"
+if exist "$(_ZVcpkgCurrentInstalledDir)bin\dstorage.dll" xcopy "$(_ZVcpkgCurrentInstalledDir)bin\dstorage*.dll" "$(G2_SYSTEM_PATH)\GD3D11\DirectStorage\" /y /d /i
 copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
       <Outputs>xxx</Outputs>
     </CustomBuildStep>
@@ -408,6 +409,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
     <CustomBuildStep>
       <Command>Xcopy "shaders\*" "$(G2_SYSTEM_PATH)\GD3D11\shaders" /y /s
 copy "$(OutDir)$(TargetName)$(TargetExt)" "$(G2_SYSTEM_PATH)\ddraw.dll"
+if exist "$(_ZVcpkgCurrentInstalledDir)bin\dstorage.dll" xcopy "$(_ZVcpkgCurrentInstalledDir)bin\dstorage*.dll" "$(G2_SYSTEM_PATH)\GD3D11\DirectStorage\" /y /d /i
 copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
       <Outputs>xxx</Outputs>
     </CustomBuildStep>
@@ -456,6 +458,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
     <CustomBuildStep>
       <Command>Xcopy "shaders\*" "$(G2_SYSTEM_PATH)\GD3D11\shaders" /y /s
 copy "$(OutDir)$(TargetName)$(TargetExt)" "$(G2_SYSTEM_PATH)\ddraw.dll"
+if exist "$(_ZVcpkgCurrentInstalledDir)bin\dstorage.dll" xcopy "$(_ZVcpkgCurrentInstalledDir)bin\dstorage*.dll" "$(G2_SYSTEM_PATH)\GD3D11\DirectStorage\" /y /d /i
 copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
       <Outputs>xxx</Outputs>
     </CustomBuildStep>
@@ -508,6 +511,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
     <CustomBuildStep>
       <Command>Xcopy "shaders\*" "$(G2_SYSTEM_PATH)\GD3D11\shaders" /y /s
 copy "$(OutDir)$(TargetName)$(TargetExt)" "$(G2_SYSTEM_PATH)\ddraw.dll"
+if exist "$(_ZVcpkgCurrentInstalledDir)bin\dstorage.dll" xcopy "$(_ZVcpkgCurrentInstalledDir)bin\dstorage*.dll" "$(G2_SYSTEM_PATH)\GD3D11\DirectStorage\" /y /d /i
 copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
       <Outputs>xxx</Outputs>
     </CustomBuildStep>
@@ -560,6 +564,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
     <CustomBuildStep>
       <Command>Xcopy "shaders\*" "$(G2_SYSTEM_PATH)\GD3D11\shaders" /y /s
 copy "$(OutDir)$(TargetName)$(TargetExt)" "$(G2_SYSTEM_PATH)\ddraw.dll"
+if exist "$(_ZVcpkgCurrentInstalledDir)bin\dstorage.dll" xcopy "$(_ZVcpkgCurrentInstalledDir)bin\dstorage*.dll" "$(G2_SYSTEM_PATH)\GD3D11\DirectStorage\" /y /d /i
 copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
       <Outputs>xxx</Outputs>
     </CustomBuildStep>
@@ -603,6 +608,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
     <CustomBuildStep>
       <Command>Xcopy "shaders\*" "$(G1_SYSTEM_PATH)\GD3D11\shaders" /y /s
 copy "$(OutDir)$(TargetName)$(TargetExt)" "$(G1_SYSTEM_PATH)\ddraw.dll"
+if exist "$(_ZVcpkgCurrentInstalledDir)bin\dstorage.dll" xcopy "$(_ZVcpkgCurrentInstalledDir)bin\dstorage*.dll" "$(G1_SYSTEM_PATH)\GD3D11\DirectStorage\" /y /d /i
 copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
       <Outputs>xxx</Outputs>
     </CustomBuildStep>
@@ -646,6 +652,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <CustomBuildStep>
       <Command>Xcopy "shaders\*" "$(G1_SYSTEM_PATH)\GD3D11\shaders" /y /s
 copy "$(OutDir)$(TargetName)$(TargetExt)" "$(G1_SYSTEM_PATH)\ddraw.dll"
+if exist "$(_ZVcpkgCurrentInstalledDir)bin\dstorage.dll" xcopy "$(_ZVcpkgCurrentInstalledDir)bin\dstorage*.dll" "$(G1_SYSTEM_PATH)\GD3D11\DirectStorage\" /y /d /i
 copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
       <Outputs>xxx</Outputs>
     </CustomBuildStep>
@@ -690,6 +697,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <CustomBuildStep>
       <Command>Xcopy "shaders\*" "$(G1_SYSTEM_PATH)\GD3D11\shaders" /y /s
 copy "$(OutDir)$(TargetName)$(TargetExt)" "$(G1_SYSTEM_PATH)\ddraw.dll"
+if exist "$(_ZVcpkgCurrentInstalledDir)bin\dstorage.dll" xcopy "$(_ZVcpkgCurrentInstalledDir)bin\dstorage*.dll" "$(G1_SYSTEM_PATH)\GD3D11\DirectStorage\" /y /d /i
 copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
       <Outputs>xxx</Outputs>
     </CustomBuildStep>
@@ -734,6 +742,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <CustomBuildStep>
       <Command>Xcopy "shaders\*" "$(G1_SYSTEM_PATH)\GD3D11\shaders" /y /s
 copy "$(OutDir)$(TargetName)$(TargetExt)" "$(G1_SYSTEM_PATH)\ddraw.dll"
+if exist "$(_ZVcpkgCurrentInstalledDir)bin\dstorage.dll" xcopy "$(_ZVcpkgCurrentInstalledDir)bin\dstorage*.dll" "$(G1_SYSTEM_PATH)\GD3D11\DirectStorage\" /y /d /i
 copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
       <Outputs>xxx</Outputs>
     </CustomBuildStep>
@@ -774,6 +783,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <CustomBuildStep>
       <Command>Xcopy "shaders\*" "$(G2_SYSTEM_PATH)\GD3D11\shaders" /y /s
 copy "$(OutDir)$(TargetName)$(TargetExt)" "$(G2_SYSTEM_PATH)\ddraw.dll"
+if exist "$(_ZVcpkgCurrentInstalledDir)bin\dstorage.dll" xcopy "$(_ZVcpkgCurrentInstalledDir)bin\dstorage*.dll" "$(G2_SYSTEM_PATH)\GD3D11\DirectStorage\" /y /d /i
 copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
       <Outputs>xxx</Outputs>
     </CustomBuildStep>
@@ -814,6 +824,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
     <CustomBuildStep>
       <Command>Xcopy "shaders\*" "$(G2_SYSTEM_PATH)\GD3D11\shaders" /y /s
 copy "$(OutDir)$(TargetName)$(TargetExt)" "$(G2_SYSTEM_PATH)\ddraw.dll"
+if exist "$(_ZVcpkgCurrentInstalledDir)bin\dstorage.dll" xcopy "$(_ZVcpkgCurrentInstalledDir)bin\dstorage*.dll" "$(G2_SYSTEM_PATH)\GD3D11\DirectStorage\" /y /d /i
 copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
       <Outputs>xxx</Outputs>
     </CustomBuildStep>
@@ -851,6 +862,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
     <CustomBuildStep>
       <Command>Xcopy "shaders\*" "$(G2_SYSTEM_PATH)\GD3D11\shaders" /y /s
 copy "$(OutDir)$(TargetName)$(TargetExt)" "$(G2_SYSTEM_PATH)\ddraw.dll"
+if exist "$(_ZVcpkgCurrentInstalledDir)bin\dstorage.dll" xcopy "$(_ZVcpkgCurrentInstalledDir)bin\dstorage*.dll" "$(G2_SYSTEM_PATH)\GD3D11\DirectStorage\" /y /d /i
 copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
       <Outputs>xxx</Outputs>
     </CustomBuildStep>
@@ -890,6 +902,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\ddraw.pdb"</Command>
     <CustomBuildStep>
       <Command>Xcopy "shaders\*" "$(G1_SYSTEM_PATH)\GD3D11\shaders" /y /s
 copy "$(OutDir)$(TargetName)$(TargetExt)" "$(G1_SYSTEM_PATH)\ddraw.dll"
+if exist "$(_ZVcpkgCurrentInstalledDir)bin\dstorage.dll" xcopy "$(_ZVcpkgCurrentInstalledDir)bin\dstorage*.dll" "$(G1_SYSTEM_PATH)\GD3D11\DirectStorage\" /y /d /i
 copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
       <Outputs>xxx</Outputs>
     </CustomBuildStep>
@@ -1244,6 +1257,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="ZTexGztxHooks.h" />
     <ClInclude Include="..\Shared\ZTexGztx.h" />
     <ClInclude Include="..\Shared\TextureZstd.h" />
+    <ClInclude Include="D3D12Engine\D3D12DirectStorage.h" />
     <ClInclude Include="D3D12Engine\D3D12Device.h" />
     <ClInclude Include="D3D12Engine\D3D12GraphicsEngine.h" />
     <ClInclude Include="D3D12Engine\D3D12EngineCommon.h" />
@@ -1524,6 +1538,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="PatchGuard.cpp" />
     <ClCompile Include="TextureZstdLoader.cpp" />
     <ClCompile Include="ZTexGztxHooks.cpp" />
+    <ClCompile Include="D3D12Engine\D3D12DirectStorage.cpp" />
     <ClCompile Include="D3D12Engine\D3D12Device.cpp" />
     <ClCompile Include="HookedFunctions.cpp" />
     <ClCompile Include="include\meshoptimizer\src\indexgenerator.cpp">

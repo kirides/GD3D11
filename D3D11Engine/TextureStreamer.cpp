@@ -564,10 +564,10 @@ namespace {
         if ( e.St.load( std::memory_order_acquire ) == State::Unsupported ) return Result::NotStreamed;
         out.Diffuse = e.PubDiffuse.load( std::memory_order_acquire );
         if ( !out.Diffuse ) return Result::Pending;
-        out.Normal = e.PubNormal.load( std::memory_order_acquire );
+        out.Normal = IfContentReady( e.PubNormal.load( std::memory_order_acquire ) );
         out.FxMaterial = e.PubFxMaterial.load( std::memory_order_acquire );
-        out.Fx = e.PubFx.load( std::memory_order_acquire );
-        out.Height = e.PubHeight.load( std::memory_order_acquire );
+        out.Fx = IfContentReady( e.PubFx.load( std::memory_order_acquire ) );
+        out.Height = IfContentReady( e.PubHeight.load( std::memory_order_acquire ) );
         out.FullRes = e.PubFull.load( std::memory_order_acquire );
         return Result::Ready;
     }

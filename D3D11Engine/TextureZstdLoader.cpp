@@ -147,6 +147,7 @@ namespace TextureZstdLoader {
             if ( g_Gpu && PhysicalPath( vdfsPath, physical ) ) {
                 GpuLoadArgs args{ &physical, 0, &v, skip, &name };
                 if ( GfxTexture* tex = g_Gpu( args ) ) {
+                    skip = args.FirstMip;
                     uint64_t read = 0;
                     for ( uint32_t i = 0; i < h.FrameCount; ++i ) {
                         const Frame& f = v.Frames[i];

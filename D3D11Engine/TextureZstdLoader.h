@@ -24,11 +24,11 @@ namespace TextureZstdLoader {
         const std::wstring* PhysicalPath;   // loose file on disk
         uint64_t EnvelopeOffset;            // where the GZTX header starts in that file
         const TextureZstd::View* View;
-        uint32_t FirstMip;                  // mips skipped at the top
+        uint32_t FirstMip;                  // in: mips to skip at the top; out: mips skipped (may be fewer)
         const std::string* Name;
     };
     /** Returns the texture, or null to fall back to the CPU decode (logged by the backend). */
-    using GpuLoadFn = GfxTexture* ( * )( const GpuLoadArgs& args );
+    using GpuLoadFn = GfxTexture* ( * )( GpuLoadArgs& args );
     /** Set by the D3D12 engine once DirectStorage is up; null to remove (waits for loads in flight). */
     void SetGpuLoader( GpuLoadFn fn );
 
