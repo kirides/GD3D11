@@ -210,14 +210,14 @@ XRESULT D3D12GraphicsEngine::Init() {
     // A GTX 1060 (Pascal, driver 582.66) hangs the device ~1 s into every world when a frame is submitted while the
     // previous one is still on the GPU: the new frame's first graphics op after the back buffer's PRESENT -> RENDER_TARGET
     // barrier never finishes, whatever that op is. A CPU wait for the previous frame before the submit avoids it (a GPU
-    // queue Wait does not); recording still overlaps. Turing and later have native 16-bit ops and are not affected,
-    // so that is the line (on Vulkan: shaderFloat16). Vulkan on Pascal is assumed to hang the same way and gets the same
-    // wait. -D3D12SERIALIZESUBMIT / -D3D12NOSERIALIZESUBMIT force it either way, on both APIs.
-    m_SerializeSubmits = caps.VendorId == 0x10DE && !caps.Native16BitShaderOps;
+    // queue Wait does not); recording still overlaps. It was first limited to pre-Turing cards, but an RTX 4070 reported
+    // the same hang at high frame rates, so every NVIDIA GPU gets the wait, on D3D12 and Vulkan alike.
+    // -D3D12SERIALIZESUBMIT / -D3D12NOSERIALIZESUBMIT force it either way, on both APIs.
+    m_SerializeSubmits = caps.VendorId == 0x10DE;
     if ( GpuDebug::CommandLineHas( "-D3D12SERIALIZESUBMIT" ) ) m_SerializeSubmits = true;
     if ( GpuDebug::CommandLineHas( "-D3D12NOSERIALIZESUBMIT" ) ) m_SerializeSubmits = false;
     if ( m_SerializeSubmits )
-        Logging::Inf( "{}: each frame is submitted after the previous one finished on the GPU (pre-Turing NVIDIA; -D3D12NOSERIALIZESUBMIT turns it off).",
+        Logging::Inf( "{}: each frame is submitted after the previous one finished on the GPU (NVIDIA default; -D3D12NOSERIALIZESUBMIT turns it off).",
             m_Api == Rhi::Backend::Vulkan ? "Vulkan" : "D3D12" );
     D3D12ShaderBackend::SetPushLayouts( caps.PushLayouts );
     D3D12ShaderBackend::SetNativeDescriptorHeap( caps.NativeDescriptorHeapStride );
