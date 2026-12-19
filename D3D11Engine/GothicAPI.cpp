@@ -6836,14 +6836,29 @@ XRESULT GothicAPI::LoadVegetation( const std::string& file ) {
     size_t num = State->VegetationBoxes.size();
     vdfsFile->Read( &num, sizeof( num ) );
 
+    std::vector<GVegetationBox*> boxes( num );
     for ( size_t i = 0; i < num; i++ ) {
-        GVegetationBox* b = new GVegetationBox;
-        b->LoadFromFILE( vdfsFile.get(), version );
+        boxes[i] = new GVegetationBox;
+        boxes[i]->LoadFromFILE( vdfsFile.get(), version );
+    }
+    vdfsFile->Close();
 
+    // Each box traces ~13 rays straight down through the world mesh (brute force over the triangles of the
+    // meshes under it, ~180 ms for all boxes of ADDONWORLD): read-only on our CPU mesh copy, so in parallel.
+    const size_t jobs = std::max<size_t>( 1, std::min<size_t>( num, Engine::WorkerThreadPool->getNumThreads() * 2 ) );
+    std::vector<std::future<void>> futures;
+    futures.reserve( jobs );
+    for ( size_t j = 0; j < jobs; ++j ) {
+        futures.emplace_back( Engine::WorkerThreadPool->enqueue( [&boxes, j, jobs]( const std::stop_token& ) {
+            for ( size_t i = j; i < boxes.size(); i += jobs ) boxes[i]->TraceLoadedSurface();
+            } ).future );
+    }
+    for ( auto& f : futures ) if ( f.valid() ) f.wait();
+
+    for ( GVegetationBox* b : boxes ) {
+        b->FinishLoad();
         AddVegetationBox( b );
     }
-
-    vdfsFile->Close();
     LoadedVegetationFile = file;
 
     return XR_SUCCESS;

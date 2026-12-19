@@ -682,6 +682,13 @@ void GVegetationBox::LoadFromFILE( zFILE_VDFS* f, int version ) {
     bool hasMeshInfo = MeshPart != nullptr;
     f->Read( &hasMeshInfo, sizeof( hasMeshInfo ) );
 
+    LoadedSpots = std::move( spots );
+    LoadedHasMeshInfo = hasMeshInfo;
+}
+
+void GVegetationBox::TraceLoadedSurface() {
+    const std::vector<XMFLOAT4> spots = std::move( LoadedSpots );
+    const bool hasMeshInfo = LoadedHasMeshInfo;
     MeshInfo* hitMesh = nullptr;
     zCMaterial* hitMaterial = nullptr;
 
@@ -729,7 +736,11 @@ void GVegetationBox::LoadFromFILE( zFILE_VDFS* f, int version ) {
             hitMaterial = it->first;
     }
 
-    MeshTexture = hitMaterial != nullptr ? hitMaterial->GetTextureSingle() : nullptr;
+    LoadedMaterial = hitMaterial;
+}
+
+void GVegetationBox::FinishLoad() {
+    MeshTexture = LoadedMaterial != nullptr ? LoadedMaterial->GetTextureSingle() : nullptr;
 
     RefitBoundingBox();
 

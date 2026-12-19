@@ -9,6 +9,7 @@ class D3D11VertexBuffer;
 class GfxTexture;
 class GfxVertexBuffer;
 class zCTexture;
+class zCMaterial;
 class Frustum;
 struct MeshInfo;
 
@@ -91,8 +92,12 @@ public:
     /** Saves this box to the given FILE* */
     void SaveToFILE( FILE* f, int version );
 
-    /** Loads this box from the given FILE* */
+    /** Loads this box from the given FILE*, in three steps: LoadFromFILE reads (main thread),
+        TraceLoadedSurface finds the world mesh and material under the grass (reads only our world mesh CPU
+        data, so boxes may trace in parallel), FinishLoad creates the GPU buffer (main thread). */
     void LoadFromFILE( zFILE_VDFS* f, int version );
+    void TraceLoadedSurface();
+    void FinishLoad();
 
     /** Returns whether this has been modified or not */
     bool HasBeenModified();
@@ -120,6 +125,9 @@ private:
 
     std::vector<XMFLOAT3> TrisInside;
     std::vector<XMFLOAT4X4> VegetationSpots;
+    std::vector<XMFLOAT4> LoadedSpots;        // between LoadFromFILE and TraceLoadedSurface
+    bool LoadedHasMeshInfo = false;
+    zCMaterial* LoadedMaterial = nullptr;     // between TraceLoadedSurface and FinishLoad
 
     /** Non-owning; all instances share a single grass mesh/texture. See Acquire/ReleaseSharedResources. */
     GMeshSimple* VegetationMesh;
