@@ -1,7 +1,8 @@
 /*  NpcCleanUpModel: oCNpc::CleanUp no longer rebuilds a shrunk NPC's model only to dispose of it.
 
     What: the call oCNpc::GetModel (0x00738720) in oCNpc::CleanUp at 0x0072E4D2 (the SetInteractMob(NULL) path) goes
-    to our GetModel, G2 2.6 only. It returns the NPC's visual if that is a zCModel (the same zDYNAMIC_CAST walk up
+    to our GetModel, G2 2.6 only: G1 1.08k's oCNpc::CleanUp (0x0068BED0) doesn't clear the interact mob and never
+    calls GetModel (0x00695300) or UnShrink, so it has nothing to skip. It returns the NPC's visual if that is a zCModel (the same zDYNAMIC_CAST walk up
     the class defs to zCModel's, 0x008D8920), else a static scratch buffer.
 
     Why it is safe: the only thing CleanUp does with the model there is clear its mob-interaction flag

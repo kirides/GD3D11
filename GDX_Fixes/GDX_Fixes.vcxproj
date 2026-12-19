@@ -5,10 +5,6 @@
       <Configuration>Release</Configuration>
       <Platform>Win32</Platform>
     </ProjectConfiguration>
-    <ProjectConfiguration Include="Release_G1|Win32">
-      <Configuration>Release_G1</Configuration>
-      <Platform>Win32</Platform>
-    </ProjectConfiguration>
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{7C1D4E2A-5B3F-4E8C-9A61-2D0F3B7E9C45}</ProjectGuid>
@@ -34,9 +30,6 @@
     <OutDir>$(ProjectDir)$(Configuration)\</OutDir>
     <IntDir>$(ProjectDir)$(Configuration)\obj\</IntDir>
     <VcpkgEnabled>false</VcpkgEnabled>
-    <!-- Where the post-build step deploys: the G2 or the G1 game's System folder. -->
-    <GdxDeployPath Condition="'$(Configuration)'=='Release'">$(G2_SYSTEM_PATH)</GdxDeployPath>
-    <GdxDeployPath Condition="'$(Configuration)'=='Release_G1'">$(G1_SYSTEM_PATH)</GdxDeployPath>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -52,7 +45,9 @@
       <EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <AdditionalOptions>/Zc:inline /Zc:__cplusplus /utf-8 %(AdditionalOptions)</AdditionalOptions>
-      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeaderFile>$(ProjectDir)pch.h</PrecompiledHeaderFile>
+      <ForcedIncludeFiles>$(ProjectDir)pch.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -63,9 +58,14 @@
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
     </Link>
     <PostBuildEvent>
-      <Command>if not "$(GdxDeployPath)"=="" (
-copy /y "$(OutDir)$(TargetName)$(TargetExt)" "$(GdxDeployPath)\$(TargetName)$(TargetExt)"
-copy /y "$(OutDir)$(TargetName).pdb" "$(GdxDeployPath)\$(TargetName).pdb"
+      <!-- One DLL for both games: deploy into each game's System folder that is set. -->
+      <Command>if not "$(G2_SYSTEM_PATH)"=="" (
+copy /y "$(OutDir)$(TargetName)$(TargetExt)" "$(G2_SYSTEM_PATH)\$(TargetName)$(TargetExt)"
+copy /y "$(OutDir)$(TargetName).pdb" "$(G2_SYSTEM_PATH)\$(TargetName).pdb"
+)
+if not "$(G1_SYSTEM_PATH)"=="" (
+copy /y "$(OutDir)$(TargetName)$(TargetExt)" "$(G1_SYSTEM_PATH)\$(TargetName)$(TargetExt)"
+copy /y "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\$(TargetName).pdb"
 )</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
@@ -74,9 +74,16 @@ copy /y "$(OutDir)$(TargetName).pdb" "$(GdxDeployPath)\$(TargetName).pdb"
     <ClInclude Include="Fixes\ResourceManager.h" />
     <ClInclude Include="GdxCore.h" />
     <ClInclude Include="GdxFixes.h" />
+    <ClInclude Include="pch.h" />
     <ClInclude Include="..\D3D11Engine\Detours\detours.h" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="README.md" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="pch.cpp">
+      <PrecompiledHeader>Create</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="Fixes\ResourceCacheLock.cpp" />
     <ClCompile Include="Fixes\PurgeCachesProgress.cpp" />
     <ClCompile Include="Fixes\SaveWriteBuffer.cpp" />
@@ -95,16 +102,46 @@ copy /y "$(OutDir)$(TargetName).pdb" "$(GdxDeployPath)\$(TargetName).pdb"
     <ClCompile Include="Fixes\ReleaseVobLightRefsOnce.cpp" />
     <ClCompile Include="GdxCore.cpp" />
     <ClCompile Include="GdxFixes.cpp" />
-    <ClCompile Include="..\D3D11Engine\Detours\creatwth.cpp" />
-    <ClCompile Include="..\D3D11Engine\Detours\detours.cpp" />
-    <ClCompile Include="..\D3D11Engine\Detours\disasm.cpp" />
-    <ClCompile Include="..\D3D11Engine\Detours\disolarm.cpp" />
-    <ClCompile Include="..\D3D11Engine\Detours\disolarm64.cpp" />
-    <ClCompile Include="..\D3D11Engine\Detours\disolia64.cpp" />
-    <ClCompile Include="..\D3D11Engine\Detours\disolx64.cpp" />
-    <ClCompile Include="..\D3D11Engine\Detours\disolx86.cpp" />
-    <ClCompile Include="..\D3D11Engine\Detours\image.cpp" />
-    <ClCompile Include="..\D3D11Engine\Detours\modules.cpp" />
+    <ClCompile Include="..\D3D11Engine\Detours\creatwth.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\D3D11Engine\Detours\detours.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\D3D11Engine\Detours\disasm.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\D3D11Engine\Detours\disolarm.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\D3D11Engine\Detours\disolarm64.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\D3D11Engine\Detours\disolia64.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\D3D11Engine\Detours\disolx64.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\D3D11Engine\Detours\disolx86.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\D3D11Engine\Detours\image.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\D3D11Engine\Detours\modules.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

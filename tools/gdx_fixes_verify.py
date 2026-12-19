@@ -95,8 +95,10 @@ def main():
         pe = pefile.PE(exe, fast_load=True)
         game = GAMES.get((pe.FILE_HEADER.TimeDateStamp, pe.OPTIONAL_HEADER.SizeOfImage))
         label = os.path.relpath(exe, 'B:/D/Spiele') if exe.replace('\\', '/').startswith('B:/D/Spiele') else exe
+        laa = 'LAA' if pe.FILE_HEADER.Characteristics & 0x20 else 'no LAA'
+        print(f'detect {label}: {game or "unknown"} (link time 0x{pe.FILE_HEADER.TimeDateStamp:08X}, image size '
+              f'0x{pe.OPTIONAL_HEADER.SizeOfImage:X}, {laa}, header checksum 0x{pe.OPTIONAL_HEADER.CheckSum:08X})')
         if not game:
-            print(f'skip {label}: not a known game exe (timestamp 0x{pe.FILE_HEADER.TimeDateStamp:08X})')
             continue
         columns.append(label)
         for fix, table, g, addr, expected, _ in rows:

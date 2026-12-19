@@ -10,6 +10,10 @@ inputs:
   output-file:
     description: "Name of the build artifact"
     required: true
+  artifact-name:
+    description: "Name of the uploaded artifact (defaults to the configuration)"
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -97,7 +101,7 @@ runs:
     - name: Upload artifacts
       uses: actions/upload-artifact@v7
       with:
-        name: ${{ inputs.configuration }}
+        name: ${{ inputs.artifact-name || inputs.configuration }}
         path: |
           ${{ steps.build.outputs.artifact-base-path }}.dll
           ${{ steps.build.outputs.artifact-base-path }}.pdb

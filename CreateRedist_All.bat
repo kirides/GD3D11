@@ -21,6 +21,8 @@ EXIT /B
 
 CALL PrepareRedist.bat %1
 COPY "%2\ddraw.dll" %1
+REM One GDX_Fixes.dll serves G1 and G2.
+COPY "GDX_Fixes\Release\GDX_Fixes.dll" %1
 PUSHD %1
 "C:\Program Files\7-Zip\7z.exe" a -tzip "..\%1.zip" "*.*" -r
 POPD

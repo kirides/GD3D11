@@ -25,6 +25,7 @@ namespace {
         &Fixes::FreelookSettings,
         &Fixes::VdfsLaaMessage,
         &Fixes::ProgressThrottle,
+        &Fixes::EnterWorldWait,
         &Fixes::RemoveVobFromLeafs,
         &Fixes::RayPolyIntersectionSSE,
         &Fixes::ReleaseVobLightRefsOnce,
@@ -56,6 +57,11 @@ namespace {
 
     void InitOnce() {
         Write( Level::Info, GdxFixes_Version() );
+        FILETIME created, exited, kernel, user, now;
+        GetProcessTimes( GetCurrentProcess(), &created, &exited, &kernel, &user );
+        GetSystemTimeAsFileTime( &now );
+        const auto ticks = []( const FILETIME& f ) { return ( uint64_t( f.dwHighDateTime ) << 32 ) | f.dwLowDateTime; };
+        Inf( "Loaded {} ms after process start", ( ticks( now ) - ticks( created ) ) / 10000 );   // patches must land before the game runs that code
         const Game game = CurrentGame();
         if ( game == GameUnknown ) {
             Wrn( "Unknown game executable, no fixes applied." );

@@ -3,7 +3,8 @@
 
     What: the two calls of zCMeshOctreeNode::Build (0x0053B550) in the zCRayTurbo constructor (0x0053AAD9) and in
     zCRayTurboAdmin::CreateRayTurboItem, where the constructor is inlined (0x0053AF1D), call our rebuild of
-    zCMeshOctreeNode::Build (zBsp.cpp) instead. G2 2.6 only. Each call site is patched only while it still calls
+    zCMeshOctreeNode::Build (zBsp.cpp) instead. G2 2.6 only: G1 1.08k has no zCRayTurbo and no mesh octrees
+    (none in Union's Gothic_I_Classic names), its rays walk the BSP. Each call site is patched only while it still calls
     0x0053B550.
 
     Why it is safe: it is the game's algorithm step for step (same box splits from the same floats, same leaf
@@ -17,6 +18,7 @@
     tests each center against the 8 child boxes one by one; here 6 compares per axis classify four centers at a
     time (SSE2; eight with AVX2 builds), with no allocation per node.  */
 #include "../Fixes.h"
+#include <intrin.h>
 
 #include <algorithm>
 #include <array>
@@ -71,16 +73,25 @@ namespace {
         return mask;
     }
 
-    /** Masks for list[0..count) into masks[]: SSE2 four centers at a time (AVX2 eight, when built for it). */
-    void ClassifyChildren( const float split[3][3], const uint32_t* list, size_t count, const OctreeScratch& sc, uint8_t* masks ) {
-        static const auto table = [] {   // (lo bits | hi bits << 3) -> child mask
-            std::array<uint8_t, 64> t{};
-            for ( uint32_t v = 0; v < 64; ++v ) t[v] = static_cast<uint8_t>( ChildMask( v & 7, v >> 3 ) );
-            return t;
+    /** AVX2 + OS YMM support (cpuid leaf 7 EBX bit 5, OSXSAVE and XCR0 bits 1-2); checked once at runtime. */
+    bool HasAvx2() {
+        static const bool has = [] {
+            int r[4];
+            __cpuid( r, 0 );
+            if ( r[0] < 7 ) return false;
+            __cpuid( r, 1 );
+            if ( !( r[2] & ( 1 << 27 ) ) || !( r[2] & ( 1 << 28 ) ) ) return false;   // OSXSAVE, AVX
+            if ( ( _xgetbv( 0 ) & 6 ) != 6 ) return false;
+            __cpuidex( r, 7, 0 );
+            return ( r[1] & ( 1 << 5 ) ) != 0;
         }();
-        const float* axis[3] = { sc.X.data(), sc.Y.data(), sc.Z.data() };
+        return has;
+    }
+
+    /** Eight centers at a time; only called when HasAvx2(). Returns how many were done. */
+    size_t ClassifyChildrenAvx2( const float* const axis[3], const float split[3][3], const uint32_t* list, size_t count,
+                                 const std::array<uint8_t, 64>& table, uint8_t* masks ) {
         size_t i = 0;
-#if defined(__AVX2__)
         for ( ; i + 8 <= count; i += 8 ) {
             const __m256i idx = _mm256_loadu_si256( reinterpret_cast<const __m256i*>( list + i ) );
             __m256i code = _mm256_setzero_si256();
@@ -96,7 +107,20 @@ namespace {
             _mm256_store_si256( reinterpret_cast<__m256i*>( codes ), code );
             for ( int k = 0; k < 8; ++k ) masks[i + k] = table[codes[k]];
         }
-#endif
+        _mm256_zeroupper();
+        return i;
+    }
+
+    /** Masks for list[0..count) into masks[]: SSE2 four centers at a time (AVX2 eight, when the CPU has it). */
+    void ClassifyChildren( const float split[3][3], const uint32_t* list, size_t count, const OctreeScratch& sc, uint8_t* masks ) {
+        static const auto table = [] {   // (lo bits | hi bits << 3) -> child mask
+            std::array<uint8_t, 64> t{};
+            for ( uint32_t v = 0; v < 64; ++v ) t[v] = static_cast<uint8_t>( ChildMask( v & 7, v >> 3 ) );
+            return t;
+        }();
+        const float* axis[3] = { sc.X.data(), sc.Y.data(), sc.Z.data() };
+        size_t i = 0;
+        if ( HasAvx2() ) i = ClassifyChildrenAvx2( axis, split, list, count, table, masks );
         for ( ; i + 4 <= count; i += 4 ) {
             __m128i code = _mm_setzero_si128();
             for ( int a = 0; a < 3; ++a ) {

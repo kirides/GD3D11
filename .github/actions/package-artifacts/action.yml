@@ -52,6 +52,10 @@ runs:
         Copy-Item -Path "$artifactDir/*" -Destination $binDir -Force
         Move-Item -Path "$binDir/ddraw.dll" -Destination "$relDir/" -Force
         Move-Item -Path "$binDir/ddraw.pdb" -Destination "$relDir/" -Force
+        # GDX_Fixes.dll is found next to the exe (System), not in Bin.
+        Move-Item -Path "$binDir/GDX_Fixes.dll" -Destination "$relDir/" -Force
+        Move-Item -Path "$binDir/GDX_Fixes.pdb" -Destination "$relDir/" -Force
+        Copy-Item -Path "GDX_Fixes/README.md" -Destination "$relDir/GDX_Fixes.README.md" -Force
 
     - name: Fetch D3D12 Agility SDK
       shell: pwsh

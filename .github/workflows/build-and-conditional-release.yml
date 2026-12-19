@@ -27,7 +27,7 @@ jobs:
         run: python3 tools/check_engine_pointers.py
 
   build:
-    name: build (${{ matrix.configuration }})
+    name: build (${{ matrix.artifact-name || matrix.configuration }})
     runs-on: windows-2025-vs2026
     strategy:
       matrix:
@@ -35,6 +35,11 @@ jobs:
           - configuration: Launcher
             project: Launcher/Launcher.vcxproj
             output-file: ddraw.dll
+
+          - configuration: Release
+            project: GDX_Fixes/GDX_Fixes.vcxproj
+            output-file: GDX_Fixes.dll
+            artifact-name: GDX_Fixes
 
           - configuration: Release
             project: D3D11Engine/D3D11Engine.vcxproj
@@ -82,6 +87,7 @@ jobs:
           configuration: ${{ matrix.configuration }}
           project: ${{ matrix.project }}
           output-file: ${{ matrix.output-file }}
+          artifact-name: ${{ matrix.artifact-name }}
 
   package-artifacts:
     needs: build
