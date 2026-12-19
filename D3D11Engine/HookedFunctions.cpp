@@ -4,6 +4,7 @@
 
 #include "zCBspTree.h"
 #include "zCPolygon.h"
+#include "zCLightmap.h"
 #include "zCPathSearch.h"
 #include "zCWorld.h"
 #include "oCGame.h"
@@ -447,6 +448,9 @@ void __fastcall HookedFunctionInfo::hooked_SetLightmap( void* polygonPtr ) {
         #endif
 
         lightmap = reinterpret_cast<zCLightmap*>(alloc_lightmap);
+        // The constructor leaves the projection unset, and ConvertWorldMesh writes GetLightmapUV into the world
+        // vertices' uv2: zero it, so those are the same on every launch (WorldMeshCache keys on them).
+        lightmap->LightmapOrigin = lightmap->LightmapUVUp = lightmap->LightmapUVRight = XMFLOAT3( 0.0f, 0.0f, 0.0f );
     }
 
     zCPolygon* polygon = reinterpret_cast<zCPolygon*>(polygonPtr);
