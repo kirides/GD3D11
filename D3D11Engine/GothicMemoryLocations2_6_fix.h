@@ -195,6 +195,7 @@ struct GothicMemoryLocations {
         static const unsigned int DefineExternals_Ulfi = 0x006D4780;
         static const unsigned int LoadGame = 0x006C65A0;      // void __thiscall (int slot, const zSTRING& world)
         static const unsigned int LoadSavegame = 0x006C67D0;  // void __thiscall (int slot, int loadGlobals)
+        static const unsigned int WriteSavegame = 0x006C5250; // void __thiscall (int slot, int saveGlobals)
     };
 
     struct oCNPC {

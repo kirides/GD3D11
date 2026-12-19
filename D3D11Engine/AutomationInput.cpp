@@ -26,6 +26,7 @@
 #include "zCParser.h"
 #include "zCMaterial.h"
 #include "MaterialLayers.h"
+#include "LoadProfiler.h"
 
 namespace AutomationInput {
     namespace {
@@ -41,6 +42,7 @@ namespace AutomationInput {
         volatile BYTE* g_Keys = nullptr;      // shared with the driver
         int g_WorldRenderDepth = 0;           // > 0 while zCWorld::Render is on the stack (WorldRenderScope)
         int g_PendingSaveLoad = -1;           // "loadsave N": slot to load at the next safe point, -1 = none
+        int g_PendingSaveWrite = -1;          // "savegame N": slot to write at the next safe point, -1 = none
         bool g_InSaveLoad = false;
         // Wall time between per-frame Ticks, for 'frametimes' (perf runs on any backend, GPU timers or not).
         std::vector<float> g_FrameMs;
@@ -678,6 +680,17 @@ namespace AutomationInput {
                 g_PendingSaveLoad = slot;
                 return std::format( "OK queued slot {}", slot );
             }
+#if defined(BUILD_GOTHIC_2_6_fix)
+            if ( cmd == "savegame" ) {
+                // Save timing: writes the running game into that slot at the next safe point (as "loadsave").
+                // Overwrites the slot: only for test copies of a game folder.
+                const int slot = arg.empty() ? -1 : atoi( arg.c_str() );
+                if ( slot < 0 ) return "ERR usage: savegame SLOT";
+                if ( !oCGame::GetGame() ) return "ERR no game";
+                g_PendingSaveWrite = slot;
+                return std::format( "OK queued slot {}", slot );
+            }
+#endif
 #endif
             if ( cmd == "matlayers" ) {
                 // "matlayers reload": re-reads system\GD3D11\Materials\*.json (layered materials) without a restart
@@ -839,6 +852,26 @@ namespace AutomationInput {
             g_InSaveLoad = false;
             Logging::Inf( "Automation: savegame slot {} loaded (loadsave)", slot );
         }
+#if defined(BUILD_GOTHIC_2_6_fix)
+        // A queued "savegame": same safe point. Times the write (with -GLOADPROFILE also its call stacks).
+        if ( force && g_PendingSaveWrite >= 0 && !g_InSaveLoad && g_WorldRenderDepth == 0
+            && oCGame::GetGame() && !Engine::GAPI->IsInSavingLoadingState() ) {
+            const int slot = g_PendingSaveWrite;
+            g_PendingSaveWrite = -1;
+            g_InSaveLoad = true;
+            LoadProfiler::BeginLoad( slot );
+            LARGE_INTEGER freq, t0, t1;
+            QueryPerformanceFrequency( &freq );
+            QueryPerformanceCounter( &t0 );
+            reinterpret_cast<void( __fastcall* )( void*, void*, int, int )>( GothicMemoryLocations::oCGame::WriteSavegame )(
+                oCGame::GetGame(), nullptr, slot, 1 );
+            QueryPerformanceCounter( &t1 );
+            LoadProfiler::EndLoad();
+            g_InSaveLoad = false;
+            Logging::Inf( "Automation: savegame slot {} written in {:.1f} ms", slot,
+                1000.0 * ( t1.QuadPart - t0.QuadPart ) / freq.QuadPart );
+        }
+#endif
 #endif
         static unsigned frame = 0;
         if ( !force && (++frame & 63) == 0 ) UpdateWindowTitle();
