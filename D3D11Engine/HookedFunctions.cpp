@@ -44,19 +44,11 @@ zTResourceCacheState ResourceManagerCacheIn( zCTexture* texture, float priority 
     return zCResourceManager::GetResourceManager()->CacheIn( texture, priority );
 }
 
-bool IsRunningUnderUnion = false;
 bool CreatingThumbnail = false;
 
 /** Init all hooks here */
 void HookedFunctionInfo::InitHooks() {
     Logging::Inf( "Initializing hooks" );
-
-    HMODULE shw32dll = GetModuleHandleA("shw32.dll");
-    if ( shw32dll ) {
-        if ( GetProcAddress( shw32dll, "InitPatch" ) ) {
-            IsRunningUnderUnion = true;
-        }
-    }
 
     oCGame::Hook();
     zCBspTree::Hook();
@@ -123,39 +115,13 @@ void HookedFunctionInfo::InitHooks() {
     Logging::Inf( "Patching: Fix potential crash due to handlefocusloose weird behavior" );
     PatchAddr( 0x00507FA1, "\xE9\x63\x04\x00\x00\x90" );
 #else
-    Logging::Inf( "Patching: BroadCast fix" );
-    {
-        char* zSPYwnd[5];
-        DWORD zSPY = reinterpret_cast<DWORD>(FindWindowA( nullptr, "[zSpy]" ));
-        memcpy( zSPYwnd, &zSPY, 4 );
-        PatchAddr( 0x00447F5A, zSPYwnd );
-        PatchAddr( 0x00449280, zSPYwnd );
-        PatchAddr( 0x004480AF, zSPYwnd );
-    }
-
-    Logging::Inf( "Patching: LOW_FPS_NaN_check" );
-    PatchAddr( 0x007CF732, "\x81\x3B\x00\x00\xC0\xFF\x0F\x84\x3B\xFF\xD4\xFF\x81\x3B\x00\x00\xC0\x7F\x0F\x84\x2F\xFF\xD4\xFF\xD9\x03\x8D\x44\x8C\x1C\xE9\x33\xFF\xD4\xFF" );
-    PatchAddr( 0x0051F682, "\xE9\xAB\x00\x2B\x00\x90" );
-    PatchAddr( 0x007CF755, "\x81\x7C\xE4\x20\x00\x00\xC0\xFF\x0F\x84\x43\xF0\xD4\xFF\x81\x7C\xE4\x20\x00\x00\xC0\x7F\x0F\x84\x35\xF0\xD4\xFF\xE9\xDA\xEF\xD4\xFF" );
-    PatchAddr( 0x005F0EAA, "\xE8\xA6\xE8\x1D\x00" );
-
-    Logging::Inf( "Patching: Fix integer overflow crash" );
-    PatchAddr( 0x004F4024, "\xEB" );
-    PatchAddr( 0x004F43FC, "\xEB" );
-
-    Logging::Inf( "Patching: Marking texture as cached-in after cache-out - fix" );
-    PatchAddr( 0x005CA683, "\x90\x90" );
-
 #ifndef BUILD_SPACER_NET
     Logging::Inf( "Patching: Improve loading times by disabling some unnecessary features" );
     PatchAddr( 0x005A4FE0, "\xC3\x90\x90" );
     PatchAddr( 0x0055848A, "\xE9\xE2\x01\x00\x00\x90" );
-    PatchAddr( 0x005F7F7C, "\x1F" );
-    PatchAddr( 0x005F8D40, "\x1F" );
     PatchAddr( 0x00525BC4, "\xEB" );
     PatchAddr( 0x0051E425, "\x90\x90" );
     PatchAddr( 0x0051E5B5, "\xEB\x22" );
-    PatchAddr( 0x0051E62A, "\x8D\x24\x24\x8B\x4A\x30\x8B\x04\xA9\x8B\x48\x40\x83\xC0\x38\x85\xC9\x74\x28\x33\xF6\x85\xC9\x7E\x22\x8B\x18\x8B\xFB\x8D\x1B\x39\x17\x74\x0A\x46\x83\xC7\x04\x3B\xF1\x7C\xF4\xEB\x0E\x49\x3B\xF1\x89\x48\x08\x74\x06\x8B\x04\x8B\x89\x04\xB3\x8B\x42\x38\x45\x3B\xE8\x7C\xC0\xEB\x65\x90\x90\x90\x90\x90\x90\x90\x90\x90\x90\x90\x90\x90\x90" );
     
     // Skip loading lightmaps and make general purpose lightmap to be able to detect indoor vobs
     {
@@ -166,9 +132,6 @@ void HookedFunctionInfo::InitHooks() {
         PatchJMP( 0x00557276, reinterpret_cast<DWORD>(&HookedFunctionInfo::hooked_SetLightmap) );
     }
 #endif
-
-    Logging::Inf( "Patching: Fix using settings in freelook mode" );
-    PatchAddr( 0x00478FE2, "\x0F\x84\x9A\x00\x00\x00" );
 
     Logging::Inf( "Patching: Disable dx7 window transitions" );
     PatchAddr( 0x0072018B, "\x90\x90" );
@@ -226,21 +189,6 @@ void HookedFunctionInfo::InitHooks() {
     Logging::Inf( "Patching: Fix screen hung due to DX7 api invalidating our swapchain" );
     PatchAddr( 0x0071EE02, "\xE9\x38\x02\x00\x00\x90" );
 
-    if ( !IsRunningUnderUnion ) {
-        Logging::Inf( "Patching: Fix zFILE_VDFS class \"B: VFILE:\" error message due to LAAHack(4GB patch)" );
-        PatchAddr( 0x004451CF, "\xE9\xCF\x7E\x0A\x00\x90\x0F\x85\xFF\x00\x00\x00" );
-        PatchAddr( 0x004ED0A3, "\x83\xBE\xFC\x29\x00\x00\xFF\xE9\x26\x81\xF5\xFF" );
-        PatchAddr( 0x0044572C, "\x83\xBE\xFC\x29\x00\x00\xFF\x74\x3F\x90" );
-        PatchAddr( 0x0044542B, "\x83\xBE\xFC\x29\x00\x00\xFF\x0F\x84\xBF\x02\x00\x00\x90" );
-        PatchAddr( 0x004453E9, "\x83\xB9\xFC\x29\x00\x00\xFF\x74\x08\x90" );
-        PatchAddr( 0x0044538C, "\x83\xBE\xFC\x29\x00\x00\xFF\x74\x3F\x90" );
-        PatchAddr( 0x00445321, "\x83\xBE\xFC\x29\x00\x00\xFF\x74\x41\x90" );
-        PatchAddr( 0x00444F70, "\x33\xC0\x83\xB9\xFC\x29\x00\x00\xFF\x0F\x95\xC0\x90" );
-        PatchAddr( 0x004450CE, "\x83\xBE\xFC\x29\x00\x00\xFF\xEB\xAC\x90\x90\x90" );
-        PatchAddr( 0x00445083, "\x0F\x84\xD6\x00\x00\x00\xEB\x4F" );
-        PatchAddr( 0x00444E76, "\x74\x11\x38\x5E\x04\x75\x0C\x83\xBE\xFC\x29\x00\x00\xFF\x0F\x95\xC0\xEB\x09\x39\x9E\x8C\x00\x00\x00\x0F\x95\xC0\x83\xCF\xFF\x3A\xC3\x74\x51\x8B\xCE\xE8\x60\xB2\xFF\xFF\x38\x1D\xCC\xF2\x85\x00\x74\x42\x83\xBE\xFC\x29\x00\x00\xFF\x74\x39\x8B\x0D\xD0\xF2\x85\x00\x90\x90" );
-    }
-
     Logging::Inf( "Patching: Fix potential crash due to handlefocusloose weird behavior" );
     PatchAddr( 0x004F556C, "\xE9\x83\x02\x00\x00\x90" );
 #endif
@@ -251,37 +199,14 @@ void HookedFunctionInfo::InitHooks() {
     zQuat::Hook();
     zMat4::Hook();
 
-    Logging::Inf( "Patching: BroadCast fix" );
-    {
-        char* zSPYwnd[5];
-        DWORD zSPY = reinterpret_cast<DWORD>(FindWindowA( nullptr, "[zSpy]" ));
-        memcpy( zSPYwnd, &zSPY, 4 );
-        PatchAddr( 0x0044C5DA, zSPYwnd );
-        PatchAddr( 0x0044D9A0, zSPYwnd );
-        PatchAddr( 0x0044C72F, zSPYwnd );
-    }
-
     Logging::Inf( "Patching: Interupt gamestart sound" );
     PatchAddr( 0x004DB89F, "\x00" );
 
     Logging::Inf( "Patching: Fix low framerate" );
     PatchAddr( 0x004DDC6F, "\x08" );
 
-    Logging::Inf( "Patching: LOW_FPS_NaN_check" );
-    PatchAddr( 0x0066E59A, "\x81\x3A\x00\x00\xC0\xFF\x0F\x84\xF3\x3C\xEC\xFF\x81\x3A\x00\x00\xC0\x7F\x0F\x84\xE7\x3C\xEC\xFF\xD9\x45\x00\x8D\x44\x8C\x20\xE9\xEB\x3C\xEC\xFF" );
-    PatchAddr( 0x005322A2, "\xE9\xF3\xC2\x13\x00\x90\x90" );
-    PatchAddr( 0x0066E5BE, "\x81\x7C\xE4\x20\x00\x00\xC0\xFF\x0F\x84\x2A\x2B\xEC\xFF\x81\x7C\xE4\x20\x00\x00\xC0\x7F\x0F\x84\x1C\x2B\xEC\xFF\xE9\xC1\x2A\xEC\xFF" );
-    PatchAddr( 0x0061E412, "\xE8\xA7\x01\x05\x00" );
-
-    Logging::Inf( "Patching: Fix integer overflow crash" );
-    PatchAddr( 0x00502F94, "\xEB" );
-    PatchAddr( 0x00503343, "\xEB" );
-
     Logging::Inf( "Patching: Texture size is lower than 32 - fix" );
     PatchAddr( 0x005F4E20, "\xC7\x05\xBC\xB3\x99\x00\x00\x40\x00\x00\xEB\x4D\x90\x90" );
-
-    Logging::Inf( "Patching: Marking texture as cached-in after cache-out - fix" );
-    PatchAddr( 0x005F5573, "\x90\x90" );
 
     Logging::Inf( "Patching: Fix dynamic lights huge impact on FPS in some locations" );
     PatchAddr( 0x006092C4, "\xE9\x45\x02\x00\x00\x90" );
@@ -293,11 +218,8 @@ void HookedFunctionInfo::InitHooks() {
     PatchAddr( 0x00571256, "\xE9\xC6\x02\x00\x00\x90" );
     PatchAddr( 0x006C8748, "\x90\x90\x90\x90\x90\x90" );
     PatchAddr( 0x00530D75, "\x90\x90" );
-    PatchAddr( 0x006265AE, "\x1F" );
-    PatchAddr( 0x006274E6, "\x1F" );
     PatchAddr( 0x005396C9, "\xEB" );
     PatchAddr( 0x00530F05, "\xEB\x22" );
-    PatchAddr( 0x00530F7A, "\x8D\xA4\x24\x00\x00\x00\x00\x8B\x4A\x30\x8B\x04\xA9\x8B\x48\x40\x83\xC0\x38\x85\xC0\x74\x28\x33\xF6\x85\xC9\x7E\x22\x8B\x18\x8B\xFB\x8D\x1B\x39\x17\x74\x0A\x46\x83\xC7\x04\x3B\xF1\x7C\xF4\xEB\x0E\x49\x3B\xF1\x89\x48\x08\x74\x06\x8B\x04\x8B\x89\x04\xB3\x8B\x42\x38\x45\x3B\xE8\x7C\xC0\xEB\x61\x90\x90\x90\x90\x90\x90\x90\x90\x90\x90" );
 
     // Skip loading lightmaps and make general purpose lightmap to be able to detect indoor vobs
     {
@@ -308,8 +230,6 @@ void HookedFunctionInfo::InitHooks() {
         PatchJMP( 0x005668B2, reinterpret_cast<DWORD>(&HookedFunctionInfo::hooked_SetLightmap) );
     }
 
-    Logging::Inf( "Patching: Fix using settings in freelook mode" );
-    PatchAddr( 0x004806C2, "\x0F\x84\x9A\x00\x00\x00" );
 #endif
 
     Logging::Inf( "Patching: Disable dx7 window transitions" );
@@ -365,23 +285,6 @@ void HookedFunctionInfo::InitHooks() {
 
     Logging::Inf( "Patching: Fix screen hung due to DX7 api invalidating our swapchain" );
     PatchAddr( 0x006576D2, "\xE9\x38\x02\x00\x00\x90" );
-
-    if ( !IsRunningUnderUnion ) {
-        Logging::Inf( "Patching: Fix zFILE_VDFS class \"B: VFILE:\" error message due to LAAHack(4GB patch)" );
-        PatchAddr( 0x0044925F, "\xE9\x70\x8D\xFB\xFF\x90\x0F\x85\xFF\x00\x00\x00" );
-        PatchAddr( 0x00401FD4, "\x83\xBE\xFC\x29\x00\x00\xFF\xE9\x85\x72\x04\x00" );
-        PatchAddr( 0x00449A5C, "\x83\xBE\xFC\x29\x00\x00\xFF\x74\x3F\x90" );
-        PatchAddr( 0x004494BB, "\x83\xBE\xFC\x29\x00\x00\xFF\x0F\x84\x7B\x03\x00\x00\x90" );
-        PatchAddr( 0x00449479, "\x83\xB9\xFC\x29\x00\x00\xFF\x74\x08\x90" );
-        PatchAddr( 0x0044941C, "\x83\xBE\xFC\x29\x00\x00\xFF\x74\x3F\x90" );
-        PatchAddr( 0x004493B1, "\x83\xBE\xFC\x29\x00\x00\xFF\x74\x41\x90" );
-        PatchAddr( 0x00449000, "\x33\xC0\x83\xB9\xFC\x29\x00\x00\xFF\x0F\x95\xC0\x90" );
-        PatchAddr( 0x0044989F, "\x83\xBE\xFC\x29\x00\x00\xFF\xE9\xC9\x87\xFB\xFF" );
-        PatchAddr( 0x00402074, "\x0F\x84\xAC\x79\x04\x00\xE9\x2C\x78\x04\x00" );
-        PatchAddr( 0x0044915E, "\x83\xBE\xFC\x29\x00\x00\xFF\xEB\xAF\x90\x90\x90" );
-        PatchAddr( 0x00449116, "\x0F\x84\xD3\x00\x00\x00\xEB\x4C" );
-        PatchAddr( 0x00448F06, "\x74\x11\x38\x5E\x04\x75\x0C\x83\xBE\xFC\x29\x00\x00\xFF\x0F\x95\xC0\xEB\x09\x39\x9E\x8C\x00\x00\x00\x0F\x95\xC0\x83\xCF\xFF\x3A\xC3\x74\x51\x8B\xCE\xE8\xE0\xB0\xFF\xFF\x38\x1D\xC4\x34\x8C\x00\x74\x42\x83\xBE\xFC\x29\x00\x00\xFF\x74\x39\x8B\x0D\xC8\x34\x8C\x00\x90\x90" );
-    }
 
     Logging::Inf( "Patching: Fix potential crash due to handlefocusloose weird behavior" );
     PatchAddr( 0x00503ACB, "\xE9\x11\x09\x00\x00\x90" );

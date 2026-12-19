@@ -83,6 +83,14 @@ copy /y "$(OutDir)$(TargetName).pdb" "$(GdxDeployPath)\$(TargetName).pdb"
     <ClCompile Include="Fixes\VdfReadAhead.cpp" />
     <ClCompile Include="Fixes\OctreeBuild.cpp" />
     <ClCompile Include="Fixes\NpcCleanUpModel.cpp" />
+    <ClCompile Include="Fixes\ZSpyBroadcast.cpp" />
+    <ClCompile Include="Fixes\LowFpsNaNCheck.cpp" />
+    <ClCompile Include="Fixes\IntegerOverflowCrash.cpp" />
+    <ClCompile Include="Fixes\TextureCacheState.cpp" />
+    <ClCompile Include="Fixes\FreelookSettings.cpp" />
+    <ClCompile Include="Fixes\VdfsLaaMessage.cpp" />
+    <ClCompile Include="Fixes\ProgressThrottle.cpp" />
+    <ClCompile Include="Fixes\RemoveVobFromLeafs.cpp" />
     <ClCompile Include="GdxCore.cpp" />
     <ClCompile Include="GdxFixes.cpp" />
     <ClCompile Include="..\D3D11Engine\Detours\creatwth.cpp" />

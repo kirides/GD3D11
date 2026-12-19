@@ -3,10 +3,18 @@
 
 /** One definition per fix, each in Fixes\<Id>.cpp; GdxFixes.cpp lists them in ini order. */
 namespace Gdx::Fixes {
+    extern const FixDef VdfsLaaMessage;
+    extern const FixDef FreelookSettings;
+    extern const FixDef TextureCacheState;
+    extern const FixDef IntegerOverflowCrash;
+    extern const FixDef LowFpsNaNCheck;
+    extern const FixDef ZSpyBroadcast;
     extern const FixDef NpcCleanUpModel;
     extern const FixDef OctreeBuild;
     extern const FixDef VdfReadAhead;
     extern const FixDef SaveWriteBuffer;
     extern const FixDef PurgeCachesProgress;
     extern const FixDef ResourceCacheLock;
+    extern const FixDef ProgressThrottle;
+    extern const FixDef RemoveVobFromLeafs;
 }

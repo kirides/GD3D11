@@ -74,6 +74,12 @@ namespace Gdx {
         std::string_view Replacement;
     };
 
+    /** The G2 or the G1 table of a fix. */
+    template<class T, size_t N2, size_t N1>
+    std::span<const T> PerGame( Game game, const T( &g2 )[N2], const T( &g1 )[N1] ) {
+        return game == GameG2_26 ? std::span<const T>( g2 ) : std::span<const T>( g1 );
+    }
+
     bool BytesAre( uintptr_t address, std::string_view bytes );
     void WriteBytes( uintptr_t address, const void* data, size_t size );
     /** Skip result naming the first address whose code is not the expected one, or Ok. */
@@ -84,6 +90,8 @@ namespace Gdx {
     /** True if site holds a CALL rel32 to target. */
     bool CallTargetIs( uintptr_t site, uintptr_t target );
     void WriteCall( uintptr_t site, const void* function );
+    /** JMP rel32 at site, the rest of size filled with NOPs. */
+    void WriteJump( uintptr_t site, const void* target, size_t size );
 
     /** One Detours transaction per fix: a failed attach aborts only that fix. */
     class HookTransaction {

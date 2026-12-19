@@ -140,6 +140,16 @@ namespace Gdx {
         WriteBytes( site, call, sizeof( call ) );
     }
 
+    void WriteJump( uintptr_t site, const void* target, size_t size ) {
+        uint8_t code[16];
+        if ( size < 5 || size > sizeof( code ) ) return;
+        memset( code, 0x90, size );
+        code[0] = 0xE9;
+        const int32_t rel = static_cast<int32_t>( reinterpret_cast<uintptr_t>( target ) - site - 5 );
+        memcpy( code + 1, &rel, 4 );
+        WriteBytes( site, code, size );
+    }
+
     HookTransaction::HookTransaction( const char* fix ) : m_fix( fix ) {
         m_error = DetourTransactionBegin();
         m_open = m_error == NO_ERROR;

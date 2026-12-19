@@ -1,0 +1,47 @@
+/*  RemoveVobFromLeafs: a light is removed from its BSP leafs' light lists by swap-with-last, not by shifting.
+
+    What: zCBspBase::RemoveVobFromLeafs (G2 2.6 0x00530F7A, G1 1.08k 0x0051E62A, the branch for vob type 1 =
+    light) searched each leaf's light list and closed the hole by moving every later entry down one slot. The
+    loop is rewritten to the code the same function already uses for the leaf's vob list (zCArray::Remove: the
+    last entry fills the hole) and then leaves through that branch's exit, which also clears the vob's leaf
+    count.
+
+    Why it is safe: the code is a copy of the function's other branch, with the light list's offsets (+0x38
+    data, +0x40 count), and the vob-list branch has always removed that way. Only the order of the lights inside
+    a leaf's list changes. GD3D11 has shipped this patch for years. Patched only while the whole range is the
+    original code.
+
+    Why it helps: every light removed from the world (world disposal, moving light vobs re-filed into leafs)
+    paid a shift of the rest of each of its leafs' light lists. Now one move fills the hole.  */
+#include "../Fixes.h"
+
+namespace Gdx::Fixes {
+    namespace {
+        constexpr BytePatch kPatches_G2[] = {
+            { 0x00530F7A,
+                "\x8D\x9B\x00\x00\x00\x00\x8B\x42\x30\x8B\x04\x98\x8B\x70\x40\x83\xC0\x38\x33\xC9\x3B\xF5\x7E\x33\x8B\x38\x39\x17\x74\x0A\x41\x83\xC7\x04\x3B\xCE\x7C\xF4\xEB\x23"
+                "\x3B\xCE\x7D\x1F\x4E\x3B\xCE\x7D\x17\x90\x8D\x64\x24\x00\x8B\x30\x8B\x7C\x8E\x04\x89\x3C\x8E\x8B\x70\x08\x41\x4E\x3B\xCE\x7C\xEE\xFF\x48\x08\x8B\x42\x38\x43\x3B"
+                "\xD8\x7C\xB3"sv,
+                "\x8D\xA4\x24\x00\x00\x00\x00\x8B\x4A\x30\x8B\x04\xA9\x8B\x48\x40\x83\xC0\x38\x85\xC0\x74\x28\x33\xF6\x85\xC9\x7E\x22\x8B\x18\x8B\xFB\x8D\x1B\x39\x17\x74\x0A\x46"
+                "\x83\xC7\x04\x3B\xF1\x7C\xF4\xEB\x0E\x49\x3B\xF1\x89\x48\x08\x74\x06\x8B\x04\x8B\x89\x04\xB3\x8B\x42\x38\x45\x3B\xE8\x7C\xC0\xEB\x61\x90\x90\x90\x90\x90\x90\x90"
+                "\x90\x90\x90"sv },
+        };
+        constexpr BytePatch kPatches_G1[] = {
+            { 0x0051E62A,
+                "\x8D\x9B\x00\x00\x00\x00\x8B\x42\x30\x8B\x04\x98\x8B\x70\x40\x83\xC0\x38\x33\xC9\x3B\xF5\x7E\x33\x8B\x38\x39\x17\x74\x0A\x41\x83\xC7\x04\x3B\xCE\x7C\xF4\xEB\x23"
+                "\x3B\xCE\x7D\x1F\x4E\x3B\xCE\x7D\x17\x90\x8D\x64\x24\x00\x8B\x30\x8B\x7C\x8E\x04\x89\x3C\x8E\x8B\x70\x08\x41\x4E\x3B\xCE\x7C\xEE\xFF\x48\x08\x8B\x42\x38\x43\x3B"
+                "\xD8\x7C\xB3"sv,
+                "\x8D\x24\x24\x8B\x4A\x30\x8B\x04\xA9\x8B\x48\x40\x83\xC0\x38\x85\xC9\x74\x28\x33\xF6\x85\xC9\x7E\x22\x8B\x18\x8B\xFB\x8D\x1B\x39\x17\x74\x0A\x46\x83\xC7\x04\x3B"
+                "\xF1\x7C\xF4\xEB\x0E\x49\x3B\xF1\x89\x48\x08\x74\x06\x8B\x04\x8B\x89\x04\xB3\x8B\x42\x38\x45\x3B\xE8\x7C\xC0\xEB\x65\x90\x90\x90\x90\x90\x90\x90\x90\x90\x90\x90"
+                "\x90\x90\x90"sv },
+        };
+
+        FixResult Install( Game game ) {
+            return ApplyBytePatches( PerGame( game, kPatches_G2, kPatches_G1 ) );
+        }
+    }
+
+    extern const FixDef RemoveVobFromLeafs = {
+        "RemoveVobFromLeafs", "BSP: remove lights from leaf light lists by swap-with-last instead of shifting",
+        true, GameG2_26 | GameG1_108k, &Install, nullptr };
+}

@@ -18,6 +18,14 @@ namespace {
         &Fixes::VdfReadAhead,
         &Fixes::OctreeBuild,
         &Fixes::NpcCleanUpModel,
+        &Fixes::ZSpyBroadcast,
+        &Fixes::LowFpsNaNCheck,
+        &Fixes::IntegerOverflowCrash,
+        &Fixes::TextureCacheState,
+        &Fixes::FreelookSettings,
+        &Fixes::VdfsLaaMessage,
+        &Fixes::ProgressThrottle,
+        &Fixes::RemoveVobFromLeafs,
     };
 
     bool g_active[std::size( kFixes )] = {};
