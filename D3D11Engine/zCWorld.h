@@ -43,9 +43,6 @@ public:
         DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCWorldVobRemovedFromWorld, hooked_zCWorldVobRemovedFromWorld  );
         //DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCWorldDisposeWorld, hooked_zCWorldDisposeWorld  );
         DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCWorldDisposeVobs, hooked_zCWorldDisposeVobs  );
-#if defined(BUILD_GOTHIC_2_6_fix) && !defined(BUILD_SPACER)
-        DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCRenderLightContainerReleaseVobLightRefs, hooked_ReleaseVobLightRefs  );
-#endif
 
         DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_oCWorldRemoveFromLists, hooked_oCWorldRemoveFromLists  );
         DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_oCWorldEnableVob, hooked_oCWorldEnableVob  );
@@ -143,15 +140,6 @@ public:
         HookedFunctions::OriginalFunctions.original_zCWorldDisposeVobs( thisptr, tree );
         --s_disposeDepth;
     }
-
-#if defined(BUILD_GOTHIC_2_6_fix) && !defined(BUILD_SPACER)
-    // The dynamic vob light cache only feeds the game's own vob rendering, and nothing refills it while vobs
-    // are disposed: clearing it once per disposal instead of once per vob tree node saves ~30-50 ms per load.
-    static void __cdecl hooked_ReleaseVobLightRefs() {
-        if ( s_disposeDepth > 1 ) return;
-        HookedFunctions::OriginalFunctions.original_zCRenderLightContainerReleaseVobLightRefs();
-    }
-#endif
 
     static void __fastcall hooked_zCWorldVobRemovedFromWorld( zCWorld* thisptr, void* unknwn, zCVob* vob ) {
         hook_infunc

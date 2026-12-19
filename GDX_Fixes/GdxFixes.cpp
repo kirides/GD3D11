@@ -27,6 +27,7 @@ namespace {
         &Fixes::ProgressThrottle,
         &Fixes::RemoveVobFromLeafs,
         &Fixes::RayPolyIntersectionSSE,
+        &Fixes::ReleaseVobLightRefsOnce,
     };
 
     bool g_active[std::size( kFixes )] = {};

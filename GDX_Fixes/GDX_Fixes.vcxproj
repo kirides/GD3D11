@@ -92,6 +92,7 @@ copy /y "$(OutDir)$(TargetName).pdb" "$(GdxDeployPath)\$(TargetName).pdb"
     <ClCompile Include="Fixes\ProgressThrottle.cpp" />
     <ClCompile Include="Fixes\RemoveVobFromLeafs.cpp" />
     <ClCompile Include="Fixes\RayPolyIntersectionSSE.cpp" />
+    <ClCompile Include="Fixes\ReleaseVobLightRefsOnce.cpp" />
     <ClCompile Include="GdxCore.cpp" />
     <ClCompile Include="GdxFixes.cpp" />
     <ClCompile Include="..\D3D11Engine\Detours\creatwth.cpp" />
