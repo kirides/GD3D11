@@ -215,7 +215,6 @@ void HookedFunctionInfo::InitHooks() {
     Logging::Inf( "Patching: Improve loading times by disabling some unnecessary features" );
     PatchAddr( 0x005C6E30, "\xC3\x90\x90\x90\x90\x90" );
     PatchAddr( 0x00571256, "\xE9\xC6\x02\x00\x00\x90" );
-    PatchAddr( 0x006C8748, "\x90\x90\x90\x90\x90\x90" );
     PatchAddr( 0x00530D75, "\x90\x90" );
     PatchAddr( 0x005396C9, "\xEB" );
     PatchAddr( 0x00530F05, "\xEB\x22" );

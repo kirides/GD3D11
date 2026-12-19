@@ -16,6 +16,7 @@ namespace Gdx::Fixes {
     extern const FixDef PurgeCachesProgress;
     extern const FixDef ResourceCacheLock;
     extern const FixDef ProgressThrottle;
+    extern const FixDef EnterWorldWait;
     extern const FixDef RemoveVobFromLeafs;
     extern const FixDef RayPolyIntersectionSSE;
     extern const FixDef ReleaseVobLightRefsOnce;

@@ -97,6 +97,7 @@ copy /y "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\$(TargetName).pdb"
     <ClCompile Include="Fixes\FreelookSettings.cpp" />
     <ClCompile Include="Fixes\VdfsLaaMessage.cpp" />
     <ClCompile Include="Fixes\ProgressThrottle.cpp" />
+    <ClCompile Include="Fixes\EnterWorldWait.cpp" />
     <ClCompile Include="Fixes\RemoveVobFromLeafs.cpp" />
     <ClCompile Include="Fixes\RayPolyIntersectionSSE.cpp" />
     <ClCompile Include="Fixes\ReleaseVobLightRefsOnce.cpp" />
