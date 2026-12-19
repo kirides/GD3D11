@@ -17,6 +17,13 @@ float SampleRainReach( float3 wpos )
     return SampleRainReachFull( rainMap, shadowCmp, RainViewProj, wpos );
 }
 
+// Snow's own gate on top of the reach (RainOpenAbove)
+float SampleRainOpenAbove( float3 wpos )
+{
+    Texture2D rainMap = GD_HEAP( RainShadowIndex );
+    return RainOpenAbove( rainMap, shadowCmp, RainViewProj, wpos );
+}
+
 #include "Snow.hlsl"
 
 // Snow and wetness of one fragment, sharing one rain-map lookup. Snow goes over the wet surface, and where it lies the
@@ -54,7 +61,7 @@ WetSurface ApplySceneWeather( float3 wpos, float3 geomN, inout float3 N, inout f
     [branch]
     if ( snowOn )
     {
-        snow = SnowAmount( wpos, geomN, reach, snowSurface );
+        snow = SnowAmount( wpos, geomN, reach * SampleRainOpenAbove( wpos ), snowSurface );
         [branch]
         if ( snow > 0.0 && snowSurface == SNOW_SURFACE_GROUND )
         {

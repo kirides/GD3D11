@@ -88,7 +88,8 @@ SnowD3D11Result ApplySnowD3D11( float3 posVS, float3 geomNrmVS, float2 skinTag, 
 		}
 		else
 		{
-			const float reach = SampleRainReachFull( TX_SnowRainMap, SS_Comp, SN_RainViewProj, wpos );
+			const float reach = SampleRainReachFull( TX_SnowRainMap, SS_Comp, SN_RainViewProj, wpos )
+				* RainOpenAbove( TX_SnowRainMap, SS_Comp, SN_RainViewProj, wpos );
 			const float melt = skinned ? 0.0f : SnowHeatMelt( SN_Heat, wpos );
 			snow = SnowAmountAt( SN_Cover * ( 1.0f - melt ), SN_CamPos, wpos, geomN, reach, surface );
 			[branch]

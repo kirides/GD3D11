@@ -122,6 +122,31 @@ float SampleRainReachOneTap( Texture2D rainMap, SamplerComparisonState cmp, floa
     return reach;
 }
 
+// Snow: 0 under cover 15-120 units above wpos (an attic roof), which the blurred reach forgives; an open tap half a metre
+// aside counts (roof valleys). 1 outside the rain camera.
+float RainOpenAboveTap( Texture2D rainMap, SamplerComparisonState cmp, float2 uv, float z, float zPerWorld )
+{
+    const float nearLit = rainMap.SampleCmpLevelZero( cmp, uv, z - ( 0.0001 + 15.0 * zPerWorld ) );
+    const float farLit = rainMap.SampleCmpLevelZero( cmp, uv, z - ( 0.0001 + 120.0 * zPerWorld ) );
+    return saturate( nearLit + 1.0 - farLit );
+}
+
+float RainOpenAbove( Texture2D rainMap, SamplerComparisonState cmp, float4x4 viewProj, float3 wpos )
+{
+    float4 clip = mul( float4( wpos, 1.0 ), viewProj );
+    float2 uv = clip.xy * float2( 0.5, -0.5 ) + 0.5;
+    if ( any( uv < 0.0 ) || any( uv > 1.0 ) || clip.z < 0.0 || clip.z > 1.0 ) return 1.0;
+    const float zPerWorld = length( float3( viewProj._13, viewProj._23, viewProj._33 ) );
+    float w, h;
+    rainMap.GetDimensions( w, h );
+    const float2 d = 2.0 / float2( w, h );
+    float open = RainOpenAboveTap( rainMap, cmp, uv, clip.z, zPerWorld );
+    open = max( open, RainOpenAboveTap( rainMap, cmp, uv + float2( d.x, 0.0 ), clip.z, zPerWorld ) );
+    open = max( open, RainOpenAboveTap( rainMap, cmp, uv - float2( d.x, 0.0 ), clip.z, zPerWorld ) );
+    open = max( open, RainOpenAboveTap( rainMap, cmp, uv + float2( 0.0, d.y ), clip.z, zPerWorld ) );
+    return max( open, RainOpenAboveTap( rainMap, cmp, uv - float2( 0.0, d.y ), clip.z, zPerWorld ) );
+}
+
 static const float WET_FILM_FLATTEN     = 0.7f;    // share of the normal-map relief the water film fills
 static const float WET_FILM_ROUGHNESS   = 0.40f;   // broad sheen pool around each light's reflection
 static const float WET_PUDDLE_ROUGHNESS = 0.22f;   // tighter, but still a pool rather than a thin beam
