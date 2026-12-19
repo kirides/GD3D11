@@ -463,6 +463,7 @@ void BaseGraphicsEngine::UpdateOutputWindow( INT2& requestedResolution ) {
             --m_InputAcquireFramesLeft;
         }
     }
+    KeepUICursorUsable();
 
 #if !defined(BUILD_SPACER) && !defined(BUILD_SPACER_NET)
     if ( !m_MonitorCheckPending ) return;
@@ -493,6 +494,45 @@ void BaseGraphicsEngine::UpdateOutputWindow( INT2& requestedResolution ) {
         // without a caption is a borderless one and covers its new monitor.
         const bool borderless = ( GetWindowLong( m_OutputWindow, GWL_STYLE ) & WS_CAPTION ) != WS_CAPTION;
         PlaceOutputWindow( requestedResolution, borderless );
+    }
+#endif
+}
+
+void BaseGraphicsEngine::KeepUICursorUsable() {
+#if !defined(BUILD_SPACER) && !defined(BUILD_SPACER_NET)
+    // Our UI took Gothic's mouse away (SetEnableGothicInput) and needs the OS cursor. Alt+Tab, Gothic's
+    // fullscreen focus handling (ShowCursor pairs, foreign input queues) or a mod can undo either.
+    const ImGuiShim* imgui = Engine::ImGuiHandle;
+    if ( !imgui || !imgui->IsActive || AutomationInput::IsActive() ) return;
+    if ( GetForegroundWindow() != m_OutputWindow || IsIconic( m_OutputWindow ) ) return;
+
+    static int s_Repairs = 0;
+    auto logRepair = []( const char* what ) {
+        if ( ++s_Repairs <= 20 ) Logging::Wrn( "UI cursor: {} while the settings/script UI is open; restored.", what );
+    };
+
+    // An enabled mouse makes Gothic re-acquire it every frame, and its exclusive mode hides the cursor.
+    if ( zCInput* input = zCInput::GetInput(); input && input->GetDeviceEnabled( 2 ) ) {
+        input->SetDeviceEnabled( 2, 0 );
+        if ( void* device = *reinterpret_cast<void**>( GothicMemoryLocations::GlobalObjects::DInput7DeviceMouse ) ) {
+            using UnacquireFn = HRESULT( STDMETHODCALLTYPE* )( void* );
+            reinterpret_cast<UnacquireFn>( ( *reinterpret_cast<void***>( device ) )[8] )( device );
+        }
+        logRepair( "Gothic's mouse was enabled again" );
+    }
+
+    CURSORINFO ci = { sizeof( ci ) };
+    if ( !GetCursorInfo( &ci ) || WindowFromPoint( ci.ptScreenPos ) != m_OutputWindow ) return;
+    if ( ci.flags == 0 ) {   // hidden, not merely suppressed by touch input
+        int count = ShowCursor( TRUE );
+        const bool countWasNegative = count <= 0;
+        while ( count < 0 ) count = ShowCursor( TRUE );
+        if ( count > 0 ) ShowCursor( FALSE );   // keep the count at 0, as SetEnableGothicInput leaves it
+        logRepair( countWasNegative ? "cursor hidden (show count below 0)" : "cursor hidden (show count fine)" );
+    } else if ( !ci.hCursor && !ImGui::GetIO().MouseDrawCursor ) {
+        // The window class has no cursor; ImGui only sets one on WM_SETCURSOR or when its shape changes.
+        SetCursor( LoadCursor( nullptr, IDC_ARROW ) );
+        logRepair( "no cursor image" );
     }
 #endif
 }

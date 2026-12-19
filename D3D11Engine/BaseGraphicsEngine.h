@@ -592,6 +592,8 @@ protected:
     void ForceActivateOutputWindow();
     /** Acquires Gothic's DirectInput keyboard/mouse (those Gothic has enabled). True once all succeeded. */
     bool ReacquireGameInput();
+    /** While the settings/script UI owns the mouse: keeps the OS cursor shown and Gothic's mouse released. */
+    void KeepUICursorUsable();
     /** Exclusive fullscreen owns the display mode; monitor following stays out of its way. */
     virtual bool IsExclusiveFullscreen() { return false; }
     INT2 m_NewResolution = {};
