@@ -29,6 +29,10 @@ private:
     DWORD FrameCtr;
     int	IsOneShotAni;
 public:
+    int GetChannel() const { return AniChannel; }
+    /** Frames per millisecond; 0 = not driven by time (e.g. a head's variant or skin channel) */
+    float GetFps() const { return AniFPS; }
+
     void AdvanceAni(zCTexture* texture) {
         reinterpret_cast<void( __fastcall* )(zCTexAniCtrl*, int, zCTexture* )>( GothicMemoryLocations::zCMaterial::AdvanceAni )( this, 0, texture );
     }
@@ -163,9 +167,13 @@ public:
         return texture;
     }
 
-    /** Returns the current texture from GetAniTexture */
+    /** The current animation frame; while a time-animated one is still loading, the last ready frame of its cycle */
     zCTexture* GetAniTexture() {
-        return reinterpret_cast<zCTexture*( __fastcall* )( zCMaterial* )>( GothicMemoryLocations::zCMaterial::GetAniTexture )( this );
+        zCTexture* current = reinterpret_cast<zCTexture*( __fastcall* )( zCMaterial* )>( GothicMemoryLocations::zCMaterial::GetAniTexture )( this );
+        zCTexture* base = GetTextureSingle();
+        const zCTexAniCtrl* ani = GetTexAniCtrl();
+        if ( !current || !base || ani->GetFps() <= 0.0f || !HasAnimatedTexture() ) return current;
+        return base->ReadyAniFrame( current, ani->GetChannel() );
     }
 
     struct MaterialFlags {

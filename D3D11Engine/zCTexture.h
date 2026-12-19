@@ -119,8 +119,12 @@ public:
     }
     
     zCTexture* GetAniTexture() {
+        return GetAniFrame( GetActAniFrame() );
+    }
+
+    /** The animation frame at per-channel frame indices `frames` (zTEX_MAX_ANIS entries), walked from this base. */
+    zCTexture* GetAniFrame( const int* actAniFrame ) {
         const int* numAniFrames = GetNumAniFrames();
-        const int* actAniFrame = GetActAniFrame();
 
         zCTexture* tex = this;
         for ( int i = 0; i < zTEX_MAX_ANIS; ++i ) {
@@ -137,6 +141,13 @@ public:
         return tex;
     }
     
+    /** Cached in with its GPU surface (or streamed copy) ready to bind; any thread. */
+    bool IsReadyForDraw();
+
+    /** current = this base texture's frame right now, animated on `channel`. Returns it if ready, else the nearest
+        earlier ready frame of that channel's cycle (none: current). Requests current and the next frame. */
+    zCTexture* ReadyAniFrame( zCTexture* current, int channel );
+
     zTResourceCacheState CacheIn( float priority ) {
         zTResourceCacheState cacheState = GetCacheState();
         if (GetCurrentThreadId() != Engine::GAPI->GetMainThreadID()) {

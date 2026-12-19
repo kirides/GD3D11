@@ -1,0 +1,47 @@
+#include "pch.h"
+#include "zCTexture.h"
+#include "TextureStreamer.h"
+
+namespace {
+    // Main thread: queue the texture's load (the streamer on D3D12/Vulkan, ZenGin's resource manager otherwise)
+    void RequestAniFrame( zCTexture* tex ) {
+        TextureStreamer::Resident resident;
+        if ( TextureStreamer::Request( tex, resident ) == TextureStreamer::Result::NotStreamed ) tex->CacheIn( 0.6f );
+    }
+}
+
+bool zCTexture::IsReadyForDraw() {
+    TextureStreamer::Resident resident;
+    const TextureStreamer::Result streamed = TextureStreamer::Peek( this, resident );
+    if ( streamed != TextureStreamer::Result::NotStreamed ) return streamed == TextureStreamer::Result::Ready;
+    if ( GetCacheState() != zRES_CACHED_IN ) return false;
+    MyDirectDrawSurface7* surface = GetSurface();
+    return surface && surface->IsSurfaceReady();
+}
+
+zCTexture* zCTexture::ReadyAniFrame( zCTexture* current, int channel ) {
+    const int* numAniFrames = GetNumAniFrames();
+    if ( channel < 0 || channel >= zTEX_MAX_ANIS || numAniFrames[channel] <= 1 ) return current;
+
+    const bool mainThread = GetCurrentThreadId() == Engine::GAPI->GetMainThreadID();
+    int frames[zTEX_MAX_ANIS];
+    std::copy_n( GetActAniFrame(), zTEX_MAX_ANIS, frames );
+    const int count = numAniFrames[channel];
+    const int act = std::clamp( frames[channel], 0, count - 1 );
+
+    if ( current->IsReadyForDraw() ) {
+        if ( mainThread ) {
+            frames[channel] = ( act + 1 ) % count;
+            if ( zCTexture* next = GetAniFrame( frames ); next && next != current ) RequestAniFrame( next );
+        }
+        return current;
+    }
+
+    if ( mainThread ) RequestAniFrame( current );
+    for ( int k = 1; k < count; ++k ) {
+        frames[channel] = ( act - k + count ) % count;
+        zCTexture* frame = GetAniFrame( frames );
+        if ( frame && frame != current && frame->IsReadyForDraw() ) return frame;
+    }
+    return current;
+}
