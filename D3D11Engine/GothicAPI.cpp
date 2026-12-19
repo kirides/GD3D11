@@ -4924,8 +4924,9 @@ LRESULT GothicAPI::OnWindowMessage( HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         }
         default:
             if ( Engine::ImGuiHandle->GetIsActive() ) {
-                // do not delegate input further if settings is open
+                // do not delegate input further if settings is open; focus/placement tracking still needs it
                 Engine::ImGuiHandle->OnWindowMessage( hWnd, msg, wParam, lParam );
+                Engine::GraphicsEngine->OnWindowMessage( hWnd, msg, wParam, lParam );
                 return DefWindowProc( hWnd, msg, wParam, lParam );
             }
         break;
