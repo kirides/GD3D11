@@ -114,7 +114,8 @@ namespace VdfReadAhead {
             static std::atomic<long> s_reads{ 0 }, s_mismatches{ 0 };
             std::vector<char> ref( size );
             long refGot = -1;
-            if ( g_fseek( h, start ) >= 0 ) refGot = g_fread( h, ref.data(), size );
+            // vdfs refuses a seek to the end of the file (-1) but stays there: a read at the end is still a fair reference
+            if ( g_fseek( h, start ) >= 0 || g_ftell( h ) == start ) refGot = g_fread( h, ref.data(), size );
             s.RealPos = start + std::max( refGot, 0L );
             const long reads = ++s_reads;
             if ( refGot != got || ( got > 0 && memcmp( ref.data(), buffer, got ) != 0 ) ) {
