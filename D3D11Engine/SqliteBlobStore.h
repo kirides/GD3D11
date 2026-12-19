@@ -12,6 +12,18 @@
     independent of how the vendored SQLite was built (threading mode etc). Safe to call from multiple
     threads - callers on GD3D11's worker pool do exactly that.
 
+    Usage: every hit and every Put records the key with the launch number and day (table `used`, written
+    in one transaction per FlushUsage, not per lookup). At most once a day, the first FlushAllUsage of a
+    session starts a background prune per store: rows unused for at least kPruneLaunches launches of the
+    store AND kPruneDays days are deleted and logged. (Not at exit: the game's exit often never reaches
+    CloseAll.)
+    Rows from before usage tracking count as last used when tracking started. The prune runs on its own
+    connection in short batched transactions, so lookups (WAL readers) never wait for it. Freed pages are
+    reused by later writes; when at least 64 MiB and 1/8 of the file is free afterwards, VACUUM INTO writes
+    a compact copy next to the file (a read snapshot: lookups and writes go on meanwhile, ~5 s/GB), writes
+    made during the copy are carried over, and the copy replaces the file under the store's lock (a few ms).
+    A crash before the replace leaves the old file untouched; the leftover copy is deleted on the next open.
+
     If the database can't be opened or created (read-only install, locked file, first run before the
     directory exists, ...) the store silently becomes a no-op: every TryGet is a miss, every Put/Erase
     does nothing. A broken cache degrades to "no caching", not a failed world/shader load. */
@@ -42,6 +54,16 @@ public:
     /** Removes `key` if present. No-op if the store failed to open or the key is absent. */
     void Erase( uint64_t key );
 
+    /** Writes the keys used since the last flush to the `used` table. */
+    void FlushUsage();
+
+    /** FlushUsage on every live store; called once a world load is done. The first call also starts the
+        background prune (see above). */
+    static void FlushAllUsage();
+
+    static constexpr int64_t kPruneLaunches = 20;
+    static constexpr int64_t kPruneDays = 30;
+
     /** Finalizes the prepared statements and closes the connection. Idempotent, and safe to call even
         though every TryGet/Put/Erase already null-checks - after this, the instance is just a permanent
         no-op store (matches what "failed to open" already looks like) rather than a dangling handle.
@@ -59,4 +81,17 @@ private:
     struct sqlite3_stmt* m_upsertStmt = nullptr;
     struct sqlite3_stmt* m_deleteStmt = nullptr;
     mutable std::mutex m_mutex;
+    std::string m_path;
+    int64_t m_launch = 0;
+    int64_t m_day = 0;
+    mutable std::vector<uint64_t> m_used;   // keys hit or written since the last FlushUsage
+    bool m_copying = false;                 // VACUUM INTO runs: Put also records its key in m_written
+    std::vector<uint64_t> m_written;        // keys written during the copy, carried over before the swap
+
+    bool OpenLocked();
+    void CloseLocked();
+    void FlushUsageLocked();
+    void Maintain();
+    bool Prune( struct sqlite3* db );
+    void Compact( struct sqlite3* db );
 };
