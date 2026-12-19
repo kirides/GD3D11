@@ -292,9 +292,17 @@ float3 ProcessWaterHitReflection( float3 c, float night )
 //--------------------------------------------------------------------------------------
 static const float3 WATER_MOON_GLINT_COLOR = float3( 0.60f, 0.70f, 1.00f );
 
-float3 WaterMoonGlint( float3 viewDirection, float3 smallWaveNormal, float3 bigWaveNormal, float3 moonDir )
+// Phong lobe widened by the normal's spread over the pixel (normalVariance, rad^2), energy kept: glints on
+// waves smaller than a pixel average into a sheen instead of flickering specks
+float WaterGlintLobe( float cosAngle, float exponent, float normalVariance )
 {
-    float sparkle = pow( saturate( dot( reflect( -viewDirection, smallWaveNormal ), -moonDir ) ), 420.0f ) * 0.15f;
+    float widened = max( exponent / ( 1.0f + 4.0f * exponent * normalVariance ), 8.0f );
+    return pow( saturate( cosAngle ), widened ) * ( widened / exponent );
+}
+
+float3 WaterMoonGlint( float3 viewDirection, float3 smallWaveNormal, float3 bigWaveNormal, float3 moonDir, float smallVariance )
+{
+    float sparkle = WaterGlintLobe( dot( reflect( -viewDirection, smallWaveNormal ), -moonDir ), 420.0f, smallVariance ) * 0.15f;
     float path = pow( saturate( dot( reflect( -viewDirection, bigWaveNormal ), -moonDir ) ), 48.0f ) * 0.035f;
     return WATER_MOON_GLINT_COLOR * ( sparkle + path );
 }
@@ -709,6 +717,10 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
         wavesFres = normalize( wavesFres / max( wavesFres.y, 0.2f ) + swell );
         wavesSmall = normalize( wavesSmall / max( wavesSmall.y, 0.2f ) + swell );
     }
+    // How far the small-wave normal turns across this pixel (squared radians), for the glint lobes
+    float3 smallDx = ddx( wavesSmall );
+    float3 smallDy = ddy( wavesSmall );
+    float smallVariance = dot( smallDx, smallDx ) + dot( smallDy, smallDy );
 
     // The shore-field debug view replaces the whole result and its condition is uniform: leave here instead of
     // carrying coast and surf to the end.
@@ -872,7 +884,7 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
     [branch] if ( sunVisibility > 0.0f )   // frame-uniform: no glint at night or in rain
     {
         float3 smallReflect = reflect( -viewDirection, wavesSmall );
-        float sunSpot = pow( saturate( dot( smallReflect, -AC_LightPos.xyz ) ), 500.0f ) * 0.5f
+        float sunSpot = WaterGlintLobe( dot( smallReflect, -AC_LightPos.xyz ), 500.0f, smallVariance ) * 0.5f
             * sunVisibility * ( 1.0f - glintBlock ) * shore.x;
         sunGlint = WaterSunGlintColor() * sunSpot;
     }
@@ -977,7 +989,7 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
     }
 
     [branch] if ( fr.moonGlint > 0.0f )   // frame-uniform: 0 by day
-        color += WaterMoonGlint( viewDirection, wavesSmall, wavesFres, fr.moonDir ) * fr.moonGlint * shore.x * flatness * topSide;
+        color += WaterMoonGlint( viewDirection, wavesSmall, wavesFres, fr.moonDir, smallVariance ) * fr.moonGlint * shore.x * flatness * topSide;
 
     // The foam layer worked out above goes over the finished color
     [branch] if ( foamLayer.active > 0.5f )
