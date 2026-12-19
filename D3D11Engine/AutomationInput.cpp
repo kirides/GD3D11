@@ -680,7 +680,6 @@ namespace AutomationInput {
                 g_PendingSaveLoad = slot;
                 return std::format( "OK queued slot {}", slot );
             }
-#if defined(BUILD_GOTHIC_2_6_fix)
             if ( cmd == "savegame" ) {
                 // Save timing: writes the running game into that slot at the next safe point (as "loadsave").
                 // Overwrites the slot: only for test copies of a game folder.
@@ -690,7 +689,6 @@ namespace AutomationInput {
                 g_PendingSaveWrite = slot;
                 return std::format( "OK queued slot {}", slot );
             }
-#endif
 #endif
             if ( cmd == "matlayers" ) {
                 // "matlayers reload": re-reads system\GD3D11\Materials\*.json (layered materials) without a restart
@@ -852,7 +850,6 @@ namespace AutomationInput {
             g_InSaveLoad = false;
             Logging::Inf( "Automation: savegame slot {} loaded (loadsave)", slot );
         }
-#if defined(BUILD_GOTHIC_2_6_fix)
         // A queued "savegame": same safe point. Times the write (with -GLOADPROFILE also its call stacks).
         if ( force && g_PendingSaveWrite >= 0 && !g_InSaveLoad && g_WorldRenderDepth == 0
             && oCGame::GetGame() && !Engine::GAPI->IsInSavingLoadingState() ) {
@@ -871,7 +868,6 @@ namespace AutomationInput {
             Logging::Inf( "Automation: savegame slot {} written in {:.1f} ms", slot,
                 1000.0 * ( t1.QuadPart - t0.QuadPart ) / freq.QuadPart );
         }
-#endif
 #endif
         static unsigned frame = 0;
         if ( !force && (++frame & 63) == 0 ) UpdateWindowTitle();
