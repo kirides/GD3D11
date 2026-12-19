@@ -464,6 +464,7 @@ void BaseGraphicsEngine::UpdateOutputWindow( INT2& requestedResolution ) {
         }
     }
     KeepUICursorUsable();
+    ReleaseClipCursorIfInactive();
 
 #if !defined(BUILD_SPACER) && !defined(BUILD_SPACER_NET)
     if ( !m_MonitorCheckPending ) return;
@@ -553,25 +554,62 @@ void BaseGraphicsEngine::UpdateFocus( bool focusState ) {
     UpdateClipCursor();
 }
 
+/** True while the output window is the foreground window: clipping the cursor is only ever ours then. */
+bool BaseGraphicsEngine::OutputWindowHasForeground() const {
+#ifdef BUILD_SPACER
+    return m_IsWindowActive;   // the spacer's view is a child; its foreground window is the MFC frame
+#else
+    return m_OutputWindow && GetForegroundWindow() == m_OutputWindow && !IsIconic( m_OutputWindow );
+#endif
+}
+
 /** Update clipping cursor onto window */
 void BaseGraphicsEngine::UpdateClipCursor() {
 #ifndef BUILD_SPACER_NET
     RECT rect;
-    static RECT last_clipped_rect;
-
+    // Asks the OS for the foreground: a stale m_IsWindowActive must never confine the cursor for another app.
     // People use open settings window to navigate to other screens
-    if ( m_IsWindowActive && m_OutputWindowRevealed && !HasSettingsWindow() && !AutomationInput::IsActive() ) {
+    if ( OutputWindowHasForeground() && m_OutputWindowRevealed && !HasSettingsWindow() && !AutomationInput::IsActive() ) {
         GetClientRect( m_OutputWindow, &rect );
         ClientToScreen( m_OutputWindow, reinterpret_cast<LPPOINT>(&rect) + 0 );
         ClientToScreen( m_OutputWindow, reinterpret_cast<LPPOINT>(&rect) + 1 );
         if ( ClipCursor( &rect ) ) {
-            last_clipped_rect = rect;
+            // Windows clamps the rect to the desktop (a window as big as the monitor): remember what it stored,
+            // or the release below never matches and the clip outlives the focus.
+            if ( !GetClipCursor( &m_ClaimedClipRect ) ) m_ClaimedClipRect = rect;
+            m_HoldsClipCursor = true;
         }
-    } else {
-        if ( GetClipCursor( &rect ) && memcmp( &rect, &last_clipped_rect, sizeof( RECT ) ) == 0 ) {
+    } else if ( m_HoldsClipCursor ) {
+        if ( GetClipCursor( &rect ) && EqualRect( &rect, &m_ClaimedClipRect ) ) {
             ClipCursor( nullptr );
-            ZeroMemory( &last_clipped_rect, sizeof( RECT ) );
         }
+        m_HoldsClipCursor = false;
+    }
+#endif
+}
+
+void BaseGraphicsEngine::ReleaseClipCursorIfInactive() {
+#if !defined(BUILD_SPACER) && !defined(BUILD_SPACER_NET)
+    if ( OutputWindowHasForeground() ) return;
+    if ( m_HoldsClipCursor ) {
+        Logging::Inf( "Cursor clip was still held while the game window is inactive; released." );
+        UpdateClipCursor();
+        return;
+    }
+
+    // Diagnostic only: someone else confined the cursor to our window while another app has the foreground.
+    static bool s_LoggedForeignClip = false;
+    if ( s_LoggedForeignClip || !m_OutputWindowRevealed ) return;
+    RECT clip, client;
+    if ( !GetClipCursor( &clip ) || !GetClientRect( m_OutputWindow, &client ) ) return;
+    ClientToScreen( m_OutputWindow, reinterpret_cast<LPPOINT>(&client) + 0 );
+    ClientToScreen( m_OutputWindow, reinterpret_cast<LPPOINT>(&client) + 1 );
+    const RECT desktop = { GetSystemMetrics( SM_XVIRTUALSCREEN ), GetSystemMetrics( SM_YVIRTUALSCREEN ),
+        GetSystemMetrics( SM_XVIRTUALSCREEN ) + GetSystemMetrics( SM_CXVIRTUALSCREEN ),
+        GetSystemMetrics( SM_YVIRTUALSCREEN ) + GetSystemMetrics( SM_CYVIRTUALSCREEN ) };
+    if ( EqualRect( &clip, &client ) && !EqualRect( &clip, &desktop ) ) {
+        s_LoggedForeignClip = true;
+        Logging::Wrn( "Cursor is clipped to the game window while it is inactive, not by GD3D11 (another hook or plugin)." );
     }
 #endif
 }

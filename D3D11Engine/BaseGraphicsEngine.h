@@ -572,6 +572,9 @@ protected:
 
     HWND m_OutputWindow = nullptr;
     bool m_IsWindowActive = false;
+    /** UpdateClipCursor confined the cursor to m_ClaimedClipRect (as GetClipCursor reported it back). */
+    bool m_HoldsClipCursor = false;
+    RECT m_ClaimedClipRect = {};
     /** False from SetWindow() until the first Present: the window is kept hidden meanwhile. */
     bool m_OutputWindowRevealed = false;
     /** Set by window messages that can move the window to another monitor or change a monitor's mode. */
@@ -594,6 +597,9 @@ protected:
     bool ReacquireGameInput();
     /** While the settings/script UI owns the mouse: keeps the OS cursor shown and Gothic's mouse released. */
     void KeepUICursorUsable();
+    /** Per frame: drops a cursor clip we still hold once another window has the foreground. */
+    void ReleaseClipCursorIfInactive();
+    bool OutputWindowHasForeground() const;
     /** Exclusive fullscreen owns the display mode; monitor following stays out of its way. */
     virtual bool IsExclusiveFullscreen() { return false; }
     INT2 m_NewResolution = {};
