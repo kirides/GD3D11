@@ -1,5 +1,6 @@
 #pragma once
 #include <string_view>
+#include "../Shared/StringHash.h"
 
 class StringID {
 public:
@@ -52,13 +53,7 @@ private:
     
     static constexpr uint32_t SID(std::string_view str) {
         static_assert(sizeof(uint32_t) == sizeof(size_t), "StringID requires size_t to be 32 bits");
-
-        uint32_t hash = 2166136261u;
-        for (char c : str) {
-            hash ^= static_cast<uint32_t>(static_cast<unsigned char>(c));
-            hash *= 16777619u;
-        }
-        return hash;
+        return StringHash::Fnv1a(str);
     }
     
 };
@@ -94,17 +89,8 @@ private:
     constexpr CIStringID() = default;
     uint32_t m_hash = 0;
 
-    static constexpr char Upper( char c ) { return ( c >= 'a' && c <= 'z' ) ? static_cast<char>( c - ( 'a' - 'A' ) ) : c; }
-
     // FNV-1a over the uppercased bytes, same constants as StringID.
-    static constexpr uint32_t SID( std::string_view str ) {
-        uint32_t hash = 2166136261u;
-        for ( char c : str ) {
-            hash ^= static_cast<uint32_t>( static_cast<unsigned char>( Upper( c ) ) );
-            hash *= 16777619u;
-        }
-        return hash;
-    }
+    static constexpr uint32_t SID( std::string_view str ) { return StringHash::Fnv1aUpper( str ); }
 };
 
 namespace std
