@@ -29,6 +29,7 @@ namespace {
         &Fixes::RemoveVobFromLeafs,
         &Fixes::RayPolyIntersectionSSE,
         &Fixes::ReleaseVobLightRefsOnce,
+        &Fixes::FloorCeilSSE,
     };
 
     bool g_active[std::size( kFixes )] = {};

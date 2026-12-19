@@ -39,6 +39,7 @@ SaveWriteBuffer=0
 | `RemoveVobFromLeafs` | G2, G1 | Lights leave BSP leaf light lists by swap-with-last instead of shifting the rest. |
 | `RayPolyIntersectionSSE` | G2, G1 | Ray/polygon collision tests on SSE2 instead of x87, same hit/miss decisions. |
 | `ReleaseVobLightRefsOnce` | G2, G1 | World disposal clears the vob light cache once instead of once per vob (30-50 ms per load). |
+| `FloorCeilSSE` | G2, G1 | The exe's `floor()`/`ceil()` on SSE2 instead of two x87 rounding-mode switches per call: ~137 ns -> ~5 ns, bit-exact (particles, light animation, model animation). `-GFLOORVERIFY` compares every call. |
 
 Values in `GDX_Fixes.ini`: `0`/`off`/`false`, `1`/`on`/`true`, and `2`/`fast` for the fixes that offer an
 approximating variant (a fix without one runs `2` as `1`).
