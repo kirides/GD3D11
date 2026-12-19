@@ -34,7 +34,7 @@ D3D12/Vulkan detail.
 | Visibility buffer | `D3D12VisGBuffer.*` (prepass + normals/velocity CS), `D3D12VisResolve.*`, `D3D12VisPick.*`, `D3D12VisOutline.*` |
 | Lighting/shadows/GI | `D3D12ShadowMap.*`, `D3D12PointShadows.*`, `D3D12RayTracing.*`, `D3D12SSGI.cpp`, `D3D12DDGI.cpp`, `D3D12AO.cpp`, `D3D12GTAO.cpp` |
 | Post | `D3D12PostFX.cpp`, `D3D12Taa.cpp`, `D3D12Fsr.cpp` (FSR 1/2/3, D3D12 and Vulkan), `D3D12DoF.cpp` |
-| Textures | `D3D12Texture.*`, `D3D12TexturePool.*`, `D3D12TilePool.*`, `D3D12MipFeedback.*` |
+| Textures | `D3D12Texture.*`, `D3D12TexturePool.*`, `D3D12TilePool.*`, `D3D12MipFeedback.*`; .ZTX via DirectStorage: `D3D12DirectStorage.*` (batched; `GfxTexture::AsyncState` gates binding), format see `docs/TEXTURE_ZSTD.md` |
 | Vulkan RHI | `VulkanEngine/VulkanRhi*.cpp` (`VulkanRhiPipeline.cpp` builds pipeline layouts), `VulkanSpirvReflect.h` (read-only) |
 | Shaders | `Shaders/D3D12/*.hlsl`, shared includes in `Shaders/D3D12/include/` |
 

@@ -74,7 +74,7 @@ swapchain size and screenshot diffs per launch). The script header has the noteb
 ## Raw DLL commands
 
 Custom Python drivers can `import gothic_auto` and call `Game.cmd("<command> [args]")` (answer `OK ...`/`ERR ...`
-through `System\auto_cmd.txt` / `auto_result.txt`). Commands without a step of their own:
+through `System\auto_cmd.txt` / `auto_result.txt`; any of them as a step: `cmd:TEXT`, e.g. `cmd:frametimes`). Commands without a step of their own:
 
 `pick X Y` (vis-buffer pick at a client pixel vs. the old ray pick: object, texture, material, world position),
 `matlayers reload`, `zstartsnow [STRENGTH]` (snow weather) / `weather` (report), Gothic 2 only, `script FUNC`
