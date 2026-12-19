@@ -15,6 +15,7 @@ namespace AdditionalTextures {
         std::string GameName;
         bool AllowNormalmaps = true;
         bool ModernBackend = false;
+        bool Zstd = false;            // .ZTX files are preferred over .DDS (TextureZstdLoader)
     };
 
     struct Set {

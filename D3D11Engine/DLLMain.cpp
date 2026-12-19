@@ -17,6 +17,7 @@
 #include "CrashDump.h"
 #include "AddressSpace.h"
 #include "AutomationInput.h"
+#include "ZTexGztxHooks.h"
 #include "../GDX_Fixes/GdxFixes.h"
 
 #include <shlwapi.h>
@@ -518,6 +519,7 @@ void InitializeEngine() {
 
     // -GAUTOMATION only (nothing otherwise): no window activation, -GLOADSAVE redirect
     AutomationInput::InstallEarly();
+    ZTexGztxHooks::Install();
     PatchGuard::LogSummary();
 }
 

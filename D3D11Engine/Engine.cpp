@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include "TextureStreamer.h"
+#include "TextureZstdLoader.h"
 
 //#define TESTING
 
@@ -233,6 +234,7 @@ namespace Engine {
         if ( WorkerThreadPool ) WorkerThreadPool->clearAndFlush();
         if ( RenderingThreadPool ) RenderingThreadPool->clearAndFlush();
         TextureStreamer::Shutdown();
+        TextureZstdLoader::LogSummary( "shutdown" );
 
         // The ImGui DX12/Vulkan backends destroy their pipelines immediately; the last frame may still use them.
         if ( GraphicsEngine ) GraphicsEngine->WaitForGpuIdle();

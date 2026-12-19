@@ -975,6 +975,7 @@ struct GothicRendererSettings {
         UseGpuUploadRings = false;
         TextureStreaming = false;
         TextureStreamingThreads = 3;
+        ZstdTextures = 2;
         TextureStreamingBudgetMB = 1536;
         TextureStreamingTiles = true;
         TextureLoadNearFirst = true;
@@ -1405,6 +1406,8 @@ struct GothicRendererSettings {
     /** D3D12/Vulkan: load world/vob/skeletal textures ourselves on worker threads (TextureStreamer). */
     bool TextureStreaming;
     int TextureStreamingThreads;
+    /** GZTX .ZTX replacement maps: 0 = ignored (DDS only), 1 = CPU decode, 2 = DirectStorage on D3D12 (else CPU). */
+    int ZstdTextures;
     int TextureStreamingBudgetMB;
     bool TextureStreamingTiles;   // full chains >= 1024 as tiled textures (D3D12 tier 2+)
     /** D3D12/Vulkan: textures nearest to the camera load first (TextureLoadPriority). */

@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "TextureStreamer.h"
 #include "ZTexFile.h"
+#include "ZTexGztxHooks.h"
 #include "AdditionalTextures.h"
 #include "TextureHeaders.h"
 #include "TextureLoadPriority.h"
@@ -193,6 +194,65 @@ namespace {
         return AdditionalTextures::Resolve( job.E->Name, job.MapCtx, diffuseFirst );
     }
 
+    /** Format 90: the GZTX envelope in the -C.TEX, every format at full quality (never tiled). */
+    void RunGztxJob( Job& job, JobResult& r, zFILE_VDFS& file, long fileSize, std::chrono::steady_clock::time_point start ) {
+        thread_local std::vector<uint8_t> t_Tables, t_Packed, t_Chain;
+        thread_local TextureZstd::DecodeBuffers t_Bufs;
+        TextureZstd::View v;
+        if ( !ZTex::ReadGztx( file, fileSize, t_Tables, v ) ) {
+            ZTexGztxHooks::NoteStreamed( false );
+            r.Unsupported = true;   // ZenGin's path (our hooks) gets to fail it
+            return;
+        }
+        const TextureZstd::FileHeader& g = *v.Header;
+        r.HasAlpha = ( g.Flags & TextureZstd::FlagHasAlpha ) != 0;
+        auto firstFitting = [&]( uint32_t maxDim ) {
+            uint32_t m = 0;
+            while ( m + 1 < g.MipCount && ( TextureZstd::MipDim( g.Width, m ) > maxDim || TextureZstd::MipDim( g.Height, m ) > maxDim ) ) ++m;
+            return m;
+        };
+        const uint32_t lowFirst = firstFitting( kLowMaxDim );
+        const bool full = job.Kind == JobKind::Full || lowFirst == 0;
+        r.Kind = full ? JobKind::Full : JobKind::Low;
+        uint32_t first = full ? firstFitting( job.MaxDim ) : lowFirst;
+        // BC needs the top mip to be whole blocks unless it is the full texture
+        if ( TextureZstd::BlockBytes( v.Format ) )
+            while ( first > 0 && ( TextureZstd::MipDim( g.Width, first ) % 4 || TextureZstd::MipDim( g.Height, first ) % 4 ) ) --first;
+        const uint32_t count = g.MipCount - first;
+
+        // One read of the frames those mips need (smallest mips first in the payload).
+        uint64_t lo = UINT64_MAX, hi = 0;
+        for ( uint32_t i = 0; i < g.FrameCount; ++i ) {
+            const TextureZstd::Frame& f = v.Frames[i];
+            if ( f.FirstSubresource + ( f.Dest == TextureZstd::DestRows ? 1 : f.SubresourceCount ) <= first ) continue;
+            lo = std::min( lo, f.FileOffset );
+            hi = std::max( hi, f.FileOffset + f.CompressedBytes );
+        }
+        bool ok = lo < hi && file.Seek( static_cast<long>( sizeof( ZTex::Header ) + lo ) ) == zERROR_NONE &&
+                  ReadInto( &file, t_Packed, static_cast<size_t>( hi - lo ) );
+        auto readFrame = [&]( const TextureZstd::Frame& f, std::vector<uint8_t>& ) -> const uint8_t* { return t_Packed.data() + ( f.FileOffset - lo ); };
+        ok = ok && TextureZstd::DecodeTight( v, first, count, t_Chain, 0, readFrame, t_Bufs );
+
+        std::unique_ptr<GfxTexture> tex;
+        const INT2 size( static_cast<int>( TextureZstd::MipDim( g.Width, first ) ), static_cast<int>( TextureZstd::MipDim( g.Height, first ) ) );
+        if ( ok && ( Engine::GraphicsEngine->CreateTexture( tex ), tex ) &&
+             tex->Init( size, static_cast<GfxTexture::ETextureFormat>( v.Format ), count, t_Chain.data(), job.E->Name ) == XR_SUCCESS ) {
+            r.Texture = std::move( tex );
+            r.Dim = static_cast<uint32_t>( std::max( size.x, size.y ) );
+            r.Bytes = t_Chain.size();
+            if ( full ) {
+                r.Maps = ResolveMaps( job, first );
+                r.MapsLoaded = true;
+            }
+        } else {
+            Logging::Wrn( "TextureStreamer: zstd texture {} failed", job.E->Name );
+        }
+        ZTexGztxHooks::NoteStreamed( r.Texture != nullptr );
+        TrimScratch( t_Packed );
+        TrimScratch( t_Chain );
+        r.Ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - start ).count();
+    }
+
     void RunJob( Job& job, JobResult& r ) {
         ZoneScopedN( "TextureStreamer Job" );
         thread_local std::vector<uint8_t> t_Pixels;
@@ -217,6 +277,12 @@ namespace {
         ZTex::Header h{};
         ZTex::Layout layout{};
         const long fileSize = file->Size();
+        if ( file->Read( &h, sizeof( h ) ) == sizeof( h ) && ZTex::IsValid( h ) && h.Format == TextureZstd::kZTexFormat && !job.Target ) {
+            RunGztxJob( job, r, *file, fileSize, start );
+            file->Close();
+            return;
+        }
+        file->Seek( 0 );
         if ( file->Read( &h, sizeof( h ) ) != sizeof( h ) || !ZTex::IsValid( h ) || !ZTex::Describe( h.Format, layout )
             || static_cast<size_t>( fileSize ) != sizeof( h ) + ZTex::SrcTailBytes( h, layout, 0 ) ) {
             file->Close();

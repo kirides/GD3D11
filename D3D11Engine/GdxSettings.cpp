@@ -208,6 +208,7 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_BOOL( UseGpuUploadRings );
     GDX_BOOL( TextureStreaming );
     GDX_INT( TextureStreamingThreads ).Range( 1, 8 );
+    GDX_INT( ZstdTextures ).Range( 0, 2 );
     GDX_INT( TextureStreamingBudgetMB ).Range( 0, 4096 );
     GDX_BOOL( TextureStreamingTiles );
     GDX_BOOL( TextureLoadNearFirst );

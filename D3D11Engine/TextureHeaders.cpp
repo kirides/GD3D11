@@ -37,6 +37,20 @@ namespace {
         ZTex::Layout layout{};
         const long fileSize = file->Size();
         const bool ok = file->Read( &h, sizeof( h ) ) == sizeof( h );
+        if ( ok && ZTex::IsValid( h ) && h.Format == TextureZstd::kZTexFormat ) {
+            std::vector<uint8_t> tables;
+            TextureZstd::View view;
+            info.Valid = ZTex::ReadGztx( *file, fileSize, tables, view );
+            file->Close();
+            if ( info.Valid ) {
+                info.Format = h.Format;
+                info.Width = view.Header->Width;
+                info.Height = view.Header->Height;
+                info.MipCount = view.Header->MipCount;
+                info.HasAlpha = ( view.Header->Flags & TextureZstd::FlagHasAlpha ) != 0;
+            }
+            return info;
+        }
         file->Close();
         if ( !ok || !ZTex::IsValid( h ) ) return info;
 

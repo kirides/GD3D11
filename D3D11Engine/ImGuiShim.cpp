@@ -1951,6 +1951,13 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
             ImGui::Text( "tiled: %u textures, %llu grown in place", st.Tiled, st.GrownTotal );
             ImGui::Unindent();
         }
+        {
+            static const char* const kZstdModes[] = { "Off (DDS only)", "CPU decode", "DirectStorage" };
+            ImGui::Combo( "Zstd textures (.ZTX)", &settings.ZstdTextures, kZstdModes, IM_ARRAYSIZE( kZstdModes ) );
+            ImGui::SetItemTooltip( "Replacement maps stored as GZTX .ZTX files (TexZstd converter) load instead of the .DDS of the\n"
+                "same name. DirectStorage: D3D12 reads loose files with GPU zstd + GACL unshuffle; VDF entries,\n"
+                "Vulkan and D3D11 decode on the CPU. Applies to textures loaded from now on. -NOZTX / -NODSTORAGE." );
+        }
         ImGui::Checkbox( "Load nearest textures first", &settings.TextureLoadNearFirst );
         ImGui::SetItemTooltip( "D3D12/Vulkan: when many textures are missing at once (after a teleport or loading a game),\n"
             "the ones on the nearest objects load first. Applies to ZENGIN loading and to texture streaming." );

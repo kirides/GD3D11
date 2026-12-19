@@ -11,6 +11,7 @@
 #include "../SkyWeather.h"
 #include "../AdditionalTextures.h"
 #include "../DDSFormat.h"
+#include "../TextureZstdLoader.h"
 
 #include <unordered_set>
 
@@ -267,23 +268,27 @@ namespace {
 
     /** Probes both replacement roots for '<textureName><suffix>' and returns the path that exists, or
         an empty string. Existence-only: no open, no read, no decode — cheap enough to keep on the game
-        thread, which is what lets the caller decide up front whether a worker job is needed at all. */
-    std::string ResolveResourcePath( const std::string& textureName, const char* suffix, const std::string& gameName ) {
+        thread, which is what lets the caller decide up front whether a worker job is needed at all.
+        With `zstd`, a .ZTX beside the .DDS wins within the same root. */
+    std::string ResolveResourcePath( const std::string& textureName, const char* suffix, const std::string& gameName, bool zstd ) {
+        const std::string ztx = zstd ? TextureZstdLoader::ZtxSuffix( suffix ) : std::string();
         std::string candidate;
         candidate.reserve( 255 );
-
-        candidate.append( vdfsWorkPath ).append( textureName ).append( suffix );
-        if ( auto file = zFILE_VDFS::Create( candidate ); file && file->Exists() ) {
-            return candidate;
-        }
-
-        candidate.clear();
-        candidate.append( systemWorkPath ).append( "Normalmaps_" ).append( gameName ).append( "\\" )
-                 .append( textureName ).append( suffix );
-        if ( auto file = zFILE_VDFS::Create( candidate ); file && file->Exists() ) {
-            return candidate;
-        }
+        auto probe = [&]( const std::string& dir ) {
+            for ( const char* s : { zstd ? ztx.c_str() : nullptr, suffix } ) {
+                if ( !s ) continue;
+                candidate.assign( dir ).append( textureName ).append( s );
+                if ( auto file = zFILE_VDFS::Create( candidate ); file && file->Exists() ) return true;
+            }
+            return false;
+        };
+        if ( probe( vdfsWorkPath ) ) return candidate;
+        if ( probe( std::string( systemWorkPath ) + "Normalmaps_" + gameName + "\\" ) ) return candidate;
         return {};
+    }
+
+    bool IsZtxPath( const std::string& path ) {
+        return path.size() > 4 && _stricmp( path.c_str() + path.size() - 4, ".ZTX" ) == 0;
     }
 }
 
@@ -357,6 +362,12 @@ static bool LoadResource(
     uint32_t skippedLocal = 0;
     if ( !bytes ) bytes = &bytesLocal;
     if ( !skipped ) skipped = &skippedLocal;
+    if ( IsZtxPath( path ) ) {
+        if ( TextureZstdLoader::Load( path, name, storage, ppTexture, skipMips, bytes, skipped ) ) return true;
+        // A broken or unsupported .ZTX: the .DDS beside it, if there is one.
+        const std::string dds = path.substr( 0, path.size() - 4 ) + ".DDS";
+        return LoadResource( dds, name, storage, ppTexture, skipMips, bytes, skipped );
+    }
     auto file = zFILE_VDFS::Create( path );
     if ( !file->Exists() ) {
         return false;
@@ -403,6 +414,8 @@ namespace AdditionalTextures {
         ctx.GameName = Engine::GAPI->GetGameName();
         ctx.AllowNormalmaps = Engine::GAPI->GetRendererState().RendererSettings.AllowNormalmaps;
         ctx.ModernBackend = Engine::IsModernBackend();
+        TextureZstdLoader::SetMode( Engine::GAPI->GetRendererState().RendererSettings.ZstdTextures );
+        ctx.Zstd = TextureZstdLoader::GetMode() != TextureZstdLoader::Mode::Off;
         return ctx;
     }
 
@@ -410,7 +423,7 @@ namespace AdditionalTextures {
         Set set;
         if ( textureName.empty() || !ctx.AllowNormalmaps ) return set;
 
-        const std::string normalPath = ResolveResourcePath( textureName, "_NORMAL.DDS", ctx.GameName );
+        const std::string normalPath = ResolveResourcePath( textureName, "_NORMAL.DDS", ctx.GameName, ctx.Zstd );
 
         // The modern backends prefer a full PBR set and fall back through the partial variants; D3D11 only knows
         // the legacy specular map. First hit wins.
@@ -427,7 +440,7 @@ namespace AdditionalTextures {
 
         std::string materialPath;
         for ( const auto& [suffix, type] : variants ) {
-            materialPath = ResolveResourcePath( textureName, suffix, ctx.GameName );
+            materialPath = ResolveResourcePath( textureName, suffix, ctx.GameName, ctx.Zstd );
             if ( !materialPath.empty() ) {
                 set.FxSuffix = suffix;
                 set.FxMaterial = type;
@@ -436,7 +449,7 @@ namespace AdditionalTextures {
         }
 
         // Height maps are only sampled by the modern backends' tessellation.
-        const std::string heightPath = ctx.ModernBackend ? ResolveResourcePath( textureName, "_HEIGHT.DDS", ctx.GameName ) : std::string{};
+        const std::string heightPath = ctx.ModernBackend ? ResolveResourcePath( textureName, "_HEIGHT.DDS", ctx.GameName, ctx.Zstd ) : std::string{};
 
         set.Normal = normalPath.empty() ? nullptr : AcquireAdditionalTexture( normalPath, skipMips );
         set.Fx = materialPath.empty() ? nullptr : AcquireAdditionalTexture( materialPath, skipMips );

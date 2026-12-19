@@ -3,6 +3,8 @@
 #include <cstring>
 #include <dxgiformat.h>
 #include "DDSFormat.h"
+#include "../Shared/TextureZstd.h"
+#include <vector>
 
 /** ZENGIN's compiled texture file (_COMPILED/<name>-C.TEX), as zCTextureFileFormatInternal reads it (G2 2.6
     0x005F25C0): a 36-byte header, a 256-entry RGB palette for PAL8 only, then the mips smallest first. */
@@ -126,5 +128,24 @@ namespace ZTex {
         size_t n = 0;
         for ( uint32_t m = firstMip; m < h.MipCount; ++m ) n += GpuMipBytes( h, l, m );
         return n;
+    }
+
+    /** Format 90 (TextureZstd::kZTexFormat): the pixel data is a GZTX envelope (Shared/ZTexGztx.h). Reads its header
+        and tables from `file` (positioned after the ZTEX header) into `tables`; `view` points into it. False if broken
+        or not a plain 2D texture. */
+    template <class File>
+    bool ReadGztx( File& file, long fileSize, std::vector<uint8_t>& tables, TextureZstd::View& view ) {
+        const long size = fileSize - static_cast<long>( sizeof( Header ) );
+        tables.resize( sizeof( TextureZstd::FileHeader ) );
+        if ( size <= static_cast<long>( tables.size() ) || file.Read( tables.data(), static_cast<long>( tables.size() ) ) != static_cast<long>( tables.size() ) )
+            return false;
+        const size_t need = TextureZstd::TablesBytes( tables.data(), tables.size() );
+        if ( !need || need > static_cast<size_t>( size ) ) return false;
+        const size_t had = tables.size();
+        tables.resize( need );
+        if ( file.Read( tables.data() + had, static_cast<long>( need - had ) ) != static_cast<long>( need - had ) ) return false;
+        if ( !TextureZstd::Parse( tables.data(), tables.size(), static_cast<uint64_t>( size ), view ) ) return false;
+        const TextureZstd::FileHeader& g = *view.Header;
+        return g.ArraySize == 1 && g.Depth == 1 && !( g.Flags & ( TextureZstd::FlagCube | TextureZstd::FlagVolume ) );
     }
 }

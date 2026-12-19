@@ -39,6 +39,7 @@
 #include <numeric>
 #include <dinput.h>
 #include "ImGuiShim.h"
+#include "TextureZstdLoader.h"
 #include "zCInput.h"
 #include "TextureStreamer.h"
 #include "TextureHeaders.h"
@@ -1013,6 +1014,7 @@ void GothicAPI::OnWorldUpdate() {
     ++FrameNumber;
     LoadProfiler::OnFrame();
     AutomationInput::Tick();
+    TextureZstdLoader::Tick();
 #if BUILD_SPACER
     zCBspBase* rootBsp = oCGame::GetGame()->_zCSession_world->GetBspTree()->GetRootNode();
     BspInfo* root = &State->BspLeafVobLists[rootBsp];
@@ -1631,6 +1633,7 @@ void GothicAPI::OnLoadWorld( const std::string& levelName, int loadMode ) {
 /** Called when the game is done loading the world */
 void GothicAPI::OnWorldLoaded() {
     _canRain = false;
+    TextureZstdLoader::LogSummary( "world loaded" );
 
     LoadCustomZENResources();
     // Layered materials: pick up files added or changed since the last world (before any material resolves)
@@ -7142,6 +7145,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Debug", "GpuUploadRings", to_string_locale_independent( s.UseGpuUploadRings ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "TextureStreaming", to_string_locale_independent( s.TextureStreaming ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "TextureStreamingThreads", to_string_locale_independent( s.TextureStreamingThreads ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Debug", "ZstdTextures", to_string_locale_independent( s.ZstdTextures ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "TextureStreamingBudgetMB", to_string_locale_independent( s.TextureStreamingBudgetMB ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "TextureStreamingTiles", std::to_string( s.TextureStreamingTiles ? 1 : 0 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Debug", "TextureLoadNearFirst", std::to_string( s.TextureLoadNearFirst ? 1 : 0 ).c_str(), ini.c_str() );
@@ -7565,6 +7569,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.UseGpuUploadRings = GetPrivateProfileBoolA( "Debug", "GpuUploadRings", ds.UseGpuUploadRings, ini );
         s.TextureStreaming = GetPrivateProfileBoolA( "Debug", "TextureStreaming", ds.TextureStreaming, ini );
         s.TextureStreamingThreads = std::clamp( static_cast<int>( GetPrivateProfileIntA( "Debug", "TextureStreamingThreads", ds.TextureStreamingThreads, ini.c_str() ) ), 1, 8 );
+        s.ZstdTextures = std::clamp( static_cast<int>( GetPrivateProfileIntA( "Debug", "ZstdTextures", ds.ZstdTextures, ini.c_str() ) ), 0, 2 );
         s.TextureStreamingBudgetMB = std::max( 64, static_cast<int>( GetPrivateProfileIntA( "Debug", "TextureStreamingBudgetMB", ds.TextureStreamingBudgetMB, ini.c_str() ) ) );
         s.TextureStreamingTiles = GetPrivateProfileIntA( "Debug", "TextureStreamingTiles", ds.TextureStreamingTiles ? 1 : 0, ini.c_str() ) != 0;
         s.TextureLoadNearFirst = GetPrivateProfileIntA( "Debug", "TextureLoadNearFirst", ds.TextureLoadNearFirst ? 1 : 0, ini.c_str() ) != 0;

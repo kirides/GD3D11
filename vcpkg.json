@@ -5,6 +5,7 @@
   "dependencies": [
     "directxmath",
     "directxtk",
+    "directxtex",
     "directx-headers",
     "directx12-agility",
     "sqlite3",
