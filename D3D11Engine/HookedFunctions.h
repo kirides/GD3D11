@@ -129,6 +129,7 @@ inline LONG DetourAttachTyped( TOriginal* originalFunction, THook hookFunction )
     } 
     
     PVOID* ppOriginal = reinterpret_cast<PVOID*>(originalFunction);
+    if ( !PatchGuard::CheckHookTarget( *ppOriginal ) ) return ERROR_ALREADY_EXISTS;
 
     // 2. Cast the hook function safely.
     // Standard C++ forbids reinterpret_cast from a function pointer to a void pointer.

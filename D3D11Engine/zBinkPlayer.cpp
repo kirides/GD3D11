@@ -619,9 +619,10 @@ void RegisterBinkPlayerHooks()
     PatchAddr( GothicMemoryLocations::zCBinkPlayer::PlayWaitNextFrame_Vtable, binkPlayerVtable );
     PatchJMP( GothicMemoryLocations::zCBinkPlayer::PlayWaitNextFrame_Func, reinterpret_cast<DWORD>(&BinkPlayerPlayWaitNextFrame) );
 
+    // zMouseFix hooks this slot to re-acquire the mouse; we draw the frames ourselves, so ours wins
     DWORD playFrame = reinterpret_cast<DWORD>(&BinkPlayerPlayFrame);
-    memcpy( binkPlayerVtable, &playFrame, 4 );
-    PatchAddr( GothicMemoryLocations::zCBinkPlayer::PlayFrame_Vtable, binkPlayerVtable );
+    PatchGuard::Override( GothicMemoryLocations::zCBinkPlayer::PlayFrame_Vtable, &playFrame, 4, "Bink PlayFrame slot",
+        "GD3D11 plays videos itself" );
     PatchJMP( GothicMemoryLocations::zCBinkPlayer::PlayFrame_Func, reinterpret_cast<DWORD>(&BinkPlayerPlayFrame) );
 
     DWORD playInit = reinterpret_cast<DWORD>(&BinkPlayerPlayInit);

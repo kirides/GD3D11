@@ -7,37 +7,26 @@
 #define PTR_OFFSET(ptr, x) (reinterpret_cast<DWORD>(ptr) + (x))
 #define THISPTR_OFFSET(x) PTR_OFFSET(this, x)
 
+#include "PatchGuard.h"
+
+// Checked writes (PatchGuard): applied over the original or our own bytes only, logged otherwise.
 template<typename T, size_t n >
 static void PatchAddr( unsigned int adr, const T( &v )[n] ) {
-    DWORD dwProtect;
-    size_t len = n - 1;
-    if ( VirtualProtect( reinterpret_cast<void*>(adr), len, PAGE_EXECUTE_READWRITE, &dwProtect ) ) {
-        memcpy( reinterpret_cast<void*>(adr), v, len );
-        VirtualProtect( reinterpret_cast<void*>(adr), len, dwProtect, &dwProtect );
-        FlushInstructionCache( GetCurrentProcess(), reinterpret_cast<void*>(adr), len );
-    }
+    PatchGuard::Write( adr, v, n - 1, "PatchAddr" );
 }
 
 static void PatchCall( unsigned int adr, unsigned int func ) {
-    DWORD dwOldProtect, dwNewProtect, dwNewCall;
-    dwNewCall = func - adr - 5;
-    if ( VirtualProtect( reinterpret_cast<void*>(adr), 5, PAGE_EXECUTE_READWRITE, &dwOldProtect ) ) {
-        *reinterpret_cast<BYTE*>(adr) = 0xE8;
-        *reinterpret_cast<DWORD*>(adr + 1) = dwNewCall;
-        VirtualProtect( reinterpret_cast<void*>(adr), 5, dwOldProtect, &dwNewProtect );
-        FlushInstructionCache( GetCurrentProcess(), reinterpret_cast<void*>(adr), 5 );
-    }
+    unsigned char code[5] = { 0xE8 };
+    const DWORD rel = func - adr - 5;
+    memcpy( code + 1, &rel, 4 );
+    PatchGuard::Write( adr, code, 5, "PatchCall" );
 }
 
 static void PatchJMP( unsigned int adr, unsigned int jmp ) {
-    DWORD dwOldProtect, dwNewProtect, dwNewCall;
-    dwNewCall = jmp - adr - 5;
-    if ( VirtualProtect( reinterpret_cast<void*>(adr), 5, PAGE_EXECUTE_READWRITE, &dwOldProtect ) ) {
-        *reinterpret_cast<BYTE*>(adr) = 0xE9;
-        *reinterpret_cast<DWORD*>(adr + 1) = dwNewCall;
-        VirtualProtect( reinterpret_cast<void*>(adr), 5, dwOldProtect, &dwNewProtect );
-        FlushInstructionCache( GetCurrentProcess(), reinterpret_cast<void*>(adr), 5 );
-    }
+    unsigned char code[5] = { 0xE9 };
+    const DWORD rel = jmp - adr - 5;
+    memcpy( code + 1, &rel, 4 );
+    PatchGuard::Write( adr, code, 5, "PatchJMP" );
 }
 
 #define INST_NOP 0x90

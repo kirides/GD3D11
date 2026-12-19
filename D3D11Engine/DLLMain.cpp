@@ -518,6 +518,7 @@ void InitializeEngine() {
 
     // -GAUTOMATION only (nothing otherwise): no window activation, -GLOADSAVE redirect
     AutomationInput::InstallEarly();
+    PatchGuard::LogSummary();
 }
 
 static decltype(&ExitProcess) originalExitProcess = ExitProcess;

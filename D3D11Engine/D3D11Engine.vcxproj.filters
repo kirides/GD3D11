@@ -990,6 +990,9 @@
     <ClInclude Include="LoadProfiler.h">
       <Filter>Engine</Filter>
     </ClInclude>
+    <ClInclude Include="PatchGuard.h">
+      <Filter>Engine</Filter>
+    </ClInclude>
     <ClInclude Include="D3D12Engine\D3D12Device.h">
       <Filter>Engine\D3D12</Filter>
     </ClInclude>
@@ -1457,6 +1460,9 @@
     </ClCompile>
     <ClCompile Include="zCTexture.cpp">
       <Filter>ZenGin\Classes</Filter>
+    </ClCompile>
+    <ClCompile Include="PatchGuard.cpp">
+      <Filter>Engine</Filter>
     </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12Device.cpp">
       <Filter>Engine\D3D12</Filter>
