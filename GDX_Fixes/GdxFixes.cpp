@@ -31,6 +31,7 @@ namespace {
         &Fixes::ReleaseVobLightRefsOnce,
         &Fixes::FloorCeilSSE,
         &Fixes::UnpackQuatSSE,
+        &Fixes::WaypointLookup,
     };
 
     bool g_active[std::size( kFixes )] = {};

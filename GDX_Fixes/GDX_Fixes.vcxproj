@@ -42,6 +42,8 @@
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <LanguageStandard>stdcpp23</LanguageStandard>
+      <!-- gtl (vendored once, in D3D11Engine\include) and Shared\StringHash.h; header-only. -->
+      <AdditionalIncludeDirectories>$(ProjectDir)..;$(ProjectDir)..\D3D11Engine\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <AdditionalOptions>/Zc:inline /Zc:__cplusplus /utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -71,6 +73,7 @@ copy /y "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\$(TargetName).pdb"
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="Fixes.h" />
+    <ClInclude Include="Fixes\NameLookup.h" />
     <ClInclude Include="Fixes\ResourceManager.h" />
     <ClInclude Include="GdxCore.h" />
     <ClInclude Include="GdxFixes.h" />
@@ -102,6 +105,8 @@ copy /y "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\$(TargetName).pdb"
     <ClCompile Include="Fixes\RayPolyIntersectionSSE.cpp" />
     <ClCompile Include="Fixes\FloorCeilSSE.cpp" />
     <ClCompile Include="Fixes\UnpackQuatSSE.cpp" />
+    <ClCompile Include="Fixes\NameLookup.cpp" />
+    <ClCompile Include="Fixes\WaypointLookup.cpp" />
     <ClCompile Include="Fixes\ReleaseVobLightRefsOnce.cpp" />
     <ClCompile Include="Audit.cpp" />
     <ClCompile Include="Profiler.cpp" />

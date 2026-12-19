@@ -41,6 +41,7 @@ SaveWriteBuffer=0
 | `ReleaseVobLightRefsOnce` | G2, G1 | World disposal clears the vob light cache once instead of once per vob (30-50 ms per load). |
 | `FloorCeilSSE` | G2, G1 | The exe's `floor()`/`ceil()` on SSE2 instead of two x87 rounding-mode switches per call: ~137 ns -> ~5 ns, bit-exact (particles, light animation, model animation). `-GFLOORVERIFY` compares every call. |
 | `UnpackQuatSSE` | G2, G1 | Off by default. Animation: packed bone rotations decoded on SSE2 (1: bit-exact, 2/fast: rsqrt, <=2e-7 error). Measured gain ~1.4 ns per call, too small to matter. `-GUNPACKQUATVERIFY` compares every call. |
+| `WaypointLookup` | G2, G1 | `zCWayNet::GetWaypoint` from a hash index (gtl flat map, CIStringID key) instead of a binary search over a linked list: ~21 us -> ~0.3 us per call, exact (rebuilt after every waynet change, engine code if the list is not strictly sorted). `-GWAYPOINTVERIFY` compares every call. |
 
 Values in `GDX_Fixes.ini`: `0`/`off`/`false`, `1`/`on`/`true`, and `2`/`fast` for the fixes that offer an
 approximating variant (a fix without one runs `2` as `1`).

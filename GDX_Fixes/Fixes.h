@@ -22,4 +22,5 @@ namespace Gdx::Fixes {
     extern const FixDef ReleaseVobLightRefsOnce;
     extern const FixDef FloorCeilSSE;
     extern const FixDef UnpackQuatSSE;
+    extern const FixDef WaypointLookup;
 }
