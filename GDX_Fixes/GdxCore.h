@@ -1,0 +1,103 @@
+#pragma once
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+
+#include <cstdint>
+#include <format>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace Gdx {
+    using namespace std::string_view_literals;
+
+    enum class Level { Debug = 0, Info = 1, Warn = 2, Error = 3 };
+
+    void Write( Level level, std::string_view message );
+
+    template<class... Args> void Inf( std::format_string<Args...> fmt, Args&&... args ) { Write( Level::Info, std::format( fmt, std::forward<Args>( args )... ) ); }
+    template<class... Args> void Wrn( std::format_string<Args...> fmt, Args&&... args ) { Write( Level::Warn, std::format( fmt, std::forward<Args>( args )... ) ); }
+    template<class... Args> void Err( std::format_string<Args...> fmt, Args&&... args ) { Write( Level::Error, std::format( fmt, std::forward<Args>( args )... ) ); }
+
+    void SetLogCallback( void( __cdecl* callback )( int, const char* ) );
+    /** System\GDX_Fixes.ini, beside the game exe. */
+    std::string ConfigPath();
+
+    /** Case-insensitive search of the process command line, e.g. "-GNOSAVEBUFFER". */
+    bool CommandLineHas( const char* flag );
+
+    /** Games with addresses in the fixes, told apart by the exe's link timestamp and image size. */
+    enum Game : uint32_t {
+        GameUnknown = 0,
+        GameG2_26 = 1u << 0,     // Gothic2.exe 2.6 (fix), with or without the 4 GB patch
+        GameG1_108k = 1u << 1,   // GothicMod.exe 1.08k (unpacked), with or without the 4 GB patch
+        GameAny = GameG2_26 | GameG1_108k,
+    };
+    Game CurrentGame();
+    const char* GameName( Game game );
+    /** Runs with shw32.dll (Union / SystemPack) in the process. */
+    bool UnderUnion();
+
+    /** What a fix's Install returns: applied, or skipped with a reason for the log. */
+    struct FixResult {
+        bool Applied = false;
+        std::string Reason;
+        static FixResult Ok() { return { true, {} }; }
+        static FixResult Skip( std::string reason ) { return { false, std::move( reason ) }; }
+    };
+
+    /** One fix: its ini id, the games it has addresses for, and how to install it on one of them. */
+    struct FixDef {
+        const char* Id;
+        const char* Description;
+        bool DefaultOn;
+        uint32_t Games;
+        FixResult( *Install )( Game game );
+        const char* OptOutFlag;   // command-line switch that also turns it off, or nullptr
+    };
+
+    /** Bytes the unpatched exe has at an address (a byte patch's original, a hook's prologue, a call site). */
+    struct Code {
+        uintptr_t Address;
+        std::string_view Bytes;
+    };
+
+    /** One byte patch: what the unpatched exe has there, and what we write. */
+    struct BytePatch {
+        uintptr_t Address;
+        std::string_view Expected;
+        std::string_view Replacement;
+    };
+
+    bool BytesAre( uintptr_t address, std::string_view bytes );
+    void WriteBytes( uintptr_t address, const void* data, size_t size );
+    /** Skip result naming the first address whose code is not the expected one, or Ok. */
+    FixResult CheckCode( std::span<const Code> code );
+    /** Writes all patches if every one finds its original (or our) bytes, else none. */
+    FixResult ApplyBytePatches( std::span<const BytePatch> patches );
+
+    /** True if site holds a CALL rel32 to target. */
+    bool CallTargetIs( uintptr_t site, uintptr_t target );
+    void WriteCall( uintptr_t site, const void* function );
+
+    /** One Detours transaction per fix: a failed attach aborts only that fix. */
+    class HookTransaction {
+    public:
+        explicit HookTransaction( const char* fix );
+        ~HookTransaction();
+        /** prologue: the target's original first bytes. A jump there (another hook) is chained onto with a
+            warning; any other difference skips the fix. */
+        void Attach( void** original, void* detour, std::string_view prologue );
+        FixResult Commit();
+    private:
+        const char* m_fix;
+        LONG m_error = 0;
+        bool m_open = false;
+        std::string m_mismatch;
+    };
+}

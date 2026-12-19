@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="16.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release_G1|Win32">
+      <Configuration>Release_G1</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{7C1D4E2A-5B3F-4E8C-9A61-2D0F3B7E9C45}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <RootNamespace>GDX_Fixes</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <PreferredToolArchitecture>x64</PreferredToolArchitecture>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup>
+    <TargetName>GDX_Fixes</TargetName>
+    <OutDir>$(ProjectDir)$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)$(Configuration)\obj\</IntDir>
+    <VcpkgEnabled>false</VcpkgEnabled>
+    <!-- Where the post-build step deploys: the G2 or the G1 game's System folder. -->
+    <GdxDeployPath Condition="'$(Configuration)'=='Release'">$(G2_SYSTEM_PATH)</GdxDeployPath>
+    <GdxDeployPath Condition="'$(Configuration)'=='Release_G1'">$(G1_SYSTEM_PATH)</GdxDeployPath>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <PreprocessorDefinitions>GDX_FIXES_EXPORTS;WIN32;NDEBUG;_WINDOWS;_USRDLL;NOMINMAX;_CRT_SECURE_NO_WARNINGS;WINVER=0x0601;_WIN32_WINNT=0x0601;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- Static CRT: the DLL needs no VC++ redistributable. -->
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <LanguageStandard>stdcpp23</LanguageStandard>
+      <EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <AdditionalOptions>/Zc:inline /Zc:__cplusplus /utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <ImageHasSafeExceptionHandlers>false</ImageHasSafeExceptionHandlers>
+      <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
+    </Link>
+    <PostBuildEvent>
+      <Command>if not "$(GdxDeployPath)"=="" (
+copy /y "$(OutDir)$(TargetName)$(TargetExt)" "$(GdxDeployPath)\$(TargetName)$(TargetExt)"
+copy /y "$(OutDir)$(TargetName).pdb" "$(GdxDeployPath)\$(TargetName).pdb"
+)</Command>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClInclude Include="Fixes.h" />
+    <ClInclude Include="GdxCore.h" />
+    <ClInclude Include="GdxFixes.h" />
+    <ClInclude Include="..\D3D11Engine\Detours\detours.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="GdxCore.cpp" />
+    <ClCompile Include="GdxFixes.cpp" />
+    <ClCompile Include="..\D3D11Engine\Detours\creatwth.cpp" />
+    <ClCompile Include="..\D3D11Engine\Detours\detours.cpp" />
+    <ClCompile Include="..\D3D11Engine\Detours\disasm.cpp" />
+    <ClCompile Include="..\D3D11Engine\Detours\disolarm.cpp" />
+    <ClCompile Include="..\D3D11Engine\Detours\disolarm64.cpp" />
+    <ClCompile Include="..\D3D11Engine\Detours\disolia64.cpp" />
+    <ClCompile Include="..\D3D11Engine\Detours\disolx64.cpp" />
+    <ClCompile Include="..\D3D11Engine\Detours\disolx86.cpp" />
+    <ClCompile Include="..\D3D11Engine\Detours\image.cpp" />
+    <ClCompile Include="..\D3D11Engine\Detours\modules.cpp" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

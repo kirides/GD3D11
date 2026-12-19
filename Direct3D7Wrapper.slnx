@@ -22,6 +22,22 @@
   <Project Path="D3D11Engine/D3D11Engine.vcxproj">
     <Build Solution="Launcher|*" Project="false" />
   </Project>
+  <Project Path="GDX_Fixes/GDX_Fixes.vcxproj">
+    <Build Solution="Launcher|*" Project="false" />
+    <BuildType Solution="G2_Debug|*" Project="Release" />
+    <BuildType Solution="Release_AVX|*" Project="Release" />
+    <BuildType Solution="Release_AVX2|*" Project="Release" />
+    <BuildType Solution="Release_G1_12f|*" Project="Release_G1" />
+    <BuildType Solution="Release_G1_AVX|*" Project="Release_G1" />
+    <BuildType Solution="Release_G1_AVX2|*" Project="Release_G1" />
+    <BuildType Solution="Release_G1|*" Project="Release_G1" />
+    <BuildType Solution="Release_NoOpt_G1|*" Project="Release_G1" />
+    <BuildType Solution="Release_NoOpt_Spacer|*" Project="Release" />
+    <BuildType Solution="Release_NoOpt|*" Project="Release" />
+    <BuildType Solution="Release|*" Project="Release" />
+    <BuildType Solution="Spacer_NET_G1|*" Project="Release_G1" />
+    <BuildType Solution="Spacer_NET|*" Project="Release" />
+  </Project>
   <Project Path="Launcher/Launcher.vcxproj">
     <BuildType Project="Launcher" />
     <Build Solution="G2_Debug|*" Project="false" />
