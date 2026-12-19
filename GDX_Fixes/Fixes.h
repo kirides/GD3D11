@@ -23,4 +23,5 @@ namespace Gdx::Fixes {
     extern const FixDef FloorCeilSSE;
     extern const FixDef UnpackQuatSSE;
     extern const FixDef WaypointLookup;
+    extern const FixDef VobNameLookup;
 }

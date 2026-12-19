@@ -22,8 +22,9 @@ GAMES = {
     'G2': ('BUILD_GOTHIC_2_6_fix', 'GothicMemoryLocations2_6_fix.h'),
     'G1': ('BUILD_GOTHIC_1_08k', 'GothicMemoryLocations1_08k.h'),
 }
-# Hooked by both DLLs on purpose: GDX counts the nesting depth, ddraw resets its vob state; Detours chains them.
-SHARED_OK = {'G2': {0x00623960}, 'G1': {0x005F55F0}}
+# Hooked by both DLLs on purpose, Detours chains them: zCWorld::DisposeVobs (GDX counts the nesting, ddraw resets
+# its vob state) and oCWorld::RemoveVob (GDX updates its vob name index, ddraw only passes through).
+SHARED_OK = {'G2': {0x00623960, 0x007800C0}, 'G1': {0x005F55F0, 0x006D6EF0}}
 HOOK_BYTES = 5   # Detours writes a JMP rel32
 
 ARRAY = re.compile(r'constexpr\s+(Code|BytePatch)\s+k(\w+?)_(G1|G2)\[\]\s*=\s*\{(.*?)\n\s*\};', re.S)

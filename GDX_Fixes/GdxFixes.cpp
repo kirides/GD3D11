@@ -32,6 +32,7 @@ namespace {
         &Fixes::FloorCeilSSE,
         &Fixes::UnpackQuatSSE,
         &Fixes::WaypointLookup,
+        &Fixes::VobNameLookup,
     };
 
     bool g_active[std::size( kFixes )] = {};
