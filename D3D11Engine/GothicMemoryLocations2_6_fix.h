@@ -107,6 +107,8 @@ struct GothicMemoryLocations {
 
     struct CGameManager {
         static const unsigned int ExitGame = 0x00425780;
+        static const unsigned int Global = 0x008C2958;         // CGameManager* gameMan
+        static const unsigned int Read_Savegame = 0x0042A040;  // void __thiscall (int slot), the menu's load path
 
         // CGameManager::Done() - the final exit. Unless ZNOFASTEXIT is set it calls exit(0) right away, so the
         // CRT destroys ZenGin's statics (zCClassDef among them) before ExitProcess. Every caller (MainProg, the

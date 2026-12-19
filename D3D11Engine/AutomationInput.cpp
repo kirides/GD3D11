@@ -772,16 +772,23 @@ namespace AutomationInput {
 
 #ifdef AUTOMATION_HAS_BEAM
         using LoadGameFn = void( __fastcall* )( void* game, void* edx, int slot, const zSTRING& world );
-        using LoadSavegameFn = void( __fastcall* )( void* game, void* edx, int slot, int loadGlobals );
+        using ReadSavegameFn = void( __fastcall* )( void* gameMan, void* edx, int slot );
         LoadGameFn g_OrigLoadGame = nullptr;
         int g_LoadSaveSlot = -1;
+
+        // Loads like the menu does: Union patches the call sites inside it, so its load events (and plugin cache resets) fire.
+        void ReadSavegame( int slot ) {
+            void* gameMan = *reinterpret_cast<void**>(GothicMemoryLocations::CGameManager::Global);
+            if ( !gameMan ) { Logging::Err( "Automation: no CGameManager, savegame slot {} not loaded", slot ); return; }
+            reinterpret_cast<ReadSavegameFn>(GothicMemoryLocations::CGameManager::Read_Savegame)( gameMan, nullptr, slot );
+        }
 
         void __fastcall HookedLoadGame( void* game, void* edx, int slot, const zSTRING& world ) {
             const int load = g_LoadSaveSlot;
             g_LoadSaveSlot = -1;  // once: later loads (a level change, a load from the menu) are the game's own
             if ( load < 0 ) return g_OrigLoadGame( game, edx, slot, world );
             Logging::Inf( "Automation: loading savegame slot {} instead of the new game (slot {}, world '{}')", load, slot, world.ToChar() );
-            reinterpret_cast<LoadSavegameFn>(GothicMemoryLocations::oCGame::LoadSavegame)( game, nullptr, load, 1 );
+            ReadSavegame( load );
         }
 #endif
     }
@@ -828,7 +835,7 @@ namespace AutomationInput {
             g_PendingSaveLoad = -1;
             g_InSaveLoad = true;
             Logging::Inf( "Automation: loading savegame slot {} (loadsave)", slot );
-            reinterpret_cast<LoadSavegameFn>(GothicMemoryLocations::oCGame::LoadSavegame)( oCGame::GetGame(), nullptr, slot, 1 );
+            ReadSavegame( slot );
             g_InSaveLoad = false;
             Logging::Inf( "Automation: savegame slot {} loaded (loadsave)", slot );
         }
