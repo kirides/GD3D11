@@ -3,7 +3,8 @@
 Lets Gothic 1 (1.08k) and Gothic 2 NotR (2.6) load compiled textures (`_COMPILED/<NAME>-C.TEX`) whose pixel data is
 a GZTX envelope (zstd frames, optional GACL shuffle; see `Shared/TextureZstd.h`). Such files have the normal 36-byte
 ZTEX header with format **90**, which is not a `zTRnd_TextureFormat` in either game (the enum ends at DXT5 = 14),
-so a game without this plugin never mistakes them for one of its own formats.
+so the files can never be mistaken for one of the game's own formats. ZenGin does not check the format itself: without
+this plugin (or GD3D11) such files are misread and can crash the game.
 
 Make them with `tools/TexZstd`: `TexZstd --tex -o <out> <dir with -C.TEX or .DDS>`.
 
@@ -28,9 +29,9 @@ Other textures pass through to the original functions.
 
 ## With GD3D11
 
-GD3D11 reads format 90 itself, at full quality and straight to the GPU. When this plugin is loaded it exports
-`GzTex_Active()` (see `src/GzTex.h`), and GD3D11 then leaves the ZenGin path to it: the two never hook the same
-functions twice.
+GD3D11 reads format 90 itself: with texture streaming on at full quality straight to the GPU, otherwise on ZenGin's
+path with the same code as this plugin. The plugin exports `GzTex_Active()` (see `src/GzTex.h`); when it is loaded,
+GD3D11's own ZenGin-path hooks stand aside, so a texture is never handled twice.
 
 ## Build
 
