@@ -58,16 +58,16 @@ struct FixedFunctionStage {
     /** Sets the default values for this struct */
     void SetDefault() {}
 
-    EColorOp ColorOp;
-    ETextureArg ColorArg1;
-    ETextureArg ColorArg2;
+    EColorOp ColorOp = {};
+    ETextureArg ColorArg1 = {};
+    ETextureArg ColorArg2 = {};
 
-    EColorOp AlphaOp;
-    ETextureArg AlphaArg1;
-    ETextureArg AlphaArg2;
+    EColorOp AlphaOp = {};
+    ETextureArg AlphaArg1 = {};
+    ETextureArg AlphaArg2 = {};
 
-    int FFS_Pad1;
-    int FFS_Pad2;
+    int FFS_Pad1 = 0;
+    int FFS_Pad2 = 0;
 };
 
 struct GothicGraphicsState {
@@ -105,12 +105,12 @@ struct GothicGraphicsState {
 
     float FF_FogNear;
     float FF_FogFar;
-    float FF_zNear;
-    float FF_zFar;
+    float FF_zNear = 0.0f;
+    float FF_zFar = 0.0f;
 
     /** Lighting section */
     float3 FF_AmbientLighting;
-    float FF_Time;
+    float FF_Time = 0.0f;
 
     /** Texture factor section */
     float4 FF_TextureFactor;
@@ -1433,7 +1433,7 @@ struct GothicRendererSettings {
     // deferred render pass geometry Z-Prepass.
     // doesn't help much if at all.
     bool DoZPrepass;
-    bool EnableAutoupdates;
+    bool EnableAutoupdates = false;
     bool EnableOcclusionCulling;
     /** Skip VOBs of rooms the camera cannot see into through any chain of portals.
         Only applies to portal-compiled outdoor worlds; see BspPortalCuller. */
@@ -1507,9 +1507,9 @@ struct GothicRendererSettings {
     int AnisotropicFiltering;
 
     float GlobalWindStrength;
-    float FogGlobalDensity;
-    float FogHeightFalloff;
-    float FogHeight;
+    float FogGlobalDensity = 0.0f;
+    float FogHeightFalloff = 0.0f;
+    float FogHeight = 0.0f;
     float3 FogColorMod;
     float3 SunLightColor;
     float SunLightStrength;

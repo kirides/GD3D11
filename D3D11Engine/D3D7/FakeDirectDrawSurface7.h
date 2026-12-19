@@ -77,7 +77,7 @@ private:
 	std::atomic<ULONG> RefCount;
 
 	/** Mip-level this represents */
-	int MipLevel;
+	int MipLevel = 0;
 
 	/** Data pointer of this surface (Only valid during lock)*/
 	unsigned char* Data;
@@ -86,8 +86,8 @@ private:
 	std::vector<FakeDirectDrawSurface7*> AttachedSurfaces;
 
 	/** The original desc this was created with */
-	DDSURFACEDESC2 OriginalDesc;
+	DDSURFACEDESC2 OriginalDesc = {};
 
 	/** The base resource */
-	MyDirectDrawSurface7* Resource;
+	MyDirectDrawSurface7* Resource = nullptr;
 };

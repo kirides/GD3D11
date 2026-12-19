@@ -692,7 +692,7 @@ private:
     std::atomic<bool>   m_CopyWaitsForDirect{ false };
     // Fixed at Init: integrated device + GPU_UPLOAD heap + UseUmaDirectBufferWrites. See CreateStaticBuffer.
     bool                m_UmaDirectBufferWrites = false;
-    bool m_TearingSupported;
+    bool m_TearingSupported = false;
 
     /** DXGI frame-latency waitable handle (DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT),
         set up once in CreateSwapChain. Survives ResizeBuffers (same flag, same handle) - only

@@ -102,7 +102,7 @@ private:
 
     int m_JitterIndex;
     XMFLOAT2 m_CurrentJitter;
-    XMFLOAT2 m_CurrentJitterUnscaled;
+    XMFLOAT2 m_CurrentJitterUnscaled = {};
     XMFLOAT2 m_PreviousJitter;
     // Previous frame's jitter in PIXELS. m_PreviousJitter is the UV-scaled one the velocity CB wants; the
     // resolve's disocclusion lookup works in pixels, so it needs its own snapshot.

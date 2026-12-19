@@ -138,7 +138,7 @@ protected:
 
     int m_CurrentResolution = 0; // Track current LOD size
     XMFLOAT3 LastUpdatePosition;
-    DWORD LastUpdateColor;
+    DWORD LastUpdateColor = 0;
     bool DynamicLight;
     std::atomic<bool> InitDone;
     bool DrawnOnce;

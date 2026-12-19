@@ -9,7 +9,10 @@ struct D3D11GraphicsShader::Reflection {
     gtl::flat_hash_map<StringID, std::pair<ConstantBufferSize, int32_t>> ConstantBuffersByName;
 };
 
-D3D11GraphicsShader::D3D11GraphicsShader() : m_Reflection( std::make_unique<Reflection>() ) {}
+D3D11GraphicsShader::D3D11GraphicsShader() : m_Reflection( std::make_unique<Reflection>() ) {
+    ConstantBuffers.fill( 0 );
+    ConstantBufferIndexBySlot.fill( 255 );   // same "no buffer" marker reflection uses
+}
 
 D3D11GraphicsShader::~D3D11GraphicsShader() = default;
 

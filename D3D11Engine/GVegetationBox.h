@@ -125,11 +125,11 @@ private:
     GMeshSimple* VegetationMesh;
     zCTexture* MeshTexture;
     MeshInfo* MeshPart;
-    EShape Shape;
+    EShape Shape = S_None;
     float Density;
 
-    XMFLOAT3 BoxMin;
-    XMFLOAT3 BoxMax;
+    XMFLOAT3 BoxMin = {};
+    XMFLOAT3 BoxMax = {};
     GfxTexture* VegetationTexture;
     std::unique_ptr<GfxVertexBuffer> InstancingBuffer;
     bool DrawBoundingBox;

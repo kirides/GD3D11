@@ -1362,7 +1362,7 @@ private:
     CameraReplacement* CameraReplacementPtr;
 
     /** Gothics output window */
-    HWND OutputWindow;
+    HWND OutputWindow = nullptr;
 
     /** Current camera, stored to find out about camera switches */
     zCCamera* CurrentCamera;
@@ -1371,7 +1371,7 @@ private:
     DWORD MainThreadID;
 
     /** The overall wetness of the current scene */
-    float SceneWetness;
+    float SceneWetness = 0.0f;
 
     /** GetFrameNumber() value SceneWetness was last computed for - caches the per-frame result. */
     size_t SceneWetnessFrame = static_cast<size_t>( -1 );
@@ -1392,7 +1392,7 @@ private:
 
     /** Used to only allow deterministic VOB cleanup (e.g. on loading a world.)*/
     bool _canClearVobsByVisual;
-    bool m_DebugMode;
+    bool m_DebugMode = false;
 
     std::string m_gameName;
 };

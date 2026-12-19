@@ -233,7 +233,7 @@ private:
     // See NoteCascadeAnimatedCasters - keeps a cascade out of the lazy-update skip while it holds a
     // per-frame-deformed caster.
     std::array<bool, MAX_CSM_CASCADES> m_CascadeHasAnimatedCaster = {};
-    XMFLOAT3 m_WorldShadowPos;
+    XMFLOAT3 m_WorldShadowPos = {};
     size_t m_RainMapFrame = static_cast<size_t>( -1 );   // GetFrameNumber of the last DrawRainShadowmap
 
     std::unique_ptr<D3D11TiledDeferredShading> m_TiledDeferred;

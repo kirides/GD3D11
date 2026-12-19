@@ -30,8 +30,8 @@ public:
 private:
     std::unique_ptr<GfxVertexBuffer> VertexBuffer;
     std::unique_ptr<GfxVertexBuffer> IndexBuffer;
-    unsigned int NumVertices;
-    unsigned int NumIndices;
+    unsigned int NumVertices = 0;
+    unsigned int NumIndices = 0;
     float LocalHeight;
 };
 

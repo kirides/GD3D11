@@ -197,7 +197,7 @@ struct WorldMeshInfo : public MeshInfo {
     bool HasBoundingBox;
 
     // Offset in wrapped world mesh
-    unsigned int BaseShadowIndexLocation;
+    unsigned int BaseShadowIndexLocation = 0;
     // First vertex in the wrapped world vertex buffer (its indices are already offset by it)
     unsigned int BaseVertexLocation = 0;
     // Its vertices there: [BaseVertexLocation, BaseVertexLocation + VertexCount). Kept when the CPU copy is gone.
@@ -242,10 +242,10 @@ struct QuadMarkInfo {
     ~QuadMarkInfo() = default;
 
     std::unique_ptr<GfxVertexBuffer> Mesh;
-    int NumVertices;
+    int NumVertices = 0;
     bool Dynamic = false;   // rewritten per frame while its zTQuadMarkAniState entries run
 
-    zCQuadMark* Visual;
+    zCQuadMark* Visual = nullptr;
     float3 Position;
 };
 
@@ -267,8 +267,8 @@ struct SkeletalMeshInfo {
     std::vector<VERTEX_INDEX> Indices;
 
     /** Actual visual containing this */
-    zCMeshSoftSkin* visual;
-    uint16_t meshId;
+    zCMeshSoftSkin* visual = nullptr;
+    uint16_t meshId = 0;
 
     /** Same value = same index list (content and count), whichever NPC's copy holds it: the modern renderer's
         skinned instancing draws every NPC that shares one from the first one's arena indices. Every NPC

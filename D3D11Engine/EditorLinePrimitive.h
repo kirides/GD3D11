@@ -144,7 +144,7 @@ private:
     bool bHidden;
 
     /** Line list or line strip? */
-    D3D11_PRIMITIVE_TOPOLOGY PrimitiveTopology;
-    D3D11_PRIMITIVE_TOPOLOGY SolidPrimitiveTopology;
+    D3D11_PRIMITIVE_TOPOLOGY PrimitiveTopology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    D3D11_PRIMITIVE_TOPOLOGY SolidPrimitiveTopology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
 };
 

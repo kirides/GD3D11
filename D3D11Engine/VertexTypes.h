@@ -17,7 +17,7 @@ struct ExVertexStruct {
     float3 Normal;
     float2 TexCoord;
     float2 TexCoord2;
-    DWORD Color;
+    DWORD Color = 0;
     // Tangent is appended AFTER Color so the first 44 bytes remain byte-identical to the legacy
     // layout. That keeps layout1 (VOBs, per-section meshes, HUD, etc. — still drawn with the
     // 44-byte-attribute layout at the new 60-byte stride) reading Position/Normal/TexCoord/

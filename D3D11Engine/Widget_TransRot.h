@@ -38,10 +38,10 @@ protected:
     EditorLinePrimitive* TransLines[3];
     EditorLinePrimitive* Arrows[3];
     EditorLinePrimitive* Circles[3];
-    EditorLinePrimitive* RotBackpanel;
+    EditorLinePrimitive* RotBackpanel = nullptr;
 
     EWTR_Selection ActiveSelection;
     EWTR_Selection ActiveWidget;
 
-    POINT LastMousePosition;
+    POINT LastMousePosition = {};
 };

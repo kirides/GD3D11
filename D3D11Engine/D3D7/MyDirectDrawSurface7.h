@@ -166,7 +166,7 @@ private:
     std::atomic<bool> IsReady;
 
     /** Original DESC this was created with */
-    DDSURFACEDESC2 OriginalSurfaceDesc;
+    DDSURFACEDESC2 OriginalSurfaceDesc = {};
 
     /** Attached texture */
     GfxTexture* EngineTexture;

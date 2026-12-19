@@ -171,10 +171,10 @@ protected:
     std::unique_ptr<D3D11VertexBuffer> TempVertexBuffer;
 
     /** Resolved shader IDs (may point to different actual shaders based on settings like AllowNormalmaps) */
-    PShaderID Resolved_DiffuseNormalmapped;
-    PShaderID Resolved_DiffuseNormalmappedFxMap;
-    PShaderID Resolved_DiffuseNormalmappedAlphatest;
-    PShaderID Resolved_DiffuseNormalmappedAlphatestFxMap;
+    PShaderID Resolved_DiffuseNormalmapped = {};
+    PShaderID Resolved_DiffuseNormalmappedFxMap = {};
+    PShaderID Resolved_DiffuseNormalmappedAlphatest = {};
+    PShaderID Resolved_DiffuseNormalmappedAlphatestFxMap = {};
 
     std::shared_ptr<D3D11VShader> ActiveVS;
     std::shared_ptr<D3D11PShader> ActivePS;
@@ -183,11 +183,11 @@ protected:
 
     /** FixedFunction-State render states */
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> FFRasterizerState;
-    size_t FFRasterizerStateHash;
+    size_t FFRasterizerStateHash = 0;
     Microsoft::WRL::ComPtr<ID3D11BlendState> FFBlendState;
-    size_t FFBlendStateHash;
+    size_t FFBlendStateHash = 0;
     Microsoft::WRL::ComPtr<ID3D11DepthStencilState> FFDepthStencilState;
-    size_t FFDepthStencilStateHash;
+    size_t FFDepthStencilStateHash = 0;
 
     /** Debug line-renderer */
     std::unique_ptr<D3D11LineRenderer> LineRenderer;
