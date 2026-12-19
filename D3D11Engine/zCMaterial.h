@@ -32,6 +32,7 @@ public:
     int GetChannel() const { return AniChannel; }
     /** Frames per millisecond; 0 = not driven by time (e.g. a head's variant or skin channel) */
     float GetFps() const { return AniFPS; }
+    bool IsOneShot() const { return IsOneShotAni != 0; }
 
     void AdvanceAni(zCTexture* texture) {
         reinterpret_cast<void( __fastcall* )(zCTexAniCtrl*, int, zCTexture* )>( GothicMemoryLocations::zCMaterial::AdvanceAni )( this, 0, texture );
@@ -173,7 +174,7 @@ public:
         zCTexture* base = GetTextureSingle();
         const zCTexAniCtrl* ani = GetTexAniCtrl();
         if ( !current || !base || ani->GetFps() <= 0.0f || !HasAnimatedTexture() ) return current;
-        return base->ReadyAniFrame( current, ani->GetChannel() );
+        return base->ReadyAniFrame( current, ani->GetChannel(), !ani->IsOneShot() );
     }
 
     struct MaterialFlags {

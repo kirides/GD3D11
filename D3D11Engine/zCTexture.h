@@ -145,8 +145,8 @@ public:
     bool IsReadyForDraw();
 
     /** current = this base texture's frame right now, animated on `channel`. Returns it if ready, else the nearest
-        earlier ready frame of that channel's cycle (none: current). Requests current and the next frame. */
-    zCTexture* ReadyAniFrame( zCTexture* current, int channel );
+        earlier ready frame (wrapping only if `looping`; none: current). Requests current and the next frame. */
+    zCTexture* ReadyAniFrame( zCTexture* current, int channel, bool looping );
 
     zTResourceCacheState CacheIn( float priority ) {
         zTResourceCacheState cacheState = GetCacheState();

@@ -19,7 +19,7 @@ bool zCTexture::IsReadyForDraw() {
     return surface && surface->IsSurfaceReady();
 }
 
-zCTexture* zCTexture::ReadyAniFrame( zCTexture* current, int channel ) {
+zCTexture* zCTexture::ReadyAniFrame( zCTexture* current, int channel, bool looping ) {
     const int* numAniFrames = GetNumAniFrames();
     if ( channel < 0 || channel >= zTEX_MAX_ANIS || numAniFrames[channel] <= 1 ) return current;
 
@@ -31,14 +31,16 @@ zCTexture* zCTexture::ReadyAniFrame( zCTexture* current, int channel ) {
 
     if ( current->IsReadyForDraw() ) {
         if ( mainThread ) {
-            frames[channel] = ( act + 1 ) % count;
+            frames[channel] = looping ? ( act + 1 ) % count : std::min( act + 1, count - 1 );
             if ( zCTexture* next = GetAniFrame( frames ); next && next != current ) RequestAniFrame( next );
         }
         return current;
     }
 
     if ( mainThread ) RequestAniFrame( current );
-    for ( int k = 1; k < count; ++k ) {
+    // A one-shot (spell decal, trail) never steps back past its first frame into its end
+    const int steps = looping ? count : act + 1;
+    for ( int k = 1; k < steps; ++k ) {
         frames[channel] = ( act - k + count ) % count;
         zCTexture* frame = GetAniFrame( frames );
         if ( frame && frame != current && frame->IsReadyForDraw() ) return frame;
