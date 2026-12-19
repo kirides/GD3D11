@@ -16,6 +16,7 @@ namespace {
         &Fixes::PurgeCachesProgress,
         &Fixes::SaveWriteBuffer,
         &Fixes::VdfReadAhead,
+        &Fixes::OctreeBuild,
     };
 
     bool g_active[std::size( kFixes )] = {};
