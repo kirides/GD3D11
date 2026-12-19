@@ -14,6 +14,8 @@ namespace {
     const FixDef* const kFixes[] = {
         &Fixes::ResourceCacheLock,
         &Fixes::PurgeCachesProgress,
+        &Fixes::SaveWriteBuffer,
+        &Fixes::VdfReadAhead,
     };
 
     bool g_active[std::size( kFixes )] = {};

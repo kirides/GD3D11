@@ -153,11 +153,11 @@ namespace Gdx {
     void HookTransaction::Attach( void** original, void* detour, std::string_view prologue ) {
         if ( m_error != NO_ERROR || !m_mismatch.empty() ) return;
         const auto address = reinterpret_cast<uintptr_t>( *original );
-        if ( !BytesAre( address, prologue ) ) {
+        if ( prologue.empty() || !BytesAre( address, prologue ) ) {
             const auto* code = reinterpret_cast<const uint8_t*>( address );
             if ( code[0] == 0xE9 || code[0] == 0xEB || ( code[0] == 0xFF && code[1] == 0x25 ) ) {
                 Wrn( "{}: 0x{:08X} already starts with a jump (another hook), chaining onto it", m_fix, address );
-            } else {
+            } else if ( !prologue.empty() ) {
                 m_mismatch = std::format( "code at 0x{:08X} is not the original (another patch?)", address );
                 return;
             }

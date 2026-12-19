@@ -1204,8 +1204,6 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="ParticleWeather.h" />
     <ClInclude Include="AddressSpace.h" />
     <ClInclude Include="CrashDump.h" />
-    <ClInclude Include="VdfReadAhead.h" />
-    <ClInclude Include="SaveWriteBuffer.h" />
     <ClInclude Include="RHI\ShaderNames.h" />
     <ClInclude Include="RHI\GpuDebug.h" />
     <ClInclude Include="D3D12Engine\D3D12HeapCheck.h" />
@@ -1607,8 +1605,6 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="PointShadow\PointShadowCasters.cpp" />
     <ClCompile Include="D3D12Engine\D3D12LineRenderer.cpp" />
     <ClCompile Include="CrashDump.cpp" />
-    <ClCompile Include="VdfReadAhead.cpp" />
-    <ClCompile Include="SaveWriteBuffer.cpp" />
     <ClCompile Include="D3D12Engine\D3D12VertexPullSelfTest.cpp" />
     <ClCompile Include="D3D11PointLight.cpp" />
     <ClCompile Include="D3D11PFX_FSR1.cpp" />

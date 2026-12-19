@@ -79,6 +79,8 @@ copy /y "$(OutDir)$(TargetName).pdb" "$(GdxDeployPath)\$(TargetName).pdb"
   <ItemGroup>
     <ClCompile Include="Fixes\ResourceCacheLock.cpp" />
     <ClCompile Include="Fixes\PurgeCachesProgress.cpp" />
+    <ClCompile Include="Fixes\SaveWriteBuffer.cpp" />
+    <ClCompile Include="Fixes\VdfReadAhead.cpp" />
     <ClCompile Include="GdxCore.cpp" />
     <ClCompile Include="GdxFixes.cpp" />
     <ClCompile Include="..\D3D11Engine\Detours\creatwth.cpp" />

@@ -91,7 +91,7 @@ namespace Gdx {
         explicit HookTransaction( const char* fix );
         ~HookTransaction();
         /** prologue: the target's original first bytes. A jump there (another hook) is chained onto with a
-            warning; any other difference skips the fix. */
+            warning; any other difference skips the fix. Empty: only the jump check (exports of a DLL). */
         void Attach( void** original, void* detour, std::string_view prologue );
         FixResult Commit();
     private:
