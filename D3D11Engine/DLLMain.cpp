@@ -19,6 +19,7 @@
 #include "SaveWriteBuffer.h"
 #include "AddressSpace.h"
 #include "AutomationInput.h"
+#include "../GDX_Fixes/GdxFixes.h"
 
 #include <shlwapi.h>
 #include <psapi.h>
@@ -439,6 +440,37 @@ void CheckPlatformSupport() {
     }
 }
 
+static void __cdecl GdxFixesLog( int level, const char* message ) {
+    if ( level >= GDX_FIXES_LOG_WARN ) Logging::Wrn( "GDX_Fixes: {}", message );
+    else Logging::Inf( "GDX_Fixes: {}", message );
+}
+
+/** GDX_Fixes.dll holds the renderer-independent game fixes: from our own folder, else beside the exe. */
+static void LoadGdxFixes() {
+    HMODULE gdx = GetModuleHandleW( L"GDX_Fixes.dll" );   // already loaded by another plugin loader
+    for ( HMODULE base : { static_cast<HMODULE>( hLThis ), static_cast<HMODULE>( nullptr ) } ) {
+        if ( gdx ) break;
+        wchar_t path[MAX_PATH] = {};
+        const DWORD n = GetModuleFileNameW( base, path, MAX_PATH );
+        if ( !n || n >= MAX_PATH ) continue;
+        PathRemoveFileSpecW( path );
+        if ( PathAppendW( path, L"GDX_Fixes.dll" ) && GetFileAttributesW( path ) != INVALID_FILE_ATTRIBUTES )
+            gdx = LoadLibraryW( path );
+    }
+    if ( !gdx ) {
+        Logging::Wrn( "GDX_Fixes.dll not found: the game fixes it holds (resource manager, savegame speed, crash fixes) are off." );
+        return;
+    }
+    const auto setLog = reinterpret_cast<PFN_GdxFixes_SetLogCallback>( GetProcAddress( gdx, "GdxFixes_SetLogCallback" ) );
+    const auto init = reinterpret_cast<PFN_GdxFixes_Init>( GetProcAddress( gdx, "GdxFixes_Init" ) );
+    if ( !setLog || !init ) {
+        Logging::Wrn( "GDX_Fixes.dll lacks the expected exports, ignoring it." );
+        return;
+    }
+    setLog( GdxFixesLog );
+    Logging::Inf( "GDX_Fixes: {} fixes active", init() );
+}
+
 /** Everything that used to run in DllMain(DLL_PROCESS_ATTACH). Call inside a Detours transaction. */
 void InitializeEngine() {
     SetupWorkingDirectory();
@@ -464,6 +496,9 @@ void InitializeEngine() {
     // Check for right version
     VersionCheck::CheckExecutable();
     CheckPlatformSupport();
+
+    // Before our own hooks: GDX_Fixes commits its hooks and patches first
+    LoadGdxFixes();
 
     Engine::GAPI = nullptr;
     Engine::GraphicsEngine = nullptr;
