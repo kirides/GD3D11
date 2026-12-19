@@ -50,7 +50,7 @@ namespace SnowTracks {
         Hoof = 4,      // sheep, boars: two cloven halves
         Round = 5,     // trolls, golems: a huge round sole with blunt toes
         Bones = 6,     // skeletons: a narrow bony foot
-        Drag = 7,      // a furrow a foot ploughs through deep snow between prints (along the heading, no toes)
+        Drag = 7,      // a furrow a foot ploughs through deep snow between prints, or a body's trench through snow as geometry
     };
 
     struct Stamp {

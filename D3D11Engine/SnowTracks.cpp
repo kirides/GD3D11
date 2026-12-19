@@ -77,6 +77,8 @@ namespace {
         bool haveBody = false;
         float bodyX = 0.0f, bodyY = 0.0f, bodyZ = 0.0f;
         float speed = 0.0f;           // smoothed horizontal body speed
+        bool trenching = false;       // ploughing a trench through the snow shell; from trenchX, trenchZ
+        float trenchX = 0.0f, trenchZ = 0.0f;
         // Weather
         bool weatherInit = false;
         uint32_t epoch = 0;
@@ -203,6 +205,7 @@ namespace {
 
     std::unordered_map<uint64_t, Actor> g_Actors;
     std::vector<SnowTracks::Stamp> g_Stamps;
+    bool g_Trenches = false;   // snow as geometry: bodies plough a trench (Trench), see Update
     std::vector<SnowTracks::Probe> g_Probes;
     double g_Fill = 0.0;
     float g_LastCover = 0.0f;
@@ -404,6 +407,32 @@ namespace {
         l.dragZ = p.z;
     }
 
+    // Snow as geometry: the body ploughs a trench as wide as its legs, one Drag stamp per stretch of a third of that
+    // width, full depth; the shell (World.hlsl SnowShellSurface) presses down to near the ground along it.
+    void Trench( Actor& a, float x, float z, float floorY, float bodyWidth, bool onFloor ) {
+        const float width = std::clamp( 0.55f * bodyWidth, 20.0f, 70.0f );   // CSStamp's window holds length <= ~104 cm
+        if ( !onFloor || SnowTracks::HeatMelt( x, floorY, z ) > 0.5f ) { a.trenching = false; return; }
+        if ( !a.trenching ) { a.trenching = true; a.trenchX = x; a.trenchZ = z; return; }
+        const float dx = x - a.trenchX, dz = z - a.trenchZ;
+        const float len = std::sqrt( dx * dx + dz * dz );
+        if ( len < width / 3.0f ) return;
+        if ( len > width || g_Stamps.size() >= SnowTracks::kMaxStamps * 4 ) { a.trenchX = x; a.trenchZ = z; return; }   // a jump: start over
+        SnowTracks::Stamp s;
+        s.x = a.trenchX + dx * 0.5f;
+        s.z = a.trenchZ + dz * 0.5f;
+        s.floorY = floorY;
+        s.dirX = dx / len;
+        s.dirZ = dz / len;
+        s.width = width;
+        s.length = len + width;   // round ends reach past both points
+        s.side = 1.0f;
+        s.shape = SnowTracks::PrintShape::Drag;
+        s.depth = 1.0f;
+        g_Stamps.push_back( s );
+        a.trenchX = x;
+        a.trenchZ = z;
+    }
+
     // Follows the feet: touch-downs become stamps (when `stamp`), and a.footH gets the lowest foot above the floor.
     void UpdateFootprints( Actor& a, zCVob* vob, zCModel* model, const zTBBox3D& box, float dt, bool teleported, bool open, bool stamp ) {
         a.footH = 1.0e9f;
@@ -511,6 +540,14 @@ namespace {
             s.roll = roll;
             g_Stamps.push_back( s );
         }
+
+        if ( g_Trenches && stamp && open && pr.prints && usable && cover >= SnowTracks::kMinCover && !teleported ) {
+            const float bx = wm._14, bz = wm._34;
+            const float floorY = ( plane.Distance - plane.Normal.x * bx - plane.Normal.z * bz ) / plane.Normal.y;
+            Trench( a, bx, bz, floorY, std::min( box.Max.x - box.Min.x, box.Max.z - box.Min.z ), a.footH < 0.10f * height + 10.0f );
+        } else {
+            a.trenching = false;
+        }
     }
 
     void UpdateWeather( Actor& a, uint32_t epoch, bool indoorGround, float dt ) {
@@ -569,7 +606,10 @@ void SnowTracks::Update() {
     if ( !api ) return;
     const GothicRendererSettings& rs = api->GetRendererState().RendererSettings;
     bool prints = false, weather = false;
-    const bool sinking = rs.GroundSnow && rs.GroundSnowDepth > 0.0f;
+    // With snow as geometry (D3D12/Vulkan) characters stand in the shell instead of sinking into the ground
+    const bool geometry = rs.SnowGeometry && Engine::GraphicsEngine && Engine::GraphicsEngine->GetBackendAPI() != EGraphicsEngineBackend::D3D11;
+    const bool sinking = rs.GroundSnow && rs.GroundSnowDepth > 0.0f && !geometry;
+    g_Trenches = geometry;
     {
         const bool worldReady = Engine::GraphicsEngine && api->GetLoadedWorldInfo() && api->GetLoadedWorldInfo()->MainWorld
             && !api->IsInSavingLoadingState() && !api->IsIndoorWorld();

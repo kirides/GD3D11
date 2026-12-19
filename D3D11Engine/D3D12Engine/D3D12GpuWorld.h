@@ -96,6 +96,9 @@ public:
     UINT MeshCount() const { return static_cast<UINT>( m_MeshCount ); }
     UINT ClusterCount() const { return static_cast<UINT>( m_ClusterCount ); }
     UINT MaterialCount() const { return static_cast<UINT>( m_Materials.size() ); }
+    /** The mesh, cluster and material tables (WorldCull.hlsl layouts), in NON_PIXEL_SHADER_RESOURCE between culls. */
+    struct Tables { Rhi::Resource* Meshes; Rhi::Resource* Clusters; Rhi::Resource* Materials; };
+    Tables GetTables() const { return { m_Meshes.Get(), m_Clusters.Get(), m_MaterialBuffer.Get() }; }
 
 private:
     // Mirrors WorldCull.hlsl's WorldMaterial.

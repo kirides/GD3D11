@@ -20,6 +20,7 @@
 #include "../zCBspTree.h"
 #include "../GSky.h"
 #include "D3D12RenderQueue.h"
+#include "D3D12SnowShell.h"
 #include "../GVegetationBox.h"
 #include "../GMeshSimple.h"
 #include "../D3D7/MyDirectDrawSurface7.h"
@@ -1546,6 +1547,12 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 			if ( splitAlpha ) cmdList->SetPipelineState( m_CasterWorldPSOStream.Get() );
 			m_E->m_GpuWorld->DrawStream( cmdList, c + 1, true );
 		}
+	}
+
+	// --- Snow as geometry (D3D12SnowShell.h); the passes below read b9 as the world VB again ---
+	if ( m_E->m_SnowShell && m_E->m_SnowShell->Active() ) {
+		m_E->m_SnowShell->DrawCaster( cmdList, m_CascadeViewProj[c] );
+		m_E->BindWorldPull( cmdList, m_E->m_Pipelines.World.PullRootParam );
 	}
 
 	// --- SUN_BLOCKER shells: two-sided, no pixel shader, direct draws from the full world IB (never compacted) ---

@@ -307,7 +307,8 @@ bool D3D12PipelineState::CreateWorld() {
     // RootDataStatic on b3: every writer of the shared shadow CB (D3D12ShadowMap::Prepare,
     // UploadWetnessConstants, UploadAoReprojConstants, RenderSkyIBL) runs before FinishShadowPasses, and
     // every bind site sits after it.
-    rs.AddCBV( 3, D3D12_SHADER_VISIBILITY_PIXEL, 0, D3D12RootLayout::RootDataStatic );   // 7: b3 shadow CB (cascade view-projs + sun + strength)
+    // Visible to all stages: the snow field's VSSnowField reads the footprint fields (SnowPrintIndex/Origin/Fill) from it.
+    rs.AddCBV( 3, D3D12_SHADER_VISIBILITY_ALL, 0, D3D12RootLayout::RootDataStatic );   // 7: b3 shadow CB (cascade view-projs + sun + strength)
     // RangeStatic on t4/t5: engine-owned slots, only rewritten from Create* paths that run behind a
     // WaitForGpuIdle, and their contents are final because FinishShadowPasses executes the shadow lists
     // ahead of this one.

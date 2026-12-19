@@ -54,6 +54,7 @@ using Microsoft::WRL::ComPtr;
 #include "D3D12VisOutline.h"
 #include "D3D12VisGBuffer.h"
 #include "D3D12VisResolve.h"
+#include "D3D12SnowShell.h"
 #include "D3D12RenderGraph.h"
 #include "../WorldObjects.h"
 #include "../MorphGpu.h"
@@ -89,6 +90,7 @@ D3D12GraphicsEngine::D3D12GraphicsEngine( Rhi::Backend api ) : m_Api( api ), m_V
     m_VisOutline = std::make_unique<D3D12VisOutline>( *this );
     m_VisGBuffer = std::make_unique<D3D12VisGBuffer>( *this );
     m_VisResolve = std::make_unique<D3D12VisResolve>( *this );
+    m_SnowShell = std::make_unique<D3D12SnowShell>( *this );
     m_BackbufferResolution = m_NewResolution = Engine::GAPI->GetRendererState().RendererSettings.LoadedResolution;
     m_Resolution = ComputeRenderResolution( m_BackbufferResolution );
     m_AppliedResolutionScalePercent = Engine::GAPI->GetRendererState().RendererSettings.ResolutionScalePercent;

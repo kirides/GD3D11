@@ -2419,6 +2419,15 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
             ImGui::SliderFloat( "Snow depth", &settings.GroundSnowDepth, 0.0f, 30.0f, "%.0f cm" );
             ImGui::SetItemTooltip( "How deep full snow is: characters standing in it sink this far and footprints press about as deep.\n"
                 "0 = flat snow. Ini: GroundSnowDepth." );
+            if ( Engine::GraphicsEngine->GetBackendAPI() != EGraphicsEngineBackend::D3D11 ) {
+                ImGui::Checkbox( "Snow as geometry (D3D12)", &settings.SnowGeometry );
+                ImGui::SetItemTooltip( "Experimental: within ~40 m the settled snow is a real layer over open ground, built on the GPU\n"
+                    "each frame; characters stand in it. Casts sun shadows; not in point-light shadows yet. Ini: SnowGeometry." );
+                ImGui::BeginDisabled( !settings.SnowGeometry );
+                ImGui::SliderFloat( "Snow layer depth", &settings.SnowGeometryDepth, 0.0f, 150.0f, "%.0f cm" );
+                ImGui::SetItemTooltip( "How thick full snow is as geometry. Ini: SnowGeometryDepth." );
+                ImGui::EndDisabled();
+            }
             ImGui::Checkbox( "Footprints", &settings.SnowFootprints );
             ImGui::SetItemTooltip( "Characters within ~25 m leave footprints in the settled snow (not under roofs).\n"
                 "Prints fill in again while it snows and fade as the snow melts. Ini: SnowFootprints." );

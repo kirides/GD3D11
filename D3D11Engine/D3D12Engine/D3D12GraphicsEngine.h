@@ -66,6 +66,7 @@ class D3D12VisPick;
 class D3D12VisOutline;
 class D3D12VisGBuffer;
 class D3D12VisResolve;
+class D3D12SnowShell;
 struct D3D12VisSources;
 class D3D12HeapCheck;
 class D3D12GpuTimers;
@@ -109,6 +110,7 @@ class D3D12GraphicsEngine : public BaseGraphicsEngine {
     friend class D3D12VisOutline;
     friend class D3D12VisGBuffer;
     friend class D3D12VisResolve;
+    friend class D3D12SnowShell;
     friend struct D3D12VisSources;
 
 public:
@@ -1551,6 +1553,7 @@ private:
     D3D12ShadowMap     m_ShadowMap;
     D3D12PointShadows  m_PointShadows;
     std::unique_ptr<D3D12WaterRipples> m_WaterRipples;   // wake ripple field (D3D12WaterRipples.h); created in the constructor
+    std::unique_ptr<D3D12SnowShell> m_SnowShell;         // snow as geometry (D3D12SnowShell.h); created in the constructor
     std::unique_ptr<D3D12SnowTracks> m_SnowTracks;       // footprint map + actor probes (D3D12SnowTracks.h); created in the constructor
     std::unique_ptr<D3D12Ocean> m_Ocean;   // optional FFT ocean (D3D12Ocean.h); created in the constructor
 

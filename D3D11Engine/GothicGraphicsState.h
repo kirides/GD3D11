@@ -1152,6 +1152,8 @@ struct GothicRendererSettings {
         SnowFootprints = true;
         ActorSnow = true;
 #endif
+        SnowGeometry = false;   // experimental; also forced off in public builds (GothicAPI::LoadMenuSettings)
+        SnowGeometryDepth = 40.0f;
         OceanCustomTexture = 1.0f;
 #ifdef BUILD_GOTHIC_1_08k
         WaterShoreFoam = WATER_FOAM_OFF;     // Gothic 1's sea has no NW_WATER_LAKE textures
@@ -1736,6 +1738,10 @@ struct GothicRendererSettings {
     // All renderers: how deep full snow is, in world units (cm): characters standing in it sink this far, and a footprint
     // presses down about as much (SnowTracks::ActorSink, SnowTrackMap::PrintDepth). 0 = flat snow, no sinking.
     float GroundSnowDepth;
+    // D3D12/Vulkan, experimental: the ground snow as real geometry, a shell lifted up to SnowGeometryDepth world units
+    // (cm) over open ground near the camera (D3D12SnowShell.h). Characters then stand in it instead of sinking.
+    bool SnowGeometry;
+    float SnowGeometryDepth;
     // All renderers: characters leave footprints in the ground snow that fill in while it snows (SnowTracks.h,
     // SnowTrackMap.h). Needs GroundSnow; FL10 D3D11 has none (no compute).
     bool SnowFootprints;

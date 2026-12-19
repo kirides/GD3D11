@@ -49,6 +49,7 @@
 #include "D3D12VisOutline.h"
 #include "D3D12VisGBuffer.h"
 #include "D3D12VisResolve.h"
+#include "D3D12SnowShell.h"
 #include "InstancingUtils.h"
 #include "../ThreadPool.h"   // Engine::RenderingThreadPool — MT shadow-cascade cull/record fan-out
 
@@ -3056,6 +3057,8 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// caster culls on the worker pool. This returns immediately — the BSP walks run concurrently with everything
 	// below, all the way down to FinishShadowPasses, which joins them right before the lit geometry pass. Same
 	// split D3D11ShadowMap uses (PrepareRender enqueues, DrawWorldShadow's WaitShadowCullingComplete joins).
+	// Snow as geometry: decided before the cascade recorders start, as they draw it (D3D12SnowShell.h)
+	if ( m_SnowShell ) m_SnowShell->Prepare();
 	m_ShadowMap.Prepare();
 
 	// TAA sub-pixel jitter, into TransformProj._13/_23 so every geometry pass below inherits it via
@@ -3155,6 +3158,8 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// ...and mirror the deformed vertices of any animated static vob into its VOB-arena range. Between the fold
 	// (which produced them) and the depth prepass (the first pass here that draws out of the arena).
 	RefreshDynamicVobArena();
+	// Snow as geometry: built ahead of the prepass and the sun cascades that draw it, after UploadWetnessConstants
+	if ( m_SnowShell ) m_SnowShell->Build();
     {
         DX_ZONE( m_CmdList.Get(), "Depth Prepass" );
         TracyD3D12ZoneCGX( m_CmdList.Get(), "Depth Prepass" );
@@ -3173,6 +3178,13 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 				BuildHiZ();
 				CullGpuWorldLate();
 				DrawDepthPrepass( true );
+			}
+			if ( m_SnowShell && m_SnowShell->Active() ) {
+				// DrawDepthPrepass's camera, so the lit pass can test the shell EQUAL
+				const XMFLOAT4X4& viewM = Engine::GAPI->GetRendererState().TransformState.TransformView;
+				XMFLOAT4X4 viewProj;
+				XMStoreFloat4x4( &viewProj, XMMatrixMultiply( XMLoadFloat4x4( &Engine::GAPI->GetProjectionMatrix() ), XMLoadFloat4x4( &viewM ) ) );
+				m_SnowShell->DrawDepth( viewProj, GetMotionCbAddress() && MotionGBufferActive() );
 			}
         }
 		// GPU VOB culling (D3D12Cull.cpp) sits between the WORLD-MESH depth prepass and the VOB one, which is the
@@ -3244,6 +3256,8 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// which is only submitted after the CPU records the rest of the frame, so it measured GPU idle time (seconds
 	// per frame under GBV). The shadow lists time themselves ("Sun Shadow Cascade", "Point Shadows", ...).
 	FinishShadowPasses();
+	// Snow as geometry: next frame's build reads this frame's rain map (D3D12SnowShell.h)
+	if ( m_SnowShell ) m_SnowShell->AfterRainMap();
 	// Sky geometry, now that the depth prepass has something for it to be rejected against. After
 	// FinishShadowPasses because the fixed-function path inherits whatever OM state that re-established.
 	DrawSky();
@@ -3254,6 +3268,13 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	    {
 		    const D3D12GpuTimerScope worldTimer( m_GpuTimers.get(), m_CmdList, "lit world" );
 		    DrawWorldMesh();
+	    }
+	    if ( m_SnowShell && m_SnowShell->Active() ) {
+		    // DrawWorldMesh's camera: proj * view, world geometry is already in world space
+		    const XMFLOAT4X4& viewM = Engine::GAPI->GetRendererState().TransformState.TransformView;
+		    XMFLOAT4X4 viewProj;
+		    XMStoreFloat4x4( &viewProj, XMMatrixMultiply( XMLoadFloat4x4( &Engine::GAPI->GetProjectionMatrix() ), XMLoadFloat4x4( &viewM ) ) );
+		    m_SnowShell->Draw( viewProj );
 	    }
 	    {
 		    DX_ZONE( m_CmdList.Get(), "Draw skeletal (color)" );

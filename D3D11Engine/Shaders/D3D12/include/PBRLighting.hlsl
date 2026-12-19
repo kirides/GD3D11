@@ -90,8 +90,12 @@ float3 DelightDiffuse( float3 linearAlbedo )
 #ifndef GPU_EXP_POINT_SHADOW
 #define GPU_EXP_POINT_SHADOW 0   // -GPUEXPPOINTSHADOW:n timing experiment (GpuDebug::ExpPointShadow)
 #endif
+// Snow as geometry (World.hlsl PSSnowField): looks the cubes up this far below the surface, at the ground they hold
+static float g_PointShadowSink = 0.0;
+
 float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPos, float range )
 {
+    wpos.y -= g_PointShadowSink;
 #if GPU_EXP_POINT_SHADOW == 1
     return 1.0;
 #endif

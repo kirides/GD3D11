@@ -7031,6 +7031,8 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Display", "RainAsSnow", to_string_locale_independent( s.RainAsSnow ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "GroundSnowStrength", float_to_string( s.GroundSnowStrength, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "GroundSnowDepth", float_to_string( s.GroundSnowDepth, 1 ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "SnowGeometry", to_string_locale_independent( s.SnowGeometry ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "SnowGeometryDepth", float_to_string( s.SnowGeometryDepth, 1 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "SnowFootprints", to_string_locale_independent( s.SnowFootprints ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "ActorSnow", to_string_locale_independent( s.ActorSnow ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "OceanIdentifiers", s.OceanIdentifiers, ini.c_str() );
@@ -7451,6 +7453,8 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.RainAsSnow = GetPrivateProfileBoolA( "Display", "RainAsSnow", ds.RainAsSnow, ini );
         s.GroundSnowStrength = std::clamp( GetPrivateProfileFloatA( "Display", "GroundSnowStrength", ds.GroundSnowStrength, ini ), 0.0f, 1.0f );
         s.GroundSnowDepth = std::clamp( GetPrivateProfileFloatA( "Display", "GroundSnowDepth", ds.GroundSnowDepth, ini ), 0.0f, 30.0f );
+        s.SnowGeometry = GetPrivateProfileBoolA( "Display", "SnowGeometry", ds.SnowGeometry, ini );
+        s.SnowGeometryDepth = std::clamp( GetPrivateProfileFloatA( "Display", "SnowGeometryDepth", ds.SnowGeometryDepth, ini ), 0.0f, 150.0f );
         s.SnowFootprints = GetPrivateProfileBoolA( "Display", "SnowFootprints", ds.SnowFootprints, ini );
         s.ActorSnow = GetPrivateProfileBoolA( "Display", "ActorSnow", ds.ActorSnow, ini );
         // Test override only (never saved): 0..1 forces the cover, so snow can be looked at without snow weather
@@ -7466,6 +7470,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
             s.GroundSnow = false;
             s.SnowFootprints = false;
             s.ActorSnow = false;
+            s.SnowGeometry = false;
         }
 #endif
         s.WorldTessDebug = std::clamp( static_cast<int>( GetPrivateProfileIntA( "Display", "WorldTessDebug", ds.WorldTessDebug, ini.c_str() ) ), 0, 2 );
