@@ -55,7 +55,6 @@ void HookedFunctionInfo::InitHooks() {
     zCWorld::Hook();
     zCMaterial::Hook();
     zCBspNode::Hook();
-    zCPolygon::Hook();
     WaterSwim::Hook();
     zCPathSearch::Hook();
     zFILE::Hook();

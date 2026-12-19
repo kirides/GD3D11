@@ -26,6 +26,7 @@ namespace {
         &Fixes::VdfsLaaMessage,
         &Fixes::ProgressThrottle,
         &Fixes::RemoveVobFromLeafs,
+        &Fixes::RayPolyIntersectionSSE,
     };
 
     bool g_active[std::size( kFixes )] = {};

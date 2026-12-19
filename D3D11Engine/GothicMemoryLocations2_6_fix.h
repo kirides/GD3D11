@@ -697,8 +697,6 @@ struct GothicMemoryLocations {
 
         static const unsigned int GetLightStatAtPos = 0x005B9410;
 
-        static const unsigned int CheckRayPolyIntersection = 0x005B9B20;
-        static const unsigned int CheckRayPolyIntersection2Sided = 0x005B9EB0;
     };
 
     struct zSTRING {
