@@ -154,6 +154,9 @@ foreach ($e in Get-ChildItem -LiteralPath $Source -Force) {
     } elseif ($e.Name -notmatch '(?i)uninst') { Copy-One $e.FullName $t }
 }
 
+# Marker: tools/gothic_auto.py only runs the game in folders that have it.
+Set-Content -LiteralPath (Join-Path $Dest '.gd3d11-instance') -Value "instance of $Source"
+
 if (-not (Test-Path $layersKey)) { New-Item -Path $layersKey -Force | Out-Null }
 New-ItemProperty -Path $layersKey -Name $exeCopy -Value 'HighDpiAware  DisableNXShowUI' -PropertyType String -Force | Out-Null
 

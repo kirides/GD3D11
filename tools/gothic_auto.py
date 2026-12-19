@@ -39,7 +39,7 @@ Window title: "[<--title> | <current step>] Gothic II", so a glance at the taskb
 to $GD3D11_AUTOMATION_TITLE, else "<worktree folder> <git branch>". Launchers that start Gothic themselves get the
 "[<label>]" prefix from the DLL by setting GD3D11_AUTOMATION_TITLE in the game's environment.
 """
-import argparse, mmap, ctypes, ctypes.wintypes as wt, os, shutil, subprocess, sys, time, itertools
+import argparse, mmap, ctypes, ctypes.wintypes as wt, os, shutil, subprocess, sys, time, itertools, re, threading
 from pathlib import Path
 
 u32 = ctypes.windll.user32
@@ -140,6 +140,13 @@ API_LIGHT_DEFAULTS = {
 }
 
 
+# Engine error boxes (zERROR "Error-Message" and similar) fail a run instead of being clicked away.
+ERROR_BOX = re.compile(r'error|fault|fatal|not present|exception', re.I)
+# make_instance_folder.ps1 writes this into every copy; the automation refuses other folders unless allowed.
+INSTANCE_MARKER = '.gd3d11-instance'
+ALLOW_REAL_INSTALL = os.environ.get('GOTHIC_AUTO_ALLOW_REAL_INSTALL') == '1'
+
+
 class Game:
     def __init__(self, game='g2', run_name=None, sound=False, title=None):
         env = 'G2_SYSTEM_PATH' if game == 'g2' else 'G1_SYSTEM_PATH'
@@ -147,6 +154,10 @@ class Game:
             sys.exit(f'{env} is not set')
         self.system = Path(os.environ[env])
         self.root = self.system.parent
+        if not (self.root / INSTANCE_MARKER).exists() and not ALLOW_REAL_INSTALL:
+            sys.exit(f'{self.root} has no {INSTANCE_MARKER}: not an instance folder from tools/make_instance_folder.ps1. The game '
+                     f'writes Gothic.ini, paths.d, logs and settings there. Point {env} at an instance, or pass '
+                     f'--allow-real-install (GOTHIC_AUTO_ALLOW_REAL_INSTALL=1) to run in a real install anyway.')
         self.exe = self.system / ('Gothic2.exe' if game == 'g2' else 'Gothic.exe')
         self.ini = self.system / 'GD3D11' / 'UserSettings.ini'
         self.gothic_ini = self.system / 'Gothic.ini'  # Gothic writes it on exit; the automation's muted sound must not stick
@@ -160,6 +171,7 @@ class Game:
         self._log_offset = 0
         self.keys = None
         self._rt_overrides = {}
+        self.error_box = None
         self.title = title or default_title()
 
     # ---- settings -------------------------------------------------------------------------------------------
@@ -198,10 +210,12 @@ class Game:
         env = dict(os.environ, GD3D11_AUTOMATION_TITLE=self.title)  # the DLL keeps "[<title>" on the window
         seed_union_layers(self.exe)
         self.proc = subprocess.Popen([str(self.exe), '-GAUTOMATION', *quiet, *args], cwd=str(self.root), startupinfo=si, env=env)
+        self.error_box = None
+        threading.Thread(target=self._watch_error_boxes, daemon=True).start()
         t0 = time.time()
         while time.time() - t0 < timeout:
             if self.proc.poll() is not None:
-                raise RuntimeError(f'game exited early (code {self.proc.returncode})')
+                raise RuntimeError(f'game exited early (code {self.proc.returncode})' + (f', error box {self.error_box!r}' if self.error_box else ''))
             self._accept_dialogs()
             self.hwnd = self._find_window()
             if self.hwnd:
@@ -226,18 +240,18 @@ class Game:
         print('  (DLL key block not confirmed; falling back to SendInput)')
         self.keys = None
 
-    def _accept_dialogs(self):
-        """Start-up message boxes of our process (class #32770, e.g. Union's "First start!" when the layers could not
-        be seeded): log them and press their default button with a posted WM_COMMAND - no focus, no real input."""
+    def _boxes(self):
+        """Visible message boxes (class #32770) of our process: [(hwnd, text, [(control id, label)])]."""
         boxes = []
 
         def cb(h, _):
             pid = wt.DWORD()
             u32.GetWindowThreadProcessId(h, ctypes.byref(pid))
-            if pid.value == self.proc.pid and u32.IsWindowVisible(h) and _class_name(h) == '#32770':
+            if self.proc and pid.value == self.proc.pid and u32.IsWindowVisible(h) and _class_name(h) == '#32770':
                 boxes.append(h)
             return True
         u32.EnumWindows(ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)(cb), 0)
+        result = []
         for h in boxes:
             parts, buttons = [], []
 
@@ -248,13 +262,34 @@ class Game:
                     parts.append(_window_text(c))
                 return True
             u32.EnumChildWindows(h, ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)(ccb), 0)
-            if not buttons:
+            result.append((h, ' | '.join(' '.join(t.split()) for t in [_window_text(h)] + parts if t.strip()), buttons))
+        return result
+
+    def _accept_dialogs(self):
+        """Start-up message boxes of our process (class #32770, e.g. Union's "First start!" when the layers could not
+        be seeded): log them and press their default button with a posted WM_COMMAND - no focus, no real input.
+        Engine error boxes are left to the error-box watcher."""
+        for h, msg, buttons in self._boxes():
+            if not buttons or ERROR_BOX.search(msg):
                 continue
             # IDOK / IDYES first; a MessageBox with only "OK" gives that button IDCANCEL (2).
             cid, label = next((b for b in buttons if b[0] in (1, 6)), buttons[0])
-            msg = ' | '.join(' '.join(t.split()) for t in [_window_text(h)] + parts if t.strip())
             print(f'  start-up dialog: {msg!r} -> pressing {label!r}')
             u32.PostMessageW(h, 0x0111, cid, 0)  # WM_COMMAND, BN_CLICKED from control cid
+
+    def _watch_error_boxes(self):
+        """Background: an engine error box ("Error-Message", zERROR faults) fails the run; it is logged and the game
+        killed, so no modal box is left on the user's screen."""
+        proc = self.proc
+        while proc.poll() is None:
+            for _, msg, _ in self._boxes():
+                if ERROR_BOX.search(msg):
+                    self.error_box = msg
+                    print(f'  FAILURE: engine error box: {msg!r} -> killing the game')
+                    (self.out / 'error_box.txt').write_text(msg + '\n', encoding='utf-8')
+                    proc.kill()
+                    return
+            time.sleep(0.5)
 
     def _find_window(self):
         found = []
@@ -426,7 +461,7 @@ class Game:
         pending = b''
         while time.time() - t0 < timeout:
             if not self.alive():
-                raise RuntimeError(f'game died while waiting for {cond} (exit code {self.proc.returncode:#x})' if self.proc is not None and self.proc.returncode is not None else f'game died while waiting for {cond}')
+                raise RuntimeError(f'game died while waiting for {cond} (exit code {self.proc.returncode:#x})' + (f', error box {self.error_box!r}' if self.error_box else '') if self.proc is not None and self.proc.returncode is not None else f'game died while waiting for {cond}')
             if by_frame:
                 s = self.state()
                 if s and test(s):
@@ -606,7 +641,7 @@ class Game:
         for raw in filter(None, (s.strip() for s in script.split(';'))):
             cmd, _, arg = raw.partition(':')
             if not self.alive() and cmd != 'quit':
-                raise RuntimeError(f'game died before step "{raw}"')
+                raise RuntimeError(f'game died before step "{raw}"' + (f' (error box {self.error_box!r})' if getattr(self, 'error_box', None) else ''))
             print(f'> {raw}')
             self.set_title(raw)
             if cmd == 'wait': time.sleep(float(arg))
@@ -691,6 +726,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('mode', choices=['run', 'sweep'])
     p.add_argument('--game', default='g2', choices=['g1', 'g2'])
+    p.add_argument('--allow-real-install', action='store_true',
+                   help='run even if the game folder has no .gd3d11-instance marker (a real install, not a copy)')
     p.add_argument('--api', default='', help='D3D11|D3D12|Vulkan (comma list in sweep mode)')
     p.add_argument('--set', action='append', default=[], help='Section.Key=Value for UserSettings.ini (repeatable)')
     p.add_argument('--set-each', default='', help='sweep: variants "A=1|A=2"; a variant may hold ","-joined sets')
@@ -710,6 +747,8 @@ def main():
     p.add_argument('--title', default='', help='job label for the window title, e.g. the thread or task name '
                                                 '(default: $GD3D11_AUTOMATION_TITLE, else worktree folder + git branch)')
     a = p.parse_args()
+    global ALLOW_REAL_INSTALL
+    ALLOW_REAL_INSTALL = ALLOW_REAL_INSTALL or a.allow_real_install
     extra = a.args.split()
     if a.load_save is not None:
         slot = Path(os.environ.get('G2_SYSTEM_PATH' if a.game == 'g2' else 'G1_SYSTEM_PATH', '.')).parent / 'Saves' / f'savegame{a.load_save}'
