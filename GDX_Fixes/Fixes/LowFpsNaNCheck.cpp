@@ -78,6 +78,8 @@ namespace Gdx::Fixes {
         }
 
         FixResult Install( Game game ) {
+            // Union.patch ([LOW_FPS_NaN_check] / [LOW_FPS_FIX]) writes the same check after us
+            if ( UnderUnion() ) return FixResult::Skip( "Union.patch applies the same check" );
             const auto sites = PerGame( game, kSites_G2, kSites_G1 );
             if ( FixResult check = CheckCode( sites ); !check.Applied ) return check;
             const bool g2 = game == GameG2_26;
