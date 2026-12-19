@@ -41,6 +41,12 @@ namespace Gdx {
     };
     Game CurrentGame();
     const char* GameName( Game game );
+    /** CPU features, checked once (cpuid plus OS YMM support for the AVX ones). SSE2 is the baseline. */
+    namespace Cpu {
+        bool Sse41();
+        bool Avx2();
+        bool Fma();   // FMA3 together with AVX2
+    }
     /** Runs with shw32.dll (Union / SystemPack) in the process. */
     bool UnderUnion();
 
@@ -60,7 +66,11 @@ namespace Gdx {
         uint32_t Games;
         FixResult( *Install )( Game game );
         const char* OptOutFlag;   // command-line switch that also turns it off, or nullptr
+        bool HasFast = false;     // ini value 2/fast selects an approximating variant
     };
+
+    /** Ini level of the fix being installed: 1 = on, 2 = fast (only for fixes with HasFast). */
+    int FixLevel();
 
     /** Bytes the unpatched exe has at an address (a byte patch's original, a hook's prologue, a call site). */
     struct Code {
@@ -98,6 +108,7 @@ namespace Gdx {
         bytes and diffs the loaded exe against the file on disk, listing every range another module changed. */
     void AuditRecord( uintptr_t address, size_t size, bool hook = false );
     void AuditStart();
+    void ProfilerStart();
     bool AuditEnabled();
 
     /** One Detours transaction per fix: a failed attach aborts only that fix. */

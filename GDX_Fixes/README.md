@@ -40,6 +40,9 @@ SaveWriteBuffer=0
 | `RayPolyIntersectionSSE` | G2, G1 | Ray/polygon collision tests on SSE2 instead of x87, same hit/miss decisions. |
 | `ReleaseVobLightRefsOnce` | G2, G1 | World disposal clears the vob light cache once instead of once per vob (30-50 ms per load). |
 
+Values in `GDX_Fixes.ini`: `0`/`off`/`false`, `1`/`on`/`true`, and `2`/`fast` for the fixes that offer an
+approximating variant (a fix without one runs `2` as `1`).
+
 Each fix lives in `Fixes\<Id>.cpp`; its header comment says what it patches, why that is safe and why it helps.
 
 Patches that only make sense with a replacement renderer stay in GD3D11's `ddraw.dll`: dynamic-light polygon

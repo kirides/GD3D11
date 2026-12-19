@@ -73,22 +73,7 @@ namespace {
         return mask;
     }
 
-    /** AVX2 + OS YMM support (cpuid leaf 7 EBX bit 5, OSXSAVE and XCR0 bits 1-2); checked once at runtime. */
-    bool HasAvx2() {
-        static const bool has = [] {
-            int r[4];
-            __cpuid( r, 0 );
-            if ( r[0] < 7 ) return false;
-            __cpuid( r, 1 );
-            if ( !( r[2] & ( 1 << 27 ) ) || !( r[2] & ( 1 << 28 ) ) ) return false;   // OSXSAVE, AVX
-            if ( ( _xgetbv( 0 ) & 6 ) != 6 ) return false;
-            __cpuidex( r, 7, 0 );
-            return ( r[1] & ( 1 << 5 ) ) != 0;
-        }();
-        return has;
-    }
-
-    /** Eight centers at a time; only called when HasAvx2(). Returns how many were done. */
+    /** Eight centers at a time; only called when Cpu::Avx2(). Returns how many were done. */
     size_t ClassifyChildrenAvx2( const float* const axis[3], const float split[3][3], const uint32_t* list, size_t count,
                                  const std::array<uint8_t, 64>& table, uint8_t* masks ) {
         size_t i = 0;
@@ -120,7 +105,7 @@ namespace {
         }();
         const float* axis[3] = { sc.X.data(), sc.Y.data(), sc.Z.data() };
         size_t i = 0;
-        if ( HasAvx2() ) i = ClassifyChildrenAvx2( axis, split, list, count, table, masks );
+        if ( Cpu::Avx2() ) i = ClassifyChildrenAvx2( axis, split, list, count, table, masks );
         for ( ; i + 4 <= count; i += 4 ) {
             __m128i code = _mm_setzero_si128();
             for ( int a = 0; a < 3; ++a ) {

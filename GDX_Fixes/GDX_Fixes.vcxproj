@@ -102,6 +102,7 @@ copy /y "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\$(TargetName).pdb"
     <ClCompile Include="Fixes\RayPolyIntersectionSSE.cpp" />
     <ClCompile Include="Fixes\ReleaseVobLightRefsOnce.cpp" />
     <ClCompile Include="Audit.cpp" />
+    <ClCompile Include="Profiler.cpp" />
     <ClCompile Include="GdxCore.cpp" />
     <ClCompile Include="GdxFixes.cpp" />
     <ClCompile Include="..\D3D11Engine\Detours\creatwth.cpp">

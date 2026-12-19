@@ -3,6 +3,7 @@
 #include "../D3D11Engine/Detours/detours.h"
 
 #include <cstring>
+#include <intrin.h>
 #include <mutex>
 #include <vector>
 
@@ -90,6 +91,34 @@ namespace Gdx {
         case GameG1_108k: return "Gothic 1 1.08k";
         default: return "unknown";
         }
+    }
+
+    namespace Cpu {
+        namespace {
+            struct Features { bool Sse41 = false, Avx2 = false, Fma = false; };
+            const Features& Get() {
+                static const Features f = [] {
+                    Features r;
+                    int i[4];
+                    __cpuid( i, 0 );
+                    const int maxLeaf = i[0];
+                    __cpuid( i, 1 );
+                    r.Sse41 = ( i[2] & ( 1 << 19 ) ) != 0;
+                    const bool avx = ( i[2] & ( 1 << 27 ) ) && ( i[2] & ( 1 << 28 ) ) && ( _xgetbv( 0 ) & 6 ) == 6;   // OSXSAVE, AVX, XCR0
+                    const bool fma = ( i[2] & ( 1 << 12 ) ) != 0;
+                    if ( avx && maxLeaf >= 7 ) {
+                        __cpuidex( i, 7, 0 );
+                        r.Avx2 = ( i[1] & ( 1 << 5 ) ) != 0;
+                        r.Fma = r.Avx2 && fma;
+                    }
+                    return r;
+                }();
+                return f;
+            }
+        }
+        bool Sse41() { return Get().Sse41; }
+        bool Avx2() { return Get().Avx2; }
+        bool Fma() { return Get().Fma; }
     }
 
     bool UnderUnion() {

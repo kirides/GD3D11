@@ -39,20 +39,27 @@ namespace {
     void WriteDefaultIni( const std::string& path ) {
         FILE* f = nullptr;
         if ( fopen_s( &f, path.c_str(), "wb" ) != 0 || !f ) return;
-        fputs( "; GDX_Fixes.dll: 1 = on, 0 = off. Restart the game after a change.\r\n[Fixes]\r\n", f );
+        fputs( "; GDX_Fixes.dll: 0/off/false, 1/on/true, 2/fast (approximating variant, where offered). Restart the game "
+               "after a change.\r\n[Fixes]\r\n", f );
         for ( const FixDef* fix : kFixes ) {
             if ( !fix ) continue;
-            fprintf( f, "; %s\r\n%s=%d\r\n", fix->Description, fix->Id, fix->DefaultOn ? 1 : 0 );
+            fprintf( f, "; %s (%s)\r\n%s=%d\r\n", fix->Description, fix->HasFast ? "0, 1, 2/fast" : "0, 1",
+                fix->Id, fix->DefaultOn ? 1 : 0 );
         }
         fclose( f );
     }
 
-    /** -1 if the key is missing, else its value. */
+    int g_level = 1;
+
+    /** -1 if the key is missing, else 0 (0/off/false), 1 (1/on/true) or 2 (2/fast); -2 if unreadable. */
     int ReadIni( const std::string& path, const char* id ) {
         char value[16] = {};
         GetPrivateProfileStringA( "Fixes", id, "", value, sizeof( value ), path.c_str() );
         if ( !value[0] ) return -1;
-        return atoi( value ) != 0 ? 1 : 0;
+        for ( const auto& [text, level] : { std::pair{ "0", 0 }, { "off", 0 }, { "false", 0 }, { "1", 1 }, { "on", 1 },
+                                            { "true", 1 }, { "2", 2 }, { "fast", 2 } } )
+            if ( _stricmp( value, text ) == 0 ) return level;
+        return -2;
     }
 
     /** -GDXFIXESPATCHTEST (testing only): writes, before anyone patches, one of GD3D11's patches as GD3D11 would
@@ -107,6 +114,14 @@ namespace {
                 enabled = fix.DefaultOn ? 1 : 0;
                 WritePrivateProfileStringA( "Fixes", fix.Id, enabled ? "1" : "0", ini.c_str() );
             }
+            if ( enabled == -2 ) {
+                enabled = fix.DefaultOn ? 1 : 0;
+                Wrn( "{}: unknown value in GDX_Fixes.ini (use 0/off/false, 1/on/true or 2/fast), using {}", fix.Id, enabled );
+            }
+            if ( enabled == 2 && !fix.HasFast ) {
+                Inf( "{}: has no fast variant, 2/fast runs it as 1", fix.Id );
+                enabled = 1;
+            }
             if ( !enabled ) {
                 Inf( "{}: disabled by GDX_Fixes.ini", fix.Id );
                 continue;
@@ -115,18 +130,24 @@ namespace {
                 Inf( "{}: disabled by {}", fix.Id, fix.OptOutFlag );
                 continue;
             }
+            g_level = enabled;
             const FixResult result = fix.Install( game );
             if ( result.Applied ) {
                 g_active[i] = true;
                 ++g_activeCount;
-                Inf( "{}: applied ({})", fix.Id, fix.Description );
+                Inf( "{}: applied{} ({})", fix.Id, enabled == 2 ? ", fast" : "", fix.Description );
             } else {
                 Wrn( "{}: skipped, {}", fix.Id, result.Reason );
             }
         }
         Inf( "{} fixes active", g_activeCount.load() );
         AuditStart();
+        ProfilerStart();
     }
+}
+
+namespace Gdx {
+    int FixLevel() { return g_level; }
 }
 
 extern "C" {
