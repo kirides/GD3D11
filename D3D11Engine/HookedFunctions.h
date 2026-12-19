@@ -259,6 +259,7 @@ struct HookedFunctionInfo {
     static int __cdecl hooked_GetNumDevices();
     static void __fastcall hooked_SetLightmap( void* polygonPtr );
     static void* __fastcall hooked_CleanUpGetModel( void* npc );
+    static void __fastcall hooked_MeshOctreeBuild( void* node, void* edx, const void* polyList, int vertexLimit );
 
     static FARPROC WINAPI hooked_GetProcAddress( HMODULE mod, const char* procName );
 

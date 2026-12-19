@@ -5,6 +5,7 @@
 #include "zCBspTree.h"
 #include "zCPolygon.h"
 #include "zCLightmap.h"
+#include "RHI/GpuDebug.h"
 #include "zCPathSearch.h"
 #include "zCWorld.h"
 #include "oCGame.h"
@@ -315,6 +316,19 @@ void HookedFunctionInfo::InitHooks() {
         Logging::Inf( "Patching: Don't rebuild shrunk NPCs' models just to dispose them" );
         PatchCall( 0x0072E4D2, reinterpret_cast<DWORD>(&HookedFunctionInfo::hooked_CleanUpGetModel) );
     }
+
+    // zCRayTurbo's octree build, see hooked_MeshOctreeBuild. Both callers (the zCRayTurbo ctor, also inlined
+    // into zCRayTurboAdmin::CreateRayTurboItem) only while they still call zCMeshOctreeNode::Build (0x0053B550).
+    {
+        const auto callsBuild = []( DWORD site ) {
+            return *reinterpret_cast<const BYTE*>( site ) == 0xE8 && site + 5 + *reinterpret_cast<const int32_t*>( site + 1 ) == 0x0053B550;
+        };
+        if ( callsBuild( 0x0053AAD9 ) && callsBuild( 0x0053AF1D ) ) {
+            Logging::Inf( "Patching: Build ray-cast octrees with each polygon's center computed once" );
+            PatchCall( 0x0053AAD9, reinterpret_cast<DWORD>(&HookedFunctionInfo::hooked_MeshOctreeBuild) );
+            PatchCall( 0x0053AF1D, reinterpret_cast<DWORD>(&HookedFunctionInfo::hooked_MeshOctreeBuild) );
+        }
+    }
 #endif
 
     Logging::Inf( "Patching: Fix using settings in freelook mode" );
@@ -432,6 +446,154 @@ void* __fastcall HookedFunctionInfo::hooked_CleanUpGetModel( void* npc ) {
             if ( cd == reinterpret_cast<char*>( 0x008D8920 ) ) return visual;
     }
     return s_scratch;
+}
+
+#if defined(BUILD_GOTHIC_2_6_fix) && !defined(BUILD_SPACER)
+namespace {
+    // zCMeshOctreeNode (0x48 bytes): children[8], zTBBox3D box (mins +0x20, maxs +0x2C), flags +0x38 (bit 0 root,
+    // 1 node, 2 leaf), zCArray<zCPolygon*> polys +0x3C (array, numAlloc, numInArray).
+    struct OctreeNode {
+        OctreeNode* Children[8];
+        float Mins[3], Maxs[3];
+        uint8_t Flags, Pad[3];
+        zCPolygon** Polys;
+        int PolysAlloc, PolysNum;
+    };
+    static_assert( sizeof( OctreeNode ) == 0x48 );
+    struct PolyArray { zCPolygon** Array; int NumAlloc, NumInArray; };
+
+    using GameNew = void* ( __cdecl* )( size_t );
+    using GameBuild = void( __thiscall* )( void*, const void*, int );
+    using EnlargeBox = void( __thiscall* )( void*, const void* );
+    using GetCenter = float* ( __thiscall* )( zCPolygon*, float* );
+    using AllocDelta = void( __thiscall* )( void*, int );
+    using NodeCtor = void* ( __thiscall* )( void*, int );
+    using NodeDelete = void* ( __thiscall* )( void*, int );
+
+    struct Center { float V[3]; };
+
+    bool InBox( const OctreeNode& n, const Center& c ) {   // zTBBox3D::IsTrivIn, inclusive, NaN is out
+        for ( int a = 0; a < 3; ++a ) if ( !( n.Mins[a] <= c.V[a] && c.V[a] <= n.Maxs[a] ) ) return false;
+        return true;
+    }
+
+    /** zCMeshOctreeNode::Build (zBsp.cpp) step for step, on indices into the root's list with each polygon's
+        center from zCPolygon::GetCenter once (the game calls it again at every level: ~40% of the build). */
+    void BuildNode( OctreeNode* node, const std::vector<uint32_t>& list, zCPolygon* const* polys, const std::vector<Center>& centers, int vertexLimit ) {
+        std::vector<uint32_t> inside;
+        inside.reserve( list.size() );
+        for ( uint32_t i : list ) if ( InBox( *node, centers[i] ) ) inside.push_back( i );
+
+        if ( inside.empty() ) { node->Flags |= 4; return; }
+        if ( static_cast<int>( inside.size() ) * 3 > vertexLimit ) {
+            node->Flags |= 2;
+            float d[3];
+            for ( int a = 0; a < 3; ++a ) d[a] = node->Maxs[a] - node->Mins[a];
+            const float half = 0.5f * std::max( std::max( d[0], d[1] ), d[2] );   // zTBBox3D::GetMaxExtent
+            const float mins[3] = { node->Mins[0], node->Mins[1], node->Mins[2] };
+            for ( int i = 7; i >= 0; --i ) {
+                auto* child = static_cast<OctreeNode*>( reinterpret_cast<GameNew>( 0x00565F50 )( sizeof( OctreeNode ) ) );
+                memset( child, 0, offsetof( OctreeNode, Flags ) );
+                child->Polys = nullptr; child->PolysAlloc = child->PolysNum = 0;
+                for ( int a = 0; a < 3; ++a ) { child->Mins[a] = FLT_MAX; child->Maxs[a] = -FLT_MAX; }
+                child->Flags &= 0xF8;
+                node->Children[i] = child;
+            }
+            int c = 0;
+            for ( int x = 0; x < 2; ++x ) for ( int y = 0; y < 2; ++y ) for ( int z = 0; z < 2; ++z ) {
+                const int k[3] = { x, y, z };
+                OctreeNode* child = node->Children[c++];
+                for ( int a = 0; a < 3; ++a ) {
+                    child->Mins[a] = mins[a] + k[a] * half;
+                    child->Maxs[a] = mins[a] + ( k[a] + 1 ) * half;
+                }
+            }
+            for ( OctreeNode* child : node->Children ) BuildNode( child, inside, polys, centers, vertexLimit );
+            for ( OctreeNode* child : node->Children ) {   // zTBBox3D::CalcGreaterBBox3D
+                for ( int a = 0; a < 3; ++a ) {
+                    if ( child->Mins[a] < node->Mins[a] ) node->Mins[a] = child->Mins[a];
+                    if ( child->Maxs[a] > node->Maxs[a] ) node->Maxs[a] = child->Maxs[a];
+                }
+            }
+            return;
+        }
+
+        node->Flags |= 4;
+        const int count = static_cast<int>( inside.size() );
+        reinterpret_cast<AllocDelta>( 0x0053C260 )( &node->Polys, count - node->PolysAlloc );
+        for ( int i = 0; i < count; ++i ) node->Polys[i] = polys[inside[i]];
+        node->PolysNum = count;
+        for ( int i = 0; i < count; ++i ) {
+            zCPolygon* poly = node->Polys[i];
+            const auto* p = reinterpret_cast<const uint8_t*>( poly );
+            const int numVert = p[0x30];
+            float** verts = *reinterpret_cast<float** const*>( p );   // zCVertex**, position at +0
+            for ( int j = numVert - 1; j >= 0; --j ) {   // zTBBox3D::AddPoint
+                const float* v = verts[j];
+                for ( int a = 0; a < 3; ++a ) {
+                    if ( v[a] > node->Maxs[a] ) node->Maxs[a] = v[a];
+                    if ( v[a] < node->Mins[a] ) node->Mins[a] = v[a];
+                }
+            }
+            for ( int a = 0; a < 3; ++a ) { node->Mins[a] -= 0.01f; node->Maxs[a] += 0.01f; }   // per polygon, as the game does
+        }
+    }
+
+    void BuildRoot( OctreeNode* root, const PolyArray& list, int vertexLimit ) {
+        reinterpret_cast<EnlargeBox>( 0x0053B280 )( root, &list );
+        std::vector<Center> centers( std::max( list.NumInArray, 0 ) );
+        std::vector<uint32_t> all( centers.size() );
+        for ( int i = 0; i < list.NumInArray; ++i ) {
+            reinterpret_cast<GetCenter>( 0x005BA2F0 )( list.Array[i], centers[i].V );
+            all[i] = i;
+        }
+        BuildNode( root, all, list.Array, centers, vertexLimit );
+    }
+
+    /** -GOCTREEVERIFY: compares a tree built here with the game's own, field by field. */
+    bool SameTree( const OctreeNode* a, const OctreeNode* b, int depth = 0 ) {
+        for ( int i = 0; i < 8; ++i ) {   // children first: report the deepest difference
+            if ( !a->Children[i] != !b->Children[i] ) return false;
+            if ( a->Children[i] && !SameTree( a->Children[i], b->Children[i], depth + 1 ) ) return false;
+        }
+        if ( ( a->Flags & 7 ) != ( b->Flags & 7 ) || memcmp( a->Mins, b->Mins, sizeof( float ) * 6 ) != 0
+            || a->PolysNum != b->PolysNum || a->PolysAlloc != b->PolysAlloc
+            || ( a->PolysNum > 0 && memcmp( a->Polys, b->Polys, sizeof( zCPolygon* ) * a->PolysNum ) != 0 ) ) {
+            static int s_logged = 0;
+            if ( ++s_logged <= 10 )
+                Logging::Wrn( "OctreeVerify: depth {} flags {}/{} polys {}/{} alloc {}/{} min {} {} {}/{} {} {} max {} {} {}/{} {} {}",
+                    depth, a->Flags & 7, b->Flags & 7, a->PolysNum, b->PolysNum, a->PolysAlloc, b->PolysAlloc,
+                    a->Mins[0], a->Mins[1], a->Mins[2], b->Mins[0], b->Mins[1], b->Mins[2],
+                    a->Maxs[0], a->Maxs[1], a->Maxs[2], b->Maxs[0], b->Maxs[1], b->Maxs[2] );
+            return false;
+        }
+        return true;
+    }
+}
+#endif
+
+/** zCRayTurbo builds an octree over every BSP leaf with more than zRayTurboPolyTreshold (500) polygons, on the
+    first ray through it, and again after every world load (~550 ms per Gothic2NB world change). Same tree as
+    zCMeshOctreeNode::Build, but each polygon's center is computed once instead of at every level. */
+void __fastcall HookedFunctionInfo::hooked_MeshOctreeBuild( void* node, void* edx, const void* polyList, int vertexLimit ) {
+#if defined(BUILD_GOTHIC_2_6_fix) && !defined(BUILD_SPACER)
+    auto* root = static_cast<OctreeNode*>( node );
+    const auto& list = *static_cast<const PolyArray*>( polyList );
+    static const bool verify = GpuDebug::CommandLineHas( "-GOCTREEVERIFY" );
+    if ( !verify ) {
+        BuildRoot( root, list, vertexLimit );
+        return;
+    }
+    static int s_trees = 0, s_mismatches = 0;
+    void* game = reinterpret_cast<NodeCtor>( 0x0053B190 )( reinterpret_cast<GameNew>( 0x00565F50 )( sizeof( OctreeNode ) ), TRUE );
+    reinterpret_cast<GameBuild>( 0x0053B550 )( game, polyList, vertexLimit );
+    BuildRoot( root, list, vertexLimit );
+    ++s_trees;
+    if ( !SameTree( root, static_cast<const OctreeNode*>( game ) ) && ++s_mismatches <= 5 )
+        Logging::Wrn( "OctreeVerify: tree {} ({} polygons) differs from the game's", s_trees, list.NumInArray );
+    reinterpret_cast<NodeDelete>( 0x0053B260 )( game, 1 );
+    if ( s_trees % 50 == 0 ) Logging::Inf( "OctreeVerify: {} trees compared, {} differ", s_trees, s_mismatches );
+#endif
 }
 
 void __fastcall HookedFunctionInfo::hooked_SetLightmap( void* polygonPtr ) {
