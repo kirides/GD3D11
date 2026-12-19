@@ -308,15 +308,6 @@ void HookedFunctionInfo::InitHooks() {
         PatchJMP( 0x005668B2, reinterpret_cast<DWORD>(&HookedFunctionInfo::hooked_SetLightmap) );
     }
 
-#ifndef BUILD_SPACER
-    // oCNpc::CleanUp -> SetInteractMob(NULL): GetModel() without unshrinking the NPC, see hooked_CleanUpGetModel.
-    // Only while the site still calls oCNpc::GetModel (0x00738720): another plugin may have patched it.
-    if ( *reinterpret_cast<const BYTE*>( 0x0072E4D2 ) == 0xE8 && 0x0072E4D2 + 5 + *reinterpret_cast<const int32_t*>( 0x0072E4D3 ) == 0x00738720 ) {
-        Logging::Inf( "Patching: Don't rebuild shrunk NPCs' models just to dispose them" );
-        PatchCall( 0x0072E4D2, reinterpret_cast<DWORD>(&HookedFunctionInfo::hooked_CleanUpGetModel) );
-    }
-#endif
-
     Logging::Inf( "Patching: Fix using settings in freelook mode" );
     PatchAddr( 0x004806C2, "\x0F\x84\x9A\x00\x00\x00" );
 #endif
@@ -417,21 +408,6 @@ void __fastcall HookedFunctionInfo::hooked_zCActiveSndAutoCalcObstruction( void*
 int __cdecl HookedFunctionInfo::hooked_GetNumDevices() {
     Engine::GraphicsEngine->OnUIEvent( BaseGraphicsEngine::EUIEvent::UI_OpenSettings );
     return 1;
-}
-
-/** oCNpc::CleanUp (on every NPC disposal, savegame loads and despawns) clears the model's mob-interaction flag
-    through GetModel(), which first rebuilds a shrunk NPC's whole model (oCNpc::UnShrink: visual, head, AI,
-    overlays) only for the NPC to be deleted or removed right after. A shrunk NPC has no model to clear, and the
-    model it gets when it comes back starts with the flag off (zCModel::Init), so the write goes to scratch. */
-void* __fastcall HookedFunctionInfo::hooked_CleanUpGetModel( void* npc ) {
-    static uint8_t s_scratch[0x200];   // CleanUp writes model+0x124
-    if ( void* visual = *reinterpret_cast<void**>( reinterpret_cast<char*>( npc ) + 0xC8 ) ) {   // zCVob::visual
-        // GetModel's own zDYNAMIC_CAST<zCModel>: walk the class defs up to zCModel's (0x008D8920)
-        using GetClassDef = char* ( __thiscall* )( void* );
-        for ( char* cd = ( *reinterpret_cast<GetClassDef**>( visual ) )[0]( visual ); cd; cd = *reinterpret_cast<char**>( cd + 0x3C ) )
-            if ( cd == reinterpret_cast<char*>( 0x008D8920 ) ) return visual;
-    }
-    return s_scratch;
 }
 
 void __fastcall HookedFunctionInfo::hooked_SetLightmap( void* polygonPtr ) {
