@@ -1051,6 +1051,8 @@ namespace {
         uint32_t SettingsKey = 0;
         ShaderIL IL = ShaderIL::DXIL;
         std::vector<std::thread> Threads;             // touched by the main thread only
+        std::mutex FailedMutex;
+        std::vector<std::string> Failed;              // JobLine of each job that no longer compiles (a removed entry point)
     };
     PrecompileBatch g_Batch;
 
@@ -1109,6 +1111,20 @@ namespace {
 
     void FinishBatch() {
         if ( !g_HoldSources.load() ) DropOverlay();
+        // A shader that fails here leaves the manifest; the engine's own compile adds it back once it builds again
+        std::vector<std::string> failed;
+        { std::lock_guard<std::mutex> lock( g_Batch.FailedMutex ); failed.swap( g_Batch.Failed ); }
+        if ( !failed.empty() ) {
+            const std::unordered_set<std::string> gone( failed.begin(), failed.end() );
+            std::lock_guard<std::mutex> lock( g_ManifestMutex );
+            g_Manifest.erase( std::remove_if( g_Manifest.begin(), g_Manifest.end(), [&]( const ShaderJob& j ) {
+                return gone.count( JobLine( j ) ) != 0;
+            } ), g_Manifest.end() );
+            g_ManifestIds.clear();
+            for ( const ShaderJob& j : g_Manifest ) g_ManifestIds.insert( JobLine( j ) );
+            g_ManifestDirty = true;
+            Logging::Inf( "D3D12 shader precompile: dropped {} manifest entries that no longer compile.", failed.size() );
+        }
         const uint32_t done = g_Batch.Done.load(), total = g_Batch.Total.load();
         Logging::Inf( "D3D12 shader precompile ({}): {}/{} shaders ready, {} compiled, {} ms.{}", g_Batch.Reason.load(),
             done, total, g_Batch.Compiled.load(), static_cast<long long>( NowMs() - g_Batch.StartMs.load() ),
@@ -1139,8 +1155,12 @@ void D3D12ShaderBackend::PrecompileWorker( ShaderIL il, bool background ) {
         ComPtr<ID3DBlob> code;
         bool compiled = false;
         // Failures are logged by the compile itself (and the engine's own compile reports the same error later).
-        backend.CompileImpl( job.File, job.Entry.c_str(), job.Target.c_str(), code.GetAddressOf(), macros.data(), &compiled );
+        const bool ok = backend.CompileImpl( job.File, job.Entry.c_str(), job.Target.c_str(), code.GetAddressOf(), macros.data(), &compiled );
         if ( compiled ) g_Batch.Compiled.fetch_add( 1 );
+        if ( !ok && !g_Batch.Cancel.load( std::memory_order_relaxed ) ) {
+            std::lock_guard<std::mutex> lock( g_Batch.FailedMutex );
+            g_Batch.Failed.push_back( JobLine( job ) );
+        }
         g_Batch.Done.fetch_add( 1 );
     }
     if ( g_Batch.WorkersLeft.fetch_sub( 1 ) == 1 ) FinishBatch();
