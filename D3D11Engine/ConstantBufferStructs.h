@@ -498,8 +498,9 @@ struct SnowConstantBuffer {
     UINT SN_RainValid;
     UINT SN_PrintValid;
     float SN_Pad[2];
+    XMFLOAT4 SN_Heat[8];   // SnowTracks::kMaxHeat
 };
-static_assert( sizeof( SnowConstantBuffer ) == 176, "include/SnowD3D11.h SnowCB" );
+static_assert( sizeof( SnowConstantBuffer ) == 304, "include/SnowD3D11.h SnowCB" );
 
 struct ParticleGSInfoConstantBuffer {
     float3 CameraPosition;

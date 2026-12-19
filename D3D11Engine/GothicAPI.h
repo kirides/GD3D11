@@ -1052,6 +1052,9 @@ public:
     /** Every registered light */
     gtl::flat_hash_map<zCVobLight*, VobLightInfo*>& GetVobLightMap();
 
+    /** Every particle-effect (.PFX) vob; resolve each with Get() */
+    const std::vector<TrackedVobRef>& GetParticleEffectVobs() const { return ParticleEffectVobs; }
+
     /** Returns the collection of PolyStrip meshes infos */
     const std::map<zCTexture*, PolyStripInfo>& GetPolyStripInfos();
 

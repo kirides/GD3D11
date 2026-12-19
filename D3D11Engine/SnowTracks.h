@@ -15,11 +15,13 @@
     plane of the vob's ground poly (zCVob::groundPoly: the static-world polygon straight below the vob, recomputed
     by zCVob::CalcGroundPoly whenever the vob moves; never a water poly). A foot touches down when its height above
     that floor drops to the lowest height it has had lately (+ a small margin) while it barely moves; that is one
-    stamp, oriented along the body's heading. Its shape, size and depth come from a print profile picked by the
+    stamp, oriented along the body's heading, its weight rolled toward the toe when running or climbing and toward the
+    heel when walking or going downhill. Its shape, size and depth come from a print profile picked by the
     model's name (HUMANS -> boot, ORC -> big bare foot, WOLF -> paw, SNAPPER -> three-toed claw, TROLL -> huge
     round sole, ...; see PrintProfileFor): length from the bounding box height times the profile's factor, width
     capped by the body's width. Unknown models fall back to a boot (two legs) or a paw (four). The foot must lift (or slide
-    half a foot length) before it can stamp again. No stamps while the cover is under kMinCover, on water, off the
+    half a foot length) before it can stamp again. In deep snow a foot that swings low through the snow between two
+    prints ploughs a shallow furrow behind it (PrintShape::Drag), so a slow walk leaves a dragged trail. No stamps while the cover is under kMinCover, on water, off the
     ground poly's plane by more than a quarter body height (on a bridge or a vob), or after a teleport.
 
     The prints fill in while snow falls and fade while the cover melts: FillClock() advances with the snowfall
@@ -48,6 +50,7 @@ namespace SnowTracks {
         Hoof = 4,      // sheep, boars: two cloven halves
         Round = 5,     // trolls, golems: a huge round sole with blunt toes
         Bones = 6,     // skeletons: a narrow bony foot
+        Drag = 7,      // a furrow a foot ploughs through deep snow between prints (along the heading, no toes)
     };
 
     struct Stamp {
@@ -58,6 +61,7 @@ namespace SnowTracks {
         float side;          // -1 left, +1 right (mirrors the sole)
         PrintShape shape = PrintShape::Boot;
         float depth = 1.0f;  // 0..1 of the full print depth: how hard the creature presses (its weight)
+        float roll = 0.0f;   // where the weight lands: -1 heel (walking downhill), 0 even, +1 toe (running, uphill)
     };
 
     struct Probe {
@@ -116,7 +120,17 @@ namespace SnowTracks {
         layout. Writes `count` matrices; minY/maxY = the nodes' height range (translation in the last column). */
     void RestPose( zCModel* model, uint32_t count, DirectX::XMFLOAT4X4* out, float& minY, float& maxY );
 
-    /** World change / vobs reset: forgets every character and every print. */
+    /** Fires melt the ground snow around them: the nearest lit, warm, non-static lights that never moved (camp
+        fires, braziers, wall torches; not carried torches, spells or Gothic's baked level lights). Each melts a
+        circle that grows over kHeatMeltSeconds while it burns and snows over again in kHeatReturnSeconds once it is
+        out. kMaxHeat entries for the shaders (include/SnowSurface.hlsl SnowHeatMelt): x, y, z = the light, w = the
+        melted radius in world units, 0 = unused. Set by Update. */
+    constexpr size_t kMaxHeat = 8;
+    const DirectX::XMFLOAT4* HeatSources();
+    /** SnowHeatMelt on the CPU: 0 = untouched .. 1 = melted bare, at a world position (without the edge noise). */
+    float HeatMelt( float x, float y, float z );
+
+    /** World change / vobs reset: forgets every character, every print and every fire. */
     void Clear();
 
     inline uint64_t ActorKey( const EngineLifetime::Handle& h ) { return ( static_cast<uint64_t>( h.Gen ) << 32 ) | h.Index; }
@@ -127,4 +141,7 @@ namespace SnowTracks {
     constexpr size_t kMaxProbes = 64;
     constexpr float kMinCover = 0.02f;
     constexpr float kDeepPrintScale = 1.0f / 12.0f;   // cover x GroundSnowDepth at which prints reach their widest
+    constexpr float kHeatRange = 6000.0f;             // fires this close to the camera melt snow
+    constexpr float kHeatMeltSeconds = 40.0f;         // a lit fire clears its circle in this time ...
+    constexpr float kHeatReturnSeconds = 240.0f;      // ... and the snow closes it again in this time after it went out
 }

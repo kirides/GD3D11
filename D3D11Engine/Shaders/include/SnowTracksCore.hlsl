@@ -5,7 +5,7 @@
 // both (SnowTrackMap.h). Map layout: include/SnowPrints.hlsl.
 //   clear     empties a rectangle of world texels (the rows/columns that came into the window, or all of it)
 //   rebase    moves every texel's fill clock down (the host moved its base up by as much)
-//   stamp     one 64x64-texel window (1.6 m) per print, presses a boot, bare foot, paw, claw, hoof or round print
+//   stamp     one 64x64-texel window (1.6 m) per print, presses a boot, bare foot, paw, claw, hoof, round print or furrow
 //   probe     sky exposure over a character's head from the rain map
 
 #include "SnowPrints.hlsl"
@@ -100,6 +100,11 @@ float StPrintField( uint shape, float u, float v, float aspect, out float detail
         r = StSmin( StEll( p, float2( -0.06, 0.0 ), float2( 0.44, 0.47 ) ), toes, 0.2 );
         detail = max( saturate( 1.0 - toes ), StBump( p, float2( -0.20, 0.0 ), float2( 0.30, 0.38 ) ) );
     }
+    else if ( shape == 7u )            // drag: a furrow with round ends along the heading, an even floor
+    {
+        const float half = 0.5 * aspect;   // the end caps' radius, length units
+        r = StCapsule( q, float2( -0.5 + half, 0.0 ), float2( 0.5 - half, 0.0 ), half );
+    }
     else if ( shape == 6u )            // bones: a thin heel, a narrow middle and three thin toes (skeletons)
     {
         const float2 c = float2( 0.02, 0.0 );
@@ -135,14 +140,16 @@ float StNoise( float2 x )
 // Depth 0..1 of a print: full and slightly uneven inside the outline (deeper under the ball, heel and toes), then a wide
 // soft wall that falls off well past it (to ~1.45x). That outer band is the low lip of pushed-up snow (include/SnowPrints.hlsl
 // SnowPrintHeight); the outline wobbles with world-space noise. Overlapping prints blend smoothly under the max.
-float StPrintShape( uint shape, float u, float v, float aspect, float2 worldTexel )
+// roll -1..1 tips the floor: deeper at the heel (< 0) or the toe (> 0), never deeper than 1 overall.
+float StPrintShape( uint shape, float u, float v, float aspect, float roll, float2 worldTexel )
 {
     float detail;
     float r = StPrintField( shape, u, v, aspect, detail );
     r += ( StNoise( worldTexel * 0.25 ) - 0.5 ) * 0.16 + ( StNoise( worldTexel * 0.7 + 31.0 ) - 0.5 ) * 0.06;
     const float x = saturate( ( r - 0.25 ) / 1.20 );   // 0 inside 0.25, 1 at 1.45
     const float wall = 1.0 - x * x * ( 3.0 - 2.0 * x );
-    return wall * ( 0.80 + 0.20 * detail );
+    const float tip = ( 1.0 + 0.3 * roll * clamp( u * 2.0, -1.0, 1.0 ) ) / ( 1.0 + 0.3 * abs( roll ) );
+    return wall * ( 0.80 + 0.20 * detail ) * tip;
 }
 
 // A stamp's 64x64-texel window: the world texel this thread covers (group.xy, local.xy as CSStamp dispatches them).
@@ -154,14 +161,14 @@ int2 StStampTexel( float4 a, uint2 group, uint2 local )
 }
 
 // The print's depth at world texel t, 0 = untouched. b = heading x, z, length, width; k = shape
-// (SnowTracks::PrintShape), depth 0..1 (the creature's weight).
+// (SnowTracks::PrintShape), depth 0..1 (the creature's weight), roll -1 heel .. +1 toe.
 float StStampDepth( float4 a, float4 b, float4 k, int2 t )
 {
     if ( b.z <= 0.0 || b.w <= 0.0 ) return 0.0;
     const float2 w = ( float2( t ) + 0.5 ) * SNOW_PRINT_TEXEL - a.xy;
     const float u = dot( w, b.xy ) / b.z;
     const float v = dot( w, float2( -b.y, b.x ) ) / b.w * ( a.w < 0.0 ? -1.0 : 1.0 );   // mirrored: the arch is inside
-    return StPrintShape( (uint)k.x, u, v, b.w / b.z, float2( t ) ) * saturate( k.y );
+    return StPrintShape( (uint)k.x, u, v, b.w / b.z, clamp( k.z, -1.0, 1.0 ), float2( t ) ) * saturate( k.y );
 }
 
 // Deeper or newer wins; a print at another height (under a bridge, an old one on a roof) is replaced. False = keep old.

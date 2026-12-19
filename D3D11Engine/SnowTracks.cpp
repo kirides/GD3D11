@@ -9,6 +9,7 @@
 #include "zCPolygon.h"
 #include "zCMaterial.h"
 #include "zCVisual.h"
+#include "zCVobLight.h"
 
 #include <DirectXPackedVector.h>
 #include <algorithm>
@@ -50,6 +51,8 @@ namespace {
         float lowH = 1.0e9f;          // lowest height above the floor lately
         float lastX = 0.0f, lastZ = 0.0f;
         float contactX = 0.0f, contactZ = 0.0f;
+        bool dragging = false;        // the sole is down in the snow between prints: a furrow from dragX/Z
+        float dragX = 0.0f, dragZ = 0.0f;
     };
 
     // What a creature's feet press into the snow. Length = footLen (0.15 x body height, see UpdateFootprints) x
@@ -87,6 +90,116 @@ namespace {
         float sink = 0.0f;            // world units, eased
         uint32_t sinkSerial = 0;      // the update that set `sink`
     };
+
+    // Fires melting the snow (SnowTracks::HeatSources)
+    struct Heat {
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        float target = 0.0f;          // radius while it burns, world units
+        float radius = 0.0f;          // melted radius now, eased toward `lit ? target : 0`
+        bool lit = false;
+        bool moved = false;           // ever moved: carried or flying, never a fire
+        uint32_t lastScan = 0;
+    };
+    constexpr float kHeatScanSeconds = 0.5f;   // the light list is walked this often
+    std::unordered_map<uint64_t, Heat> g_Heat;   // by the light's EngineLifetime handle (ActorKey)
+    XMFLOAT4 g_HeatOut[SnowTracks::kMaxHeat] = {};
+    float g_HeatScanIn = 0.0f;
+    uint32_t g_HeatScan = 0;
+
+    // A flame's colour: red over green over blue, bright enough (excludes white, blue and green magic lights)
+    bool WarmLight( DWORD c ) {
+        const float r = static_cast<float>( ( c >> 16 ) & 0xFF ), g = static_cast<float>( ( c >> 8 ) & 0xFF ), b = static_cast<float>( c & 0xFF );
+        return r >= 110.0f && g >= 35.0f && r >= g * 1.03f && g >= b * 1.12f && r >= b * 1.45f;
+    }
+
+    // Particle effects near the camera: a warm light melts snow only right next to one (a fire's flames; lanterns have none)
+    constexpr float kFireNear = 80.0f;
+    std::vector<XMFLOAT3> g_Fires;
+
+    void ScanFires( const XMFLOAT3& cam ) {
+        g_Fires.clear();
+        const float reach = SnowTracks::kHeatRange + kFireNear;
+        for ( const TrackedVobRef& ref : Engine::GAPI->GetParticleEffectVobs() ) {
+            zCVob* vob = ref.Get();
+            if ( !vob || !vob->GetVisual() ) continue;
+            const XMFLOAT3 p = vob->GetPositionWorld();
+            const float dx = p.x - cam.x, dz = p.z - cam.z;
+            if ( !( dx * dx + dz * dz <= reach * reach ) ) continue;
+            g_Fires.push_back( p );
+        }
+    }
+
+    bool NearFire( const XMFLOAT3& p ) {
+        for ( const XMFLOAT3& f : g_Fires ) {
+            const float dx = f.x - p.x, dy = f.y - p.y, dz = f.z - p.z;
+            if ( dx * dx + dz * dz <= kFireNear * kFireNear && std::abs( dy ) <= 2.0f * kFireNear ) return true;
+        }
+        return false;
+    }
+
+    void ScanHeat( const XMFLOAT3& cam ) {
+        ++g_HeatScan;
+        ScanFires( cam );
+        for ( auto& [vob, info] : Engine::GAPI->GetVobLightMap() ) {
+            if ( !vob || !info || !info->InWorld || info->IsPFXVobLight || info->IsStaticVobLight || info->IsIndoorVob || !info->IsVobAlive() ) continue;
+            const XMFLOAT3 p = vob->GetPositionWorld();
+            const float dx = p.x - cam.x, dz = p.z - cam.z;
+            if ( !( dx * dx + dz * dz <= SnowTracks::kHeatRange * SnowTracks::kHeatRange ) ) continue;
+            const float range = vob->GetLightRange();
+            if ( range <= 1.0f || vob->IsRangeTooLarge() || !WarmLight( vob->GetLightColor() ) || !NearFire( p ) ) continue;
+            Heat& h = g_Heat[SnowTracks::ActorKey( info->VobHandle )];
+            const bool fresh = h.lastScan == 0;
+            if ( !fresh && ( std::abs( p.x - h.x ) + std::abs( p.y - h.y ) + std::abs( p.z - h.z ) ) > 2.0f ) h.moved = true;
+            h.x = p.x; h.y = p.y; h.z = p.z;
+            h.target = std::clamp( range * 0.22f, 60.0f, 350.0f );
+            h.lit = vob->IsEnabled() && !h.moved;
+            if ( fresh && h.lit ) h.radius = h.target;   // found burning: it has been for a while
+            h.lastScan = g_HeatScan;
+        }
+        for ( auto it = g_Heat.begin(); it != g_Heat.end(); ) {   // gone or out of range: forget (back at full radius when seen burning again)
+            if ( it->second.lastScan != g_HeatScan ) it = g_Heat.erase( it );
+            else ++it;
+        }
+    }
+
+    void UpdateHeat( bool wanted, float dt, const XMFLOAT3& cam ) {
+        for ( XMFLOAT4& o : g_HeatOut ) o = XMFLOAT4( 0.0f, 0.0f, 0.0f, 0.0f );
+        if ( !wanted ) {
+            if ( !g_Heat.empty() ) g_Heat.clear();
+            g_HeatScanIn = 0.0f;
+            return;
+        }
+        g_HeatScanIn -= dt;
+        if ( g_HeatScanIn <= 0.0f ) {
+            g_HeatScanIn = kHeatScanSeconds;
+            ScanHeat( cam );
+        }
+        struct Pick { const Heat* h; float d2; };
+        Pick best[SnowTracks::kMaxHeat];
+        size_t n = 0;
+        size_t dropped = 0;
+        for ( auto& [key, h] : g_Heat ) {
+            if ( dt > 0.0f ) {
+                const float goal = h.lit ? h.target : 0.0f;
+                const float rate = h.target / ( h.lit ? SnowTracks::kHeatMeltSeconds : SnowTracks::kHeatReturnSeconds );
+                h.radius = h.radius < goal ? std::min( goal, h.radius + rate * dt ) : std::max( goal, h.radius - rate * dt );
+            }
+            if ( h.radius < 1.0f ) continue;
+            const float dx = h.x - cam.x, dy = h.y - cam.y, dz = h.z - cam.z;
+            const Pick p{ &h, dx * dx + dy * dy + dz * dz };
+            if ( n < SnowTracks::kMaxHeat ) { best[n++] = p; continue; }
+            ++dropped;
+            size_t farthest = 0;
+            for ( size_t i = 1; i < n; ++i ) if ( best[i].d2 > best[farthest].d2 ) farthest = i;
+            if ( p.d2 < best[farthest].d2 ) best[farthest] = p;
+        }
+        static size_t s_LoggedDrops = 0;
+        if ( dropped > 0 && s_LoggedDrops < 5 ) {
+            ++s_LoggedDrops;
+            Logging::Inf( "SnowTracks: {} melting fires beyond the nearest {} are not shaded", dropped, SnowTracks::kMaxHeat );
+        }
+        for ( size_t i = 0; i < n; ++i ) g_HeatOut[i] = XMFLOAT4( best[i].h->x, best[i].h->y, best[i].h->z, best[i].h->radius );
+    }
 
     std::unordered_map<uint64_t, Actor> g_Actors;
     std::vector<SnowTracks::Stamp> g_Stamps;
@@ -179,6 +292,9 @@ namespace {
         struct Entry { const char* name; S shape; float length, width, depth, front; };
         static constexpr Entry kEntries[] = {
             // biped and big
+            { "DRACONIAN",    S::Claw,     1.10f, 0.65f, 1.00f, 1.00f },   // lizard men
+            { "ORCBITER",     S::Claw,     1.00f, 0.75f, 0.70f, 1.00f },   // G1 biter: before ORC
+            { "STONEGUARDIAN", S::Round,   1.00f, 0.80f, 1.00f, 1.00f },
             { "ORC",          S::BareFoot, 1.30f, 0.52f, 1.00f, 1.00f },   // ~1.5-1.8x a human's print, broader
             { "GOBBO",        S::BareFoot, 1.00f, 0.46f, 0.55f, 1.00f },
             { "TROLL",        S::Round,    1.10f, 0.88f, 1.00f, 1.00f },
@@ -261,6 +377,33 @@ namespace {
         return std::isfinite( out.x ) && std::isfinite( out.y ) && std::isfinite( out.z );
     }
 
+    // A foot swinging low through deep snow ploughs a furrow: one Drag stamp per stretch of about a third of a foot,
+    // shallower the higher the sole is above the floor. Starts and stops where the sole enters and leaves the snow.
+    void Drag( Actor& a, Limb& l, const XMFLOAT3& p, float h, float floorY, float snowDepth, float footLen, float printLen, float maxWidth ) {
+        const float clearance = h - l.lowH;   // the sole's height above where it stands
+        const float inSnow = snowDepth * 0.6f - clearance;
+        if ( snowDepth < 6.0f || inSnow <= 0.0f || a.speed < 30.0f || SnowTracks::HeatMelt( p.x, p.y, p.z ) > 0.5f ) { l.dragging = false; return; }
+        if ( !l.dragging ) { l.dragging = true; l.dragX = p.x; l.dragZ = p.z; return; }
+        const float dx = p.x - l.dragX, dz = p.z - l.dragZ;
+        const float len = std::sqrt( dx * dx + dz * dz );
+        if ( len < 0.35f * footLen ) return;
+        if ( len > 2.0f * footLen || g_Stamps.size() >= SnowTracks::kMaxStamps * 4 ) { l.dragX = p.x; l.dragZ = p.z; return; }   // a jump: start over
+        SnowTracks::Stamp s;
+        s.width = std::min( printLen * a.profile.widthRatio, maxWidth ) * 0.7f;
+        s.x = l.dragX + dx * 0.5f;
+        s.z = l.dragZ + dz * 0.5f;
+        s.floorY = floorY;
+        s.dirX = dx / len;
+        s.dirZ = dz / len;
+        s.length = len + s.width;   // round ends reach past both points
+        s.side = l.side;
+        s.shape = SnowTracks::PrintShape::Drag;
+        s.depth = a.profile.depth * 0.6f * std::clamp( inSnow / ( snowDepth * 0.6f ), 0.0f, 1.0f );
+        g_Stamps.push_back( s );
+        l.dragX = p.x;
+        l.dragZ = p.z;
+    }
+
     // Follows the feet: touch-downs become stamps (when `stamp`), and a.footH gets the lowest foot above the floor.
     void UpdateFootprints( Actor& a, zCVob* vob, zCModel* model, const zTBBox3D& box, float dt, bool teleported, bool open, bool stamp ) {
         a.footH = 1.0e9f;
@@ -302,6 +445,13 @@ namespace {
         const float margin = std::max( 3.0f, 0.02f * height );
         const float hysteresis = std::max( 4.0f, 0.03f * height );
         const float cover = Engine::GAPI->GetSnowCover();
+        const float snowDepth = cover * Engine::GAPI->GetRendererState().RendererSettings.GroundSnowDepth;   // world units
+
+        // Where the weight lands: toward the toe when running or climbing, toward the heel when walking or going down
+        const float run = SmoothStep( 220.0f, 420.0f, a.speed );
+        const float walk = SmoothStep( 40.0f, 120.0f, a.speed ) * ( 1.0f - run );
+        const float uphill = -( plane.Normal.x * fx + plane.Normal.z * fz ) / std::max( plane.Normal.y, 0.35f );   // rise along the heading
+        const float roll = std::clamp( 0.8f * run - 0.25f * walk + std::clamp( uphill * 1.5f, -0.6f, 0.6f ), -1.0f, 1.0f );
 
         for ( int k = 0; k < a.limbCount; ++k ) {
             Limb& l = a.limbs[k];
@@ -328,13 +478,18 @@ namespace {
                 if ( h > l.lowH + margin + hysteresis || dx * dx + dz * dz > 0.25f * footLen * footLen ) l.contact = false;
                 continue;
             }
-            if ( h > l.lowH + margin || footSpeed > std::max( 80.0f, 0.4f * a.speed ) ) continue;
+            if ( h > l.lowH + margin || footSpeed > std::max( 80.0f, 0.4f * a.speed ) ) {
+                if ( stamp && open && pr.prints && !l.front ) Drag( a, l, p, h, floorY, snowDepth, footLen, printLen, maxWidth );
+                continue;
+            }
 
             // Touch-down
             l.contact = true;
             l.contactX = p.x;
             l.contactZ = p.z;
-            if ( !stamp || !open || !pr.prints || cover < SnowTracks::kMinCover || g_Stamps.size() >= SnowTracks::kMaxStamps * 4 ) continue;
+            l.dragging = false;
+            if ( !stamp || !open || !pr.prints || cover < SnowTracks::kMinCover || g_Stamps.size() >= SnowTracks::kMaxStamps * 4
+                || SnowTracks::HeatMelt( p.x, p.y, p.z ) > 0.5f ) continue;
             SnowTracks::Stamp s;
             const float len = l.front ? printLen * pr.frontScale : printLen;
             // The foot node sits at the ankle, above the heel: the print's centre is a bit ahead of it
@@ -353,6 +508,7 @@ namespace {
             s.side = l.side;
             s.shape = pr.shape;
             s.depth = pr.depth;
+            s.roll = roll;
             g_Stamps.push_back( s );
         }
     }
@@ -414,6 +570,12 @@ void SnowTracks::Update() {
     const GothicRendererSettings& rs = api->GetRendererState().RendererSettings;
     bool prints = false, weather = false;
     const bool sinking = rs.GroundSnow && rs.GroundSnowDepth > 0.0f;
+    {
+        const bool worldReady = Engine::GraphicsEngine && api->GetLoadedWorldInfo() && api->GetLoadedWorldInfo()->MainWorld
+            && !api->IsInSavingLoadingState() && !api->IsIndoorWorld();
+        const float heatDt = api->IsGamePaused() ? 0.0f : std::clamp( api->GetPreviousFrameTimeSec(), 0.0f, 0.25f );
+        UpdateHeat( rs.GroundSnow && worldReady, std::isfinite( heatDt ) ? heatDt : 0.0f, api->GetCameraPosition() );
+    }
     if ( !( Wanted( rs, prints, weather ) || ( sinking && Engine::GraphicsEngine ) ) || !api->GetLoadedWorldInfo() || !api->GetLoadedWorldInfo()->MainWorld
         || api->IsInSavingLoadingState() ) {
         if ( !g_Actors.empty() ) g_Actors.clear();
@@ -495,7 +657,7 @@ void SnowTracks::Update() {
                 const float height = box.Max.y - box.Min.y;
                 const float onFloor = 1.0f - SmoothStep( 0.10f * height, 0.10f * height + 25.0f, a.footH );
                 const float reach = a.exposure >= 0.0f ? a.exposure : ( indoorGround ? 0.0f : 1.0f );
-                const float base = snowCover * reach * SmoothStep( 0.50f, 0.85f, plane.Normal.y );
+                const float base = snowCover * reach * SmoothStep( 0.50f, 0.85f, plane.Normal.y ) * ( 1.0f - SnowTracks::HeatMelt( p.x, p.y, p.z ) );
                 const float snow = std::clamp( ( base * 1.2f - SnowPatchNoise( p.x, p.y, p.z, cam ) * 0.9f ) / 0.30f, 0.0f, 1.0f );
                 target = rs.GroundSnowDepth * snow * onFloor;
             }
@@ -585,8 +747,23 @@ float SnowTracks::ShadedCover() {
     return rs.GroundSnow ? std::clamp( Engine::GAPI->GetSnowCover() * rs.GroundSnowStrength, 0.0f, 1.0f ) : 0.0f;
 }
 
+const XMFLOAT4* SnowTracks::HeatSources() { return g_HeatOut; }
+
+float SnowTracks::HeatMelt( float x, float y, float z ) {
+    float m = 0.0f;
+    for ( const XMFLOAT4& h : g_HeatOut ) {
+        if ( h.w <= 0.0f ) continue;
+        const float dx = x - h.x, dy = ( y - h.y ) * 0.5f, dz = z - h.z;
+        m = std::max( m, 1.0f - SmoothStep( 0.45f, 1.0f, std::sqrt( dx * dx + dy * dy + dz * dz ) / h.w ) );
+    }
+    return m;
+}
+
 void SnowTracks::Clear() {
     g_Actors.clear();
+    g_Heat.clear();
+    g_Fires.clear();
+    for ( XMFLOAT4& o : g_HeatOut ) o = XMFLOAT4( 0.0f, 0.0f, 0.0f, 0.0f );
     g_Stamps.clear();
     g_Probes.clear();
     g_LastCover = 0.0f;

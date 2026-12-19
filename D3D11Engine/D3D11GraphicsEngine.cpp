@@ -2812,6 +2812,8 @@ void D3D11GraphicsEngine::BindSnowResources() {
     sn.SN_PrintFill = prints.fill;
     sn.SN_PrintOrigin[0] = prints.originTexel[0];
     sn.SN_PrintOrigin[1] = prints.originTexel[1];
+    std::copy_n( SnowTracks::HeatSources(), SnowTracks::kMaxHeat, sn.SN_Heat );
+    static_assert( sizeof( sn.SN_Heat ) == SnowTracks::kMaxHeat * sizeof( XMFLOAT4 ), "SN_Heat mirrors SnowTracks::kMaxHeat" );
 
     ConstantBufferPool* pool = GetConstantBufferPool();
     pool->BindPS( kSnowCbSlot, pool->Allocate( &sn, sizeof( sn ) ) );

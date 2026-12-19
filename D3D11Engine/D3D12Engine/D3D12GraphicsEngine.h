@@ -2701,7 +2701,11 @@ private:
         float Pad;
     };
     static_assert( sizeof( WorldTessCBData ) == 96, "WorldTessCBData mirrors WorldTessCB" );
+    // Fires melting the snow (SnowTracks::HeatSources), after the tessellation block; mirrors ShadowCB.hlsl SnowHeat
+    static constexpr UINT kSnowHeatCbOffset = kWorldTessCbOffset + sizeof( WorldTessCBData );
+    static constexpr UINT kSnowHeatCbBytes = 8 * 16;   // SNOW_HEAT_MAX float4
     static constexpr UINT kShadowCbSize = 1024;
+    static_assert( kSnowHeatCbOffset == 864 && kSnowHeatCbOffset + kSnowHeatCbBytes <= kShadowCbSize, "SnowHeat ends the shadow CB" );
     static_assert( kFarFieldCbOffset + sizeof( FarFieldCBData ) <= kWorldTessCbOffset, "FarFieldCBData ends before the tessellation block" );
     static_assert( kSsgiCbOffset + sizeof( SsgiCBData ) <= kWorldTessCbOffset, "SsgiCBData ends before the tessellation block" );
     static_assert( kDdgiCbOffset == 560 && sizeof( DdgiCBData ) == 64, "DdgiCBData mirrors the DDGI block of ShadowCB.hlsl" );

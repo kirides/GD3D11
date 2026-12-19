@@ -531,6 +531,8 @@ void D3D12GraphicsEngine::UploadWetnessConstants() {
     snow.PrintOrigin[0] = prints.originTexel[0];
     snow.PrintOrigin[1] = prints.originTexel[1];
     memcpy( m_ShadowCBMapped[m_FrameIndex] + kSnowCbOffset, &snow, sizeof( snow ) );
+    static_assert( SnowTracks::kMaxHeat * sizeof( XMFLOAT4 ) == kSnowHeatCbBytes, "SnowHeat mirrors SnowTracks::kMaxHeat" );
+    memcpy( m_ShadowCBMapped[m_FrameIndex] + kSnowHeatCbOffset, SnowTracks::HeatSources(), kSnowHeatCbBytes );
 
     UploadFogSubConstants();
 }

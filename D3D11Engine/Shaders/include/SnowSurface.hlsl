@@ -77,6 +77,25 @@ float SnowAmountAt( float cover, float3 camPos, float3 wpos, float3 geomN, float
     return SnowFromBase( base, SnowPatchNoiseFrom( wpos, camPos ) );
 }
 
+// Fires melt the snow around them (SnowTracks::HeatSources): xyz = the light, w = the melted radius, 0 = unused. Bare
+// inside ~half the radius, then the cover returns over the rest; the rim wobbles with world noise. 0 = untouched.
+#define SNOW_HEAT_MAX 8
+
+float SnowHeatMelt( float4 heat[SNOW_HEAT_MAX], float3 wpos )
+{
+    float m = 0.0;
+    [unroll] for ( int i = 0; i < SNOW_HEAT_MAX; ++i )
+    {
+        [branch] if ( heat[i].w > 0.0 )
+        {
+            const float3 d = ( wpos - heat[i].xyz ) * float3( 1.0, 0.5, 1.0 );   // a flame melts sideways more than down
+            const float r = length( d ) / heat[i].w + ( SnowValueNoise( wpos.xz * ( 1.0 / 60.0 ) + i * 7.3 ) - 0.5 ) * 0.25;
+            m = max( m, 1.0 - smoothstep( 0.45, 1.0, r ) );
+        }
+    }
+    return m;
+}
+
 // The footprint map as the shaders see it (SnowTrackMap::Shading on the host)
 struct SnowPrintMap
 {

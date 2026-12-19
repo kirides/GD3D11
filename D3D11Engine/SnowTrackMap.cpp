@@ -83,7 +83,7 @@ bool SnowTrackMap::PlanFrame( Plan& out, float* items ) {
             float* d = items + out.stampCount * kStampFloat4s * 4;
             d[0] = s.x; d[1] = s.z; d[2] = s.floorY; d[3] = s.side;
             d[4] = s.dirX; d[5] = s.dirZ; d[6] = s.length; d[7] = s.width;
-            d[8] = static_cast<float>( static_cast<uint32_t>( s.shape ) ); d[9] = s.depth; d[10] = 0.0f; d[11] = 0.0f;
+            d[8] = static_cast<float>( static_cast<uint32_t>( s.shape ) ); d[9] = s.depth; d[10] = s.roll; d[11] = 0.0f;
             ++out.stampCount;
         }
     }

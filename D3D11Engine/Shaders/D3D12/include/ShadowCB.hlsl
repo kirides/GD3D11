@@ -86,6 +86,9 @@ cbuffer ShadowCB : register(SHADOWCB_REGISTER)
     // --- Darkening fog zones (kFogSubCbOffset = 656), UploadFogSubConstants: sun, sky and night light left = FOG_SUB_LIGHT
     float4   FogSubCenterAmount[FOG_SUB_MAX];
     float4   FogSubInvRadiusInner[FOG_SUB_MAX];
+    float4   ShadowCbTessGap[7];   // 752..864: the world tessellation block (b11, WorldTessCB.hlsl) lives here
+    // --- Fires melting the snow (kSnowHeatCbOffset = 864), UploadWetnessConstants: SnowTracks::HeatSources, w = radius
+    float4   SnowHeat[8];          // SNOW_HEAT_MAX
 };
 
 #endif // D3D12_SHADOWCB_HLSL

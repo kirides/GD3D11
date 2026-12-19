@@ -24,6 +24,7 @@ cbuffer SnowCB : register( b9 )
 	uint   SN_RainValid;        // the rain map was drawn this frame; without it there is no snow (as on D3D12)
 	uint   SN_PrintValid;       // the footprint map is bound
 	float2 SN_Pad;
+	float4 SN_Heat[SNOW_HEAT_MAX];   // fires melting the snow (SnowTracks::HeatSources), w = radius, 0 = unused
 };
 
 Texture2D TX_SnowRainMap : register( t27 );
@@ -88,7 +89,8 @@ SnowD3D11Result ApplySnowD3D11( float3 posVS, float3 geomNrmVS, float2 skinTag, 
 		else
 		{
 			const float reach = SampleRainReachFull( TX_SnowRainMap, SS_Comp, SN_RainViewProj, wpos );
-			snow = SnowAmountAt( SN_Cover, SN_CamPos, wpos, geomN, reach, surface );
+			const float melt = skinned ? 0.0f : SnowHeatMelt( SN_Heat, wpos );
+			snow = SnowAmountAt( SN_Cover * ( 1.0f - melt ), SN_CamPos, wpos, geomN, reach, surface );
 			[branch]
 			if ( snow > 0.0f && !skinned && SN_PrintValid != 0u )
 			{
@@ -134,7 +136,7 @@ void ApplyGrassSnowD3D11( float3 wpos, inout float3 albedoGamma )
 	[branch]
 	if ( !SnowActive() ) return;
 	float3 albedo = pow( saturate( albedoGamma ), 2.2f );
-	ApplyGrassSnowAt( SN_Cover, SampleRainReachOneTap( TX_SnowRainMap, SS_Comp, SN_RainViewProj, wpos ), SN_CamPos, wpos, albedo );
+	ApplyGrassSnowAt( SN_Cover * ( 1.0f - SnowHeatMelt( SN_Heat, wpos ) ), SampleRainReachOneTap( TX_SnowRainMap, SS_Comp, SN_RainViewProj, wpos ), SN_CamPos, wpos, albedo );
 	albedoGamma = pow( max( albedo, 0.0f ), 1.0f / 2.2f );
 }
 

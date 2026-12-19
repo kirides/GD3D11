@@ -18,7 +18,8 @@ float SnowPatchNoise( float3 wpos ) { return SnowPatchNoiseFrom( wpos, CamPosWS 
 
 float SnowAmount( float3 wpos, float3 geomN, float reach, uint surface )
 {
-    return SnowAmountAt( SnowCover, CamPosWS, wpos, geomN, reach, surface );
+    const float melt = surface == SNOW_SURFACE_GROUND ? SnowHeatMelt( SnowHeat, wpos ) : 0.0;
+    return SnowAmountAt( SnowCover * ( 1.0 - melt ), CamPosWS, wpos, geomN, reach, surface );
 }
 
 SnowPrint SampleSnowPrint( float3 wpos )
@@ -51,6 +52,6 @@ void ApplyGrassSnow( float3 wpos, inout float3 albedo )
     [branch]
     if ( SnowCover <= 0.0 || RainShadowIndex == 0xffffffffu ) return;
     Texture2D rainMap = GD_HEAP( RainShadowIndex );
-    ApplyGrassSnowAt( SnowCover, SampleRainReachOneTap( rainMap, shadowCmp, RainViewProj, wpos ), CamPosWS, wpos, albedo );
+    ApplyGrassSnowAt( SnowCover * ( 1.0 - SnowHeatMelt( SnowHeat, wpos ) ), SampleRainReachOneTap( rainMap, shadowCmp, RainViewProj, wpos ), CamPosWS, wpos, albedo );
 #endif
 }
