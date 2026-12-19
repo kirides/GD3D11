@@ -8869,6 +8869,9 @@ void D3D11GraphicsEngine::GetBackbufferData( bool thumbnail, byte** data, INT2& 
         } else {
             Logging::Inf( "GetBackbufferData failed. Texture could not be created" );
         }
+        delete[] d;
+        *data = nullptr;
+        pixelsize = 4;
         return;
     }
     GetContext()->CopyResource( texture.Get(), rt->GetTexture().Get() );

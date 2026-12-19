@@ -788,9 +788,10 @@ HRESULT MyDirectDrawSurface7::Lock( LPRECT lpDestRect, LPDDSURFACEDESC2 lpDDSurf
         extern bool CreatingThumbnail;
 
         // Assume 32-bit
-        byte* data;
-        INT2 buffersize;
-        int pixelSize;
+        // GetBackbufferData leaves these alone when the capture fails (and the base engine has no capture at all)
+        byte* data = nullptr;
+        INT2 buffersize = INT2( 0, 0 );
+        int pixelSize = 4;
         Engine::GraphicsEngine->BeginOffFrameRender();
         Engine::GraphicsEngine->ResetPresentPending();
         Engine::GraphicsEngine->FlushUI2D();
@@ -801,6 +802,12 @@ HRESULT MyDirectDrawSurface7::Lock( LPRECT lpDestRect, LPDDSURFACEDESC2 lpDDSurf
         Engine::GraphicsEngine->GetBackbufferData( CreatingThumbnail, &data, buffersize, pixelSize );
         Engine::GraphicsEngine->ResetPresentPending();
         Engine::GraphicsEngine->EndOffFrameRender();
+        if ( !data ) {
+            // Failed capture: hand Gothic a black image of the size it asked for instead of no pixels
+            if ( buffersize.x <= 0 || buffersize.y <= 0 ) buffersize = INT2( 256, 256 );
+            pixelSize = 4;
+            data = new byte[buffersize.x * buffersize.y * pixelSize]();
+        }
 
         lpDDSurfaceDesc->ddpfPixelFormat.dwRGBBitCount = 32;
         lpDDSurfaceDesc->ddpfPixelFormat.dwRBitMask = 0x00FF0000;
