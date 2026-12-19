@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace Gdx {
     using namespace std::string_view_literals;
@@ -93,6 +94,12 @@ namespace Gdx {
     /** JMP rel32 at site, the rest of size filled with NOPs. */
     void WriteJump( uintptr_t site, const void* target, size_t size );
 
+    /** -GDXFIXESAUDIT: remembers every byte we write, then (20 s after start) checks that each still holds our
+        bytes and diffs the loaded exe against the file on disk, listing every range another module changed. */
+    void AuditRecord( uintptr_t address, size_t size, bool hook = false );
+    void AuditStart();
+    bool AuditEnabled();
+
     /** One Detours transaction per fix: a failed attach aborts only that fix. */
     class HookTransaction {
     public:
@@ -107,5 +114,6 @@ namespace Gdx {
         LONG m_error = 0;
         bool m_open = false;
         std::string m_mismatch;
+        std::vector<uintptr_t> m_targets;
     };
 }

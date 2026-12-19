@@ -55,7 +55,28 @@ namespace {
         return atoi( value ) != 0 ? 1 : 0;
     }
 
+    /** -GDXFIXESPATCHTEST (testing only): writes, before anyone patches, one of GD3D11's patches as GD3D11 would
+        (it must log "already patched"), one with a different but equivalent byte (it must skip and log a
+        collision) and one of our own (our install must log "already holds this patch"). */
+    void PrePatchForTest( Game game ) {
+        const bool g2 = game == GameG2_26;
+        const uintptr_t same = g2 ? 0x005C6E30 : 0x005A4FE0, other = g2 ? 0x00571256 : 0x0055848A, ours = g2 ? 0x006265AE : 0x005F7F7C;
+        const std::string_view sameBytes = g2 ? "\xC3\x90\x90\x90\x90\x90"sv : "\xC3\x90\x90"sv;
+        const std::string_view otherBytes = g2 ? "\xE9\xC6\x02\x00\x00\xCC"sv : "\xE9\xE2\x01\x00\x00\xCC"sv;
+        WriteBytes( same, sameBytes.data(), sameBytes.size() );
+        WriteBytes( other, otherBytes.data(), otherBytes.size() );
+        WriteBytes( ours, "\x1F", 1 );
+        Wrn( "-GDXFIXESPATCHTEST: pre-patched 0x{:08X} (as GD3D11 does), 0x{:08X} (differently) and 0x{:08X} (ours)", same, other, ours );
+    }
+
     void InitOnce() {
+        // A second copy of the DLL from another folder (ddraw.dll's and a plugin loader's) must not patch again
+        char name[64];
+        sprintf_s( name, "Local\\GDX_Fixes.%lu", GetCurrentProcessId() );
+        if ( CreateMutexA( nullptr, FALSE, name ) && GetLastError() == ERROR_ALREADY_EXISTS ) {
+            OutputDebugStringA( "GDX_Fixes: another copy is already active in this process, this one does nothing\n" );
+            return;
+        }
         Write( Level::Info, GdxFixes_Version() );
         FILETIME created, exited, kernel, user, now;
         GetProcessTimes( GetCurrentProcess(), &created, &exited, &kernel, &user );
@@ -74,6 +95,8 @@ namespace {
             WriteDefaultIni( ini );
             Inf( "Wrote {} with the default settings", ini );
         }
+
+        if ( CommandLineHas( "-GDXFIXESPATCHTEST" ) ) PrePatchForTest( game );
 
         for ( size_t i = 0; i < std::size( kFixes ); ++i ) {
             if ( !kFixes[i] ) continue;
@@ -102,6 +125,7 @@ namespace {
             }
         }
         Inf( "{} fixes active", g_activeCount.load() );
+        AuditStart();
     }
 }
 

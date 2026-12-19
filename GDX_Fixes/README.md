@@ -69,6 +69,14 @@ the crash dump writer and the stack-reserve trim.
 - Every hook knows its target's original first bytes. If another hook already jumps from there, GDX_Fixes
   chains onto it with a warning; any other difference skips the fix.
 - `tools/gdx_fixes_verify.py` checks every address and original byte against game exes on disk.
+- `tools/gdx_fixes_overlap.py` lists the exe bytes GD3D11's `ddraw.dll` and GDX_Fixes patch or hook per game and
+  fails on any shared range. Only `zCWorld::DisposeVobs` is hooked by both, on purpose: Detours chains the two.
+- GD3D11's own patches are checked the same way at run time: written only over the original bytes or its own,
+  logged as "already patched" when they hold the patch, skipped with a hex dump otherwise.
+  One known exception: zMouseFix.dll hooks the Bink `PlayFrame` vtable slot to re-acquire the mouse and hide the
+  cursor during videos; GD3D11 draws videos itself, so it overrides that slot and logs the override.
+- `-GDXFIXESAUDIT` checks 20 s after start that every byte GDX wrote is still there and writes every range of the
+  exe changed by anyone to `System\GDX_Fixes_audit.txt`. A second copy of the DLL (another folder) does nothing.
 
 ## Loading it
 

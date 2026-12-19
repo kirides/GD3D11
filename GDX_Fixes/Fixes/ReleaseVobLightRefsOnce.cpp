@@ -34,10 +34,14 @@ namespace Gdx::Fixes {
         ReleaseVobLightRefsFn g_releaseVobLightRefs;
         int g_disposeDepth = 0;   // game thread only
 
+        int g_auditOuter = 0, g_auditCalls = 0;   // -GDXFIXESAUDIT: matched against GD3D11's own count
+
         void __fastcall HookedDisposeVobs( void* world, void*, void* tree ) {
             ++g_disposeDepth;
+            ++g_auditCalls;
             g_disposeVobs( world, tree );
-            --g_disposeDepth;
+            if ( --g_disposeDepth == 0 && AuditEnabled() )
+                Inf( "Audit: DisposeVobs #{} done, {} calls through this hook", ++g_auditOuter, std::exchange( g_auditCalls, 0 ) );
         }
 
         void __cdecl HookedReleaseVobLightRefs() {

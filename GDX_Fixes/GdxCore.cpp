@@ -107,6 +107,7 @@ namespace Gdx {
         memcpy( reinterpret_cast<void*>( address ), data, size );
         VirtualProtect( reinterpret_cast<void*>( address ), size, protect, &protect );
         FlushInstructionCache( GetCurrentProcess(), reinterpret_cast<void*>( address ), size );
+        AuditRecord( address, size );
     }
 
     FixResult CheckCode( std::span<const Code> code ) {
@@ -120,7 +121,10 @@ namespace Gdx {
         for ( const BytePatch& p : patches ) {
             if ( p.Expected.size() != p.Replacement.size() )
                 return FixResult::Skip( std::format( "internal: patch at 0x{:08X} has mismatched sizes", p.Address ) );
-            if ( BytesAre( p.Address, p.Replacement ) ) continue;   // already ours
+            if ( BytesAre( p.Address, p.Replacement ) ) {   // ours already, or the same patch by another module
+                Inf( "0x{:08X} ({} B) already holds this patch, left as is", p.Address, p.Replacement.size() );
+                continue;
+            }
             if ( !BytesAre( p.Address, p.Expected ) )
                 return FixResult::Skip( std::format( "code at 0x{:08X} is not the original (another patch?)", p.Address ) );
         }
@@ -172,6 +176,7 @@ namespace Gdx {
                 return;
             }
         }
+        m_targets.push_back( address );
         m_error = DetourAttach( original, detour );
     }
 
@@ -182,6 +187,11 @@ namespace Gdx {
         m_open = false;
         const LONG error = DetourTransactionCommit();
         if ( error != NO_ERROR ) return FixResult::Skip( std::format( "Detours commit failed ({})", error ) );
+        for ( uintptr_t target : m_targets ) {   // the JMP Detours wrote, plus the INT3 filler of a split instruction
+            size_t size = 5;
+            while ( size < 16 && *reinterpret_cast<const uint8_t*>( target + size ) == 0xCC ) ++size;
+            AuditRecord( target, size, true );
+        }
         return FixResult::Ok();
     }
 }

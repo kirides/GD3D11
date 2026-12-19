@@ -57,6 +57,8 @@ public:
 
     inline static bool isDrawingContainers = false;
     inline static int s_disposeDepth = 0; // nesting of zCWorld::DisposeVobs
+    inline static int s_auditOuter = 0, s_auditCalls = 0;
+    inline static const bool s_audit = strstr( GetCommandLineA(), "-GDXFIXESAUDIT" ) != nullptr;
     static void __cdecl hooked_ContainerDraw() {
         ZoneScoped;
         isDrawingContainers = true;
@@ -137,8 +139,10 @@ public:
 
         LoadProfiler::Scope p( "game: zCWorld::DisposeVobs" );
         ++s_disposeDepth;
+        ++s_auditCalls;
         HookedFunctions::OriginalFunctions.original_zCWorldDisposeVobs( thisptr, tree );
-        --s_disposeDepth;
+        if ( --s_disposeDepth == 0 && s_audit ) // matched against GDX_Fixes' count (-GDXFIXESAUDIT)
+            Logging::Inf( "Audit: DisposeVobs #{} done, {} calls through this hook", ++s_auditOuter, std::exchange( s_auditCalls, 0 ) );
     }
 
     static void __fastcall hooked_zCWorldVobRemovedFromWorld( zCWorld* thisptr, void* unknwn, zCVob* vob ) {
