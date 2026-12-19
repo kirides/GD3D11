@@ -12,7 +12,8 @@ namespace {
 
     // Order = ini and log order. Each fix lives in Fixes\<Id>.cpp.
     const FixDef* const kFixes[] = {
-        nullptr,   // keeps the array non-empty
+        &Fixes::ResourceCacheLock,
+        &Fixes::PurgeCachesProgress,
     };
 
     bool g_active[std::size( kFixes )] = {};

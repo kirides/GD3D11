@@ -71,11 +71,14 @@ copy /y "$(OutDir)$(TargetName).pdb" "$(GdxDeployPath)\$(TargetName).pdb"
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="Fixes.h" />
+    <ClInclude Include="Fixes\ResourceManager.h" />
     <ClInclude Include="GdxCore.h" />
     <ClInclude Include="GdxFixes.h" />
     <ClInclude Include="..\D3D11Engine\Detours\detours.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="Fixes\ResourceCacheLock.cpp" />
+    <ClCompile Include="Fixes\PurgeCachesProgress.cpp" />
     <ClCompile Include="GdxCore.cpp" />
     <ClCompile Include="GdxFixes.cpp" />
     <ClCompile Include="..\D3D11Engine\Detours\creatwth.cpp" />
