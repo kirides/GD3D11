@@ -882,6 +882,9 @@
     <ClInclude Include="AddressSpace.h">
       <Filter>Engine</Filter>
     </ClInclude>
+    <ClInclude Include="VdfReadAhead.h">
+      <Filter>Engine</Filter>
+    </ClInclude>
     <ClInclude Include="CrashDump.h">
       <Filter>Engine</Filter>
     </ClInclude>
@@ -1348,6 +1351,9 @@
       <Filter>Engine</Filter>
     </ClCompile>
     <ClCompile Include="CrashDump.cpp">
+      <Filter>Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="VdfReadAhead.cpp">
       <Filter>Engine</Filter>
     </ClCompile>
     <ClCompile Include="RHI\ShaderNames.cpp">

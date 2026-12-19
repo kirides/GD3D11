@@ -15,6 +15,7 @@
 #include "InstructionSet.h"
 #include "D3D11GraphicsEngine.h"
 #include "CrashDump.h"
+#include "VdfReadAhead.h"
 #include "AddressSpace.h"
 #include "AutomationInput.h"
 
@@ -472,6 +473,7 @@ void InitializeEngine() {
 
     EnableCrashingOnCrashes();
     CrashDump::Install();
+    VdfReadAhead::Install();
 
     // 32-bit address space: new threads reserve 2 MiB of stack instead of Gothic2.exe's 8 MiB (see AddressSpace.h).
     // 2 MiB, not the Windows default of 1: shader compilers (DXC, the driver's LLVM) recurse deeply on our compile threads.
