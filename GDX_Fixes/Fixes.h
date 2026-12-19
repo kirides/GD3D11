@@ -21,4 +21,5 @@ namespace Gdx::Fixes {
     extern const FixDef RayPolyIntersectionSSE;
     extern const FixDef ReleaseVobLightRefsOnce;
     extern const FixDef FloorCeilSSE;
+    extern const FixDef UnpackQuatSSE;
 }

@@ -30,6 +30,7 @@ namespace {
         &Fixes::RayPolyIntersectionSSE,
         &Fixes::ReleaseVobLightRefsOnce,
         &Fixes::FloorCeilSSE,
+        &Fixes::UnpackQuatSSE,
     };
 
     bool g_active[std::size( kFixes )] = {};
