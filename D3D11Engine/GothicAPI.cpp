@@ -1521,7 +1521,9 @@ void GothicAPI::ResetVobs() {
     for ( auto const& it : State->VobMap ) {
         delete it.second;
     }
-    State->VobMap.clear();
+    // Not clear(): a cleared gtl map keeps its capacity and begin() scans all of it, which OnVisualDeleted
+    // does for every visual DisposeVobs frees (~100-170 ms per load on big worlds).
+    State->VobMap = {};
 
     // Delete skeletal mesh vobs
     for ( auto it : SkeletalMeshVobs ) {
