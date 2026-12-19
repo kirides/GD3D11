@@ -32,6 +32,9 @@ python tools/gothic_auto.py sweep --api D3D12 --set-each "Shadows.EnableShadows=
 - **Launch settings:** `--set Section.Key=Value` (repeatable) is written to `UserSettings.ini` before launch and
   restored afterwards, `Gothic.ini` too. Needed for restart-only settings (GraphicsAPI, MSAA, resolution,
   VisibilityBuffer, AccurateNormals). Extra command line: `--args "-GPUTIMERS -VKNODESCHEAP"`.
+- With `--api`, `ShadowStrength` and `SunLightStrength` are pinned to that API's defaults (D3D11 0.4/1.5, D3D12/Vulkan
+  0.15/2): the ini shares them, and D3D11 at 0.15 renders sun-facing-away surfaces near black. `--set` wins;
+  `GD3D11_AUTO_KEEP_INI_LIGHT=1` keeps the ini's values.
 - **Output:** `tools/auto_out/<run>/` (gitignored): screenshots, the run's slice of `Log.txt`, `events.txt`. Read PNGs
   with Read; downscale first when you only need layout.
 - Public-build-hidden features (world tessellation, snow, wakes) keep their ini values under `-GAUTOMATION`, so a

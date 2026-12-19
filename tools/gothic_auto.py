@@ -133,6 +133,13 @@ if _wp_file.exists():
     WAYPOINTS = {k.lower(): v for k, v in json.loads(_wp_file.read_text()).items() if not k.startswith('_')}
 
 
+# [is D3D11] -> {(section, key): value}: GothicRendererSettings::SetDefault (D3D11) / ApplyDx12Defaults (D3D12, Vulkan)
+API_LIGHT_DEFAULTS = {
+    True: {('Shadows', 'ShadowStrength'): '0.4', ('General', 'SunLightStrength'): '1.5'},
+    False: {('Shadows', 'ShadowStrength'): '0.15', ('General', 'SunLightStrength'): '2'},
+}
+
+
 class Game:
     def __init__(self, game='g2', run_name=None, sound=False, title=None):
         env = 'G2_SYSTEM_PATH' if game == 'g2' else 'G1_SYSTEM_PATH'
@@ -162,6 +169,11 @@ class Game:
         _ini_set(self.ini, 'General', 'AllowNumpadKeys', 1)
         if api:
             _ini_set(self.ini, 'Display', 'GraphicsAPI', api)
+            # Both renderers share these keys but default differently (SetDefault vs ApplyDx12Defaults): pin each
+            # API's own default so an ini last saved by the other one doesn't skew the picture. --set still wins.
+            if not os.environ.get('GD3D11_AUTO_KEEP_INI_LIGHT'):
+                for (sec, key), v in API_LIGHT_DEFAULTS[api.upper() == 'D3D11'].items():
+                    _ini_set(self.ini, sec, key, v)
         for item in overrides:
             sk, v = item.split('=', 1)
             sec, key = sk.split('.', 1)
