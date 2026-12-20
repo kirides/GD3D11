@@ -28,7 +28,8 @@ cbuffer SnowShellCB : register( b0 )
     uint   LightIndex;        // the height map's baked light (SRV)
     float4x4 ShellRainViewProj;
     uint   PressTempUav, PressTempSrv, PressUav;   // prints and trenches, smoothed (PRESS_N^2 at the height map's texels)
-    uint   ShellPad;
+    uint   GridUav;           // the grid's vertex records (include/SnowField.hlsl SNOW_GRID_RECORDS)
+    uint   SnowSrv, PressSrv; // the final field and the press map, read by CSGrid
 };
 
 #define SHELL_STRIDE   16u       // float3 position, float baked light
@@ -264,4 +265,24 @@ void CSPressY( uint2 t : SV_DispatchThreadID )
     Texture2D<float> src = GD_HEAP( PressTempSrv );
     RWTexture2D<float> dst = GD_HEAP( PressUav );
     dst[t] = SnowPressDown( src, t );
+}
+
+// The grid's vertices, once per frame, for every pass that draws the sheet (World.hlsl VSSnowField)
+#define SNOW_FIELD_GRID
+#define SNOW_GRID_FIELD GD_HEAP( SnowSrv )
+#define SNOW_GRID_PRESS_MAP GD_HEAP( PressSrv )
+#define SNOW_GRID_ORIGIN FieldOrigin
+#define SNOW_GRID_CAM ShellCam
+#include "../include/SnowField.hlsl"
+
+[numthreads( 64, 1, 1 )]
+void CSGrid( uint r : SV_DispatchThreadID )
+{
+    if ( r >= SNOW_GRID_RECORDS ) return;
+    float4 r0, r1, r2;
+    SnowGridBuildVertex( r, r0, r1, r2 );
+    RWByteAddressBuffer records = GD_HEAP( GridUav );
+    records.Store4( r * SNOW_GRID_STRIDE, asuint( r0 ) );
+    records.Store4( r * SNOW_GRID_STRIDE + 16u, asuint( r1 ) );
+    records.Store4( r * SNOW_GRID_STRIDE + 32u, asuint( r2 ) );
 }

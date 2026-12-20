@@ -365,13 +365,11 @@ float4 PSMainOpaque( VS_OUT i ) : SV_TARGET
     return float4( ShadeWorld( i, WorldQuadGrad( i ), false ).rgb, g_WorldGiBounceWeight );
 }
 
-// Snow field grid (SnowShell.hlsl): b6 = field SRV (surface, depth, light), press map SRV, field min x (asuint), min z.
+// Snow field grid (SnowShell.hlsl): b6 = the grid's vertex records (raw SRV, built by CSGrid for this camera).
 // VSSnowHeight draws the world into the height map.
-#define SNOW_FIELD_GRID
-#define SNOW_GRID_FIELD GD_HEAP( MatNormalIndex )
-#define SNOW_GRID_PRESS_MAP GD_HEAP( MatOrmIndex )
-#define SNOW_GRID_ORIGIN float2( asfloat( MatDiffuseIndex ), MatNormalStrength )
-#define SNOW_GRID_CAM CamPosWS
+#define SNOW_FIELD_GRID_DRAW
+uint4 SnowGridLoad4( uint a ) { ByteAddressBuffer records = GD_HEAP( MatNormalIndex ); return records.Load4( a ); }
+#define SNOW_GRID_LOAD4( a ) SnowGridLoad4( a )
 #include "../include/SnowField.hlsl"
 
 struct VS_SNOW_HEIGHT { float4 clip : SV_POSITION; float light : TEXCOORD0; };

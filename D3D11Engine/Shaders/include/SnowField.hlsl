@@ -185,8 +185,8 @@ float SnowPressDown( Texture2D<float> src, uint2 t )
 }
 #endif // SNOW_FIELD_COMPUTE
 
-// The grid's sizes: with SNOW_FIELD_DEFINES or SNOW_FIELD_GRID
-#if ( defined( SNOW_FIELD_DEFINES ) || defined( SNOW_FIELD_GRID ) ) && !defined( SNOW_GRID_DEFINES_DONE )
+// The grid's sizes: with SNOW_FIELD_DEFINES, SNOW_FIELD_GRID or SNOW_FIELD_GRID_DRAW
+#if ( defined( SNOW_FIELD_DEFINES ) || defined( SNOW_FIELD_GRID ) || defined( SNOW_FIELD_GRID_DRAW ) ) && !defined( SNOW_GRID_DEFINES_DONE )
 #define SNOW_GRID_DEFINES_DONE
 #define SNOW_FIELD_N      512
 #define SNOW_HEIGHT_N     1024
@@ -201,12 +201,16 @@ float SnowPressDown( Texture2D<float> src, uint2 t )
 #define SNOW_PRESS_N      256      // SnowShell.hlsl PRESS_N, PRESS_BASE
 #define SNOW_PRESS_BASE   384
 #define SNOW_GRID_VERTICES ( SNOW_GRID_LEVELS * SNOW_GRID_N * SNOW_GRID_N * 6 )
+#define SNOW_GRID_VN      ( SNOW_GRID_N + 1 )   // lattice points a side per level
+#define SNOW_GRID_RECORDS ( SNOW_GRID_LEVELS * SNOW_GRID_VN * SNOW_GRID_VN )
+#define SNOW_GRID_STRIDE  48u
 #endif
 
 #if defined( SNOW_FIELD_GRID ) && !defined( SNOW_FIELD_GRID_DONE )
 #define SNOW_FIELD_GRID_DONE
-// The grid over the field. Before this include: SNOW_GRID_FIELD (Texture2D<float4>: surface, depth, light),
-// SNOW_GRID_PRESS_MAP (Texture2D<float>), SNOW_GRID_ORIGIN (float2: the field's minimum x, z), SNOW_GRID_CAM (float3).
+// Building the grid's vertex records over the field. Before this include: SNOW_GRID_FIELD (Texture2D<float4>: surface,
+// depth, light), SNOW_GRID_PRESS_MAP (Texture2D<float>), SNOW_GRID_ORIGIN (float2: the field's minimum x, z),
+// SNOW_GRID_CAM (float3).
 
 // x = surface height, y = depth, z = 1 where the field has a surface: bilinear over the texels that have one, none
 // where those texels sit at different levels
@@ -260,25 +264,25 @@ float3 SnowGridAt( float2 xz )
     return float3( s.x - SNOW_GRID_SINK + SnowGridPress( xz, s.y ), s.y, s.z );
 }
 
-// Grid vertex vid (SNOW_GRID_VERTICES): the sheet's position, normal, depth and the baked light below. False: the
-// vertex drops out (its quad has no sheet, or spans a step).
-bool SnowGridVertex( uint vid, out float3 wpos, out float3 wnrm, out float depth, out float light )
+// The grid's vertices are computed once per frame (SnowGridBuildVertex, one thread per lattice point of each level) into
+// a buffer of SNOW_GRID_RECORDS records; every pass that draws the sheet reads them (SnowGridVertex below).
+// Record (SNOW_GRID_STRIDE bytes): float4( position, depth; < 0: drops out ), float4( normal, baked light ),
+// float4( ground under the field here, the field's depth here; < 0: no field, 0, 0 ).
+float2 SnowGridLatticeXZ( uint level, int2 vi, out float cell )
 {
-    static const uint2 kCorner[6] = { uint2( 0, 0 ), uint2( 1, 0 ), uint2( 0, 1 ), uint2( 0, 1 ), uint2( 1, 0 ), uint2( 1, 1 ) };
-    const uint perLevel = SNOW_GRID_N * SNOW_GRID_N * 6u;
-    const uint level = vid / perLevel;
-    const uint q = ( vid % perLevel ) / 6u;
-    const int2 qi = int2( q % SNOW_GRID_N, q / SNOW_GRID_N );
-    const int2 vi = qi + int2( kCorner[vid % 6u] );
-    const float cell = SNOW_GRID_CELL * float( 1u << level );
+    cell = SNOW_GRID_CELL * float( 1u << level );
     const float2 centre = round( SNOW_GRID_CAM.xz / ( 2.0 * cell ) ) * ( 2.0 * cell );   // on the next level's lattice
-    const float halfN = SNOW_GRID_N * 0.5;
-    const float2 xz = centre + ( float2( vi ) - halfN ) * cell;
+    return centre + ( float2( vi ) - SNOW_GRID_N * 0.5 ) * cell;
+}
 
-    // The finer level covers the middle quarter: its quads drop out here
-    const float2 inner = round( SNOW_GRID_CAM.xz / cell ) * cell;
-    const float2 qMin = centre + ( float2( qi ) - halfN ) * cell;
-    bool keep = level == 0u || any( qMin < inner - halfN * 0.5 * cell ) || any( qMin + cell > inner + halfN * 0.5 * cell );
+// Record r: three float4s
+void SnowGridBuildVertex( uint r, out float4 r0, out float4 r1, out float4 r2 )
+{
+    const uint level = r / ( SNOW_GRID_VN * SNOW_GRID_VN );
+    const uint rest = r % ( SNOW_GRID_VN * SNOW_GRID_VN );
+    const int2 vi = int2( rest % SNOW_GRID_VN, rest / SNOW_GRID_VN );
+    float cell;
+    const float2 xz = SnowGridLatticeXZ( level, vi, cell );
 
     // The field at this vertex and its eight neighbours one cell away. Ground (surface - depth) steps beyond the
     // terrain's own slope mark a wall, an eave or a cliff edge.
@@ -288,17 +292,6 @@ bool SnowGridVertex( uint vid, out float3 wpos, out float3 wnrm, out float depth
     bool edge = false;
     [unroll] for ( int m = 0; m < 9; ++m )
         edge = edge || g[m].z <= 0.0 || abs( ( g[m].x - g[m].y ) - ( g[4].x - g[4].y ) ) > stepMax;
-    // This vertex's quad spans the neighbours at -corner .. 1 - corner: across a step it drops out (no curtain)
-    const int2 c = int2( kCorner[vid % 6u] );
-    float quadDepth = 0.0;
-    [unroll] for ( int j = 0; j < 4; ++j )
-    {
-        const int2 o2 = int2( j & 1, j >> 1 ) - c + 1;
-        const float3 f = g[o2.y * 3 + o2.x];
-        keep = keep && f.z > 0.0 && abs( ( f.x - f.y ) - ( g[4].x - g[4].y ) ) <= stepMax;
-        quadDepth = max( quadDepth, f.y );
-    }
-    keep = keep && quadDepth > 0.5;   // no snow under the quad: a sunk sheet could still poke through a curved slope
     // At such an edge the snow thins to nothing, so what remains ends at the ground instead of in a cell-sized tooth
     float3 h = g[4];
     if ( edge ) h = float3( h.x - h.y, 0.0, h.z );
@@ -317,21 +310,68 @@ bool SnowGridVertex( uint vid, out float3 wpos, out float3 wnrm, out float depth
                 h = float3( ( a.x + b.x ) * 0.5, ( a.y + b.y ) * 0.5, 1.0 );
         }
     }
-    keep = keep && h.z > 0.0;
-    wpos = float3( xz.x, h.x, xz.y );
-    depth = h.y;
+    r0 = float4( xz.x, h.x, xz.y, h.z > 0.0 ? h.y : -1.0 );
     // Normal from the field's slope over the neighbours that are on this side of any step (prints shade per pixel)
     const float c0 = g[4].x;
     const bool okL = g[3].z > 0.0 && abs( g[3].x - c0 ) <= stepMax, okR = g[5].z > 0.0 && abs( g[5].x - c0 ) <= stepMax;
     const bool okB = g[1].z > 0.0 && abs( g[1].x - c0 ) <= stepMax, okF = g[7].z > 0.0 && abs( g[7].x - c0 ) <= stepMax;
     const float dx = ( ( okR ? g[5].x : c0 ) - ( okL ? g[3].x : c0 ) ) / ( ( okR ? cell : 0.0 ) + ( okL ? cell : 0.0 ) + 1e-4 );
     const float dz = ( ( okF ? g[7].x : c0 ) - ( okB ? g[1].x : c0 ) ) / ( ( okF ? cell : 0.0 ) + ( okB ? cell : 0.0 ) + 1e-4 );
-    wnrm = normalize( float3( -dx, 1.0, -dz ) );
     // The baked vertex light of the surface below
     Texture2D<float4> field = SNOW_GRID_FIELD;
     const float2 origin = SNOW_GRID_ORIGIN;
     const int2 lt = clamp( int2( float2( xz.x - origin.x, origin.y + SNOW_FIELD_SIZE - xz.y ) * ( SNOW_FIELD_N / SNOW_FIELD_SIZE ) ), 0, SNOW_FIELD_N - 1 );
-    light = field.Load( int3( lt, 0 ) ).z;
-    return keep;
+    r1 = float4( normalize( float3( -dx, 1.0, -dz ) ), field.Load( int3( lt, 0 ) ).z );
+    r2 = float4( g[4].x - g[4].y, g[4].z > 0.0 ? g[4].y : -1.0, 0.0, 0.0 );
 }
 #endif // SNOW_FIELD_GRID
+
+#if defined( SNOW_FIELD_GRID_DRAW ) && !defined( SNOW_FIELD_GRID_DRAW_DONE )
+#define SNOW_FIELD_GRID_DRAW_DONE
+// Drawing the grid from the records. Before this include: SNOW_GRID_LOAD4( byteOffset ) (uint4 from the record buffer).
+
+uint SnowGridRecord( uint level, uint2 vi ) { return ( ( level * SNOW_GRID_VN + vi.y ) * SNOW_GRID_VN + vi.x ) * SNOW_GRID_STRIDE; }
+
+// Grid vertex vid (SNOW_GRID_VERTICES): the sheet's position, normal, depth and the baked light below. False: the
+// vertex drops out (its quad has no sheet, or spans a step).
+bool SnowGridVertex( uint vid, out float3 wpos, out float3 wnrm, out float depth, out float light )
+{
+    static const uint2 kCorner[6] = { uint2( 0, 0 ), uint2( 1, 0 ), uint2( 0, 1 ), uint2( 0, 1 ), uint2( 1, 0 ), uint2( 1, 1 ) };
+    const uint perLevel = SNOW_GRID_N * SNOW_GRID_N * 6u;
+    const uint level = vid / perLevel;
+    const uint q = ( vid % perLevel ) / 6u;
+    const uint2 qi = uint2( q % SNOW_GRID_N, q / SNOW_GRID_N );
+    const uint self = SnowGridRecord( level, qi + kCorner[vid % 6u] );
+    const float4 r0 = asfloat( SNOW_GRID_LOAD4( self ) );
+    const float4 r1 = asfloat( SNOW_GRID_LOAD4( self + 16u ) );
+    const float ground = asfloat( SNOW_GRID_LOAD4( self + 32u ) ).x;
+    wpos = r0.xyz;
+    depth = max( r0.w, 0.0 );
+    wnrm = r1.xyz;
+    light = r1.w;
+
+    // The quad's corners: where they lie, and whether its ground is level and under snow (no curtain across a step)
+    const float cell = SNOW_GRID_CELL * float( 1u << level );
+    const float stepMax = max( SNOW_FIELD_STEP, 2.0 * cell );
+    float2 qMin = 0.0;
+    bool keep = r0.w >= 0.0;
+    float quadDepth = 0.0;
+    [unroll] for ( uint j = 0; j < 4; ++j )
+    {
+        const uint at = SnowGridRecord( level, qi + uint2( j & 1u, j >> 1 ) );
+        const float2 f = asfloat( SNOW_GRID_LOAD4( at + 32u ).xy );
+        if ( j == 0u ) qMin = asfloat( SNOW_GRID_LOAD4( at ).xz );
+        keep = keep && f.y >= 0.0 && abs( f.x - ground ) <= stepMax;
+        quadDepth = max( quadDepth, f.y );
+    }
+    // The finer level covers the middle quarter (around its own centre): its quads drop out here
+    const float halfN = SNOW_GRID_N * 0.5;
+    if ( level > 0u )
+    {
+        const float2 inner = asfloat( SNOW_GRID_LOAD4( SnowGridRecord( level - 1u, uint2( 0, 0 ) ) ).xz ) + halfN * 0.5 * cell;
+        keep = keep && ( any( qMin < inner - halfN * 0.5 * cell ) || any( qMin + cell > inner + halfN * 0.5 * cell ) );
+    }
+    // No snow under the quad: a sunk sheet could still poke through a curved slope
+    return keep && quadDepth > 0.5;
+}
+#endif // SNOW_FIELD_GRID_DRAW

@@ -44,7 +44,7 @@ private:
     D3D12GraphicsEngine& E;
     Microsoft::WRL::ComPtr<Rhi::RootSignature> m_RootSig;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_ResetPso, m_SelectPso, m_FinalizePso, m_FieldPso, m_BlurXPso, m_BlurYPso, m_PressXPso, m_PressYPso,
-        m_ResetStatsPso;
+        m_ResetStatsPso, m_GridPso;
     // World.RootSig: height map, lit grid, prepass depth-only, prepass motion G-buffer, sun caster
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_HeightPso, m_DrawPso, m_DepthPso, m_GBufPso, m_CasterPso;
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_DrawSig;
@@ -59,6 +59,10 @@ private:
     UINT m_VertexSlot = UINT_MAX;
     bool m_BuffersFailed = false;
     bool m_InUav = true;   // m_Vertices / m_Args in UNORDERED_ACCESS, else read states
+    // The grid's vertex records (include/SnowField.hlsl), built once a frame for every pass that draws the sheet
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_Grid;
+    UINT m_GridSrv = UINT_MAX, m_GridUav = UINT_MAX;
+    bool m_GridInUav = true;
 
     // Height map (D32, topmost surface) + its baked light (R8), the field's raw/blurred (depth, valid) and the final
     // (surface, depth, light), and the smoothed press map (prints) around the camera.

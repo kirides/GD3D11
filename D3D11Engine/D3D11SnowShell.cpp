@@ -32,7 +32,8 @@ namespace {
     // the camera stays within a metre of the centre, well inside the press map (PRESS_BASE) and the coarsest grid level
     constexpr float kOriginSnap = 100.0f;
     constexpr float kTopSnap = 1000.0f;
-    constexpr UINT kGridCbSlot = 10;            // VS_SnowGrid.hlsl SnowGridCB: b0/b1 stay the callers' matrices
+    constexpr UINT kGridRecords = 4u * 129u * 129u;   // SNOW_GRID_RECORDS: a lattice point per level
+    constexpr UINT kGridStride = 48u;                 // SNOW_GRID_STRIDE
 
     // == CS_SnowField.hlsl SnowFieldCB
     struct alignas( 16 ) FieldCB {
@@ -50,15 +51,6 @@ namespace {
         DirectX::XMFLOAT4 heat[8];
     };
     static_assert( sizeof( FieldCB ) == 256, "CS_SnowField.hlsl SnowFieldCB" );
-
-    // == VS_SnowGrid.hlsl SnowGridCB
-    struct alignas( 16 ) GridCB {
-        float origin[2];
-        float pad0[2];
-        float cam[3];
-        float pad1;
-    };
-    static_assert( sizeof( GridCB ) == 32, "VS_SnowGrid.hlsl SnowGridCB" );
 
     bool StatsLog() { static const bool s = GpuDebug::CommandLineHas( "-SNOWFIELDLOG" ); return s; }
 
@@ -105,6 +97,7 @@ void D3D11SnowShell::Release() {
     m_LightRtv.Reset();
     m_HeightSrv.Reset(); m_LightSrv.Reset(); m_RawSrv.Reset(); m_TempSrv.Reset(); m_SnowSrv.Reset(); m_PressTempSrv.Reset(); m_PressSrv.Reset();
     m_RawUav.Reset(); m_TempUav.Reset(); m_SnowUav.Reset(); m_PressTempUav.Reset(); m_PressUav.Reset();
+    m_Grid.Reset(); m_GridSrv.Reset(); m_GridUav.Reset();
     for ( TimerFrameSlots& f : m_Timers ) f = TimerFrameSlots{};
     m_TimerOpen = false;
     m_Active = false;
@@ -155,6 +148,27 @@ bool D3D11SnowShell::CreateTextures( ID3D11Device* device ) {
             && srv( m_PressTemp.Get(), DXGI_FORMAT_R16_FLOAT, m_PressTempSrv ) && srv( m_Press.Get(), DXGI_FORMAT_R16_FLOAT, m_PressSrv )
             && uav( m_Raw.Get(), m_RawUav ) && uav( m_Temp.Get(), m_TempUav ) && uav( m_Snow.Get(), m_SnowUav )
             && uav( m_PressTemp.Get(), m_PressTempUav ) && uav( m_Press.Get(), m_PressUav );
+    }
+    if ( ok ) {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = kGridRecords * kGridStride;
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = kSrvUav;
+        bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.Format = DXGI_FORMAT_R32_TYPELESS;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+        sd.BufferEx.NumElements = bd.ByteWidth / 4;
+        sd.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+        D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+        ud.Format = DXGI_FORMAT_R32_TYPELESS;
+        ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        ud.Buffer.NumElements = bd.ByteWidth / 4;
+        ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+        ok = SUCCEEDED( device->CreateBuffer( &bd, nullptr, m_Grid.ReleaseAndGetAddressOf() ) )
+            && SUCCEEDED( device->CreateShaderResourceView( m_Grid.Get(), &sd, m_GridSrv.ReleaseAndGetAddressOf() ) )
+            && SUCCEEDED( device->CreateUnorderedAccessView( m_Grid.Get(), &ud, m_GridUav.ReleaseAndGetAddressOf() ) );
+        if ( ok ) SetDebugName( m_Grid.Get(), "SnowGridVertices" );
     }
     if ( !ok ) {
         Release();
@@ -231,7 +245,7 @@ void D3D11SnowShell::Build( D3D11GraphicsEngine& engine, const GothicRendererSet
     if ( settings.SnowGeometryDepth <= 0.0f || sn.SN_Cover <= 0.0f || !sn.SN_RainValid || !rainSrv || m_TexturesFailed ) return;
     auto& sm = engine.GetShaderManager();
     for ( CShaderID id : { CShaderID::CS_SnowFieldRaw, CShaderID::CS_SnowFieldBlurX, CShaderID::CS_SnowFieldBlurY,
-              CShaderID::CS_SnowPressX, CShaderID::CS_SnowPressY } ) {
+              CShaderID::CS_SnowPressX, CShaderID::CS_SnowPressY, CShaderID::CS_SnowGrid } ) {
         if ( !sm.GetCShader( id ) ) { Skipped( "compute shaders missing (see CS_SnowField.hlsl errors above)" ); return; }
     }
     if ( !sm.GetVShader( VShaderID::VS_SnowHeight ) || !sm.GetVShader( VShaderID::VS_SnowGrid ) || !sm.GetVShader( VShaderID::VS_SnowGridCaster )
@@ -285,24 +299,28 @@ void D3D11SnowShell::Build( D3D11GraphicsEngine& engine, const GothicRendererSet
     pool->BindCS( 0, pool->Allocate( &cb, sizeof( cb ) ) );
 
     ID3D11DeviceContext1* ctx = engine.GetContext().Get();
-    // t0 heights, t1 light, t2 rain map, t3 prints, t4 the field's (depth, ground), t5 the press map across
-    auto run = [&]( CShaderID id, ID3D11UnorderedAccessView* out, ID3D11ShaderResourceView* const ( &srvs )[6], UINT groups ) {
+    // t0 heights, t1 light, t2 rain map, t3 prints, t4 the field's (depth, ground), t5 the press map across,
+    // t6 the final field, t7 the press map
+    auto run = [&]( CShaderID id, ID3D11UnorderedAccessView* out, ID3D11ShaderResourceView* const ( &srvs )[8], UINT gx, UINT gy ) {
         ctx->CSSetUnorderedAccessViews( 0, 1, &out, nullptr );   // first: an SRV of the last pass's output may follow
-        ctx->CSSetShaderResources( 0, 6, srvs );
+        ctx->CSSetShaderResources( 0, 8, srvs );
         sm.GetCShader( id )->Apply();
-        ctx->Dispatch( groups, groups, 1 );   // D3D11 orders the writes before the next pass reads them
+        ctx->Dispatch( gx, gy, 1 );   // D3D11 orders the writes before the next pass reads them
     };
     ID3D11ShaderResourceView* print = cb.printValid ? printSrv : nullptr;
     const UINT fieldGroups = kFieldN / 8, pressGroups = kPressN / 8;
-    run( CShaderID::CS_SnowFieldRaw, m_RawUav.Get(), { m_HeightSrv.Get(), nullptr, rainSrv, nullptr, nullptr, nullptr }, fieldGroups );
-    run( CShaderID::CS_SnowFieldBlurX, m_TempUav.Get(), { nullptr, nullptr, nullptr, nullptr, m_RawSrv.Get(), nullptr }, fieldGroups );
-    run( CShaderID::CS_SnowFieldBlurY, m_SnowUav.Get(), { nullptr, m_LightSrv.Get(), nullptr, nullptr, m_TempSrv.Get(), nullptr }, fieldGroups );
-    run( CShaderID::CS_SnowPressX, m_PressTempUav.Get(), { m_HeightSrv.Get(), nullptr, nullptr, print, nullptr, nullptr }, pressGroups );
-    run( CShaderID::CS_SnowPressY, m_PressUav.Get(), { nullptr, nullptr, nullptr, nullptr, nullptr, m_PressTempSrv.Get() }, pressGroups );
+    run( CShaderID::CS_SnowFieldRaw, m_RawUav.Get(), { m_HeightSrv.Get(), nullptr, rainSrv }, fieldGroups, fieldGroups );
+    run( CShaderID::CS_SnowFieldBlurX, m_TempUav.Get(), { nullptr, nullptr, nullptr, nullptr, m_RawSrv.Get() }, fieldGroups, fieldGroups );
+    run( CShaderID::CS_SnowFieldBlurY, m_SnowUav.Get(), { nullptr, m_LightSrv.Get(), nullptr, nullptr, m_TempSrv.Get() }, fieldGroups, fieldGroups );
+    run( CShaderID::CS_SnowPressX, m_PressTempUav.Get(), { m_HeightSrv.Get(), nullptr, nullptr, print }, pressGroups, pressGroups );
+    run( CShaderID::CS_SnowPressY, m_PressUav.Get(), { nullptr, nullptr, nullptr, nullptr, nullptr, m_PressTempSrv.Get() }, pressGroups, pressGroups );
+    // The grid's vertices, once for the G-buffer pass and the cascades
+    run( CShaderID::CS_SnowGrid, m_GridUav.Get(), { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, m_SnowSrv.Get(), m_PressSrv.Get() },
+        ( kGridRecords + 63u ) / 64u, 1 );
     ID3D11UnorderedAccessView* nullUav = nullptr;
-    ID3D11ShaderResourceView* nullSrvs[6] = {};
+    ID3D11ShaderResourceView* nullSrvs[8] = {};
     ctx->CSSetUnorderedAccessViews( 0, 1, &nullUav, nullptr );
-    ctx->CSSetShaderResources( 0, 6, nullSrvs );
+    ctx->CSSetShaderResources( 0, 8, nullSrvs );
     ctx->CSSetShader( nullptr, nullptr, 0 );
     TimerEnd( engine );
     m_Active = true;
@@ -312,20 +330,15 @@ void D3D11SnowShell::BindGrid( D3D11GraphicsEngine& engine, bool caster ) {
     engine.SetActiveVertexShader( caster ? VShaderID::VS_SnowGridCaster : VShaderID::VS_SnowGrid );
     engine.GetActiveVS()->Apply();
     engine.SetupVS_ExConstantBuffer();   // b0: this pass's camera (a cascade's while the cascades draw)
-    GridCB g = {};
-    g.origin[0] = m_Origin[0];
-    g.origin[1] = m_Origin[1];
-    g.cam[0] = m_Cam.x; g.cam[1] = m_Cam.y; g.cam[2] = m_Cam.z;
-    engine.GetActiveVS()->UpdateBuffer( kGridCbSlot, &g, sizeof( g ) );
-    ID3D11ShaderResourceView* srvs[2] = { m_SnowSrv.Get(), m_PressSrv.Get() };
+    ID3D11ShaderResourceView* records = m_GridSrv.Get();
     ID3D11DeviceContext1* ctx = engine.GetContext().Get();
-    ctx->VSSetShaderResources( 0, 2, srvs );
+    ctx->VSSetShaderResources( 0, 1, &records );
     D3D11PipelineStateCache::SetPrimitiveTopology( ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 }
 
 void D3D11SnowShell::UnbindGrid( D3D11GraphicsEngine& engine ) {
-    ID3D11ShaderResourceView* none[2] = {};
-    engine.GetContext()->VSSetShaderResources( 0, 2, none );
+    ID3D11ShaderResourceView* none = nullptr;
+    engine.GetContext()->VSSetShaderResources( 0, 1, &none );
 }
 
 void D3D11SnowShell::DrawGBuffer( D3D11GraphicsEngine& engine ) {

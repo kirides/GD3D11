@@ -1,6 +1,7 @@
 // Snow as geometry on D3D11 (D3D11SnowShell.cpp): the snow depth field over the height map, the shared passes of
-// include/SnowField.hlsl (also D3D12's Shaders/D3D12/SnowShell.hlsl) on bound slots. One file, five entry points
-// picked by define: CS_SNOW_FIELD, CS_SNOW_BLUR_X, CS_SNOW_BLUR_Y, CS_SNOW_PRESS_X, CS_SNOW_PRESS_Y (ShaderRegistry.cpp).
+// include/SnowField.hlsl (also D3D12's Shaders/D3D12/SnowShell.hlsl) on bound slots. One file, six entry points
+// picked by define: CS_SNOW_FIELD, CS_SNOW_BLUR_X, CS_SNOW_BLUR_Y, CS_SNOW_PRESS_X, CS_SNOW_PRESS_Y and CS_SNOW_GRID
+// (the grid's vertex records, read by VS_SnowGrid.hlsl) (ShaderRegistry.cpp).
 
 #include <include/SnowSurface.hlsl>
 #include <include/SnowTracksCore.hlsl>   // StOpenSky
@@ -27,6 +28,8 @@ Texture2D<float> TX_RainMap : register( t2 );
 Texture2D<uint> TX_Prints : register( t3 );
 Texture2D<float2> TX_Field2 : register( t4 );   // raw / across-blurred field
 Texture2D<float> TX_PressTemp : register( t5 );
+Texture2D<float4> TX_Snow : register( t6 );     // the final field (surface, depth, light)
+Texture2D<float> TX_Press : register( t7 );     // the smoothed press map
 
 #define FieldStat( offset, hit )
 
@@ -80,5 +83,24 @@ RWTexture2D<float> OutPress : register( u0 );
 void CSMain( uint3 id : SV_DispatchThreadID )
 {
 	OutPress[id.xy] = SnowPressDown( TX_PressTemp, id.xy );
+}
+#elif CS_SNOW_GRID
+#define SNOW_FIELD_GRID
+#define SNOW_GRID_FIELD TX_Snow
+#define SNOW_GRID_PRESS_MAP TX_Press
+#define SNOW_GRID_ORIGIN FieldOrigin
+#define SNOW_GRID_CAM ShellCam
+#include <include/SnowField.hlsl>
+RWByteAddressBuffer OutGrid : register( u0 );
+[numthreads( 64, 1, 1 )]
+void CSMain( uint3 id : SV_DispatchThreadID )
+{
+	const uint r = id.x;
+	if ( r >= SNOW_GRID_RECORDS ) return;
+	float4 r0, r1, r2;
+	SnowGridBuildVertex( r, r0, r1, r2 );
+	OutGrid.Store4( r * SNOW_GRID_STRIDE, asuint( r0 ) );
+	OutGrid.Store4( r * SNOW_GRID_STRIDE + 16u, asuint( r1 ) );
+	OutGrid.Store4( r * SNOW_GRID_STRIDE + 32u, asuint( r2 ) );
 }
 #endif

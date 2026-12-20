@@ -55,6 +55,10 @@ private:
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> m_LightRtv;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_HeightSrv, m_LightSrv, m_RawSrv, m_TempSrv, m_SnowSrv, m_PressTempSrv, m_PressSrv;
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> m_RawUav, m_TempUav, m_SnowUav, m_PressTempUav, m_PressUav;
+    // The grid's vertex records (include/SnowField.hlsl), built once a frame for the G-buffer pass and the cascades
+    Microsoft::WRL::ComPtr<ID3D11Buffer> m_Grid;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_GridSrv;
+    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> m_GridUav;
     bool m_TexturesFailed = false;
     bool m_Active = false;
 

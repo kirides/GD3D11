@@ -1,6 +1,6 @@
-// Snow as geometry on D3D11 (D3D11SnowShell.cpp): the clipmap grid over the snow field, displaced by the shared
-// include/SnowField.hlsl (as D3D12's World.hlsl VSSnowField). SNOW_GRID_CASTER: position only, for the sun cascades.
-// Drawn without vertex buffers: SNOW_GRID_VERTICES vertices from SV_VertexID.
+// Snow as geometry on D3D11 (D3D11SnowShell.cpp): the clipmap grid over the snow field, from the vertex records
+// CS_SnowField.hlsl (CS_SNOW_GRID) built this frame (as D3D12's World.hlsl VSSnowField). SNOW_GRID_CASTER: position
+// only, for the sun cascades. Drawn without vertex buffers: SNOW_GRID_VERTICES vertices from SV_VertexID.
 
 #include "Globals_VS_ExConstants.h"
 
@@ -9,22 +9,10 @@ cbuffer Matrices_PerFrame : register( b0 )
 	VS_ExConstantBuffer_PerFrame frame;
 };
 
-cbuffer SnowGridCB : register( b10 )   // b1 stays the callers' per-instance matrices
-{
-	float2 SG_Origin;   // the field's minimum x, z
-	float2 SG_Pad0;
-	float3 SG_Cam;      // the camera the grid is centred on (the field's, not a cascade's)
-	float  SG_Pad1;
-};
+ByteAddressBuffer TX_SnowGrid : register( t0 );   // the vertex records (include/SnowField.hlsl SNOW_GRID_STRIDE)
 
-Texture2D<float4> TX_SnowField : register( t0 );   // (surface, depth, light)
-Texture2D<float> TX_SnowPress : register( t1 );
-
-#define SNOW_FIELD_GRID
-#define SNOW_GRID_FIELD TX_SnowField
-#define SNOW_GRID_PRESS_MAP TX_SnowPress
-#define SNOW_GRID_ORIGIN SG_Origin
-#define SNOW_GRID_CAM SG_Cam
+#define SNOW_FIELD_GRID_DRAW
+#define SNOW_GRID_LOAD4( a ) TX_SnowGrid.Load4( a )
 #include <include/SnowField.hlsl>
 
 #if SNOW_GRID_CASTER

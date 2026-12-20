@@ -570,6 +570,7 @@ void ShaderRegistry::Build() {
         Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowFieldBlurY>( "CS_SnowField.hlsl" ).with_macros( {{ "CS_SNOW_BLUR_Y", "1" }} ) );
         Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowPressX>( "CS_SnowField.hlsl" ).with_macros( {{ "CS_SNOW_PRESS_X", "1" }} ) );
         Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowPressY>( "CS_SnowField.hlsl" ).with_macros( {{ "CS_SNOW_PRESS_Y", "1" }} ) );
+        Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowGrid>( "CS_SnowField.hlsl" ).with_macros( {{ "CS_SNOW_GRID", "1" }} ) );
         Shaders.push_back( ShaderInfo::make<VShaderID::VS_SnowHeight>( "VS_SnowHeight.hlsl" ).with_layout( VERTEX_INPUT_LAYOUT_PACKED_EX ) );
         Shaders.push_back( ShaderInfo::make<PShaderID::PS_SnowHeight>( "PS_SnowHeight.hlsl" ) );
         Shaders.push_back( ShaderInfo::make<VShaderID::VS_SnowGrid>( "VS_SnowGrid.hlsl" ) );
