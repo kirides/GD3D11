@@ -54,10 +54,7 @@ WetSurface ApplySceneWeather( float3 wpos, float3 geomN, inout float3 N, inout f
     const float reach = SampleRainReach( wpos );
     float snow = 0.0;
 #if FEAT_SNOW
-    SnowPrint pr;
-    pr.trough = 0.0;
-    pr.rim = 0.0;
-    pr.grad = float2( 0.0, 0.0 );
+    SnowPrint pr = NoSnowPrint();
     [branch]
     if ( snowOn )
     {
