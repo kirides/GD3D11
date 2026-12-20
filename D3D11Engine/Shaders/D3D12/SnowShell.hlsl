@@ -33,7 +33,8 @@ cbuffer SnowShellCB : register( b0 )
     uint   CoarseUav, CoarseSrv;   // the coarse press map (COARSE_N^2 at 20 cm, the whole field)
 };
 
-#define SHELL_STRIDE   16u       // float3 position, float baked light
+#define SHELL_STRIDE   24u       // float3 position, uint baked light (8 bits) << 24 | alpha texture (24 bits), float2 uv
+#define SHELL_NO_ALPHA 0xFFFFFFu  // an opaque material: no alpha test
 
 struct WorldMesh
 {
@@ -62,6 +63,7 @@ struct WorldMaterial
 };
 #define WORLD_MESH_MAIN       1u
 #define WORLD_MATERIAL_ALPHA  1u
+#define WORLD_MATERIAL_READY  2u   // WorldCull.hlsl: its texture is resident
 
 StructuredBuffer<WorldMesh>     Meshes        : register( t0 );
 StructuredBuffer<WorldCluster>  Clusters      : register( t1 );
@@ -143,6 +145,11 @@ void CSSelect( uint gid : SV_GroupID, uint lane : SV_GroupIndex )
         FieldStat( 52, lane == 0 );
         if ( !OverField( mesh.Min, mesh.Max ) ) continue;
         FieldStat( 56, lane == 0 );
+        // Alpha-tested materials are alpha-tested in the height map too (World.hlsl PSSnowHeight), once their texture is in
+        // An alpha-tested mesh waits for its texture (whole, it would lay a slab over a leaf card)
+        const WorldMaterial mat = Materials[mesh.MaterialIndex];
+        if ( ( mat.Flags & WORLD_MATERIAL_ALPHA ) && !( ( mat.Flags & WORLD_MATERIAL_READY ) && mat.Diffuse < SHELL_NO_ALPHA ) ) continue;
+        const uint alphaTex = ( mat.Flags & WORLD_MATERIAL_ALPHA ) ? mat.Diffuse : SHELL_NO_ALPHA;
         for ( uint c = 0; c < mesh.ClusterCount; ++c )
         {
             const WorldCluster cl = Clusters[mesh.ClusterFirst + c];
@@ -155,6 +162,7 @@ void CSSelect( uint gid : SV_GroupID, uint lane : SV_GroupIndex )
                 const uint t = r * SHELL_GROUP + lane;
                 float3 p[3] = { 0.0.xxx, 0.0.xxx, 0.0.xxx };
                 float light[3] = { 0.0, 0.0, 0.0 };
+                float2 uv[3] = { 0.0.xx, 0.0.xx, 0.0.xx };
                 bool keep = false;
                 if ( t < tris )
                 {
@@ -166,6 +174,7 @@ void CSSelect( uint gid : SV_GroupID, uint lane : SV_GroupIndex )
                         p[k] = asfloat( WorldVertices.Load3( a ) );
                         nsum += OctDecode( UnpackSnorm2x16( WorldVertices.Load( a + 12u ) ) );
                         light[k] = float( ( WorldVertices.Load( a + 32u ) >> 8 ) & 0xffu ) / 255.0;
+                        uv[k] = asfloat( WorldVertices.Load2( a + 20u ) );
                     }
                     const float3 fn = cross( p[1] - p[0], p[2] - p[0] );
                     const float len = length( fn );
@@ -195,10 +204,15 @@ void CSSelect( uint gid : SV_GroupID, uint lane : SV_GroupIndex )
                 if ( at + count > ShellCapacity )
                 {
                     // Whatever of the range still fits becomes degenerate; CSFinalize clamps the count to the capacity
-                    for ( uint i = at; i < ShellCapacity; ++i ) ShellVertices.Store4( i * SHELL_STRIDE, 0u.xxxx );
+                    for ( uint i = at; i < ShellCapacity; ++i ) { ShellVertices.Store4( i * SHELL_STRIDE, 0u.xxxx ); ShellVertices.Store2( i * SHELL_STRIDE + 16u, 0u.xx ); }
                     continue;
                 }
-                [unroll] for ( int k = 0; k < 3; ++k ) ShellVertices.Store4( ( at + k ) * SHELL_STRIDE, asuint( float4( p[k], light[k] ) ) );
+                [unroll] for ( int k = 0; k < 3; ++k )
+                {
+                    const uint lightTex = ( uint( saturate( light[k] ) * 255.0 + 0.5 ) << 24 ) | alphaTex;
+                    ShellVertices.Store4( ( at + k ) * SHELL_STRIDE, uint4( asuint( p[k] ), lightTex ) );
+                    ShellVertices.Store2( ( at + k ) * SHELL_STRIDE + 16u, asuint( uv[k] ) );
+                }
             }
         }
     }

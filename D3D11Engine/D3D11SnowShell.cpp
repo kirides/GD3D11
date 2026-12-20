@@ -14,6 +14,9 @@
 #include "GothicGraphicsState.h"
 #include "WorldMeshSection.h"
 #include "zCMaterial.h"
+#include "zCTexture.h"
+#include "TextureHeaders.h"
+#include "D3D11Texture.h"
 #include "RHI/GpuDebug.h"
 #include <algorithm>
 #include <cmath>
@@ -217,19 +220,39 @@ void D3D11SnowShell::DrawHeightMap( D3D11GraphicsEngine& engine ) {
     engine.GetActivePS()->Apply();
     engine.BindWrappedWorldMeshPacked( wm );
     D3D11PipelineStateCache::SetPrimitiveTopology( ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
-    uint32_t draws = 0;
+    // Alpha-tested materials are alpha-tested here too (PS_SnowHeight; include/SnowField.hlsl SnowHeightAlphaKeep)
+    ConstantBufferPool* pool = engine.GetConstantBufferPool();
+    const uint32_t alphaOff[4] = { 0u, 0u, 0u, 0u }, alphaOn[4] = { 1u, 0u, 0u, 0u };
+    const ConstantBufferAllocation cbOff = pool->Allocate( alphaOff, sizeof( alphaOff ) ), cbOn = pool->Allocate( alphaOn, sizeof( alphaOn ) );
+    pool->BindPS( 0, cbOff );
+    ID3D11SamplerState* wrap = engine.GetLinearSamplerState();   // leaf UVs tile past 0..1
+    ctx->PSSetSamplers( 0, 1, &wrap );
+    bool alphaBound = false;
+    uint32_t draws = 0, waiting = 0;
     for ( auto& [x, row] : Engine::GAPI->GetWorldSections() ) {
         for ( auto& [y, section] : row ) {
             if ( !OverField( section.BoundingBox, m_Origin ) ) continue;
             for ( auto const& [key, mesh] : section.WorldMeshes ) {
                 if ( !mesh || mesh->Indices.empty() || !HoldsSnow( key ) ) continue;
                 if ( mesh->HasBoundingBox && !OverField( mesh->BoundingBox, m_Origin ) ) continue;
+                zCTexture* tex = key.Material->GetAniTexture();   // as D3D12 (D3D12Scene MaterialFor)
+                const bool alpha = tex && ( TextureHeaders::HasAlpha( tex ) || key.Material->HasAlphaTest() );
+                // An alpha-tested mesh waits for its texture (whole, it would lay a slab over a leaf card)
+                if ( alpha ) {
+                    tex->CacheIn( 0.6f );
+                    if ( !tex->IsReadyForDraw() || !tex->GetSurface()->GetEngineTexture() ) { ++waiting; continue; }
+                    ID3D11ShaderResourceView* srv = D3D11Texture::From( tex->GetSurface()->GetEngineTexture() )->GetShaderResourceView().Get();
+                    ctx->PSSetShaderResources( 0, 1, &srv );
+                }
+                if ( alpha != alphaBound ) { pool->BindPS( 0, alpha ? cbOn : cbOff ); alphaBound = alpha; }
                 engine.DrawVertexBufferIndexedUINT( nullptr, nullptr, static_cast<unsigned int>( mesh->Indices.size() ), mesh->BaseIndexLocation );
                 ++draws;
             }
         }
     }
     m_HeightMeshes = draws;
+    m_HeightWaiting = waiting;
+    m_HeightRetry = 30;
     ctx->OMSetRenderTargets( 0, nullptr, nullptr );
     engine.SetDefaultStates( true );
     engine.SetViewport( ViewportInfo( 0, 0, engine.GetResolution() ) );
@@ -272,7 +295,7 @@ void D3D11SnowShell::Build( D3D11GraphicsEngine& engine, const GothicRendererSet
     const float top = std::ceil( ( m_Cam.y + kHeightAbove ) / kTopSnap ) * kTopSnap;
     const size_t sections = Engine::GAPI->GetWorldSections().size();
     if ( !m_HeightValid || origin[0] != m_Origin[0] || origin[1] != m_Origin[1] || top != m_HeightTop
-        || m_HeightWorld != wm || m_HeightSectionCount != sections ) {
+        || m_HeightWorld != wm || m_HeightSectionCount != sections || ( m_HeightWaiting && --m_HeightRetry == 0 ) ) {
         m_Origin[0] = origin[0];
         m_Origin[1] = origin[1];
         m_HeightTop = top;
@@ -421,9 +444,9 @@ void D3D11SnowShell::TimerFrame( D3D11GraphicsEngine& engine ) {
             for ( uint32_t t = 0; t < kTimerCount; ++t ) m_TimerSum[t] += ms[t];
             if ( ++m_TimerSamples >= 120u ) {
                 const double n = m_TimerSamples;
-                Logging::Inf( "D3D11 snow geometry GPU ms/frame over {} frames: field {:.3f}, height map {:.3f} ({} redraws, {} meshes), "
+                Logging::Inf( "D3D11 snow geometry GPU ms/frame over {} frames: field {:.3f}, height map {:.3f} ({} redraws, {} meshes, {} waiting for textures), "
                     "G-buffer grid {:.3f}, casters {:.3f}", m_TimerSamples, m_TimerSum[kTimerBuild] / n, m_TimerSum[kTimerHeight] / n,
-                    m_HeightDraws, m_HeightMeshes, m_TimerSum[kTimerDraw] / n, m_TimerSum[kTimerCaster] / n );
+                    m_HeightDraws, m_HeightMeshes, m_HeightWaiting, m_TimerSum[kTimerDraw] / n, m_TimerSum[kTimerCaster] / n );
                 std::fill_n( m_TimerSum, kTimerCount, 0.0 );
                 m_TimerSamples = 0;
                 m_HeightDraws = 0;

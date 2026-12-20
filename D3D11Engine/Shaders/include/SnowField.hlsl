@@ -18,6 +18,28 @@
 #define COARSE_N       256u      // the coarse press map: the whole field at 20 cm (4 x 4 height texels each)
 #define COARSE_STEP    4u
 #define FIELD_STEP     30.0      // height steps inside a 10 cm texel beyond this: no snow surface there
+#define FIELD_FOLIAGE  30.0      // alpha-tested texels with a hole this near (world units) are foliage
+
+// The height map's alpha test for alpha-tested materials: a cut-out texel lets the surface below show through, and
+// so does the foliage of a leaf or branch card. Its leaves and twigs are too small for a 10 cm snow sheet (it built
+// grey slabs with stepped edges over the whole card); they keep the flat snow, which follows the alpha. A texel is
+// kept only with solid alpha all round it out to FIELD_FOLIAGE in the world (two rings of eight taps, stepped with
+// the UV's screen derivatives, at mip 0: a texture may not have its mips yet, and a coarser mip blurs the holes
+// between twigs shut). True inside a ground texture with a ragged edge, hardly ever among leaves and branches.
+// duvdx/duvdy: ddx/ddy of uv, taken in uniform control flow.
+bool SnowHeightAlphaKeep( Texture2D tex, SamplerState s, float2 uv, float2 duvdx, float2 duvdy )
+{
+    if ( tex.SampleLevel( s, uv, 0.0 ).a < 0.5 ) return false;
+    bool solid = true;
+    [unroll] for ( int k = 0; k < 16; ++k )
+    {
+        float2 d;
+        sincos( float( k ) * 0.785398 + ( k >= 8 ? 0.392699 : 0.0 ), d.y, d.x );
+        d *= ( k >= 8 ? 1.0 : 0.5 ) * FIELD_FOLIAGE / HEIGHT_TEXEL;
+        solid = solid && tex.SampleLevel( s, uv + duvdx * d.x + duvdy * d.y, 0.0 ).a >= 0.5;
+    }
+    return solid;
+}
 #endif
 
 #if defined( SNOW_FIELD_COMPUTE ) && !defined( SNOW_FIELD_COMPUTE_DONE )

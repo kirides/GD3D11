@@ -12,6 +12,7 @@ struct VS_INPUT
 {
 	float3 vPosition  : POSITION;
 	float2 vNormalOct : NORMAL;
+	float2 vTex1      : TEXCOORD0;
 	float4 vDiffuse   : DIFFUSE;
 };
 
@@ -20,6 +21,7 @@ struct VS_OUTPUT
 	float3 vWorldPos : TEXCOORD0;
 	float3 vNormal   : TEXCOORD1;
 	float  vLight    : TEXCOORD2;
+	float2 vTex1     : TEXCOORD3;
 	float4 vPosition : SV_POSITION;
 };
 
@@ -29,6 +31,7 @@ VS_OUTPUT VSMain( VS_INPUT i )
 	o.vWorldPos = i.vPosition;
 	o.vNormal = DecodeOctNormal( i.vNormalOct );
 	o.vLight = i.vDiffuse.y;
+	o.vTex1 = i.vTex1;
 	o.vPosition = mul( float4( i.vPosition, 1.0f ), SH_ViewProj );
 	return o;
 }

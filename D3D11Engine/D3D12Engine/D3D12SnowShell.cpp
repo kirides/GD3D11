@@ -22,8 +22,8 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
-    constexpr UINT kStride = 16;                // SnowShell.hlsl SHELL_STRIDE
-    constexpr UINT kCapacity = 3u * 200000u;    // vertices: 9.6 MB, the up-facing world triangles over the field
+    constexpr UINT kStride = 24;                // SnowShell.hlsl SHELL_STRIDE
+    constexpr UINT kCapacity = 3u * 200000u;    // vertices: 14.4 MB, the up-facing world triangles over the field
     constexpr UINT kGroups = 4096;              // CSSelect groups; each walks every kGroups-th mesh
     constexpr UINT kFieldN = 512;               // SnowShell.hlsl FIELD_N (10 cm texels)
     constexpr UINT kHeightN = 1024;             // HEIGHT_N (5 cm)

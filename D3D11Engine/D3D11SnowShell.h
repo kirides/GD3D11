@@ -70,6 +70,8 @@ private:
     const void* m_HeightWorld = nullptr;
     size_t m_HeightSectionCount = 0;
     uint32_t m_HeightMeshes = 0;
+    uint32_t m_HeightWaiting = 0;   // alpha-tested meshes left out until their texture is ready (redrawn for them)
+    uint32_t m_HeightRetry = 0;     // frames until that redraw
 
     struct TimerFrameSlots {
         Microsoft::WRL::ComPtr<ID3D11Query> disjoint[kTimerSlots], begin[kTimerSlots], end[kTimerSlots];

@@ -368,23 +368,36 @@ float4 PSMainOpaque( VS_OUT i ) : SV_TARGET
 // Snow field grid (SnowShell.hlsl): b6 = the grid's vertex records (raw SRV, built by CSGrid for this camera).
 // VSSnowHeight draws the world into the height map.
 #include "include/VisBuffer.hlsl"   // kVisKindSnow
+#define SNOW_FIELD_DEFINES   // SnowHeightAlphaKeep
 #define SNOW_FIELD_GRID_DRAW
 uint4 SnowGridLoad4( uint a ) { ByteAddressBuffer records = GD_HEAP( MatNormalIndex ); return records.Load4( a ); }
 #define SNOW_GRID_LOAD4( a ) SnowGridLoad4( a )
 #include "../include/SnowField.hlsl"
 
-struct VS_SNOW_HEIGHT { float4 clip : SV_POSITION; float light : TEXCOORD0; };
+struct VS_SNOW_HEIGHT { float4 clip : SV_POSITION; float light : TEXCOORD0; float2 uv : TEXCOORD1; nointerpolation uint tex : TEXCOORD2; };
 
+// SnowShell.hlsl SHELL_STRIDE records
 VS_SNOW_HEIGHT VSSnowHeight( uint vid : SV_VertexID )
 {
-    const float4 r = asfloat( WorldVb().Load4( vid * 16u ) );
+    const uint4 r = WorldVb().Load4( vid * 24u );
     VS_SNOW_HEIGHT o;
-    o.clip = mul( float4( r.xyz, 1.0 ), ViewProj );
-    o.light = r.w;
+    o.clip = mul( float4( asfloat( r.xyz ), 1.0 ), ViewProj );
+    o.light = float( r.w >> 24 ) / 255.0;
+    o.tex = r.w & 0xFFFFFFu;
+    o.uv = asfloat( WorldVb().Load2( vid * 24u + 16u ) );
     return o;
 }
 
-float PSSnowHeight( VS_SNOW_HEIGHT i ) : SV_Target { return i.light; }
+float PSSnowHeight( VS_SNOW_HEIGHT i ) : SV_Target
+{
+    const float2 duvdx = ddx( i.uv ), duvdy = ddy( i.uv );
+    [branch] if ( i.tex != 0xFFFFFFu )
+    {
+        Texture2D tex = GD_HEAP_NONUNIFORM( i.tex );
+        if ( !SnowHeightAlphaKeep( tex, smp, i.uv, duvdx, duvdy ) ) discard;
+    }
+    return i.light;
+}
 
 struct VS_SNOW { precise float4 clip : SV_POSITION; float3 wpos : TEXCOORD0; float3 wnrm : TEXCOORD1; float depth : TEXCOORD2;
                  float light : TEXCOORD3; float fogDist : TEXCOORD4; };
