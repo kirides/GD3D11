@@ -2106,7 +2106,6 @@ void WorldConverter::ExtractSkeletalMeshFromVob( zCModel* model, std::span<zCMes
             SkeletalMeshInfo* mi = new SkeletalMeshInfo;
             mi->Vertices = std::move(vertices);
             mi->Indices = std::move(indices);
-            mi->visual = s;
             mi->meshId = s_MeshManager->RecordMesh( m );
             mi->IndexClass = SkinIndexClassOf( mi->Indices );
 

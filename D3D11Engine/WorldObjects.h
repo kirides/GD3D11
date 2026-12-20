@@ -265,8 +265,6 @@ struct SkeletalMeshInfo {
     std::vector<ExSkelVertexStruct> Vertices;
     std::vector<VERTEX_INDEX> Indices;
 
-    /** Actual visual containing this */
-    zCMeshSoftSkin* visual = nullptr;
     uint16_t meshId = 0;
 
     /** Same value = same index list (content and count), whichever NPC's copy holds it: the modern renderer's
