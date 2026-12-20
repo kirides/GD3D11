@@ -28,6 +28,7 @@ namespace {
     constexpr UINT kFieldN = 512;               // SnowShell.hlsl FIELD_N (10 cm texels)
     constexpr UINT kHeightN = 1024;             // HEIGHT_N (5 cm)
     constexpr UINT kPressN = 256;               // PRESS_N
+    constexpr UINT kCoarseN = 256;              // COARSE_N: the whole field at 20 cm
     constexpr float kFieldSize = 5120.0f;       // FIELD_SIZE
     constexpr float kHeightAbove = 30000.0f;    // the height map sees this far above the camera
     constexpr float kHeightRange = 60000.0f;    // ...and down to this far below that
@@ -53,9 +54,9 @@ namespace {
         uint32_t HeightIndex, RawUav, RawSrv, TempUav, TempSrv, SnowUav, Stats, LightIndex;
         DirectX::XMFLOAT4X4 RainViewProj;
         uint32_t PressTempUav, PressTempSrv, PressUav, GridUav;
-        uint32_t SnowSrv, PressSrv;
+        uint32_t SnowSrv, PressSrv, CoarseUav, CoarseSrv;
     };
-    static_assert( sizeof( ShellCB ) == 42 * 4, "SnowShellCB" );
+    static_assert( sizeof( ShellCB ) == 44 * 4, "SnowShellCB" );
     enum : UINT { kRpConsts, kRpShadowCb, kRpMeshes, kRpClusters, kRpMaterials, kRpIndices, kRpVertices, kRpOut, kRpArgs };
     static_assert( kCapacity % 3 == 0, "whole triangles" );
     bool StatsLog() { static const bool s = GpuDebug::CommandLineHas( "-SNOWFIELDLOG" ); return s; }
@@ -107,9 +108,9 @@ bool D3D12SnowShell::EnsurePipelines() {
         return false;
     }
     static const char* const kCompute[] = { "CSReset", "CSSelect", "CSFinalize", "CSField", "CSBlurX", "CSBlurY", "CSPressX", "CSPressY",
-        "CSResetStats", "CSGrid" };
-    ComPtr<ID3DBlob> cs[10];
-    for ( UINT i = 0; i < 10; ++i ) {
+        "CSResetStats", "CSGrid", "CSPressCoarse" };
+    ComPtr<ID3DBlob> cs[11];
+    for ( UINT i = 0; i < 11; ++i ) {
         if ( !E.m_ShaderBackend.CompileFromFile( "SnowShell.hlsl", kCompute[i], "cs_6_6", cs[i].GetAddressOf() ) ) {
             Logging::Wrn( "D3D12 snow geometry: SnowShell.hlsl failed to compile; the snow stays flat." );
             return false;
@@ -137,13 +138,14 @@ bool D3D12SnowShell::EnsurePipelines() {
         { cs[7].Get(), "SnowShell.hlsl:CSPressY", D3D12_SHADER_VISIBILITY_ALL },
         { cs[8].Get(), "SnowShell.hlsl:CSResetStats", D3D12_SHADER_VISIBILITY_ALL },
         { cs[9].Get(), "SnowShell.hlsl:CSGrid", D3D12_SHADER_VISIBILITY_ALL },
+        { cs[10].Get(), "SnowShell.hlsl:CSPressCoarse", D3D12_SHADER_VISIBILITY_ALL },
     } );
     Rhi::ComputePipelineStateDesc cdesc = {};
     cdesc.pRootSignature = rs.Get();
     bool ok = true;
     ComPtr<Rhi::PipelineState>* const computeOut[] = { &m_ResetPso, &m_SelectPso, &m_FinalizePso, &m_FieldPso, &m_BlurXPso, &m_BlurYPso,
-        &m_PressXPso, &m_PressYPso, &m_ResetStatsPso, &m_GridPso };
-    for ( UINT i = 0; i < 10; ++i ) {
+        &m_PressXPso, &m_PressYPso, &m_ResetStatsPso, &m_GridPso, &m_CoarsePso };
+    for ( UINT i = 0; i < 11; ++i ) {
         cdesc.CS = { cs[i]->GetBufferPointer(), cs[i]->GetBufferSize() };
         ok = ok && SUCCEEDED( device->CreateComputePipelineState( &cdesc, computeOut[i]->ReleaseAndGetAddressOf() ) );
     }
@@ -325,12 +327,13 @@ void D3D12SnowShell::LogOverflow() {
 }
 
 bool D3D12SnowShell::EnsureTextures() {
-    if ( m_Press ) return true;
+    if ( m_Press && m_Coarse ) return true;
     if ( m_TexturesFailed ) return false;
     m_TexturesFailed = true;
     Rhi::Device* device = E.GetRhi();
     auto fail = [&]( const char* what ) {
         m_Height.Reset(); m_Light.Reset(); m_Raw.Reset(); m_Temp.Reset(); m_Snow.Reset(); m_PressTemp.Reset(); m_Press.Reset();
+        m_Coarse.Reset();
         Logging::Wrn( "D3D12 snow geometry: {} failed; the snow stays flat.", what );
         return false;
     };
@@ -360,7 +363,8 @@ bool D3D12SnowShell::EnsureTextures() {
         || !texture( kFieldN, DXGI_FORMAT_R32G32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, L"SnowFieldTemp", m_Temp )
         || !texture( kFieldN, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, L"SnowField", m_Snow )
         || !texture( kPressN, DXGI_FORMAT_R16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, L"SnowPressTemp", m_PressTemp )
-        || !texture( kPressN, DXGI_FORMAT_R16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, L"SnowPress", m_Press ) )
+        || !texture( kPressN, DXGI_FORMAT_R16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, L"SnowPress", m_Press )
+        || !texture( kCoarseN, DXGI_FORMAT_R16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, L"SnowPressCoarse", m_Coarse ) )
         return fail( "texture creation" );
     if ( !m_DsvHeap ) {
         D3D12_DESCRIPTOR_HEAP_DESC hd = {};
@@ -372,7 +376,7 @@ bool D3D12SnowShell::EnsureTextures() {
     }
     // Slots are kept for the engine's lifetime
     for ( UINT* slot : { &m_HeightSrv, &m_LightSrv, &m_RawSrv, &m_TempSrv, &m_SnowSrv, &m_RawUav, &m_TempUav, &m_SnowUav,
-              &m_PressTempSrv, &m_PressTempUav, &m_PressSrv, &m_PressUav } ) {
+              &m_PressTempSrv, &m_PressTempUav, &m_PressSrv, &m_PressUav, &m_CoarseSrv, &m_CoarseUav } ) {
         if ( *slot == UINT_MAX ) *slot = E.AllocateSrvSlot();
         if ( *slot == UINT_MAX ) return fail( "descriptor allocation" );
     }
@@ -411,6 +415,8 @@ bool D3D12SnowShell::EnsureTextures() {
     uav( m_Snow.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, m_SnowUav );
     uav( m_PressTemp.Get(), DXGI_FORMAT_R16_FLOAT, m_PressTempUav );
     uav( m_Press.Get(), DXGI_FORMAT_R16_FLOAT, m_PressUav );
+    srv( m_Coarse.Get(), DXGI_FORMAT_R16_FLOAT, m_CoarseSrv );
+    uav( m_Coarse.Get(), DXGI_FORMAT_R16_FLOAT, m_CoarseUav );
     m_HeightReadable = m_FieldReadable = false;
     m_SelectValid = false;
     m_TexturesFailed = false;
@@ -473,6 +479,8 @@ void D3D12SnowShell::Build() {
     cb.GridUav = m_GridUav;
     cb.SnowSrv = m_SnowSrv;
     cb.PressSrv = m_PressSrv;
+    cb.CoarseUav = m_CoarseUav;
+    cb.CoarseSrv = m_CoarseSrv;
 
     // The triangle selection and the height map only when the field moved or the world changed
     const bool reselect = !m_SelectValid || m_SelectOrigin[0] != m_Origin[0] || m_SelectOrigin[1] != m_Origin[1]
@@ -504,6 +512,7 @@ void D3D12SnowShell::Build() {
             { m_Snow.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS },
             { m_PressTemp.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS },
             { m_Press.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS },
+            { m_Coarse.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS },
         } );
         m_FieldReadable = false;
     }
@@ -603,8 +612,11 @@ void D3D12SnowShell::Build() {
     cmd->TransitionBarrier( m_PressTemp.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead );
     cmd->SetPipelineState( m_PressYPso.Get() );
     cmd->Dispatch( pressGroups, pressGroups, 1 );
+    cmd->SetPipelineState( m_CoarsePso.Get() );
+    cmd->Dispatch( kCoarseN / 8, kCoarseN / 8, 1 );
     cmd->TransitionBarriers( {
         { m_Press.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead },
+        { m_Coarse.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead },
         { m_Snow.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead },
     } );
     m_FieldReadable = true;

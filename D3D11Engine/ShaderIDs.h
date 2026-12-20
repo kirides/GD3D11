@@ -192,6 +192,7 @@ enum class CShaderID : size_t {
     CS_SnowFieldBlurY,
     CS_SnowPressX,
     CS_SnowPressY,
+    CS_SnowPressCoarse,
     CS_SnowGrid,
     COUNT
 };

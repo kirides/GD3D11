@@ -30,6 +30,7 @@ cbuffer SnowShellCB : register( b0 )
     uint   PressTempUav, PressTempSrv, PressUav;   // prints and trenches, smoothed (PRESS_N^2 at the height map's texels)
     uint   GridUav;           // the grid's vertex records (include/SnowField.hlsl SNOW_GRID_RECORDS)
     uint   SnowSrv, PressSrv; // the final field and the press map, read by CSGrid
+    uint   CoarseUav, CoarseSrv;   // the coarse press map (COARSE_N^2 at 20 cm, the whole field)
 };
 
 #define SHELL_STRIDE   16u       // float3 position, float baked light
@@ -267,10 +268,19 @@ void CSPressY( uint2 t : SV_DispatchThreadID )
     dst[t] = SnowPressDown( src, t );
 }
 
+[numthreads( 8, 8, 1 )]
+void CSPressCoarse( uint2 t : SV_DispatchThreadID )
+{
+    Texture2D<float> heights = GD_HEAP( HeightIndex );
+    RWTexture2D<float> dst = GD_HEAP( CoarseUav );
+    dst[t] = SnowPressCoarse( heights, t );
+}
+
 // The grid's vertices, once per frame, for every pass that draws the sheet (World.hlsl VSSnowField)
 #define SNOW_FIELD_GRID
 #define SNOW_GRID_FIELD GD_HEAP( SnowSrv )
 #define SNOW_GRID_PRESS_MAP GD_HEAP( PressSrv )
+#define SNOW_GRID_PRESS_COARSE GD_HEAP( CoarseSrv )
 #define SNOW_GRID_ORIGIN FieldOrigin
 #define SNOW_GRID_CAM ShellCam
 #include "../include/SnowField.hlsl"

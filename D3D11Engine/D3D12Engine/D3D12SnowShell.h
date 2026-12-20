@@ -48,7 +48,7 @@ private:
     D3D12GraphicsEngine& E;
     Microsoft::WRL::ComPtr<Rhi::RootSignature> m_RootSig;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_ResetPso, m_SelectPso, m_FinalizePso, m_FieldPso, m_BlurXPso, m_BlurYPso, m_PressXPso, m_PressYPso,
-        m_ResetStatsPso, m_GridPso;
+        m_ResetStatsPso, m_GridPso, m_CoarsePso;
     // World.RootSig: height map, lit grid, prepass depth-only, prepass motion G-buffer, sun caster
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_HeightPso, m_DrawPso, m_DepthPso, m_GBufPso, m_CasterPso;
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_DrawSig;
@@ -72,11 +72,12 @@ private:
 
     // Height map (D32, topmost surface) + its baked light (R8), the field's raw/blurred (depth, valid) and the final
     // (surface, depth, light), and the smoothed press map (prints) around the camera.
-    Microsoft::WRL::ComPtr<Rhi::Resource> m_Height, m_Light, m_Raw, m_Temp, m_Snow, m_PressTemp, m_Press;
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_Height, m_Light, m_Raw, m_Temp, m_Snow, m_PressTemp, m_Press, m_Coarse;
     Microsoft::WRL::ComPtr<Rhi::DescriptorHeap> m_DsvHeap, m_RtvHeap;
     UINT m_HeightSrv = UINT_MAX, m_LightSrv = UINT_MAX, m_RawSrv = UINT_MAX, m_TempSrv = UINT_MAX, m_SnowSrv = UINT_MAX;
     UINT m_RawUav = UINT_MAX, m_TempUav = UINT_MAX, m_SnowUav = UINT_MAX;
     UINT m_PressTempSrv = UINT_MAX, m_PressTempUav = UINT_MAX, m_PressSrv = UINT_MAX, m_PressUav = UINT_MAX;
+    UINT m_CoarseSrv = UINT_MAX, m_CoarseUav = UINT_MAX;
     bool m_TexturesFailed = false;
     bool m_HeightReadable = false;   // m_Height / m_Light in shader-read states, else DEPTH_WRITE / RENDER_TARGET
     bool m_FieldReadable = false;    // m_Raw / m_Temp / m_Snow / m_Press* in shader-read states, else UNORDERED_ACCESS

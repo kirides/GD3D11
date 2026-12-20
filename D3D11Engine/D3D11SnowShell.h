@@ -50,11 +50,11 @@ private:
 
     // Height map (D32, topmost surface) + its baked light (R8), the field's raw/across-blurred (depth, ground) and the
     // final (surface, depth, light), and the smoothed press map (prints) around the camera
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_Height, m_Light, m_Raw, m_Temp, m_Snow, m_PressTemp, m_Press;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_Height, m_Light, m_Raw, m_Temp, m_Snow, m_PressTemp, m_Press, m_Coarse;
     Microsoft::WRL::ComPtr<ID3D11DepthStencilView> m_HeightDsv;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> m_LightRtv;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_HeightSrv, m_LightSrv, m_RawSrv, m_TempSrv, m_SnowSrv, m_PressTempSrv, m_PressSrv;
-    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> m_RawUav, m_TempUav, m_SnowUav, m_PressTempUav, m_PressUav;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_HeightSrv, m_LightSrv, m_RawSrv, m_TempSrv, m_SnowSrv, m_PressTempSrv, m_PressSrv, m_CoarseSrv;
+    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> m_RawUav, m_TempUav, m_SnowUav, m_PressTempUav, m_PressUav, m_CoarseUav;
     // The grid's vertex records (include/SnowField.hlsl), built once a frame for the G-buffer pass and the cascades
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_Grid;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_GridSrv;

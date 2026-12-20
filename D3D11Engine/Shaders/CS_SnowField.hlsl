@@ -1,6 +1,6 @@
 // Snow as geometry on D3D11 (D3D11SnowShell.cpp): the snow depth field over the height map, the shared passes of
-// include/SnowField.hlsl (also D3D12's Shaders/D3D12/SnowShell.hlsl) on bound slots. One file, six entry points
-// picked by define: CS_SNOW_FIELD, CS_SNOW_BLUR_X, CS_SNOW_BLUR_Y, CS_SNOW_PRESS_X, CS_SNOW_PRESS_Y and CS_SNOW_GRID
+// include/SnowField.hlsl (also D3D12's Shaders/D3D12/SnowShell.hlsl) on bound slots. One file, seven entry points
+// picked by define: CS_SNOW_FIELD, CS_SNOW_BLUR_X, CS_SNOW_BLUR_Y, CS_SNOW_PRESS_X, CS_SNOW_PRESS_Y, CS_SNOW_PRESS_COARSE and CS_SNOW_GRID
 // (the grid's vertex records, read by VS_SnowGrid.hlsl) (ShaderRegistry.cpp).
 
 #include <include/SnowSurface.hlsl>
@@ -30,6 +30,7 @@ Texture2D<float2> TX_Field2 : register( t4 );   // raw / across-blurred field
 Texture2D<float> TX_PressTemp : register( t5 );
 Texture2D<float4> TX_Snow : register( t6 );     // the final field (surface, depth, light)
 Texture2D<float> TX_Press : register( t7 );     // the smoothed press map
+Texture2D<float> TX_PressCoarse : register( t8 );   // the coarse press map
 
 #define FieldStat( offset, hit )
 
@@ -84,10 +85,18 @@ void CSMain( uint3 id : SV_DispatchThreadID )
 {
 	OutPress[id.xy] = SnowPressDown( TX_PressTemp, id.xy );
 }
+#elif CS_SNOW_PRESS_COARSE
+RWTexture2D<float> OutPress : register( u0 );
+[numthreads( 8, 8, 1 )]
+void CSMain( uint3 id : SV_DispatchThreadID )
+{
+	OutPress[id.xy] = SnowPressCoarse( TX_Heights, id.xy );
+}
 #elif CS_SNOW_GRID
 #define SNOW_FIELD_GRID
 #define SNOW_GRID_FIELD TX_Snow
 #define SNOW_GRID_PRESS_MAP TX_Press
+#define SNOW_GRID_PRESS_COARSE TX_PressCoarse
 #define SNOW_GRID_ORIGIN FieldOrigin
 #define SNOW_GRID_CAM ShellCam
 #include <include/SnowField.hlsl>

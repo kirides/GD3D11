@@ -13,7 +13,8 @@
 static const float3 SNOW_ALBEDO        = float3( 0.80, 0.83, 0.88 );   // linear; slightly blue-white
 static const float  SNOW_ROUGHNESS     = 0.80;
 static const float  SNOW_PRINT_ROUGH    = 0.55;   // a print's floor: compacted, smoother than loose snow
-static const float  SNOW_PRINT_RANGE    = 3000.0; // prints are not looked up beyond this distance (the map spans +-25 m)
+static const float  SNOW_PRINT_RANGE    = 3000.0; // prints fade out toward this distance (the map spans +-25 m) ...
+static const float  SNOW_PRINT_FADE     = 2200.0; // ... from this one, so a far trench never pops
 
 // Drift relief: the blanket is shaded as a soft height field of two value-noise octaves (world units), so a closed cover
 // reads as rounded, wind-shaped snow instead of a flat tint. Only the slope is used (the normal), never a position.
@@ -112,6 +113,7 @@ struct SnowPrint
     float  trough;
     float  rim;
     float2 grad;
+    float2 xz;     // where it was sampled: the trodden snow's detail is fixed in the world
 };
 
 SnowPrint NoSnowPrint()
@@ -120,6 +122,7 @@ SnowPrint NoSnowPrint()
     r.trough = 0.0;
     r.rim = 0.0;
     r.grad = float2( 0.0, 0.0 );
+    r.xz = float2( 0.0, 0.0 );
     return r;
 }
 
@@ -139,7 +142,8 @@ float SnowPrintAt( Texture2D<uint> map, int2 t, float y, float fill )
 SnowPrint SampleSnowPrintFrom( Texture2D<uint> map, SnowPrintMap pm, float3 camPos, float3 wpos )
 {
     SnowPrint r = NoSnowPrint();
-    if ( distance( wpos, camPos ) > SNOW_PRINT_RANGE ) return r;
+    const float fade = 1.0 - smoothstep( SNOW_PRINT_FADE, SNOW_PRINT_RANGE, distance( wpos, camPos ) );
+    if ( fade <= 0.0 ) return r;
     const float2 t = wpos.xz / SNOW_PRINT_TEXEL - 0.5;   // texel centres at integers
     const float2 cell = floor( t );
     const int2 i0 = int2( cell );
@@ -161,9 +165,10 @@ SnowPrint SampleSnowPrintFrom( Texture2D<uint> map, SnowPrintMap pm, float3 camP
     const float2 g00 = float2( d10 - dm0, d01 - d0m ), g10 = float2( d20 - d00, d11 - d1m );
     const float2 g01 = float2( d11 - dm1, d02 - d00 ), g11 = float2( d21 - d01, d12 - d10 );
     const float2 gd = lerp( lerp( g00, g10, f.x ), lerp( g01, g11, f.x ), f.y ) * ( 0.5 / SNOW_PRINT_TEXEL );
-    r.trough = SnowPrintTrough( d );
-    r.rim = SnowPrintRim( d );
-    r.grad = gd * SnowPrintHeightSlope( d );
+    r.trough = SnowPrintTrough( d ) * fade;
+    r.rim = SnowPrintRim( d ) * fade;
+    r.grad = gd * ( SnowPrintHeightSlope( d ) * fade );
+    r.xz = wpos.xz;
     return r;
 }
 
@@ -174,17 +179,26 @@ float SnowAfterPrintOf( float snow, SnowPrint pr, float cover )
 }
 
 // Inside a print the surface follows the print's profile (normal from its slope: walls lit and shaded, the rim catching
-// light), the floor is compacted (smoother, a little darker and cooler, ambient-occluded by the walls), the rim slightly
-// brighter loose snow. printDepth = SnowPrintMap.depth. orm = AO, roughness, metallic.
+// light). The floor is trodden snow: packed (smoother, greyer and cooler, more so the deeper the print, occluded by its
+// walls), uneven and in places dirtied from below; the rim is broken into loose clumps. printDepth =
+// SnowPrintMap.depth (or the sheet's real press). orm = AO, roughness, metallic.
 void ApplySnowPrintOf( SnowPrint pr, float snow, float printDepth, inout float3 N, inout float3 albedo, inout float3 orm )
 {
     if ( snow <= 0.0 || pr.trough + pr.rim <= 0.0 ) return;
     const float k = pr.trough * snow;
-    albedo *= lerp( float3( 1.0, 1.0, 1.0 ), float3( 0.92, 0.95, 1.0 ), k );
-    albedo *= 1.0 + 0.03 * pr.rim * snow;   // loose, barely brighter: a lip of snow, not a drawn outline
+    const float deep = smoothstep( 4.0, 30.0, printDepth );   // a dusting print vs a trench in deep snow
+    const float3 floorN = SnowValueNoiseGrad( pr.xz * ( 1.0 / 8.0 ) + float2( 17.3, 5.1 ) );     // trampled floor
+    const float3 clumpN = SnowValueNoiseGrad( float2( pr.xz.x * 0.6 + pr.xz.y * 0.8, pr.xz.y * 0.6 - pr.xz.x * 0.8 ) * ( 1.0 / 7.0 )
+        + float2( 3.9, 29.4 ) );   // clumps on the rim (rotated lattice: no rows along the axes)
+    const float dirt = smoothstep( 0.55, 0.95, SnowValueNoise( pr.xz * ( 1.0 / 23.0 ) + float2( 61.0, 7.7 ) ) );
+    const float packed = k * lerp( 0.45, 1.0, deep ) * lerp( 0.85, 1.1, floorN.x );
+    albedo *= lerp( float3( 1.0, 1.0, 1.0 ), float3( 0.78, 0.82, 0.90 ), packed );
+    albedo *= lerp( float3( 1.0, 1.0, 1.0 ), float3( 0.80, 0.79, 0.78 ), k * dirt * 0.5 );
+    albedo *= 1.0 + 0.05 * pr.rim * snow * clumpN.x;   // loose lumps catch a touch more light, not a drawn outline
     orm.g = lerp( orm.g, SNOW_PRINT_ROUGH, k * 0.6 );
-    orm.r *= 1.0 - 0.22 * k;
+    orm.r *= 1.0 - k * lerp( 0.22, 0.5, deep );
     float2 tilt = -pr.grad * ( printDepth * snow );   // normal = (-dh/dx, 1, -dh/dz)
+    tilt -= floorN.yz * ( 0.45 * k ) + clumpN.yz * ( 0.5 * pr.rim * snow );
     const float len = length( tilt );
     if ( len > 1.0 ) tilt *= 1.0 / len;   // never more than ~45 degrees: soft walls, no dark ring
     N = normalize( N + float3( tilt.x, 0.0, tilt.y ) );
@@ -221,7 +235,11 @@ void ApplySnowSurfaceAt( float3 camPos, float snow, float3 wpos, float3 geomN, u
     const float fade = saturate( 1.0 - distance( wpos, camPos ) / SNOW_DRIFT_FADE );
     const float3 n0 = SnowValueNoiseGrad( wpos.xz * SNOW_DRIFT_SCALE0 + float2( wpos.y * 0.004, 3.7 ) );
     const float3 n1 = SnowValueNoiseGrad( wpos.xz * SNOW_DRIFT_SCALE1 + float2( 41.0, wpos.y * 0.01 ) );
-    const float2 slope = ( n0.yz * ( SNOW_DRIFT_AMP0 * SNOW_DRIFT_SCALE0 ) + n1.yz * ( SNOW_DRIFT_AMP1 * SNOW_DRIFT_SCALE1 * fade ) ) * fade;
+    // Wind-packed crust: a fine ~7 cm relief, only close up where it resolves
+    const float microFade = 1.0 - smoothstep( 300.0, 1200.0, distance( wpos, camPos ) );
+    const float3 n2 = SnowValueNoiseGrad( float2( wpos.x * 0.8 - wpos.z * 0.6, wpos.x * 0.6 + wpos.z * 0.8 ) * ( 1.0 / 7.0 ) + float2( 13.1, 71.7 ) );
+    const float2 slope = ( n0.yz * ( SNOW_DRIFT_AMP0 * SNOW_DRIFT_SCALE0 ) + n1.yz * ( SNOW_DRIFT_AMP1 * SNOW_DRIFT_SCALE1 * fade ) ) * fade
+        + n2.yz * ( 0.02 * microFade );
     // Rounded: lean the geometric normal up (soft caps on rocks and crates) and lay the drift relief over it
     float3 snowN = normalize( lerp( geomN, up, 0.35 ) + float3( -slope.x, 0.0, -slope.y ) * smoothstep( 0.3, 0.9, geomN.y ) );
     const float closed = smoothstep( 0.0, 0.65, snow );   // the texture's bumps vanish under a closed cover

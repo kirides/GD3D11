@@ -415,7 +415,8 @@ uint2 PSSnowFieldVis( VS_SNOW i, uint prim : SV_PrimitiveID ) : SV_Target1
     return VisPack( kVisKindSnow << kVisDrawBits, prim );
 }
 
-// The lit sheet, from the forward draw or the visibility-buffer resolve. SSAO, GI and the RT shadow mask stay out for now.
+// The lit sheet, from the forward draw or the visibility-buffer resolve. SSAO darkens trenches and the foot of walls;
+// GI and the RT shadow mask stay out for now.
 float4 ShadeSnowField( VS_SNOW i )
 {
     const float3 geomN = normalize( i.wnrm );
@@ -433,11 +434,12 @@ float4 ShadeSnowField( VS_SNOW i )
     wet.rippleN = N;
     wet.coatN = N;
     const float shadow = ComputeSunShadow( i.wpos, geomN, i.light );
-    float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, i.light, shadow, orm.g, orm.b, orm.r, 1.0 );
+    const float ssao = SampleScreenSpaceAO( i.clip.xy );
+    float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, i.light, shadow, orm.g, orm.b, orm.r, ssao );
     g_PointShadowSink = max( i.wpos.y - ground.y, 0.0 );   // the point-light cubes hold the ground, not the sheet
     rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, uint2( 0, 0 ) );
     g_PointShadowSink = 0.0;
-    rgb = ApplyWetCoat( rgb, wet, i.wpos, shadow, i.light, orm.r, 1.0 );   // the snow's wrap, scatter and glints
+    rgb = ApplyWetCoat( rgb, wet, i.wpos, shadow, i.light, orm.r, ssao );   // the snow's wrap, scatter and glints
     const float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
     rgb = lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f );
     return float4( rgb, GiBounceWeight( rgb, f ) );

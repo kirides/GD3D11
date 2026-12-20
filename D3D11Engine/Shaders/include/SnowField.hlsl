@@ -15,6 +15,8 @@
 #define FIELD_RISE     20.0      // ...and over this one toward a rise (a wall, the drip line under an overhang)
 #define PRESS_N        256u      // the press map: height texels PRESS_BASE .. + PRESS_N, 12.8 m around the camera
 #define PRESS_BASE     384       // the camera sits at height texel 512..513 (the field origin is snapped below it)
+#define COARSE_N       256u      // the coarse press map: the whole field at 20 cm (4 x 4 height texels each)
+#define COARSE_STEP    4u
 #define FIELD_STEP     30.0      // height steps inside a 10 cm texel beyond this: no snow surface there
 #endif
 
@@ -165,7 +167,13 @@ float PrintPressAt( Texture2D<float> heights, int2 h )
     const float2 f = t - cell;
     const float d = lerp( lerp( SnowPrintAt( map, i0, ground, SnowPrintFill ), SnowPrintAt( map, i0 + int2( 1, 0 ), ground, SnowPrintFill ), f.x ),
         lerp( SnowPrintAt( map, i0 + int2( 0, 1 ), ground, SnowPrintFill ), SnowPrintAt( map, i0 + int2( 1, 1 ), ground, SnowPrintFill ), f.x ), f.y );
-    return SnowPrintHeight( d );
+    if ( d <= 0.0 ) return 0.0;
+    // Trodden snow is not a clean cast: the pushed-up rim breaks into clumps (~12 cm) and the floor is trampled
+    // uneven (~8 cm), both static in the world so they never crawl
+    const float clumps = SnowValueNoise( xz * ( 1.0 / 12.0 ) );
+    const float trampled = SnowValueNoise( xz * ( 1.0 / 8.0 ) + float2( 17.3, 5.1 ) );
+    return SNOW_PRINT_RIM_HEIGHT * SnowPrintRim( d ) * ( 0.35 + 1.5 * clumps )
+        - SnowPrintTrough( d ) * ( 0.88 + 0.24 * trampled );
 }
 
 // The press map, across (texel t) and down
@@ -183,6 +191,16 @@ float SnowPressDown( Texture2D<float> src, uint2 t )
     [unroll] for ( int k = -3; k <= 3; ++k ) sum += kPress[k + 3] * src.Load( int3( t.x, clamp( int( t.y ) + k, 0, int( PRESS_N ) - 1 ), 0 ) );
     return sum;
 }
+
+// The coarse press map (texel t, 20 cm): the mean of 2 x 2 taps 10 cm apart, so a trench far away keeps its depth
+// on the coarser grid levels where the fine map does not reach. The field origin moves in whole metres, so its
+// texels stay put in the world.
+float SnowPressCoarse( Texture2D<float> heights, uint2 t )
+{
+    const int2 h0 = int2( t * COARSE_STEP ) + 1;
+    return 0.25 * ( PrintPressAt( heights, h0 ) + PrintPressAt( heights, h0 + int2( 2, 0 ) )
+        + PrintPressAt( heights, h0 + int2( 0, 2 ) ) + PrintPressAt( heights, h0 + int2( 2, 2 ) ) );
+}
 #endif // SNOW_FIELD_COMPUTE
 
 // The grid's sizes: with SNOW_FIELD_DEFINES, SNOW_FIELD_GRID or SNOW_FIELD_GRID_DRAW
@@ -197,7 +215,9 @@ float SnowPressDown( Texture2D<float> src, uint2 t )
 #define SNOW_GRID_CELL    4.0      // level 0's quad size; each level doubles it
 #define SNOW_GRID_SINK    3.0      // the sheet sits this far down, so thin snow fades into the ground's flat snow
 #define SNOW_GRID_PRESS   0.85     // share of the depth a full print presses down
-#define SNOW_GRID_PRINTS  450.0    // prints shape the sheet out to this distance (the finer levels)
+#define SNOW_COARSE_N     256      // SnowShell.hlsl COARSE_N: the whole field at 20 cm
+#define SNOW_PRESS_FINE_BAND   150.0   // the fine press map hands over to the coarse one over this band inside its edge
+#define SNOW_PRESS_COARSE_BAND 500.0   // ...and the coarse one fades out over this band inside the field's edge
 #define SNOW_PRESS_N      256      // SnowShell.hlsl PRESS_N, PRESS_BASE
 #define SNOW_PRESS_BASE   384
 #define SNOW_GRID_VERTICES ( SNOW_GRID_LEVELS * SNOW_GRID_N * SNOW_GRID_N * 6 )
@@ -209,8 +229,17 @@ float SnowPressDown( Texture2D<float> src, uint2 t )
 #if defined( SNOW_FIELD_GRID ) && !defined( SNOW_FIELD_GRID_DONE )
 #define SNOW_FIELD_GRID_DONE
 // Building the grid's vertex records over the field. Before this include: SNOW_GRID_FIELD (Texture2D<float4>: surface,
-// depth, light), SNOW_GRID_PRESS_MAP (Texture2D<float>), SNOW_GRID_ORIGIN (float2: the field's minimum x, z),
-// SNOW_GRID_CAM (float3).
+// depth, light), SNOW_GRID_PRESS_MAP and SNOW_GRID_PRESS_COARSE (Texture2D<float>), SNOW_GRID_ORIGIN (float2: the
+// field's minimum x, z), SNOW_GRID_CAM (float3).
+
+float SnowPressBilinear( Texture2D<float> map, float2 t, int n )
+{
+    const float2 c = floor( t );
+    const int2 i0 = clamp( int2( c ), 0, n - 2 );
+    const float2 f = saturate( t - float2( i0 ) );
+    return lerp( lerp( map.Load( int3( i0, 0 ) ), map.Load( int3( i0 + int2( 1, 0 ), 0 ) ), f.x ),
+        lerp( map.Load( int3( i0 + int2( 0, 1 ), 0 ) ), map.Load( int3( i0 + int2( 1, 1 ), 0 ) ), f.x ), f.y );
+}
 
 // x = surface height, y = depth, z = 1 where the field has a surface: bilinear over the texels that have one, none
 // where those texels sit at different levels
@@ -240,21 +269,28 @@ float3 SnowFieldAt( float2 xz )
     return float3( surface / wsum, depth / wsum, 1.0 );
 }
 
-// How far prints and trenches move the sheet at xz (down in the trough, up on the rim), from the smoothed press map
+// How far prints and trenches move the sheet at xz (down in the trough, up on the rim): the fine press map (5 cm,
+// +-6.4 m) near the camera, handing over to the coarse one (20 cm, the whole field) over a wide band inside its
+// edge, and that one fading out over metres inside the field's edge. Both are fixed in the world and filtered, so a
+// trench neither pops nor swims as the camera walks away from it; past the field only its shading remains.
 float SnowGridPress( float2 xz, float depth )
 {
-    const float fade = 1.0 - smoothstep( SNOW_GRID_PRINTS * 0.8, SNOW_GRID_PRINTS, distance( xz, SNOW_GRID_CAM.xz ) );
-    if ( fade <= 0.0 || depth <= 0.0 ) return 0.0;
-    Texture2D<float> press = SNOW_GRID_PRESS_MAP;
+    if ( depth <= 0.0 ) return 0.0;
     const float2 origin = SNOW_GRID_ORIGIN;
-    const float2 t = float2( xz.x - origin.x, origin.y + SNOW_FIELD_SIZE - xz.y ) * ( SNOW_HEIGHT_N / SNOW_FIELD_SIZE ) - 0.5 - SNOW_PRESS_BASE;
-    const float2 c = floor( t );
-    const int2 i0 = int2( c );
-    if ( any( i0 < 0 ) || any( i0 + 1 >= SNOW_PRESS_N ) ) return 0.0;
-    const float2 f = t - c;
-    const float p = lerp( lerp( press.Load( int3( i0, 0 ) ), press.Load( int3( i0 + int2( 1, 0 ), 0 ) ), f.x ),
-        lerp( press.Load( int3( i0 + int2( 0, 1 ), 0 ) ), press.Load( int3( i0 + int2( 1, 1 ), 0 ) ), f.x ), f.y );
-    return fade * depth * SNOW_GRID_PRESS * p;
+    const float2 u = float2( xz.x - origin.x, origin.y + SNOW_FIELD_SIZE - xz.y );   // world units into the field
+    const float2 edgeC = min( u, SNOW_FIELD_SIZE - u );
+    const float wC = smoothstep( 0.0, SNOW_PRESS_COARSE_BAND, min( edgeC.x, edgeC.y ) - 100.0 );
+    if ( wC <= 0.0 ) return 0.0;
+    Texture2D<float> coarseMap = SNOW_GRID_PRESS_COARSE;
+    Texture2D<float> fineMap = SNOW_GRID_PRESS_MAP;
+    const float coarse = SnowPressBilinear( coarseMap, u * ( SNOW_COARSE_N / SNOW_FIELD_SIZE ) - 0.5, SNOW_COARSE_N );
+    const float texel = SNOW_FIELD_SIZE / SNOW_HEIGHT_N;
+    const float2 uf = u - float( SNOW_PRESS_BASE ) * texel;   // world units into the fine map
+    const float2 edgeF = min( uf, SNOW_PRESS_N * texel - uf );
+    const float wF = smoothstep( 0.0, SNOW_PRESS_FINE_BAND, min( edgeF.x, edgeF.y ) - 50.0 );
+    float p = coarse;
+    [branch] if ( wF > 0.0 ) p = lerp( coarse, SnowPressBilinear( fineMap, uf / texel - 0.5, SNOW_PRESS_N ), wF );
+    return wC * depth * SNOW_GRID_PRESS * p;
 }
 
 // The sheet's height at xz (prints pressed in), its depth there, and whether there is a sheet
