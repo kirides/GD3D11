@@ -43,7 +43,8 @@ private:
 
     D3D12GraphicsEngine& E;
     Microsoft::WRL::ComPtr<Rhi::RootSignature> m_RootSig;
-    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_ResetPso, m_SelectPso, m_FinalizePso, m_FieldPso, m_BlurXPso, m_BlurYPso, m_PressXPso, m_PressYPso;
+    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_ResetPso, m_SelectPso, m_FinalizePso, m_FieldPso, m_BlurXPso, m_BlurYPso, m_PressXPso, m_PressYPso,
+        m_ResetStatsPso;
     // World.RootSig: height map, lit grid, prepass depth-only, prepass motion G-buffer, sun caster
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_HeightPso, m_DrawPso, m_DepthPso, m_GBufPso, m_CasterPso;
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_DrawSig;
@@ -76,6 +77,15 @@ private:
     float m_Depth = 0.0f;
     float m_Fog[8] = {};   // b1 FogCB: only CamPosWS is read
     float m_Origin[2] = {};   // the field's minimum x, z
+    float m_HeightTop = 0.0f;   // the height map's top (depth 0)
+    // What the selection and the height map were last built from: they are redone only when this changes
+    bool m_SelectValid = false;
+    float m_SelectOrigin[2] = {};
+    float m_SelectTop = 0.0f;
+    const void* m_SelectMeshes = nullptr;
+    const void* m_SelectIndices = nullptr;
+    const void* m_SelectVertices = nullptr;
+    uint32_t m_SelectMeshCount = 0;
     // The rain map as the last AfterRainMap saw it
     Rhi::Resource* m_RainMap = nullptr;
     DirectX::XMFLOAT4X4 m_RainViewProj = {};

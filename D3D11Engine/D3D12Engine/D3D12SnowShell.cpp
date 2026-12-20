@@ -31,6 +31,11 @@ namespace {
     constexpr float kFieldSize = 5120.0f;       // FIELD_SIZE
     constexpr float kHeightAbove = 30000.0f;    // the height map sees this far above the camera
     constexpr float kHeightRange = 60000.0f;    // ...and down to this far below that
+    // The field moves in whole metres (20 height texels) and the height map's top in 10 m steps, so the triangle
+    // selection and the height map are redone only every metre walked (as D3D11SnowShell); the camera stays within a
+    // metre of the centre, well inside the press map (PRESS_BASE) and the coarsest grid level
+    constexpr float kOriginSnap = 100.0f;
+    constexpr float kTopSnap = 1000.0f;
     constexpr UINT kGridVertices = 4u * 128u * 128u * 6u;   // World.hlsl SNOW_GRID_LEVELS x SNOW_GRID_N^2 quads
     constexpr UINT kWorldFogParam = 2;          // World.RootSig (D3D12PipelineState::CreateWorld): b1 FogCB
     constexpr UINT kWorldShadowCbParam = 7;     // b3 ShadowCB
@@ -98,9 +103,10 @@ bool D3D12SnowShell::EnsurePipelines() {
         Logging::Wrn( "D3D12 snow geometry: root signature failed; the snow stays flat." );
         return false;
     }
-    static const char* const kCompute[] = { "CSReset", "CSSelect", "CSFinalize", "CSField", "CSBlurX", "CSBlurY", "CSPressX", "CSPressY" };
-    ComPtr<ID3DBlob> cs[8];
-    for ( UINT i = 0; i < 8; ++i ) {
+    static const char* const kCompute[] = { "CSReset", "CSSelect", "CSFinalize", "CSField", "CSBlurX", "CSBlurY", "CSPressX", "CSPressY",
+        "CSResetStats" };
+    ComPtr<ID3DBlob> cs[9];
+    for ( UINT i = 0; i < 9; ++i ) {
         if ( !E.m_ShaderBackend.CompileFromFile( "SnowShell.hlsl", kCompute[i], "cs_6_6", cs[i].GetAddressOf() ) ) {
             Logging::Wrn( "D3D12 snow geometry: SnowShell.hlsl failed to compile; the snow stays flat." );
             return false;
@@ -125,13 +131,14 @@ bool D3D12SnowShell::EnsurePipelines() {
         { cs[5].Get(), "SnowShell.hlsl:CSBlurY", D3D12_SHADER_VISIBILITY_ALL },
         { cs[6].Get(), "SnowShell.hlsl:CSPressX", D3D12_SHADER_VISIBILITY_ALL },
         { cs[7].Get(), "SnowShell.hlsl:CSPressY", D3D12_SHADER_VISIBILITY_ALL },
+        { cs[8].Get(), "SnowShell.hlsl:CSResetStats", D3D12_SHADER_VISIBILITY_ALL },
     } );
     Rhi::ComputePipelineStateDesc cdesc = {};
     cdesc.pRootSignature = rs.Get();
     bool ok = true;
     ComPtr<Rhi::PipelineState>* const computeOut[] = { &m_ResetPso, &m_SelectPso, &m_FinalizePso, &m_FieldPso, &m_BlurXPso, &m_BlurYPso,
-        &m_PressXPso, &m_PressYPso };
-    for ( UINT i = 0; i < 8; ++i ) {
+        &m_PressXPso, &m_PressYPso, &m_ResetStatsPso };
+    for ( UINT i = 0; i < 9; ++i ) {
         cdesc.CS = { cs[i]->GetBufferPointer(), cs[i]->GetBufferSize() };
         ok = ok && SUCCEEDED( device->CreateComputePipelineState( &cdesc, computeOut[i]->ReleaseAndGetAddressOf() ) );
     }
@@ -382,6 +389,7 @@ bool D3D12SnowShell::EnsureTextures() {
     uav( m_PressTemp.Get(), DXGI_FORMAT_R16_FLOAT, m_PressTempUav );
     uav( m_Press.Get(), DXGI_FORMAT_R16_FLOAT, m_PressUav );
     m_HeightReadable = m_FieldReadable = false;
+    m_SelectValid = false;
     m_TexturesFailed = false;
     Logging::Inf( "D3D12 snow geometry: {}x{} height map, {}x{} snow field over {} m.", kHeightN, kHeightN, kFieldN, kFieldN,
         static_cast<int>( kFieldSize / 100.0f ) );
@@ -403,10 +411,10 @@ void D3D12SnowShell::Prepare() {
     const DirectX::XMFLOAT3 cam = Engine::GAPI->GetCameraPosition();
     m_Fog[4] = cam.x; m_Fog[5] = cam.y; m_Fog[6] = cam.z;
     m_Fog[3] = 0.0f; m_Fog[7] = 1.0f;
-    // Snapped to whole field texels, so the field holds still under a moving camera
-    const float texel = kFieldSize / kFieldN;
-    m_Origin[0] = std::floor( ( cam.x - kFieldSize * 0.5f ) / texel ) * texel;
-    m_Origin[1] = std::floor( ( cam.z - kFieldSize * 0.5f ) / texel ) * texel;
+    // Snapped to whole metres (whole field texels), so the field holds still under a moving camera
+    m_Origin[0] = std::floor( ( cam.x - kFieldSize * 0.5f ) / kOriginSnap ) * kOriginSnap;
+    m_Origin[1] = std::floor( ( cam.z - kFieldSize * 0.5f ) / kOriginSnap ) * kOriginSnap;
+    m_HeightTop = std::ceil( ( cam.y + kHeightAbove ) / kTopSnap ) * kTopSnap;
     m_Active = true;
 }
 
@@ -427,7 +435,7 @@ void D3D12SnowShell::Build() {
     cb.RainIndex = m_RainSlot;
     cb.Origin[0] = m_Origin[0];
     cb.Origin[1] = m_Origin[1];
-    cb.HeightTop = m_Fog[5] + kHeightAbove;
+    cb.HeightTop = m_HeightTop;
     cb.HeightRange = kHeightRange;
     cb.HeightIndex = m_HeightSrv;
     cb.RawUav = m_RawUav; cb.RawSrv = m_RawSrv;
@@ -439,10 +447,15 @@ void D3D12SnowShell::Build() {
     cb.PressUav = m_PressUav;
     cb.RainViewProj = m_RainViewProj;
 
+    // The triangle selection and the height map only when the field moved or the world changed
+    const bool reselect = !m_SelectValid || m_SelectOrigin[0] != m_Origin[0] || m_SelectOrigin[1] != m_Origin[1]
+        || m_SelectTop != m_HeightTop || m_SelectMeshes != tables.Meshes || m_SelectMeshCount != cb.MeshCount
+        || m_SelectIndices != wib || m_SelectVertices != wvb;
+
     D3D12CmdList& cmd = E.m_CmdList;
     DX_ZONE( cmd.Get(), "Snow geometry" );
     const D3D12GpuTimerScope timer( E.m_GpuTimers.get(), cmd, "snow build" );
-    if ( !m_InUav ) {
+    if ( reselect && !m_InUav ) {
         cmd->TransitionBarriers( {
             { m_Vertices.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS },
             { m_Args.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS },
@@ -450,7 +463,7 @@ void D3D12SnowShell::Build() {
         m_InUav = true;
     }
     constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
-    if ( m_HeightReadable ) {
+    if ( reselect && m_HeightReadable ) {
         cmd->TransitionBarriers( {
             { m_Height.Get(), kRead, D3D12_RESOURCE_STATE_DEPTH_WRITE },
             { m_Light.Get(), kRead, D3D12_RESOURCE_STATE_RENDER_TARGET },
@@ -481,54 +494,71 @@ void D3D12SnowShell::Build() {
     };
 
     // 1. The up-facing world triangles over the field
-    cmd->SetPipelineState( m_ResetPso.Get() );
-    bindCompute();
-    cmd->Dispatch( 1, 1, 1 );
-    cmd->UAVBarrier( m_Args.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING );
-    cmd->SetPipelineState( m_SelectPso.Get() );
-    cmd->Dispatch( cb.Groups, 1, 1 );
-    cmd->UAVBarrier( m_Args.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING );
-    cmd->SetPipelineState( m_FinalizePso.Get() );
-    cmd->Dispatch( 1, 1, 1 );
-    cmd->TransitionBarriers( {
-        { m_Vertices.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE },
-        { m_Args.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT },
-    } );
-
-    // 2. Drawn from above into the height map; then the scene's targets go back as the prepass expects them
-    {
-        const D3D12_CPU_DESCRIPTOR_HANDLE dsv = m_DsvHeap->GetCPUDescriptorHandleForHeapStart();
-        const D3D12_CPU_DESCRIPTOR_HANDLE rtv = m_RtvHeap->GetCPUDescriptorHandleForHeapStart();
-        cmd->OMSetRenderTargets( 1, &rtv, FALSE, &dsv );
-        cmd->ClearDepthStencilView( dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
-        const float black[4] = {};
-        cmd->ClearRenderTargetView( rtv, black, 0, nullptr );
-        const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( kHeightN ), static_cast<float>( kHeightN ), 0.0f, 1.0f };
-        const D3D12_RECT sc = { 0, 0, static_cast<LONG>( kHeightN ), static_cast<LONG>( kHeightN ) };
-        cmd->RSSetViewports( 1, &vp );
-        cmd->RSSetScissorRects( 1, &sc );
-        cmd->SetPipelineState( m_HeightPso.Get() );
-        cmd->SetGraphicsRootSignature( E.m_Pipelines.World.RootSig.Get() );
-        const DirectX::XMFLOAT4X4 viewProj = HeightViewProj( m_Origin, cb.HeightTop );
-        cmd->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
-        const UINT pull[2] = { m_VertexSlot, 0u };
-        cmd->SetGraphicsRoot32BitConstants( E.m_Pipelines.World.PullRootParam, 2, pull, 0 );
-        cmd->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
-        cmd->ExecuteIndirect( m_DrawSig.Get(), 1, m_Args.Get(), 0, nullptr, 0 );
+    if ( reselect ) {
+        cmd->SetPipelineState( m_ResetPso.Get() );
+        bindCompute();
+        cmd->Dispatch( 1, 1, 1 );
+        cmd->UAVBarrier( m_Args.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING );
+        cmd->SetPipelineState( m_SelectPso.Get() );
+        cmd->Dispatch( cb.Groups, 1, 1 );
+        cmd->UAVBarrier( m_Args.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING );
+        cmd->SetPipelineState( m_FinalizePso.Get() );
+        cmd->Dispatch( 1, 1, 1 );
         cmd->TransitionBarriers( {
-            { m_Height.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kRead },
-            { m_Light.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kRead },
+            { m_Vertices.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE },
+            { m_Args.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT },
         } );
-        m_HeightReadable = true;
-        E.BindSceneColorTarget();
-        const D3D12_VIEWPORT svp = { 0.0f, 0.0f, static_cast<float>( E.m_Resolution.x ), static_cast<float>( E.m_Resolution.y ), 0.0f, 1.0f };
-        const D3D12_RECT ssc = { 0, 0, E.m_Resolution.x, E.m_Resolution.y };
-        cmd->RSSetViewports( 1, &svp );
-        cmd->RSSetScissorRects( 1, &ssc );
+
+        // 2. Drawn from above into the height map; then the scene's targets go back as the prepass expects them
+        {
+            const D3D12_CPU_DESCRIPTOR_HANDLE dsv = m_DsvHeap->GetCPUDescriptorHandleForHeapStart();
+            const D3D12_CPU_DESCRIPTOR_HANDLE rtv = m_RtvHeap->GetCPUDescriptorHandleForHeapStart();
+            cmd->OMSetRenderTargets( 1, &rtv, FALSE, &dsv );
+            cmd->ClearDepthStencilView( dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
+            const float black[4] = {};
+            cmd->ClearRenderTargetView( rtv, black, 0, nullptr );
+            const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( kHeightN ), static_cast<float>( kHeightN ), 0.0f, 1.0f };
+            const D3D12_RECT sc = { 0, 0, static_cast<LONG>( kHeightN ), static_cast<LONG>( kHeightN ) };
+            cmd->RSSetViewports( 1, &vp );
+            cmd->RSSetScissorRects( 1, &sc );
+            cmd->SetPipelineState( m_HeightPso.Get() );
+            cmd->SetGraphicsRootSignature( E.m_Pipelines.World.RootSig.Get() );
+            const DirectX::XMFLOAT4X4 viewProj = HeightViewProj( m_Origin, cb.HeightTop );
+            cmd->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
+            const UINT pull[2] = { m_VertexSlot, 0u };
+            cmd->SetGraphicsRoot32BitConstants( E.m_Pipelines.World.PullRootParam, 2, pull, 0 );
+            cmd->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+            cmd->ExecuteIndirect( m_DrawSig.Get(), 1, m_Args.Get(), 0, nullptr, 0 );
+            cmd->TransitionBarriers( {
+                { m_Height.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kRead },
+                { m_Light.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kRead },
+            } );
+            m_HeightReadable = true;
+            E.BindSceneColorTarget();
+            const D3D12_VIEWPORT svp = { 0.0f, 0.0f, static_cast<float>( E.m_Resolution.x ), static_cast<float>( E.m_Resolution.y ), 0.0f, 1.0f };
+            const D3D12_RECT ssc = { 0, 0, E.m_Resolution.x, E.m_Resolution.y };
+            cmd->RSSetViewports( 1, &svp );
+            cmd->RSSetScissorRects( 1, &ssc );
+        }
+        m_SelectValid = true;
+        m_SelectOrigin[0] = m_Origin[0];
+        m_SelectOrigin[1] = m_Origin[1];
+        m_SelectTop = m_HeightTop;
+        m_SelectMeshes = tables.Meshes;
+        m_SelectMeshCount = cb.MeshCount;
+        m_SelectIndices = wib;
+        m_SelectVertices = wvb;
     }
 
     // 3. The depth field: raw, blurred across, blurred down into (surface, depth). The arguments take its stats.
     cmd->TransitionBarrier( m_Args.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
+    if ( !reselect && cb.Stats ) {
+        // -SNOWFIELDLOG: the field's counters start over (the selection's stay from its last run)
+        cmd->SetPipelineState( m_ResetStatsPso.Get() );
+        bindCompute();
+        cmd->Dispatch( 1, 1, 1 );
+        cmd->UAVBarrier( m_Args.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING );
+    }
     const UINT groups = kFieldN / 8;
     cmd->SetPipelineState( m_FieldPso.Get() );
     bindCompute();

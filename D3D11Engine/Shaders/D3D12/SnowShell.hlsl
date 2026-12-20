@@ -101,6 +101,14 @@ void CSReset()
     ShellArgs.Store4( 64, uint4( 0, 0, 0, 0 ) );
 }
 
+// -SNOWFIELDLOG, when the selection is kept from an earlier frame: the field's counters only
+[numthreads( 1, 1, 1 )]
+void CSResetStats()
+{
+    ShellArgs.Store4( 24, uint4( 0, 0, 0, 0 ) );
+    ShellArgs.Store2( 40, uint2( 0, 0 ) );
+}
+
 // -SNOWFIELDLOG: one atomic per wave. @24 no surface, @28 step, @32 no snow, @36 snow, @40 sheet >= 1 cm, @44 max depth;
 // select: @48 meshes, @52 main, @56 over the field, @60 clusters, @64 triangles, @68 with a non-zero vertex, @72 kept
 void FieldStat( uint offset, bool hit )
