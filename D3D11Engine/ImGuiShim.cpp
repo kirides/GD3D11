@@ -2407,39 +2407,15 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
 
         {
             ImGui::SeparatorText( "Snow##AdvancedSnow" );
-            ImGui::Checkbox( "Rain falls as snow", &settings.RainAsSnow );
-            ImGui::SetItemTooltip( "Renders Gothic's rain as snow (falling flakes, no wet ground). The only way to get snow in Gothic 1.\nIni: RainAsSnow." );
-            ImGui::Checkbox( "Ground snow", &settings.GroundSnow );
-            ImGui::SetItemTooltip( "While Gothic's weather is snow, snow settles on open, upward-facing ground over a few minutes\n"
-                "(not under roofs, in caves or below tree canopies) and melts some minutes after it stops, faster in rain.\n"
-                "Test: GroundSnowDebugCover=0..1 under [Display] in the ini forces a cover." );
+            // The snow toggles are in the settings window (Effects); these tune them
             ImGui::BeginDisabled( !settings.GroundSnow );
             ImGui::SliderFloat( "Snow strength", &settings.GroundSnowStrength, 0.0f, 1.0f, "%.2f" );
-            ImGui::SetItemTooltip( "Scales the settled snow cover. Current cover: %.2f", Engine::GAPI->GetSnowCover() );
+            ImGui::SetItemTooltip( "Scales the settled snow cover. Current cover: %.2f\n"
+                "Test: GroundSnowDebugCover=0..1 under [Display] in the ini forces a cover.", Engine::GAPI->GetSnowCover() );
             ImGui::SliderFloat( "Snow depth", &settings.GroundSnowDepth, 0.0f, 30.0f, "%.0f cm" );
-            ImGui::SetItemTooltip( "How deep full snow is: characters standing in it sink this far and footprints press about as deep.\n"
+            ImGui::SetItemTooltip( "How deep full flat snow is: characters standing in it sink this far and footprints press about as deep.\n"
                 "0 = flat snow. Ini: GroundSnowDepth." );
-            if ( Engine::GraphicsEngine->GetBackendAPI() != EGraphicsEngineBackend::D3D11 ) {
-                ImGui::Checkbox( "Snow as geometry (D3D12)", &settings.SnowGeometry );
-                ImGui::SetItemTooltip( "Experimental: within ~40 m the settled snow is a real layer over open ground, built on the GPU\n"
-                    "each frame; characters stand in it. Casts sun shadows; not in point-light shadows yet. Ini: SnowGeometry." );
-                ImGui::BeginDisabled( !settings.SnowGeometry );
-                ImGui::SliderFloat( "Snow layer depth", &settings.SnowGeometryDepth, 0.0f, 150.0f, "%.0f cm" );
-                ImGui::SetItemTooltip( "How thick full snow is as geometry. Ini: SnowGeometryDepth." );
-                ImGui::EndDisabled();
-            }
-            ImGui::Checkbox( "Footprints", &settings.SnowFootprints );
-            ImGui::SetItemTooltip( "Characters within ~25 m leave footprints in the settled snow (not under roofs).\n"
-                "Prints fill in again while it snows and fade as the snow melts. Ini: SnowFootprints." );
-#if defined(BUILD_GOTHIC_2_6_fix) && !defined(BUILD_SPACER)
-            ImGui::Checkbox( "Footstep crunch", &settings.SnowFootsteps );
-            ImGui::SetItemTooltip( "Steps in settled snow crunch instead of the ground's usual sound (all characters).\n"
-                "Needs Data\\GD3D11_Snow.vdf. Ini: SnowFootsteps." );
-#endif
             ImGui::EndDisabled();
-            ImGui::Checkbox( "Snow on characters", &settings.ActorSnow );
-            ImGui::SetItemTooltip( "Characters within ~40 m gather snow while outdoors in snowfall, keep it a while under roofs\n"
-                "and slowly melt and dry; rain washes snow off and wets them. Off: the old per-frame dusting. Ini: ActorSnow." );
         }
 
         ImGui::SeparatorText("Rain Settings##AdvancedRainSettings");

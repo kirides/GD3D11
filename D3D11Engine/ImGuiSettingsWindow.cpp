@@ -740,6 +740,29 @@ void RenderEffectsTab( GothicRendererSettings& settings, ShaderCategory& shaders
         "Wet surfaces, puddles and splashes while it rains.", "RainEffects" );
     ImGui::EndDisabled();
 
+    CheckRow( "Rain Falls as Snow", &settings.RainAsSnow,
+        "Gothic's rain is drawn as snow (falling flakes, no wet ground). The only way to get snow in Gothic 1." );
+    CheckRow( "Ground Snow", &settings.GroundSnow,
+        "While it snows, snow settles on open ground over a few minutes (not under roofs, in caves or under trees) and melts some minutes after it stops." );
+    ImGui::BeginDisabled( !settings.GroundSnow );
+    CheckRow( "Footprints", &settings.SnowFootprints,
+        "Characters within ~25 m leave footprints in the settled snow; they fill in while it snows and fade as it melts." );
+    if ( IsD3D12() ) {
+        CheckRow( "Snow as Geometry", &settings.SnowGeometry,
+            "Within ~40 m the settled snow is a real layer over the ground that characters wade through. Costs some GPU time." );
+        ImGui::BeginDisabled( !settings.SnowGeometry );
+        SliderFloatRow( "Snow Layer Depth", "##SnowGeometryDepth", &settings.SnowGeometryDepth, 0.0f, 150.0f, "%.0f cm",
+            "How thick full snow is as geometry." );
+        ImGui::EndDisabled();
+    }
+#if defined( BUILD_GOTHIC_2_6_fix ) && !defined( BUILD_SPACER )
+    CheckRow( "Footstep Crunch", &settings.SnowFootsteps,
+        "Steps in settled snow crunch instead of the ground's usual sound. Needs Data\\GD3D11_Snow.vdf." );
+#endif
+    ImGui::EndDisabled();
+    CheckRow( "Snow on Characters", &settings.ActorSnow,
+        "Characters gather snow while outdoors in snowfall and get wet in the rain; it melts and dries slowly." );
+
     constexpr ListItem<GothicRendererSettings::E_WaterWaves> waterWaves[] = {
         { "Off", GothicRendererSettings::WATER_WAVES_OFF, "Flat water surfaces, and no other material waves either." },
         { "Original", GothicRendererSettings::WATER_WAVES_ORIGINAL, "Gothic's own waves: each vertex bobs on the material's wave grid." },

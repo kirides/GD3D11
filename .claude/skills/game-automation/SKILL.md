@@ -38,7 +38,7 @@ python tools/gothic_auto.py sweep --api D3D12 --set-each "Shadows.EnableShadows=
   `GD3D11_AUTO_KEEP_INI_LIGHT=1` keeps the ini's values.
 - **Output:** `tools/auto_out/<run>/` (gitignored): screenshots, the run's slice of `Log.txt`, `events.txt`. Read PNGs
   with Read; downscale first when you only need layout.
-- Public-build-hidden features (world tessellation, snow, wakes) keep their ini values under `-GAUTOMATION`, so a
+- Public-build-hidden features (world tessellation, wakes) keep their ini values under `-GAUTOMATION`, so a
   test can switch them on with `--set` or `set:`.
 
 ## Steps (`;`-separated)

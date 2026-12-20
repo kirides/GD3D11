@@ -25,7 +25,7 @@ auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
 
 Skip 3+4 only for a deliberately non-persisted runtime toggle (say so in a comment, as
 `ImGuiShim::UseClassicSettingsWindow` does). Experimental features hidden from players are forced off under
-`PUBLIC_RELEASE` at the end of `LoadMenuSettings` unless `AutomationInput::IsActive()` (world tessellation, snow,
+`PUBLIC_RELEASE` at the end of `LoadMenuSettings` unless `AutomationInput::IsActive()` (world tessellation,
 wakes): add new ones there.
 
 ## Persistence

@@ -414,6 +414,17 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_BOOL( EnableRain );
     GDX_BOOL( EnableRainEffects );
 
+    // Snow (ini names match)
+    GDX_BOOL( RainAsSnow );
+    GDX_BOOL( GroundSnow );
+    GDX_FLOAT( GroundSnowStrength ).Range( 0.0f, 1.0f );
+    GDX_FLOAT( GroundSnowDepth ).Range( 0.0f, 30.0f );
+    GDX_BOOL( SnowFootprints );
+    GDX_BOOL( ActorSnow );
+    GDX_BOOL( SnowGeometry );
+    GDX_FLOAT( SnowGeometryDepth ).Range( 0.0f, 150.0f );
+    GDX_BOOL( SnowFootsteps );
+
     // Materials
     GDX_BOOL( LimitLightIntesity );
     GDX_INT( AllowNormalmaps ).Range( 0, 2 ).ReloadD3D11( ShaderCategory::All ).RefreshTextures();

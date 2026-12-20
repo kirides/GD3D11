@@ -7469,11 +7469,6 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         // toggles still work until the game closes; automated test runs (-GAUTOMATION) keep the ini values.
         if ( !AutomationInput::IsActive() ) {
             s.WaterWakes = false;
-            s.GroundSnow = false;
-            s.SnowFootprints = false;
-            s.ActorSnow = false;
-            s.SnowFootsteps = false;
-            s.SnowGeometry = false;
         }
 #endif
         s.WorldTessDebug = std::clamp( static_cast<int>( GetPrivateProfileIntA( "Display", "WorldTessDebug", ds.WorldTessDebug, ini.c_str() ) ), 0, 2 );

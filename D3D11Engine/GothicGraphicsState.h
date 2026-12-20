@@ -1135,7 +1135,7 @@ struct GothicRendererSettings {
         OceanCustomClarity = 0.0f;
 #ifdef PUBLIC_RELEASE
         WaterWakes = false;   // public builds: off, see GothicAPI::LoadMenuSettings
-        GroundSnow = false;   // public builds: off, see GothicAPI::LoadMenuSettings
+        GroundSnow = false;   // public builds: off by default, players switch it on (settings window, Effects)
 #else
         WaterWakes = true;
         GroundSnow = true;
@@ -1146,15 +1146,15 @@ struct GothicRendererSettings {
         WorldTessDebug = 0;
         GroundSnowDepth = 12.0f;
 #ifdef PUBLIC_RELEASE
-        SnowFootprints = false;   // public builds: off, see GothicAPI::LoadMenuSettings
-        ActorSnow = false;   // public builds: off, see GothicAPI::LoadMenuSettings
-        SnowFootsteps = false;   // public builds: off, see GothicAPI::LoadMenuSettings
+        SnowFootprints = false;   // public builds: off by default
+        ActorSnow = false;
+        SnowFootsteps = false;
 #else
         SnowFootprints = true;
         ActorSnow = true;
         SnowFootsteps = true;
 #endif
-        SnowGeometry = false;   // experimental; also forced off in public builds (GothicAPI::LoadMenuSettings)
+        SnowGeometry = false;   // off by default in every build
         SnowGeometryDepth = 40.0f;
         OceanCustomTexture = 1.0f;
 #ifdef BUILD_GOTHIC_1_08k
