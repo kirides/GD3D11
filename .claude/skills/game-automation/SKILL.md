@@ -11,7 +11,8 @@ docstring is the full reference; this page is the working summary.
 
 **Background only.** The tool always launches with `-GAUTOMATION`: the window stays behind everything and never takes
 focus, keys go straight into Gothic's DirectInput through `System\auto_keys.bin`, screenshots come from the window
-itself (PrintWindow), sound is off, and Bink videos are skipped. Never launch Gothic without it on a machine someone
+itself (PrintWindow), sound is off (`-znosound`; `--sound` keeps the game's real sound system, e.g. to test step or
+effect sounds: set `[SOUND] soundVolume=0` in the copy's Gothic.ini to keep it silent), and Bink videos are skipped. Never launch Gothic without it on a machine someone
 is using, never send real input (SendInput), and kill your own process at once if it ever becomes the foreground
 window. `-GAUTOMATIONFG` (game may take the foreground; menus like inventory then open) is for attended runs only.
 

@@ -1148,9 +1148,11 @@ struct GothicRendererSettings {
 #ifdef PUBLIC_RELEASE
         SnowFootprints = false;   // public builds: off, see GothicAPI::LoadMenuSettings
         ActorSnow = false;   // public builds: off, see GothicAPI::LoadMenuSettings
+        SnowFootsteps = false;   // public builds: off, see GothicAPI::LoadMenuSettings
 #else
         SnowFootprints = true;
         ActorSnow = true;
+        SnowFootsteps = true;
 #endif
         SnowGeometry = false;   // experimental; also forced off in public builds (GothicAPI::LoadMenuSettings)
         SnowGeometryDepth = 40.0f;
@@ -1749,6 +1751,9 @@ struct GothicRendererSettings {
     // only), keep it a while under a roof and lose it slowly (SnowTracks.h). Off: the per-frame dusting from the rain
     // map, as before.
     bool ActorSnow;
+    // Gothic 2: footsteps in the ground snow crunch (SnowTracks::StepSound swaps the engine's ground sound; the WAVs
+    // come from Data\GD3D11_Snow.vdf). Needs GroundSnow.
+    bool SnowFootsteps;
     // Water materials or textures that are sea: '|'-separated, case-insensitive; X* prefix, *X suffix, *X* contains,
     // X exact. Zero-filled so the per-frame memcmp stays stable. Read at world load (IsOceanWaterMaterial).
     char OceanIdentifiers[256];

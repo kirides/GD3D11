@@ -168,7 +168,7 @@ cap (top-N, overflow drop) rather than truncating quietly.
 - New settings: player-facing ones in `ImGuiSettingsWindow.cpp`, tuning/debug/opt-in ones in the advanced window
   (`RenderAdvancedColumn*` in `ImGuiShim.cpp`, Ctrl+F11). Never in the classic `ImGuiShim::RenderSettingsWindow`.
 - Experimental features that are not ready for players (world/water tessellation, ground snow, footprints,
-  actor snow, water wakes; snow on both renderers) are forced off under `PUBLIC_RELEASE` in `LoadMenuSettings` unless
+  actor snow, snow geometry, footstep crunch, water wakes; snow on both renderers) are forced off under `PUBLIC_RELEASE` in `LoadMenuSettings` unless
   `AutomationInput::IsActive()`; follow that pattern for new ones.
 - Never keep a raw `zC*`/`oC*` pointer or a GothicAPI wrapper pointer (`VobInfo*`, `MeshInfo*`, ...) across frames:
   wrappers are freed on every world load. Keep an `EngineLifetime::Handle` or a `VobWrapperRef` / `WorldMeshRef`

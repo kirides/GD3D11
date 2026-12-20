@@ -7035,6 +7035,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Display", "SnowGeometryDepth", float_to_string( s.SnowGeometryDepth, 1 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "SnowFootprints", to_string_locale_independent( s.SnowFootprints ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "ActorSnow", to_string_locale_independent( s.ActorSnow ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "SnowFootsteps", to_string_locale_independent( s.SnowFootsteps ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "OceanIdentifiers", s.OceanIdentifiers, ini.c_str() );
     WritePrivateProfileStringA( "Display", "FloatingPlantIdentifiers", s.FloatingPlantIdentifiers, ini.c_str() );
     WritePrivateProfileStringA( "Display", "OpaqueSSRQuality", to_string_locale_independent( (int)s.OpaqueSSRQuality ).c_str(), ini.c_str() );
@@ -7457,6 +7458,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.SnowGeometryDepth = std::clamp( GetPrivateProfileFloatA( "Display", "SnowGeometryDepth", ds.SnowGeometryDepth, ini ), 0.0f, 150.0f );
         s.SnowFootprints = GetPrivateProfileBoolA( "Display", "SnowFootprints", ds.SnowFootprints, ini );
         s.ActorSnow = GetPrivateProfileBoolA( "Display", "ActorSnow", ds.ActorSnow, ini );
+        s.SnowFootsteps = GetPrivateProfileBoolA( "Display", "SnowFootsteps", ds.SnowFootsteps, ini );
         // Test override only (never saved): 0..1 forces the cover, so snow can be looked at without snow weather
         {
             const float forced = GetPrivateProfileFloatA( "Display", "GroundSnowDebugCover", ds.GroundSnowDebugCover, ini );
@@ -7470,6 +7472,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
             s.GroundSnow = false;
             s.SnowFootprints = false;
             s.ActorSnow = false;
+            s.SnowFootsteps = false;
             s.SnowGeometry = false;
         }
 #endif

@@ -10,6 +10,8 @@
 #include "zCMaterial.h"
 #include "zCVisual.h"
 #include "zCVobLight.h"
+#include "zCSoundSystem.h"
+#include "zSTRING.h"
 
 #include <DirectXPackedVector.h>
 #include <algorithm>
@@ -40,6 +42,12 @@ namespace {
 
     // Sinking into the snow
     constexpr float kSinkRate = 8.0f;             // 1/s: how fast the sink follows its target (stepping onto or off snow)
+
+    // Footstep crunch (SnowTracks::StepSound): ground snow 0..1 and speed per character this update, keyed by the vob
+    // pointer the engine's footstep event hands us (compared only, never dereferenced)
+    struct StepGround { float snow; float speed; };
+    struct StepActor { const void* vob; StepGround ground; };
+    std::vector<StepActor> g_StepGround;   // a few dozen: a linear search, and clear() keeps the capacity
 
     struct Limb {
         const void* node = nullptr;   // identity of the node instance (compared only, never dereferenced)
@@ -601,6 +609,7 @@ void SnowTracks::Update() {
     g_Stamps.clear();
     g_Probes.clear();
     g_FootprintsActive = false;
+    g_StepGround.clear();
     ++g_Serial;
     GothicAPI* api = Engine::GAPI;
     if ( !api ) return;
@@ -609,6 +618,11 @@ void SnowTracks::Update() {
     // With snow as geometry (D3D12/Vulkan) characters stand in the shell instead of sinking into the ground
     const bool geometry = rs.SnowGeometry && Engine::GraphicsEngine && Engine::GraphicsEngine->GetBackendAPI() != EGraphicsEngineBackend::D3D11;
     const bool sinking = rs.GroundSnow && rs.GroundSnowDepth > 0.0f && !geometry;
+#if defined(BUILD_GOTHIC_2_6_fix) && !defined(BUILD_SPACER)
+    const bool steps = rs.GroundSnow && rs.SnowFootsteps;
+#else
+    const bool steps = false;   // no footstep hook (SnowTracks::HookStepSounds)
+#endif
     g_Trenches = geometry;
     {
         const bool worldReady = Engine::GraphicsEngine && api->GetLoadedWorldInfo() && api->GetLoadedWorldInfo()->MainWorld
@@ -616,7 +630,7 @@ void SnowTracks::Update() {
         const float heatDt = api->IsGamePaused() ? 0.0f : std::clamp( api->GetPreviousFrameTimeSec(), 0.0f, 0.25f );
         UpdateHeat( rs.GroundSnow && worldReady, std::isfinite( heatDt ) ? heatDt : 0.0f, api->GetCameraPosition() );
     }
-    if ( !( Wanted( rs, prints, weather ) || ( sinking && Engine::GraphicsEngine ) ) || !api->GetLoadedWorldInfo() || !api->GetLoadedWorldInfo()->MainWorld
+    if ( !( Wanted( rs, prints, weather ) || ( ( sinking || steps ) && Engine::GraphicsEngine ) ) || !api->GetLoadedWorldInfo() || !api->GetLoadedWorldInfo()->MainWorld
         || api->IsInSavingLoadingState() ) {
         if ( !g_Actors.empty() ) g_Actors.clear();
         return;
@@ -688,18 +702,26 @@ void SnowTracks::Update() {
                 UpdateFootprints( a, vob, model, box, dt, teleported, open, prints );
         }
 
-        // Sinking: as deep as the ground shader's snow at the body, while a foot is on that floor
+        // The ground shader's snow at the body, 0..1: what the character sinks into and what its steps crunch in
+        float underfoot = 0.0f;
         {
-            float target = 0.0f;
             const float snowCover = std::clamp( cover * rs.GroundSnowStrength, 0.0f, 1.0f );
-            if ( sinking && snowCover > 0.0f && a.footH < 1.0e8f && ground ) {
+            if ( ( sinking || steps ) && snowCover > 0.0f && ground ) {
                 const zTPlane& plane = ground->GetPolyPlane();
-                const float height = box.Max.y - box.Min.y;
-                const float onFloor = 1.0f - SmoothStep( 0.10f * height, 0.10f * height + 25.0f, a.footH );
                 const float reach = a.exposure >= 0.0f ? a.exposure : ( indoorGround ? 0.0f : 1.0f );
                 const float base = snowCover * reach * SmoothStep( 0.50f, 0.85f, plane.Normal.y ) * ( 1.0f - SnowTracks::HeatMelt( p.x, p.y, p.z ) );
-                const float snow = std::clamp( ( base * 1.2f - SnowPatchNoise( p.x, p.y, p.z, cam ) * 0.9f ) / 0.30f, 0.0f, 1.0f );
-                target = rs.GroundSnowDepth * snow * onFloor;
+                underfoot = std::clamp( ( base * 1.2f - SnowPatchNoise( p.x, p.y, p.z, cam ) * 0.9f ) / 0.30f, 0.0f, 1.0f );
+            }
+        }
+        if ( steps && underfoot > 0.0f ) g_StepGround.push_back( { vob, { underfoot, a.speed } } );
+
+        // Sinking: as deep as that snow, while a foot is on the floor
+        {
+            float target = 0.0f;
+            if ( sinking && underfoot > 0.0f && a.footH < 1.0e8f ) {
+                const float height = box.Max.y - box.Min.y;
+                const float onFloor = 1.0f - SmoothStep( 0.10f * height, 0.10f * height + 25.0f, a.footH );
+                target = rs.GroundSnowDepth * underfoot * onFloor;
             }
             if ( teleported || a.sinkSerial + 1 != g_Serial ) a.sink = target;   // first sight or a gap: no easing from stale
             else a.sink += ( target - a.sink ) * ( 1.0f - std::exp( -kSinkRate * dt ) );
@@ -809,3 +831,155 @@ void SnowTracks::Clear() {
     g_LastCover = 0.0f;
     ++g_Generation;
 }
+
+// Footstep crunch ------------------------------------------------------------------------------------------------------
+
+#if defined(BUILD_GOTHIC_2_6_fix) && !defined(BUILD_SPACER)
+namespace {
+    using Mem = GothicMemoryLocations::zCSndFX_MSS;
+    constexpr int kWalkCount = 16, kRunCount = 12;
+    constexpr int kMatGroupWater = 5;              // zTMat_Group: UNDEF, METAL, STONE, WOOD, EARTH, WATER, SNOW
+    constexpr float kStepPitchVariance = 0.68f;    // halftones: +-4 % playback rate, drawn by the engine per play
+    constexpr float kStepGainJitter = 0.12f;
+    constexpr float kSoftGain = 0.6f;
+
+    zCSoundFX* g_Walk[kWalkCount] = {};
+    zCSoundFX* g_Run[kRunCount] = {};
+    int g_LastWalk = -1, g_LastRun = -1;
+    int g_StepLoad = 0;                            // 0 not tried, 1 loaded, -1 missing (logged once)
+    uint32_t g_StepRng = 0x9a71c83du;
+    uint32_t g_StepCount = 0, g_StepHero = 0, g_StepRun = 0;
+    uintptr_t g_StepResume = 0;
+
+    uint32_t StepRandom() { g_StepRng ^= g_StepRng << 13; g_StepRng ^= g_StepRng >> 17; g_StepRng ^= g_StepRng << 5; return g_StepRng; }
+    float StepRandom01() { return static_cast<float>( StepRandom() % 10001u ) / 10000.0f; }
+
+    /** The first frame (zCSndFrame) of a Miles sound (zCSndFX_MSS), or null: a plugin's own sound system has its own
+        classes, whose sounds still play, just without our pitch and volume variation. */
+    uint8_t* FirstFrame( zCSoundFX* fx ) {
+        if ( !fx || *reinterpret_cast<const uintptr_t*>( fx ) != Mem::VTable ) return nullptr;
+        uint8_t* b = reinterpret_cast<uint8_t*>( fx );
+        uint8_t** channels = *reinterpret_cast<uint8_t***>( b + Mem::Offset_ChannelList );
+        if ( !channels || *reinterpret_cast<int*>( b + Mem::Offset_NumChannels ) < 1 || !channels[0] ) return nullptr;
+        uint8_t** frames = *reinterpret_cast<uint8_t***>( channels[0] + Mem::Channel_Offset_FrameList );
+        if ( !frames || *reinterpret_cast<int*>( channels[0] + Mem::Channel_Offset_NumFrames ) < 1 ) return nullptr;
+        return frames[0];
+    }
+
+    /** Loads the 28 crunches once: only when every file is there (the engine plays a stand-in for a missing WAV). */
+    bool LoadStepSounds() {
+        if ( g_StepLoad != 0 ) return g_StepLoad > 0;
+        zCSoundSystem* sound = zCSoundSystem::GetSoundSystem();
+        if ( !sound ) return false;
+        using ExistsFn = long( __cdecl* )( const char*, long );
+        HMODULE vdfs = GetModuleHandleA( "vdfs32g.dll" );
+        const ExistsFn exists = vdfs ? reinterpret_cast<ExistsFn>( GetProcAddress( vdfs, "vdf_fexists" ) ) : nullptr;
+        auto name = []( bool run, int i ) {
+            char n[32];
+            snprintf( n, sizeof( n ), "SNOW_%s_%02d.WAV", run ? "RUN" : "WALK", i + 1 );
+            return std::string( n );
+        };
+        for ( int r = 0; r < 2; ++r )
+            for ( int i = 0; i < ( r ? kRunCount : kWalkCount ); ++i ) {
+                const std::string path = "\\_WORK\\DATA\\SOUND\\SFX\\GD3D11\\" + name( r != 0, i );
+                if ( !exists || exists( path.c_str(), 3 /* VDF_VIRTUAL | VDF_PHYSICAL */ ) <= 0 ) {
+                    Logging::Wrn( "Snow footsteps off: {} not found (Data\\GD3D11_Snow.vdf missing?)", path );
+                    g_StepLoad = -1;
+                    return false;
+                }
+            }
+        for ( int r = 0; r < 2; ++r )
+            for ( int i = 0; i < ( r ? kRunCount : kWalkCount ); ++i ) {
+                // Through the engine's sound interface (zsound's vtable): a reference we keep for the session
+                zCSoundFX* fx = sound->LoadSoundFX( zSTRING( name( r != 0, i ).c_str() ) );
+                if ( !fx ) {
+                    Logging::Wrn( "Snow footsteps off: could not load {}", name( r != 0, i ) );
+                    g_StepLoad = -1;
+                    return false;
+                }
+                if ( uint8_t* frame = FirstFrame( fx ) )
+                    *reinterpret_cast<float*>( frame + Mem::Frame_Offset_PitchVariance ) = kStepPitchVariance;
+                ( r ? g_Run : g_Walk )[i] = fx;
+            }
+        Logging::Inf( "Snow footsteps: {} walk and {} run crunches loaded", kWalkCount, kRunCount );
+        g_StepLoad = 1;
+        return true;
+    }
+
+    /** Sneak and turn steps (SNEAK_*, TURN_* instances) are the soft ones. */
+    bool IsSoftStep( zCSoundFX* original ) {
+        const char* c = reinterpret_cast<zSTRING&( __fastcall* )( const void* )>( GothicMemoryLocations::zCObject::GetObjectName )( original ).ToChar();
+        return c && ( _strnicmp( c, "SNEAK", 5 ) == 0 || _strnicmp( c, "TURN", 4 ) == 0 );
+    }
+
+    zCSoundFX* __cdecl StepSoundThunk( zCVob* actor, zCSoundFX* original, int matGroup ) {
+        return SnowTracks::StepSound( actor, original, matGroup );
+    }
+
+    /** Replaces `mov esi,[edx+eax*4]; cmp esi,edi` at the ground-sound pick (ecx = homeVob, eax = matGroup, edi = 0). */
+    __declspec( naked ) void StepSoundStub() {
+        __asm {
+            mov esi, dword ptr [edx + eax * 4]
+            pushad
+            push eax
+            push esi
+            push ecx
+            call StepSoundThunk
+            add esp, 12
+            mov dword ptr [esp + 4], eax   // the pushad frame's ESI
+            popad
+            cmp esi, edi
+            jmp dword ptr [g_StepResume]
+        }
+    }
+}
+
+// In snow (kStepSnowMin): SNOW_RUN_* above kStepRunSpeed, else SNOW_WALK_*, random without a repeat; engine pitch
+// variance +-4 %, volume = the original step's x (0.75 + 0.25 snow) x +-12 % (sneak/turn x 0.6).
+zCSoundFX* SnowTracks::StepSound( zCVob* actor, zCSoundFX* original, int matGroup ) {
+    if ( !original || !actor || matGroup == kMatGroupWater || !Engine::GAPI ) return original;
+    const GothicRendererSettings& rs = Engine::GAPI->GetRendererState().RendererSettings;
+    if ( !rs.GroundSnow || !rs.SnowFootsteps ) return original;
+    const auto it = std::find_if( g_StepGround.begin(), g_StepGround.end(), [actor]( const StepActor& s ) { return s.vob == actor; } );
+    if ( it == g_StepGround.end() || it->ground.snow < kStepSnowMin ) return original;
+    if ( !LoadStepSounds() ) return original;
+
+    const bool run = it->ground.speed > kStepRunSpeed;
+    const int count = run ? kRunCount : kWalkCount;
+    int& last = run ? g_LastRun : g_LastWalk;
+    int pick = static_cast<int>( StepRandom() % static_cast<uint32_t>( count ) );
+    if ( pick == last ) pick = ( pick + 1 + static_cast<int>( StepRandom() % static_cast<uint32_t>( count - 1 ) ) ) % count;
+    last = pick;
+    zCSoundFX* fx = ( run ? g_Run : g_Walk )[pick];
+
+    // Volume: the original's (the game's mix for this step), quieter when sneaking, softer in thin snow, jittered
+    const uint8_t* from = FirstFrame( original );
+    const int baseVolume = from ? *reinterpret_cast<const int*>( from + Mem::Frame_Offset_DefVolume ) : 100;
+    float gain = ( 0.75f + 0.25f * it->ground.snow ) * ( 1.0f - kStepGainJitter + 2.0f * kStepGainJitter * StepRandom01() );
+    if ( IsSoftStep( original ) ) gain *= kSoftGain;
+    if ( uint8_t* frame = FirstFrame( fx ) )
+        *reinterpret_cast<int*>( frame + Mem::Frame_Offset_DefVolume ) = std::clamp( static_cast<int>( baseVolume * gain + 0.5f ), 0, 127 );
+
+    ++g_StepCount;
+    if ( actor == Engine::GAPI->GetPlayerVob() ) ++g_StepHero;
+    if ( run ) ++g_StepRun;
+    if ( g_StepCount <= 3 || g_StepCount % 100 == 0 )
+        Logging::Inf( "Snow footsteps: {} crunches ({} hero, {} run), last {} {}, snow {:.2f}, speed {:.0f}, volume {}", g_StepCount, g_StepHero, g_StepRun,
+            run ? "run" : "walk", pick + 1, it->ground.snow, it->ground.speed, baseVolume );
+    return fx;
+}
+
+void SnowTracks::HookStepSounds() {
+    using Site = GothicMemoryLocations::zCModelGroundSound;
+    static const unsigned char expected[] = { 0x8B, 0x34, 0x82, 0x3B, 0xF7 };   // mov esi,[edx+eax*4]; cmp esi,edi
+    if ( memcmp( reinterpret_cast<const void*>( Site::PickSite ), expected, sizeof( expected ) ) != 0 ) {
+        Logging::Wrn( "Snow footsteps: ground-sound pick not found at {:x}, left alone", Site::PickSite );
+        return;
+    }
+    g_StepResume = Site::Resume;
+    PatchJMP( Site::PickSite, reinterpret_cast<DWORD>( &StepSoundStub ) );
+}
+#else
+zCSoundFX* SnowTracks::StepSound( zCVob*, zCSoundFX* original, int ) { return original; }
+void SnowTracks::HookStepSounds() {}
+#endif

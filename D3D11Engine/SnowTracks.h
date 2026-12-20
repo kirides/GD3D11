@@ -38,6 +38,8 @@
     Nothing keeps an engine pointer across frames: characters are keyed by their EngineLifetime vob handle, read
     from the live SkeletalVobInfo each frame, and forgotten when they are not seen. Main thread only. */
 class zCModel;
+class zCVob;
+class zCSoundFX;
 struct SkeletalVobInfo;
 
 namespace SnowTracks {
@@ -130,6 +132,12 @@ namespace SnowTracks {
     /** SnowHeatMelt on the CPU: 0 = untouched .. 1 = melted bare, at a world position (without the edge noise). */
     float HeatMelt( float x, float y, float z );
 
+    /** Gothic 2 ground step sound (zCModel::DoAniEvents): a varied snow crunch from Data\GD3D11_Snow.vdf when the
+        character stands in the ground snow, else `original` (null = none). Main thread; see SnowTracks.cpp. */
+    zCSoundFX* StepSound( zCVob* actor, zCSoundFX* original, int matGroup );
+    /** Patches the ground-sound pick in zCModel::DoAniEvents (Gothic 2 only; elsewhere nothing). */
+    void HookStepSounds();
+
     /** World change / vobs reset: forgets every character, every print and every fire. */
     void Clear();
 
@@ -144,4 +152,6 @@ namespace SnowTracks {
     constexpr float kHeatRange = 6000.0f;             // fires this close to the camera melt snow
     constexpr float kHeatMeltSeconds = 40.0f;         // a lit fire clears its circle in this time ...
     constexpr float kHeatReturnSeconds = 240.0f;      // ... and the snow closes it again in this time after it went out
+    constexpr float kStepSnowMin = 0.35f;             // ground snow (0..1) under a character before its steps crunch
+    constexpr float kStepRunSpeed = 260.0f;           // world units / s: faster steps use the run crunches
 }

@@ -218,6 +218,7 @@ struct GothicMemoryLocations {
 
     struct zCSoundSystem {
         static const unsigned int VTBL_SetGlobalReverbPreset = 0x58 / 4;
+        static const unsigned int VTBL_LoadSoundFX = 0x04 / 4;
     };
 
     struct zCParser {

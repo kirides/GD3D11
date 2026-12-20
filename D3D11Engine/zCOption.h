@@ -86,6 +86,13 @@ public:
         return arg;
     }
 
+    /** -znosound on the command line (gothic_auto.py passes it unless --sound). */
+    static bool HasNoSoundArg() {
+        std::string cmd = GetCommandLineA();
+        for ( char& c : cmd ) c = static_cast<char>( tolower( static_cast<unsigned char>( c ) ) );
+        return cmd.find( "-znosound" ) != std::string::npos;
+    }
+
     /** Reads config stuff */
     static int __fastcall hooked_zOptionReadBool( void* thisptr, void* unknwn, zSTRING const& section, char const* var, int def ) {
 
@@ -97,8 +104,9 @@ public:
             // An automation run never takes the display over in exclusive fullscreen.
             Engine::GAPI->SetIntParamFromConfig( "zStartupWindowed", AutomationInput::IsActive() ? 1 : r );
             return 1;
-        } else if ( AutomationInput::IsActive() && ( _stricmp( var, "musicEnabled" ) == 0 || _stricmp( var, "soundEnabled" ) == 0 ) ) {
-            return 0; // Automation runs are silent
+        } else if ( AutomationInput::IsActive() && ( _stricmp( var, "musicEnabled" ) == 0 || _stricmp( var, "soundEnabled" ) == 0 )
+                    && HasNoSoundArg() ) {
+            return 0; // Automation runs are silent (gothic_auto.py --sound drops -znosound: then the game's sound system runs)
         } else if ( _stricmp( var, "gameAbnormalExit" ) == 0 ) {
 #ifndef PUBLIC_RELEASE
             // No VDFS bullshit when testing

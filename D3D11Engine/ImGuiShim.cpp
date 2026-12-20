@@ -2431,6 +2431,11 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
             ImGui::Checkbox( "Footprints", &settings.SnowFootprints );
             ImGui::SetItemTooltip( "Characters within ~25 m leave footprints in the settled snow (not under roofs).\n"
                 "Prints fill in again while it snows and fade as the snow melts. Ini: SnowFootprints." );
+#if defined(BUILD_GOTHIC_2_6_fix) && !defined(BUILD_SPACER)
+            ImGui::Checkbox( "Footstep crunch", &settings.SnowFootsteps );
+            ImGui::SetItemTooltip( "Steps in settled snow crunch instead of the ground's usual sound (all characters).\n"
+                "Needs Data\\GD3D11_Snow.vdf. Ini: SnowFootsteps." );
+#endif
             ImGui::EndDisabled();
             ImGui::Checkbox( "Snow on characters", &settings.ActorSnow );
             ImGui::SetItemTooltip( "Characters within ~40 m gather snow while outdoors in snowfall, keep it a while under roofs\n"

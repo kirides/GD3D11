@@ -380,6 +380,7 @@ struct GothicMemoryLocations {
 
     struct zCSoundSystem {
         static const unsigned int VTBL_SetGlobalReverbPreset = 0x58 / 4;
+        static const unsigned int VTBL_LoadSoundFX = 0x04 / 4;
     };
 
     struct zCParser {
@@ -521,6 +522,24 @@ struct GothicMemoryLocations {
         static const unsigned int GetVisualName = 0x0057DF60;
         static const unsigned int GetLowestLODNumPolys = 0x00579490;
         static const unsigned int GetLowestLODPoly = 0x005794B0;
+    };
+
+    /** zCModel::DoAniEvents, case zMDL_EVENT_SOUND_GRND: `mov esi,[edx+eax*4]` (sound = soundList[matGroup], ecx =
+        homeVob, eax = matGroup) then `cmp esi,edi`, 5 bytes; the game's `je skip` follows at the resume address. */
+    struct zCModelGroundSound {
+        static const unsigned int PickSite = 0x0057BA72;
+        static const unsigned int Resume = 0x0057BA77;
+    };
+
+    /** zCSndFX_MSS / zCSndChannel / zCSndFrame (zSndMss.h): the first frame of a sound, for per-play pitch and volume. */
+    struct zCSndFX_MSS {
+        static const unsigned int VTable = 0x0083131C;   // only sounds of this class have the layout below
+        static const unsigned int Offset_ChannelList = 0x78;   // zCArray<zCSndChannel*>: array, numAlloc, numInArray
+        static const unsigned int Offset_NumChannels = 0x80;
+        static const unsigned int Channel_Offset_FrameList = 0x0C;
+        static const unsigned int Channel_Offset_NumFrames = 0x14;
+        static const unsigned int Frame_Offset_PitchVariance = 0x18;   // float, halftones (zCSndFrame::CalcPitchVariance)
+        static const unsigned int Frame_Offset_DefVolume = 0x1C;       // int 0..127 (SetDefaultProperties -> actVolume)
     };
 
     struct zCModelAni {
