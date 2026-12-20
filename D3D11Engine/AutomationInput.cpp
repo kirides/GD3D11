@@ -755,6 +755,27 @@ namespace AutomationInput {
                     Engine::GAPI->GetSnowFall(), Engine::GAPI->GetRainFall() );
             }
 #endif
+#if defined( BUILD_GOTHIC_1_08k )
+            if ( cmd == "startrain" ) {
+                // Gothic 1 (1.08k) has no snow weather and no zStartSnow: start the rain window like the G2 snow command
+                // does, zCSkyControler_Outdoor::SetRainFXWeight (0x005C1090) with the strength as the window position.
+                // With RainAsSnow on, the renderer draws that rain as snow.
+                zCWorld* world = oCGame::GetGame() ? oCGame::GetGame()->_zCSession_world : nullptr;
+                zCSkyController_Outdoor* sky = world ? world->GetSkyControllerOutdoor() : nullptr;
+                if ( !sky ) return "ERR no outdoor sky controller";
+                const float strength = arg.empty() ? 0.0f : static_cast<float>( atof( arg.c_str() ) );
+                reinterpret_cast<void( __thiscall* )( zCSkyController_Outdoor*, float, float )>( 0x005C1090 )( sky, strength, 0.1f );
+                return std::format( "OK rain {:.2f}", strength );
+            }
+            if ( cmd == "weather" ) {
+                zCWorld* world = oCGame::GetGame() ? oCGame::GetGame()->_zCSession_world : nullptr;
+                zCSkyController_Outdoor* sky = world ? world->GetSkyControllerOutdoor() : nullptr;
+                if ( !sky ) return "ERR no outdoor sky controller";
+                return std::format( "OK type={} fx={:.3f} cover={:.3f} snowfall={:.3f} rainfall={:.3f}",
+                    static_cast<int>( sky->GetWeatherType() ), sky->GetRainFXWeight(), Engine::GAPI->GetSnowCover(),
+                    Engine::GAPI->GetSnowFall(), Engine::GAPI->GetRainFall() );
+            }
+#endif
             if ( cmd == "pos" ) {
                 const XMFLOAT3 p = player->GetPositionWorld();
                 return std::format( "OK {:.1f} {:.1f} {:.1f}", p.x, p.y, p.z );

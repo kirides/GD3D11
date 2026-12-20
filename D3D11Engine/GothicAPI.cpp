@@ -7028,6 +7028,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Display", "WaterShoreFoamStyle", to_string_locale_independent( (int)s.WaterShoreFoamStyle ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "WaterWakes", to_string_locale_independent( s.WaterWakes ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "GroundSnow", to_string_locale_independent( s.GroundSnow ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "RainAsSnow", to_string_locale_independent( s.RainAsSnow ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "GroundSnowStrength", float_to_string( s.GroundSnowStrength, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "GroundSnowDepth", float_to_string( s.GroundSnowDepth, 1 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "SnowFootprints", to_string_locale_independent( s.SnowFootprints ? TRUE : FALSE ).c_str(), ini.c_str() );
@@ -7447,6 +7448,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
             GothicRendererSettings::WATER_FOAM_STYLE_SIMPLE, GothicRendererSettings::WATER_FOAM_STYLE_COAST ) );
         s.WaterWakes = GetPrivateProfileBoolA( "Display", "WaterWakes", ds.WaterWakes, ini );
         s.GroundSnow = GetPrivateProfileBoolA( "Display", "GroundSnow", ds.GroundSnow, ini );
+        s.RainAsSnow = GetPrivateProfileBoolA( "Display", "RainAsSnow", ds.RainAsSnow, ini );
         s.GroundSnowStrength = std::clamp( GetPrivateProfileFloatA( "Display", "GroundSnowStrength", ds.GroundSnowStrength, ini ), 0.0f, 1.0f );
         s.GroundSnowDepth = std::clamp( GetPrivateProfileFloatA( "Display", "GroundSnowDepth", ds.GroundSnowDepth, ini ), 0.0f, 30.0f );
         s.SnowFootprints = GetPrivateProfileBoolA( "Display", "SnowFootprints", ds.SnowFootprints, ini );

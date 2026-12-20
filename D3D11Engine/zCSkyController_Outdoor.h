@@ -228,10 +228,12 @@ public:
     /** Returns the currently active weather type */
     zTWeather GetWeatherType() {
 #ifdef BUILD_GOTHIC_2_6_fix
-        return *reinterpret_cast<zTWeather*>(THISPTR_OFFSET( GothicMemoryLocations::zCSkyController_Outdoor::Offset_WeatherType ));
+        const zTWeather type = *reinterpret_cast<zTWeather*>(THISPTR_OFFSET( GothicMemoryLocations::zCSkyController_Outdoor::Offset_WeatherType ));
 #else
-        return zTWeather::zTWEATHER_RAIN;
+        const zTWeather type = zTWeather::zTWEATHER_RAIN;   // no weather type in these engines
 #endif
+        // Renderer-only: the engine keeps raining (sound, clouds, lightning); what is drawn is snow
+        return type == zTWeather::zTWEATHER_RAIN && Engine::GAPI->GetRendererState().RendererSettings.RainAsSnow ? zTWeather::zTWEATHER_SNOW : type;
     }
 
     /** Gothic's noon-to-noon day number (saved in the savegame); 0 / no-op where the offset is unknown. */

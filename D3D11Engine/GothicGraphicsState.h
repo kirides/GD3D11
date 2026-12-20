@@ -1140,6 +1140,7 @@ struct GothicRendererSettings {
         WaterWakes = true;
         GroundSnow = true;
 #endif
+        RainAsSnow = false;
         GroundSnowStrength = 1.0f;
         GroundSnowDebugCover = -1.0f;
         WorldTessDebug = 0;
@@ -1722,6 +1723,9 @@ struct GothicRendererSettings {
     // All renderers: snow settles on open, up-facing ground while it snows and melts after (GothicAPI::GetSnowCover,
     // Shaders/include/SnowSurface.hlsl). Strength scales the cover the shaders see, 0..1 (SnowTracks::ShadedCover).
     bool GroundSnow;
+    // Gothic 1 (and any build): the renderer shows snow wherever Gothic's weather is rain, falling flakes and, with
+    // GroundSnow, settled cover. Gothic 1 has no snow weather of its own (GothicAPI::IsSnowingWeather).
+    bool RainAsSnow;
     float GroundSnowStrength;
     // Test override, read from the ini only and never written: 0..1 forces that snow cover, negative = simulated.
     float GroundSnowDebugCover;

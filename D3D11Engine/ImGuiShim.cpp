@@ -2407,6 +2407,8 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
 
         {
             ImGui::SeparatorText( "Snow##AdvancedSnow" );
+            ImGui::Checkbox( "Rain falls as snow", &settings.RainAsSnow );
+            ImGui::SetItemTooltip( "Renders Gothic's rain as snow (falling flakes, no wet ground). The only way to get snow in Gothic 1.\nIni: RainAsSnow." );
             ImGui::Checkbox( "Ground snow", &settings.GroundSnow );
             ImGui::SetItemTooltip( "While Gothic's weather is snow, snow settles on open, upward-facing ground over a few minutes\n"
                 "(not under roofs, in caves or below tree canopies) and melts some minutes after it stops, faster in rain.\n"
