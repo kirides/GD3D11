@@ -260,7 +260,6 @@ public:
     /** The next copy-batch submit first waits for all direct-queue work submitted so far; for uploads into a
         resource the direct queue also writes (the VOB arena's morph refresh). */
     void CopyQueueWaitForDirectQueue() { m_CopyWaitsForDirect.store( true, std::memory_order_relaxed ); }
-    void TransitionTextureToSRVOnDirectQueue( Rhi::Resource* texture );
 
     /** Gothic's 2D/UI draw entry (menus, fonts, HUD). Uploads the transformed ExVertexStruct verts to
         a per-frame ring, binds the UI PSO + current texture + viewport constants, and draws. */
@@ -355,7 +354,6 @@ private:
     D3D12_GPU_DESCRIPTOR_HANDLE GetSrvGpuHandleLocked( UINT slot ) const; // caller holds m_SrvHeapMutex
     bool CreateSwapChain( INT2 size );
     bool CreateFrameResources();      // RTV heap + allocators + command list + fence + event
-    bool CreateUploadObjects();       // dedicated allocator + command list + fence for synchronous uploads
     bool CreateSrvHeap();             // shader-visible CBV_SRV_UAV heap for texture SRVs
     bool CreateMaterialFxTable();     // MaterialFx.h entries behind the fixed SRV slot kMaterialFxTableSlot
     void UploadMaterialFxTable();     // this frame's entries, copied before any draw when they changed; frame start only
@@ -678,13 +676,6 @@ private:
     HANDLE m_FenceEvent = nullptr;
     UINT   m_FrameIndex = 0;   // frame slot (0..kBackBufferCount-1): indexes every per-frame GPU ring; render-thread-only
     UINT   m_BackBufferIndex = 0;   // swapchain image being rendered; NOT the frame slot
-
-    // Synchronous upload path (direct queue) used for the transition barrier after async copy-queue uploads.
-    Microsoft::WRL::ComPtr<Rhi::CommandAllocator> m_UploadAllocator;
-    Microsoft::WRL::ComPtr<Rhi::CommandList> m_UploadCmdList;
-    Microsoft::WRL::ComPtr<Rhi::Fence> m_UploadFence;
-    UINT64 m_UploadFenceValue = 0;
-    HANDLE m_UploadEvent = nullptr;
 
     // Copy-queue upload path (the device copy queue, asynchronous to the main direct queue).
     Microsoft::WRL::ComPtr<Rhi::Fence> m_CopyFence;

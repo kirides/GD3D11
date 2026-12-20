@@ -189,7 +189,6 @@ D3D12GraphicsEngine::~D3D12GraphicsEngine() {
     // must not outlive in-flight work — and must go before the device does.
     ReleaseFsr();
     if ( m_FenceEvent ) CloseHandle( m_FenceEvent );
-    if ( m_UploadEvent ) CloseHandle( m_UploadEvent );
     if ( m_FrameLatencyWaitableObject ) CloseHandle( m_FrameLatencyWaitableObject );
 }
 
@@ -252,10 +251,6 @@ XRESULT D3D12GraphicsEngine::Init() {
             caps.CacheCoherentUma ? "yes" : "no", caps.GpuUploadHeap ? "yes" : "no", m_UmaDirectBufferWrites ? "on" : "off" );
     }
 
-    if ( !CreateUploadObjects() ) {
-        Logging::Err( "D3D12GraphicsEngine::Init: failed to create upload objects." );
-        return XR_FAILED;
-    }
     if ( !InitCopyQueue() ) {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to initialize the copy queue." );
         return XR_FAILED;
@@ -700,22 +695,6 @@ void D3D12GraphicsEngine::CreateDisplayOnlyPipelines() {
 }
 
 
-bool D3D12GraphicsEngine::CreateUploadObjects() {
-    Rhi::Device* device = m_Rhi.Get();
-    if ( FAILED( device->CreateCommandAllocator( D3D12_COMMAND_LIST_TYPE_DIRECT, m_UploadAllocator.ReleaseAndGetAddressOf() ) ) )
-        return false;
-    if ( FAILED( device->CreateCommandList( D3D12_COMMAND_LIST_TYPE_DIRECT,
-        m_UploadAllocator.Get(), nullptr, m_UploadCmdList.ReleaseAndGetAddressOf() ) ) )
-        return false;
-    m_UploadCmdList->SetName( L"Upload" );
-    m_UploadCmdList->Close();
-    if ( FAILED( device->CreateFence( 0, m_UploadFence.ReleaseAndGetAddressOf() ) ) )
-        return false;
-    m_UploadEvent = CreateEvent( nullptr, FALSE, FALSE, nullptr );
-    return m_UploadEvent != nullptr;
-}
-
-
 bool D3D12GraphicsEngine::InitCopyQueue() {
     Rhi::Device* device = m_Rhi.Get();
     if ( !device ) return false;
@@ -759,47 +738,6 @@ void D3D12GraphicsEngine::WaitForCopyFence( UINT64 fenceValue ) {
     if ( m_CopyFence->GetCompletedValue() >= fenceValue ) return;
     // A null event blocks in place: m_CopyFenceEvent is auto-reset and WaitForGpuIdle waits on it from another thread.
     m_CopyFence->SetEventOnCompletion( fenceValue, nullptr );
-}
-
-
-void D3D12GraphicsEngine::TransitionTextureToSRVOnDirectQueue( Rhi::Resource* texture ) {
-    if ( !texture || !m_Rhi ) return;
-
-    // Use the active frame's existing command list instead of creating temporary allocators & command lists
-    if ( m_FrameOpen && m_CmdList ) {
-        m_CmdList->TransitionBarrier( texture, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
-        return;
-    }
-
-    // Fallback if called outside frame boundaries: execute asynchronously on direct queue WITHOUT CPU blocking
-    Rhi::Device* device = m_Rhi.Get();
-    ComPtr<Rhi::CommandAllocator> transitionAllocator;
-    ComPtr<Rhi::CommandList> transitionCmdList;
-
-    if ( FAILED( device->CreateCommandAllocator( D3D12_COMMAND_LIST_TYPE_DIRECT, transitionAllocator.ReleaseAndGetAddressOf() ) ) )
-        return;
-    if ( FAILED( device->CreateCommandList( D3D12_COMMAND_LIST_TYPE_DIRECT,
-        transitionAllocator.Get(), nullptr, transitionCmdList.ReleaseAndGetAddressOf() ) ) )
-        return;
-
-    if ( m_Api == Rhi::Backend::D3D12 ) {
-        // This transient list lives outside the per-frame recording path, so it stays on the legacy transition API.
-        auto toSRV = TransitionBarrier( D3D12Rhi::Native( texture ), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
-        D3D12Rhi::Native( transitionCmdList.Get() )->ResourceBarrier( 1, &toSRV );
-    } else {
-        const Rhi::ResourceTransition toSRV = { texture, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE };
-        transitionCmdList->TransitionBarriers( &toSRV, 1 );
-    }
-    if ( FAILED( transitionCmdList->Close() ) ) return;
-
-    Rhi::CommandList* lists[] = { transitionCmdList.Get() };
-    const UINT64 waitValue = ++m_UploadFenceValue;
-    if ( FAILED( m_Rhi->GetDirectQueue()->ExecuteCommandListsAndSignal( 1, lists, m_UploadFence.Get(), waitValue ) ) ) return;
-
-    // OPTIMIZATION: Defer deletion to m_PerFrameCleanupItems via fence value instead of CPU blocking with WaitForSingleObject!
-    QueueCleanupJob( [allocator = transitionAllocator, list = transitionCmdList]() {
-        // Keeps resources alive until current frame fence is reached on GPU
-    } );
 }
 
 
