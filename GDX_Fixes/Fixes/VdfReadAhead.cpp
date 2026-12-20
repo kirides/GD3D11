@@ -1,6 +1,6 @@
 /*  VdfReadAhead: the game's small vdfs reads come from a 64 KiB read-ahead buffer per file.
 
-    What: Detours hooks on the vdfs32g.dll exports vdf_fread, vdf_fseek, vdf_ftell, vdf_fclose and
+    What: Detours hooks on the vdfs32g.dll exports vdf_fopen (name for the log), vdf_fread, vdf_fseek, vdf_ftell, vdf_fclose and
     vdf_getfilehandle (found by name, so any game and any vdfs32g build). Reads under 16 KiB are served from a
     per-handle buffer; bigger reads take what the buffer holds and the rest straight from vdfs.
 
@@ -10,6 +10,17 @@
     own spin lock, so the loader thread and the game thread stay correct. -GVDFVERIFY re-reads every buffered
     request straight from vdfs and compares: 0 of 9.8 million reads differed on G2, 0 of 87 million on Gothic2NB.
     -GNOVDFREADAHEAD or VdfReadAhead=0 turn it off.
+
+    Failed seeks: Union's vdfs32g keeps two positions per handle, the one vdf_ftell reports and the stream's own read
+    position. A failed vdf_fseek (outside the file, or exactly to its end) moves only the first; the next vdf_fread
+    then reads on from where the last read ended. Without the buffer that is the caller's logical position, with it
+    it is the end of the last 64 KiB block. So a failed seek replays the seek from vdfs positioned at the logical
+    position (seek there, a 0-byte read to move the stream, the failed seek again) and the handle stays unbuffered
+    until a seek succeeds. Broken mod files rely on that: Gothic2NB's PC_LOB_SLEEPER3.MRM has a stale archive chunk
+    size, zCFileBIN seeks to a negative chunk end, and only the vanilla "read on" behavior gets the mesh loader out
+    of its chunk loop (with the buffer it read at the end of the file forever: Oldworld never finished loading).
+
+    The first 10 replayed seeks are logged with the file name, then every 1000th with the count.
 
     Why it helps: zCArchiver reads every value with its own zFILE::Read, and ASCII archives (savegames of some
     mods) read strings one byte per call, each a locked vdf_fread: ~25 million calls per Gothic2NB load.  */
@@ -28,12 +39,14 @@ namespace Gdx::Fixes {
         using FTell = long( __cdecl* )( long );
         using FClose = long( __cdecl* )( long );
         using FGetHandle = long( __cdecl* )( long, long );
+        using FOpen = long( __cdecl* )( const char*, long );
 
         FRead g_fread = nullptr;
         FSeek g_fseek = nullptr;
         FTell g_ftell = nullptr;
         FClose g_fclose = nullptr;
         FGetHandle g_getfilehandle = nullptr;
+        FOpen g_fopen = nullptr;
         bool g_verify = false;
 
         constexpr long kBlock = 64 * 1024;
@@ -45,11 +58,13 @@ namespace Gdx::Fixes {
         struct Slot {
             std::atomic<long> Lock{ 0 };
             bool Active = false;     // position known (set on the first small read)
+            bool Bypass = false;     // after a failed seek: everything straight to vdfs until a seek succeeds
             long Pos = 0;            // logical position: what ftell would say without the buffer
             long RealPos = 0;        // where vdfs's own position is
             long BufStart = 0;
             long BufLen = 0;
             char* Buf = nullptr;
+            char Name[64] = {};      // tail of the opened name, for the failed-seek log
         };
         Slot g_slots[kSlots];
 
@@ -147,6 +162,7 @@ namespace Gdx::Fixes {
             if ( !sp || size <= 0 || !buffer ) return g_fread( h, buffer, size );
             Slot& s = *sp;
             SlotLock lock( s );
+            if ( s.Bypass ) return g_fread( h, buffer, size );
             if ( size >= kSmallRead ) {
                 if ( !s.Active ) return g_fread( h, buffer, size );
                 // What the buffer still holds, then the rest straight from vdfs at the logical position
@@ -176,12 +192,30 @@ namespace Gdx::Fixes {
         long __cdecl HookedSeek( long h, long pos ) {
             Slot* sp = SlotFor( h );
             if ( !sp ) return g_fseek( h, pos );
-            SlotLock lock( *sp );
+            Slot& s = *sp;
+            SlotLock lock( s );
             const long result = g_fseek( h, pos );   // vdfs decides what a valid position is and what to return
-            if ( sp->Active ) {
+            if ( result < 0 ) {
+                // Leave vdfs as an unbuffered caller would have left it, see the header
+                if ( s.Active && !s.Bypass && s.RealPos != s.Pos ) {
+                    char none;
+                    g_fseek( h, s.Pos );
+                    g_fread( h, &none, 0 );
+                    g_fseek( h, pos );
+                    static std::atomic<long> s_replays{ 0 };
+                    if ( const long n = ++s_replays; n <= 10 || n % 1000 == 0 )
+                        Inf( "VdfReadAhead: failed seek to {} in '{}' (handle {}, at {}, buffered to {}): vdfs moved to {} first, unbuffered until a seek succeeds ({} so far)",
+                            pos, s.Name, h, s.Pos, s.RealPos, s.Pos, n );
+                }
+                Release( s );
+                s.Bypass = true;
+                return result;
+            }
+            s.Bypass = false;
+            if ( s.Active ) {
                 const long real = g_ftell( h );
-                if ( real < 0 ) Release( *sp );
-                else sp->Pos = sp->RealPos = real;   // the buffer stays: a seek back into it reads no file
+                if ( real < 0 ) Release( s );
+                else s.Pos = s.RealPos = real;   // the buffer stays: a seek back into it reads no file
             }
             return result;
         }
@@ -190,13 +224,25 @@ namespace Gdx::Fixes {
             Slot* sp = SlotFor( h );
             if ( !sp ) return g_ftell( h );
             SlotLock lock( *sp );
-            return sp->Active ? sp->Pos : g_ftell( h );
+            return sp->Active && !sp->Bypass ? sp->Pos : g_ftell( h );
+        }
+
+        long __cdecl HookedOpen( const char* name, long flags ) {
+            const long h = g_fopen( name, flags );
+            if ( Slot* sp = SlotFor( h ); sp && name ) {
+                SlotLock lock( *sp );
+                const size_t len = strlen( name ), keep = std::min( len, sizeof( sp->Name ) - 1 );
+                memcpy( sp->Name, name + len - keep, keep );
+                sp->Name[keep] = 0;
+            }
+            return h;
         }
 
         long __cdecl HookedClose( long h ) {
             if ( Slot* sp = SlotFor( h ) ) {
                 SlotLock lock( *sp );
                 Release( *sp );
+                sp->Bypass = false;
                 return g_fclose( h );
             }
             return g_fclose( h );
@@ -220,14 +266,16 @@ namespace Gdx::Fixes {
             g_ftell = reinterpret_cast<FTell>( GetProcAddress( vdfs, "vdf_ftell" ) );
             g_fclose = reinterpret_cast<FClose>( GetProcAddress( vdfs, "vdf_fclose" ) );
             g_getfilehandle = reinterpret_cast<FGetHandle>( GetProcAddress( vdfs, "vdf_getfilehandle" ) );
-            if ( !g_fread || !g_fseek || !g_ftell || !g_fclose || !g_getfilehandle )
-                return FixResult::Skip( "vdfs32g.dll lacks one of vdf_fread/fseek/ftell/fclose/getfilehandle" );
+            g_fopen = reinterpret_cast<FOpen>( GetProcAddress( vdfs, "vdf_fopen" ) );
+            if ( !g_fread || !g_fseek || !g_ftell || !g_fclose || !g_getfilehandle || !g_fopen )
+                return FixResult::Skip( "vdfs32g.dll lacks one of vdf_fopen/fread/fseek/ftell/fclose/getfilehandle" );
             g_verify = CommandLineHas( "-GVDFVERIFY" );
             // Exports of whichever vdfs32g.dll is installed: no fixed prologue, only the jump check
             HookTransaction tx( "VdfReadAhead" );
             tx.Attach( reinterpret_cast<void**>( &g_fread ), reinterpret_cast<void*>( &HookedRead ), {} );
             tx.Attach( reinterpret_cast<void**>( &g_fseek ), reinterpret_cast<void*>( &HookedSeek ), {} );
             tx.Attach( reinterpret_cast<void**>( &g_ftell ), reinterpret_cast<void*>( &HookedTell ), {} );
+            tx.Attach( reinterpret_cast<void**>( &g_fopen ), reinterpret_cast<void*>( &HookedOpen ), {} );
             tx.Attach( reinterpret_cast<void**>( &g_fclose ), reinterpret_cast<void*>( &HookedClose ), {} );
             tx.Attach( reinterpret_cast<void**>( &g_getfilehandle ), reinterpret_cast<void*>( &HookedGetFileHandle ), {} );
             FixResult result = tx.Commit();
