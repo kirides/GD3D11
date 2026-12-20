@@ -587,6 +587,10 @@ namespace AutomationInput {
                 return "OK";
             }
             if ( cmd == "rdocstatus" ) return RenderDocStatus();
+            if ( cmd == "advanced" ) {   // toggles the advanced settings windows (CTRL+F11) without keyboard input
+                Engine::GraphicsEngine->OnUIEvent( BaseGraphicsEngine::EUIEvent::UI_ToggleAdvancedSettings );
+                return "OK";
+            }
             if ( cmd == "skelinst" ) {   // in-launch A/B of the D3D12/Vulkan skinned instancing (-GPUNOSKELINST)
                 const int v = arg == "on" ? 1 : arg == "off" ? 0 : arg == "default" ? -1 : -2;
                 if ( v == -2 ) return "ERR skelinst on|off|default";
