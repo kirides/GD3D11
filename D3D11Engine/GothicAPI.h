@@ -929,6 +929,10 @@ public:
     /** Returns our bsp-root-node */
     BspInfo* GetNewRootNode();
 
+    /** True once OnWorldLoaded built our BSP mirror for the loaded world. False between OnGeometryLoaded
+        (ResetWorld clears the mirror) and OnWorldLoaded, and before the first world. */
+    bool IsBspMirrorBuilt() const;
+
     /** Sets/Gets the far-plane */
     void SetFarPlane( float value );
     float GetFarPlane();

@@ -204,6 +204,9 @@ public:
     static void __fastcall hooked_zCBspNodeRender( void* thisptr, void* unkwn ) {
         // Start world rendering here
         Engine::GraphicsEngine->FlushUI2D();
+        // Spacer.NET renders while a world loads (geometry in, vobs not collected yet). Our world state is
+        // half reset then: skip the world for that frame, the next one after OnWorldLoaded draws it.
+        if ( !Engine::GAPI->IsBspMirrorBuilt() ) return;
         ZenGinVobToggleScope vobToggles;
         Engine::GraphicsEngine->OnStartWorldRendering();
     }

@@ -8809,7 +8809,18 @@ static void CollectVisibleVobsWithLeafCache(
 }
 #endif // __AVX2__
 
+bool GothicAPI::IsBspMirrorBuilt() const {
+    zCBspTree* tree = LoadedWorldInfo->BspTree;
+    if ( !tree ) return false;
+    const auto it = State->BspLeafVobLists.find( tree->GetRootNode() );
+    return it != State->BspLeafVobLists.end() && it->second.OriginalNode;
+}
+
 void GothicAPI::CollectVisibleVobs( const RndCullContext& ctx ) {
+    // Spacer.NET can draw a frame while a world loads: after OnGeometryLoaded cleared the mirror, before
+    // OnWorldLoaded rebuilt it. operator[] would hand back an empty root with no OriginalNode.
+    if ( !IsBspMirrorBuilt() ) return;
+
     zCBspTree* tree = LoadedWorldInfo->BspTree;
 
     zCBspBase* rootBsp = tree->GetRootNode();
