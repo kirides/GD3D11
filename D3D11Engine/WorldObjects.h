@@ -245,7 +245,6 @@ struct QuadMarkInfo {
     int NumVertices = 0;
     bool Dynamic = false;   // rewritten per frame while its zTQuadMarkAniState entries run
 
-    zCQuadMark* Visual = nullptr;
     float3 Position;
 };
 

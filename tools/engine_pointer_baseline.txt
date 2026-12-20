@@ -147,7 +147,6 @@ D3D11Engine/WorldObjects.h: std::vector<const zCVob*> InstanceVobs;
 D3D11Engine/WorldObjects.h: zCBspTree* BspTree;
 D3D11Engine/WorldObjects.h: zCMaterial* Material;
 D3D11Engine/WorldObjects.h: zCMeshSoftSkin* visual;
-D3D11Engine/WorldObjects.h: zCQuadMark* Visual;
 D3D11Engine/WorldObjects.h: zCTexture* Texture;
 D3D11Engine/WorldObjects.h: zCVisual* Visual;
 D3D11Engine/WorldObjects.h: zCVob* Vob;
