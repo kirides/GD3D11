@@ -115,13 +115,14 @@ bool D3D12SnowShell::EnsurePipelines() {
             return false;
         }
     }
-    ComPtr<ID3DBlob> vsHeight, psHeight, vs, ps, psGBuf;
+    ComPtr<ID3DBlob> vsHeight, psHeight, vs, ps, psGBuf, psVis;
     const D3D_SHADER_MACRO pull[] = { { "VERTEX_PULL", "1" }, { nullptr, nullptr } };
     if ( !E.m_ShaderBackend.CompileFromFile( "World.hlsl", "VSSnowHeight", "vs_6_6", vsHeight.GetAddressOf(), pull )
         || !E.m_ShaderBackend.CompileFromFile( "World.hlsl", "PSSnowHeight", "ps_6_6", psHeight.GetAddressOf() )
         || !E.m_ShaderBackend.CompileFromFile( "World.hlsl", "VSSnowField", "vs_6_6", vs.GetAddressOf() )
         || !E.m_ShaderBackend.CompileFromFile( "World.hlsl", "PSSnowField", "ps_6_6", ps.GetAddressOf() )
-        || !E.m_ShaderBackend.CompileFromFile( "World.hlsl", "PSSnowFieldGBuf", "ps_6_6", psGBuf.GetAddressOf() ) ) {
+        || !E.m_ShaderBackend.CompileFromFile( "World.hlsl", "PSSnowFieldGBuf", "ps_6_6", psGBuf.GetAddressOf() )
+        || !E.m_ShaderBackend.CompileFromFile( "World.hlsl", "PSSnowFieldVis", "ps_6_6", psVis.GetAddressOf() ) ) {
         Logging::Wrn( "D3D12 snow geometry: World.hlsl's snow field shaders failed to compile; the snow stays flat." );
         return false;
     }
@@ -197,8 +198,11 @@ bool D3D12SnowShell::EnsurePipelines() {
     gbuf.RTVFormats[1] = vis ? kVisBufferFormat : E.m_Pipelines.NormalFormat;
     gbuf.BlendState.IndependentBlendEnable = TRUE;
     gbuf.BlendState.RenderTarget[0].RenderTargetWriteMask = 0;
-    gbuf.BlendState.RenderTarget[1].RenderTargetWriteMask = vis ? 0 : D3D12_COLOR_WRITE_ENABLE_ALL;
-    if ( !vis ) gbuf.PS = { psGBuf->GetBufferPointer(), psGBuf->GetBufferSize() };
+    gbuf.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    // With the visibility buffer the sheet writes its own IDs: the resolve shades it and VisGBuffer.hlsl rebuilds its normal
+    gbuf.PS = vis ? D3D12_SHADER_BYTECODE{ psVis->GetBufferPointer(), psVis->GetBufferSize() }
+                  : D3D12_SHADER_BYTECODE{ psGBuf->GetBufferPointer(), psGBuf->GetBufferSize() };
+    m_GBufVis = vis;
     ok = ok && SUCCEEDED( device->CreateGraphicsPipelineState( &gbuf, m_GBufPso.ReleaseAndGetAddressOf() ) );
 
     // Sun caster: the world casters' normal-Z state, no target, slope bias for a one-layer surface that faces the sun
@@ -417,6 +421,7 @@ bool D3D12SnowShell::EnsureTextures() {
 
 void D3D12SnowShell::Prepare() {
     m_Active = false;
+    m_VisWritten = false;
     static_assert( kFrames == D3D12GraphicsEngine::kBackBufferMax, "a readback slot per frame in flight" );
     if ( !Wanted() || !EnsurePipelines() || !EnsureBuffers() || !EnsureTextures() ) return;
     // Everything Build needs is checked here: the cascades draw the grid once this says so
@@ -642,6 +647,7 @@ void D3D12SnowShell::DrawDepth( const DirectX::XMFLOAT4X4& viewProj, bool gbuf )
     D3D12CmdList& cmd = E.m_CmdList;
     DX_ZONE( cmd.Get(), "Snow geometry prepass" );
     cmd->SetPipelineState( gbuf ? m_GBufPso.Get() : m_DepthPso.Get() );
+    m_VisWritten = gbuf && m_GBufVis;
     BindGridState( cmd, &viewProj );
     cmd->DrawInstanced( kGridVertices, 1, 0, 0 );
 }

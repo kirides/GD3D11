@@ -32,6 +32,10 @@ public:
     void AfterRainMap();
     /** This frame has snow geometry: characters stand in it instead of sinking into the ground. */
     bool Active() const { return m_Active; }
+    /** This frame's prepass wrote the sheet's IDs into the visibility buffer (kVisKindSnow): the resolve can shade it. */
+    bool WroteVis() const { return m_Active && m_VisWritten; }
+    /** Raw SRV of this frame's grid vertex records (include/SnowField.hlsl SNOW_GRID_STRIDE). */
+    UINT GridSrv() const { return m_GridSrv; }
 
 private:
     bool Wanted() const;
@@ -63,6 +67,8 @@ private:
     Microsoft::WRL::ComPtr<Rhi::Resource> m_Grid;
     UINT m_GridSrv = UINT_MAX, m_GridUav = UINT_MAX;
     bool m_GridInUav = true;
+    bool m_GBufVis = false;      // m_GBufPso writes the visibility buffer (PSSnowFieldVis)
+    bool m_VisWritten = false;   // ...and drew this frame
 
     // Height map (D32, topmost surface) + its baked light (R8), the field's raw/blurred (depth, valid) and the final
     // (surface, depth, light), and the smoothed press map (prints) around the camera.

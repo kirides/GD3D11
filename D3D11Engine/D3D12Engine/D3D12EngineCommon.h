@@ -278,7 +278,7 @@ inline constexpr DXGI_FORMAT kGBufferNormalFormatCompact = DXGI_FORMAT_R8G8_SNOR
 // Visibility buffer, cleared to 0: x = draw key, y = triangle (+ instance << 16 for instanced kinds). See include/VisBuffer.hlsl.
 inline constexpr DXGI_FORMAT kVisBufferFormat = DXGI_FORMAT_R32G32_UINT;
 enum class EVisKind : uint32_t {
-    None = 0, World = 1, WorldGpu = 2, Vob = 3, VobScene = 4, Skeletal = 5, Attach = 6, Grass = 7, WorldGpuLate = 8,
+    None = 0, World = 1, WorldGpu = 2, Vob = 3, VobScene = 4, Skeletal = 5, Attach = 6, Grass = 7, WorldGpuLate = 8, Snow = 9,
 };
 inline constexpr uint32_t kVisDrawBits = 28;
 inline constexpr uint32_t kVisDrawMask = ( 1u << kVisDrawBits ) - 1u;

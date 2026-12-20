@@ -40,7 +40,14 @@ cbuffer VisGBufferCB : register( b0 )
     uint InstanceStride;  // VobInstanceInfo bytes in the instance streams
     uint VelocityIndex;   // UAV heap slot of the velocity target
     uint DebugIndex;      // UAV heap slot of the debug view's IDs (R32_UINT), with VIS_GB_DEBUG
+    uint SnowGridSlot;    // raw SRV of the snow sheet's vertex records (D3D12SnowShell), 0xFFFFFFFF = none this frame
 };
+
+// The snow sheet's grid triangles (include/SnowField.hlsl), read from this frame's vertex records
+uint4 SnowGridLoad4( uint a ) { ByteAddressBuffer records = GD_HEAP( SnowGridSlot ); return records.Load4( a ); }
+#define SNOW_FIELD_GRID_DRAW
+#define SNOW_GRID_LOAD4( a ) SnowGridLoad4( a )
+#include "../include/SnowField.hlsl"
 
 // The frame's wind (VS_ExConstantBuffer_Wind, Vob.hlsl's WindCB); the per-visual heights come from each command.
 cbuffer WindCB : register( b4 )
@@ -276,6 +283,17 @@ VisVerts SkeletalVerts( uint index, uint prim )
     return t;
 }
 
+// The sheet is still: its vertices only carry their normals
+VisVerts SnowVerts( uint prim )
+{
+    VisVerts t = (VisVerts)0;
+    float depth, light;
+    SnowGridVertex( prim * 3u + 0u, t.pos[0], t.nrm[0], depth, light );
+    SnowGridVertex( prim * 3u + 1u, t.pos[1], t.nrm[1], depth, light );
+    SnowGridVertex( prim * 3u + 2u, t.pos[2], t.nrm[2], depth, light );
+    return t;
+}
+
 [numthreads( 8, 8, 1 )]
 void CSVisGBuffer( uint3 tid : SV_DispatchThreadID )
 {
@@ -313,6 +331,7 @@ void CSVisGBuffer( uint3 tid : SV_DispatchThreadID )
     else if ( kind == kVisKindVobScene && ( Flags & VIS_SRC_SCENE ) )    t = VobVerts( VisSceneArgs, index, v );
     else if ( kind == kVisKindAttach && ( Flags & VIS_SRC_ATTACH ) )     t = AttachVerts( index, v );
     else if ( kind == kVisKindSkeletal && ( Flags & VIS_SRC_SKEL ) )     t = SkeletalVerts( index, v.y );
+    else if ( kind == kVisKindSnow && SnowGridSlot != 0xFFFFFFFFu )     t = SnowVerts( v.y );
     else have = false;   // grass (its prepass wrote its velocity), or a list this frame did not draw from
 
     const float3 eye = CameraPosition.xyz;

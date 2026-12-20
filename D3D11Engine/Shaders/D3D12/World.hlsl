@@ -367,6 +367,7 @@ float4 PSMainOpaque( VS_OUT i ) : SV_TARGET
 
 // Snow field grid (SnowShell.hlsl): b6 = the grid's vertex records (raw SRV, built by CSGrid for this camera).
 // VSSnowHeight draws the world into the height map.
+#include "include/VisBuffer.hlsl"   // kVisKindSnow
 #define SNOW_FIELD_GRID_DRAW
 uint4 SnowGridLoad4( uint a ) { ByteAddressBuffer records = GD_HEAP( MatNormalIndex ); return records.Load4( a ); }
 #define SNOW_GRID_LOAD4( a ) SnowGridLoad4( a )
@@ -407,9 +408,15 @@ float2 PSSnowFieldGBuf( VS_SNOW i ) : SV_Target1
     return n.xy;   // MotionVectors.hlsl EncodeOctNormal
 }
 
-// The sheet where the prepass left it (depth EQUAL). SSAO, GI and the RT shadow mask stay out for now.
-[earlydepthstencil]
-float4 PSSnowField( VS_SNOW i ) : SV_TARGET
+// The visibility-buffer prepass: the sheet's own IDs, so the resolve shades it (VisResolve.hlsl PSResolveSnow) and
+// VisGBuffer.hlsl rebuilds its normal; the primitive is the grid triangle (SV_VertexID / 3 of its corners).
+uint2 PSSnowFieldVis( VS_SNOW i, uint prim : SV_PrimitiveID ) : SV_Target1
+{
+    return VisPack( kVisKindSnow << kVisDrawBits, prim );
+}
+
+// The lit sheet, from the forward draw or the visibility-buffer resolve. SSAO, GI and the RT shadow mask stay out for now.
+float4 ShadeSnowField( VS_SNOW i )
 {
     const float3 geomN = normalize( i.wnrm );
     const float3 ground = float3( i.wpos.x, i.wpos.y + SNOW_GRID_SINK - i.depth, i.wpos.z );
@@ -434,6 +441,13 @@ float4 PSSnowField( VS_SNOW i ) : SV_TARGET
     const float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
     rgb = lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f );
     return float4( rgb, GiBounceWeight( rgb, f ) );
+}
+
+// The sheet where the prepass left it (depth EQUAL)
+[earlydepthstencil]
+float4 PSSnowField( VS_SNOW i ) : SV_TARGET
+{
+    return ShadeSnowField( i );
 }
 
 // Lit quad marks: the texture's alpha drives the blend, faded by the mark's vertex alpha like D3D11

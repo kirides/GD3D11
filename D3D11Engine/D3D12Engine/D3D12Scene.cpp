@@ -3276,7 +3276,9 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		    const XMFLOAT4X4& viewM = Engine::GAPI->GetRendererState().TransformState.TransformView;
 		    XMFLOAT4X4 viewProj;
 		    XMStoreFloat4x4( &viewProj, XMMatrixMultiply( XMLoadFloat4x4( &Engine::GAPI->GetProjectionMatrix() ), XMLoadFloat4x4( &viewM ) ) );
-		    m_SnowShell->Draw( viewProj );
+		    // With the visibility buffer the prepass wrote the sheet's IDs: the resolve shades it, else the forward draw
+		    if ( !( m_SnowShell->WroteVis() && m_VisResolve && m_VisResolve->ResolveSnow( viewProj, m_SnowShell->GridSrv() ) ) )
+			    m_SnowShell->Draw( viewProj );
 	    }
 	    {
 		    DX_ZONE( m_CmdList.Get(), "Draw skeletal (color)" );

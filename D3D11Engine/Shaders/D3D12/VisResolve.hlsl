@@ -119,3 +119,36 @@ float4 PSResolveWorld( VS_RESOLVE_OUT input ) : SV_Target
     VIS_MATERIAL_STATS( Flags );   // -VISMATSTATS builds only
     return float4( ShadeWorld( i, g, false ).rgb, g_WorldGiBounceWeight );
 }
+
+// The snow sheet (VIS_RS_PASS_SNOW): the pixel's grid triangle from this frame's vertex records (SnowShell.hlsl
+// CSGrid), shaded as World.hlsl's PSSnowField. The snow pass sends the records' heap slot in WorldOpaqueCount.
+float4 PSResolveSnow( VS_RESOLVE_OUT input ) : SV_Target
+{
+    const int2 px = int2( input.pos.xy );
+    const Texture2D<uint2> visTex = GD_HEAP( VisIndex );
+    const uint2 v = visTex.Load( int3( px, 0 ) );
+    if ( VisKind( v ) != kVisKindSnow ) discard;
+    MatNormalIndex = WorldOpaqueCount;   // SnowGridLoad4 reads the records through it
+
+    float3 wpos[3], wnrm[3], hc[3];
+    float depth[3], light[3], clipZ[3];
+    [unroll] for ( uint k = 0; k < 3; ++k )
+    {
+        SnowGridVertex( v.y * 3u + k, wpos[k], wnrm[k], depth[k], light[k] );
+        const float4 clip = mul( float4( wpos[k], 1.0 ), ViewProj );
+        hc[k] = clip.xyw;
+        clipZ[k] = clip.z;
+    }
+    float3 b, bdx, bdy;
+    VisBarycentrics( input.pos.xy, hc[0], hc[1], hc[2], b, bdx, bdy );
+
+    VS_SNOW i;
+    const float w = b.x * hc[0].z + b.y * hc[1].z + b.z * hc[2].z;
+    i.clip = float4( input.pos.xy, ( b.x * clipZ[0] + b.y * clipZ[1] + b.z * clipZ[2] ) / w, w );
+    i.wpos = VisBary3( b, wpos[0], wpos[1], wpos[2] );
+    i.wnrm = VisBary3( b, wnrm[0], wnrm[1], wnrm[2] );
+    i.depth = dot( b, float3( depth[0], depth[1], depth[2] ) );
+    i.light = dot( b, float3( light[0], light[1], light[2] ) );
+    i.fogDist = dot( b, float3( distance( wpos[0], CamPosWS ), distance( wpos[1], CamPosWS ), distance( wpos[2], CamPosWS ) ) );
+    return ShadeSnowField( i );
+}

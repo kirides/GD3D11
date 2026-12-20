@@ -7,6 +7,7 @@
 #include "D3D12GpuTimers.h"
 #include "D3D12GpuWorld.h"
 #include "D3D12RootLayout.h"
+#include "D3D12SnowShell.h"
 #include "D3D12ShaderBackend.h"
 #include "D3D12VertexBuffer.h"
 #include "../GothicAPI.h"
@@ -17,7 +18,7 @@ using Microsoft::WRL::ComPtr;
 namespace {
     // Root parameters of the G-buffer signature.
     enum : UINT { kRootConsts, kRootMotion, kRootWind, kRootSrv0 };
-    constexpr UINT kConstCount = 16;   // VisGBuffer.hlsl VisGBufferCB
+    constexpr UINT kConstCount = 17;   // VisGBuffer.hlsl VisGBufferCB
     constexpr UINT kWindCount = sizeof( VS_ExConstantBuffer_Wind ) / 4;   // VisGBuffer.hlsl WindCB
     static_assert( kWindCount == 12, "VisGBuffer.hlsl WindCB is VS_ExConstantBuffer_Wind" );
     // VisGBufferCB::Flags above the VIS_SRC_* bits: what this dispatch writes.
@@ -211,6 +212,7 @@ void D3D12VisGBuffer::Dispatch() {
         gs.Slot( S::WorldVB ), gs.Slot( S::VobVB ), gs.Slot( S::VobIB ), gs.Slot( S::AttachVB ), gs.Slot( S::AttachIB ),
         gs.Slot( S::SkelIB ), gs.Slot( S::SkinnedPosUv ), gs.Slot( S::SkinnedNrmPrev ), E.VobInstanceStride(),
         E.m_VelocityUavSlot, debug ? m_DebugUav : 0u,
+        E.m_SnowShell && E.m_SnowShell->WroteVis() ? E.m_SnowShell->GridSrv() : UINT_MAX,
     };
     cmd->SetPipelineState( m_Pso.Get() );
     cmd->SetComputeRootSignature( m_RootSig.Get() );

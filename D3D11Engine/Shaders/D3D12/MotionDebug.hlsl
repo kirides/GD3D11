@@ -64,10 +64,10 @@ float4 VisColor( float2 uv )
     const uint kind = v.x >> 28;
     if ( Mode == 4u )
     {
-        static const float3 kKindColors[9] = { float3( 0, 0, 0 ), float3( 0.2, 0.8, 0.2 ), float3( 0.2, 0.6, 1.0 ),
+        static const float3 kKindColors[10] = { float3( 0, 0, 0 ), float3( 0.2, 0.8, 0.2 ), float3( 0.2, 0.6, 1.0 ),
             float3( 1.0, 0.6, 0.1 ), float3( 1.0, 0.85, 0.2 ), float3( 0.9, 0.2, 0.2 ), float3( 0.8, 0.3, 0.9 ),
-            float3( 0.5, 1.0, 0.5 ), float3( 0.1, 0.9, 0.9 ) };
-        return float4( kKindColors[min( kind, 8u )], 1 );
+            float3( 0.5, 1.0, 0.5 ), float3( 0.1, 0.9, 0.9 ), float3( 0.95, 0.95, 1.0 ) };   // ..., snow sheet
+        return float4( kKindColors[min( kind, 9u )], 1 );
     }
     return float4( HashColor( Mode == 2u ? v.x : v.x * 0x9E3779B9u + v.y ), 1 );
 }

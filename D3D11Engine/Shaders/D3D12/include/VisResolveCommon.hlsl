@@ -4,7 +4,7 @@
 // themselves (VisResolve.hlsl, VisResolveVob.hlsl) so both agree pixel for pixel. The world pass takes the opaque
 // world commands; alpha-tested and height (POM) materials sit behind the opaque ones in each list and stay forward.
 // The VOB pass (VIS_RS_PASS_VOB) takes instanced VOBs and node attachments, the skeletal pass (VIS_RS_PASS_SKEL)
-// the skinned meshes: each kind draws with one pixel shader, which alpha-tests what the prepass alpha-tested
+// the skinned meshes, the snow pass (VIS_RS_PASS_SNOW) the snow sheet: each kind draws with one pixel shader, which alpha-tests what the prepass alpha-tested
 // already, so all of them resolve. The forward lit pass skips whatever a pass resolved.
 #include "VisBuffer.hlsl"
 
@@ -17,6 +17,7 @@ static const uint VIS_RS_ATTACH = 32u; // node attachments
 static const uint VIS_RS_SKEL  = 64u;  // skinned meshes
 static const uint VIS_RS_PASS_VOB  = 1u << 8;   // the VOB pass rather than the world one
 static const uint VIS_RS_PASS_SKEL = 1u << 9;   // the skeletal pass
+static const uint VIS_RS_PASS_SNOW = 1u << 10;  // the snow sheet's pass
 
 struct VisResolveParams
 {
@@ -37,6 +38,7 @@ bool VisResolvesWorld( uint2 v, VisResolveParams p )
 bool VisResolves( uint2 v, VisResolveParams p )
 {
     const uint kind = VisKind( v );
+    if ( p.Flags & VIS_RS_PASS_SNOW ) return kind == kVisKindSnow;
     if ( p.Flags & VIS_RS_PASS_SKEL ) return kind == kVisKindSkeletal && ( p.Flags & VIS_RS_SKEL ) != 0u;
     if ( !( p.Flags & VIS_RS_PASS_VOB ) ) return VisResolvesWorld( v, p );
     if ( kind == kVisKindVob ) return ( p.Flags & VIS_RS_VOBS ) != 0u;

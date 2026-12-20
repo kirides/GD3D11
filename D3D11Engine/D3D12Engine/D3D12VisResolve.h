@@ -34,6 +34,9 @@ public:
 
     /** In DrawSkeletalColor, ahead of its base-mesh draw: true when it shaded the skinned meshes. As above. */
     bool ResolveSkeletal( const DirectX::XMFLOAT4X4& viewProj );
+    /** In the lit pass, in place of the snow sheet's forward draw: true when it shaded the sheet, whose prepass wrote
+        kVisKindSnow (D3D12SnowShell::WroteVis); `gridSrv` is the sheet's vertex records. As above. */
+    bool ResolveSnow( const DirectX::XMFLOAT4X4& viewProj, UINT gridSrv );
 
     /** Frame start: -VISMATSTATS reads back and clears the material-per-wave counters (VisResolveCommon.hlsl). */
     void BeginFrame( Rhi::CmdList& cmd, UINT frameIndex );
@@ -65,6 +68,8 @@ private:
     /** The quads: scene color target, viewport, topology; the caller then binds its root state and calls DrawTiles. */
     void BeginTiles( Pass& pass );
     void DrawTiles( D3D12VisSources& src );
+    /** The world pass's root state (World.hlsl's frame state, the pass constants, its lists and tiles). */
+    void BindWorldPass( const DirectX::XMFLOAT4X4& viewProj, const uint32_t* consts, const D3D12VisSources& src );
 
     D3D12GraphicsEngine& E;
     bool m_SharedFailed = false;
@@ -72,6 +77,7 @@ private:
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_ResetPso, m_ClassifyPso;
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_DrawSig;
     Pass m_World, m_Vob, m_Skel;
+    Pass m_Snow;   // the world's root signature, PSResolveSnow; built with m_World
     // DrawInstanced arguments, then the tile list; rests in INDIRECT_ARGUMENT | NON_PIXEL_SHADER_RESOURCE.
     Microsoft::WRL::ComPtr<Rhi::Resource> m_Tiles;
     UINT m_TilesFor = 0;   // tile count it was sized for

@@ -11,6 +11,7 @@ static const uint kVisKindSkeletal   = 5u;
 static const uint kVisKindAttach     = 6u;
 static const uint kVisKindGrass      = 7u;   // index of the vegetation box in this frame's prepass list
 static const uint kVisKindWorldGpuLate = 8u; // D3D12GpuWorld's late-phase list of the main view
+static const uint kVisKindSnow       = 9u;   // the snow sheet (D3D12SnowShell): y = the grid triangle
 
 static const uint kVisDrawBits = 28u;
 static const uint kVisInstanceShift = 16u;

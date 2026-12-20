@@ -30,7 +30,7 @@ namespace {
     constexpr UINT kSkelConstCount = 6;
     // include/VisResolveCommon.hlsl VIS_RS_*
     constexpr uint32_t kRsEarly = 1u, kRsLate = 2u, kRsCpu = 4u, kRsVobs = 8u, kRsScene = 16u, kRsAttach = 32u, kRsSkel = 64u,
-        kRsPassVob = 1u << 8, kRsPassSkel = 1u << 9;
+        kRsPassVob = 1u << 8, kRsPassSkel = 1u << 9, kRsPassSnow = 1u << 10;
     constexpr UINT kTileSize = 8;
     constexpr UINT kTileListOffset = 16;   // after the DrawInstanced arguments
     constexpr UINT kWindCount = sizeof( VS_ExConstantBuffer_Wind ) / 4;   // Vob.hlsl WindCB
@@ -178,7 +178,9 @@ bool D3D12VisResolve::EnsureWorldPipeline() {
     m_World.BuiltFor = worldRs;
     Rhi::Device* device = E.GetRhi();
 
-    ComPtr<ID3DBlob> vs, ps, psLoop;
+    m_Snow.Pso.Reset();
+    m_Snow.RootSig.Reset();
+    ComPtr<ID3DBlob> vs, ps, psLoop, psSnow;
     if ( !E.m_ShaderBackend.CompileFromFile( "VisResolve.hlsl", "VSResolveTile", "vs_6_6", vs.GetAddressOf() )
         || !CompileResolvePs( "VisResolve.hlsl", "PSResolveWorld", ps, psLoop ) ) {
         Logging::Wrn( "D3D12 visibility-buffer resolve: VisResolve.hlsl failed to compile; the world stays forward." );
@@ -211,6 +213,13 @@ bool D3D12VisResolve::EnsureWorldPipeline() {
     }
     m_World.RootSig = rs.RootSig();
     m_World.Failed = false;
+    // The snow sheet's pass shares the world's signature (World.hlsl's frame state); without it the sheet stays forward
+    if ( E.m_ShaderBackend.CompileFromFile( "VisResolve.hlsl", "PSResolveSnow", "ps_6_6", psSnow.GetAddressOf() ) ) {
+        rs.ValidateShaders( { { psSnow.Get(), "VisResolve.hlsl:PSResolveSnow", D3D12_SHADER_VISIBILITY_PIXEL } } );
+        if ( CreateTilePso( device, rs.Get(), vs.Get(), psSnow.Get(), m_Snow.Pso ) ) m_Snow.RootSig = m_World.RootSig;
+        else m_Snow.Pso.Reset();
+    }
+    if ( !m_Snow.Pso ) Logging::Wrn( "D3D12 visibility-buffer resolve: the snow sheet's pass failed; the sheet stays forward." );
     return true;
 }
 
@@ -405,6 +414,13 @@ bool D3D12VisResolve::ResolveWorld( const DirectX::XMFLOAT4X4& viewProj ) {
     consts[2] |= StatsFlags();
     Classify( clsConsts, src );
     BeginTiles( m_World );
+    BindWorldPass( viewProj, consts, src );
+    DrawTiles( src );
+    return true;
+}
+
+void D3D12VisResolve::BindWorldPass( const DirectX::XMFLOAT4X4& viewProj, const uint32_t* consts, const D3D12VisSources& src ) {
+    D3D12CmdList& cmd = E.m_CmdList;
     const FogConstants fog = MakeSceneFogConstants();
     cmd->SetGraphicsRoot32BitConstants( kRsViewProj, 16, &viewProj, 0 );
     cmd->SetGraphicsRoot32BitConstants( kRsFog, 8, &fog, 0 );
@@ -419,6 +435,25 @@ bool D3D12VisResolve::ResolveWorld( const DirectX::XMFLOAT4X4& viewProj ) {
     cmd->SetGraphicsRoot32BitConstants( kRsConsts, kConstCount, consts, 0 );
     for ( UINT t = 0; t < 6; ++t ) cmd->SetGraphicsRootShaderResourceView( kRsSrc0 + t, src.Srv[kSrcOf[t]] );
     cmd->SetGraphicsRootShaderResourceView( kRsTiles, m_Tiles->GetGPUVirtualAddress() );
+}
+
+bool D3D12VisResolve::ResolveSnow( const DirectX::XMFLOAT4X4& viewProj, UINT gridSrv ) {
+    if ( !Enabled() || gridSrv == UINT_MAX || E.m_WorldVbSlot == UINT_MAX ) return false;
+    D3D12VisSources src;   // the world pass's lists stand in for t6..t11, which the snow shader does not read
+    if ( !src.Gather( E, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE ) || !EnsureShared() || !EnsureWorldPipeline() || !m_Snow.Pso
+        || !EnsureTiles() )
+        return false;
+
+    D3D12CmdList& cmd = E.m_CmdList;
+    DX_ZONE( cmd.Get(), "Visibility buffer snow resolve" );
+    TracyD3D12ZoneCGX( cmd.Get(), "Visibility buffer snow resolve" );
+    const D3D12GpuTimerScope timer( E.m_GpuTimers.get(), cmd, "snow resolve" );
+    // { VisIndex, TargetSize, Flags, the records' slot (in WorldOpaqueCount), unused }
+    const uint32_t consts[kConstCount] = { E.m_VisBufferSrvSlot, PackSize( static_cast<uint32_t>( E.m_Resolution.x ),
+        static_cast<uint32_t>( E.m_Resolution.y ) ), kRsPassSnow, gridSrv, 0u };
+    Classify( consts, src );
+    BeginTiles( m_Snow );
+    BindWorldPass( viewProj, consts, src );
     DrawTiles( src );
     return true;
 }
