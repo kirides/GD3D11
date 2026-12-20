@@ -215,7 +215,7 @@ public:
         int i = Do_hooked_zOptionReadInt( thisptr, section, var, def );
 
         // Save the variable
-        Engine::GAPI->SetIntParamFromConfig( "var", i );
+        Engine::GAPI->SetIntParamFromConfig( var, i );
 
         return i;
     }
