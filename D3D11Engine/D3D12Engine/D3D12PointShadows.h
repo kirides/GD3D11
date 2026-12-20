@@ -151,6 +151,11 @@ private:
     Microsoft::WRL::ComPtr<Rhi::Resource>       m_StaticCube;
     Microsoft::WRL::ComPtr<Rhi::DescriptorHeap> m_StaticDsvHeap;
     UINT m_DsvSize = 0;
+    // NVIDIA D3D12: a clear through the 6-slice view at slice slot*6 only clears its first slice, so slots are
+    // cleared through six one-slice views instead (heap [kMax + slot*6 + face]). The layered draws are fine.
+    bool m_SplitClear = false;
+    D3D12_CPU_DESCRIPTOR_HANDLE SlotDsv( Rhi::DescriptorHeap* heap, UINT slot ) const;
+    void ClearSlot( D3D12CmdList& cmdList, Rhi::DescriptorHeap* heap, UINT maxSlots, UINT slot ) const;   // all 6 faces to 1.0
     UINT m_StaticSrvSlot = UINT_MAX;   // R16_UNORM TextureCubeArray SRV, fetched bindlessly
 
     // --- DYNAMIC overlay cube array: ONLY this frame's moving casters, never a composite. A slot is cleared

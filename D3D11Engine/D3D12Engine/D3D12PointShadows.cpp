@@ -22,6 +22,7 @@
 
 using Microsoft::WRL::ComPtr;
 #include "D3D12EngineCommon.h"
+#include "../RHI/GpuDebug.h"
 #include "../WorldMeshSection.h"
 #include "D3D12MeshArena.h"
 #include "D3D12VobArena.h"
@@ -156,6 +157,13 @@ bool D3D12PointShadows::Init() {
 	Rhi::Device* device = m_E->m_Rhi.Get();
 	if ( !device ) return false;
 
+	// Before CreateCubeArrays, which writes the clear views. Vulkan clears correctly (DXVK never needed the D3D11 fallback).
+	m_SplitClear = m_E->GetBackendAPI() == EGraphicsEngineBackend::D3D12 && m_E->GetDeviceCapabilities().VendorId == 0x10DE;
+	if ( GpuDebug::CommandLineHas( "-D3D12POINTSHADOWSPLITCLEAR" ) ) m_SplitClear = true;
+	if ( GpuDebug::CommandLineHas( "-D3D12POINTSHADOWNOSPLITCLEAR" ) ) m_SplitClear = false;
+	if ( m_SplitClear )
+		Logging::Inf( "D3D12: point-light shadow cubes are cleared face by face (NVIDIA default; -D3D12POINTSHADOWNOSPLITCLEAR turns it off)." );
+
 	// The cube arrays (~200 MB) exist only while point-light shadows are on; otherwise tiny placeholders keep the SRVs
 	// valid. SyncCubeArrays() swaps them when the setting changes.
 	if ( !CreateCubeArrays( Engine::GAPI->GetRendererState().RendererSettings.EnablePointlightShadows
@@ -279,13 +287,13 @@ bool D3D12PointShadows::CreateCubeArrays( bool full ) {
 	if ( !m_StaticDsvHeap || !m_DynDsvHeap ) {
 		D3D12_DESCRIPTOR_HEAP_DESC hd = {};
 		hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-		hd.NumDescriptors = kMaxStaticCubes;
+		hd.NumDescriptors = kMaxStaticCubes * 7;   // slot views, then the one-slice clear views
 		if ( FAILED( m_E->m_Rhi->CreateDescriptorHeap( &hd, m_StaticDsvHeap.ReleaseAndGetAddressOf() ) ) ) return false;
-		hd.NumDescriptors = kMaxDynCubes;
+		hd.NumDescriptors = kMaxDynCubes * 7;
 		if ( FAILED( m_E->m_Rhi->CreateDescriptorHeap( &hd, m_DynDsvHeap.ReleaseAndGetAddressOf() ) ) ) return false;
 		m_DsvSize = m_E->m_Rhi->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_DSV );
 	}
-	auto writeDsvs = [&]( Rhi::Resource* res, Rhi::DescriptorHeap* heap, UINT count ) {
+	auto writeDsvs = [&]( Rhi::Resource* res, Rhi::DescriptorHeap* heap, UINT count, UINT maxSlots ) {
 		D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
 		for ( UINT s = 0; s < count; ++s ) {
 			D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {};
@@ -295,10 +303,16 @@ bool D3D12PointShadows::CreateCubeArrays( bool full ) {
 			dsv.Texture2DArray.ArraySize = 6;
 			device->CreateDepthStencilView( res, &dsv, h );
 			h.ptr += m_DsvSize;
+			if ( !m_SplitClear ) continue;
+			dsv.Texture2DArray.ArraySize = 1;
+			for ( UINT f = 0; f < 6; ++f ) {
+				dsv.Texture2DArray.FirstArraySlice = s * 6 + f;
+				device->CreateDepthStencilView( res, &dsv, SlotDsv( heap, maxSlots + s * 6 + f ) );
+			}
 		}
 	};
-	writeDsvs( newStatic.Get(), m_StaticDsvHeap.Get(), staticCount );
-	writeDsvs( newDyn.Get(), m_DynDsvHeap.Get(), dynCount );
+	writeDsvs( newStatic.Get(), m_StaticDsvHeap.Get(), staticCount, kMaxStaticCubes );
+	writeDsvs( newDyn.Get(), m_DynDsvHeap.Get(), dynCount, kMaxDynCubes );
 
 	// TextureCubeArray SRVs (R16_UNORM): the static one bound as t5, the overlay fetched bindlessly through LightCB's
 	// PointShadowDynIndex - see PBRLighting.hlsl. Fresh slots on every swap: frames in flight still read the old
@@ -349,11 +363,28 @@ void D3D12PointShadows::RecordPlaceholderClear( D3D12CmdList& cmdList ) {
 	fill( barriers, m_StaticCube.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE );
 	fill( barriers + 6, m_DynCube.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE );
 	cmdList->TransitionBarriers( barriers, 12 );
-	cmdList->ClearDepthStencilView( m_StaticDsvHeap->GetCPUDescriptorHandleForHeapStart(), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
-	cmdList->ClearDepthStencilView( m_DynDsvHeap->GetCPUDescriptorHandleForHeapStart(), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
+	ClearSlot( cmdList, m_StaticDsvHeap.Get(), kMaxStaticCubes, 0 );
+	ClearSlot( cmdList, m_DynDsvHeap.Get(), kMaxDynCubes, 0 );
 	fill( barriers, m_StaticCube.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
 	fill( barriers + 6, m_DynCube.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
 	cmdList->TransitionBarriers( barriers, 12 );
+}
+
+
+D3D12_CPU_DESCRIPTOR_HANDLE D3D12PointShadows::SlotDsv( Rhi::DescriptorHeap* heap, UINT slot ) const {
+	D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
+	h.ptr += static_cast<SIZE_T>( slot ) * m_DsvSize;
+	return h;
+}
+
+
+void D3D12PointShadows::ClearSlot( D3D12CmdList& cmdList, Rhi::DescriptorHeap* heap, UINT maxSlots, UINT slot ) const {
+	if ( !m_SplitClear ) {
+		cmdList->ClearDepthStencilView( SlotDsv( heap, slot ), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
+		return;
+	}
+	for ( UINT f = 0; f < 6; ++f )
+		cmdList->ClearDepthStencilView( SlotDsv( heap, maxSlots + slot * 6 + f ), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
 }
 
 
@@ -1543,24 +1574,19 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 	// scratch does not keep a one-off capacity for the rest of the session.
 	if ( m_NeedsInitialClear ) {
 		m_NeedsInitialClear = false;
-		auto clearAll = [&]( Rhi::Resource* res, D3D12_RESOURCE_STATES* states, UINT count,
-			D3D12_CPU_DESCRIPTOR_HANDLE base ) {
+		auto clearAll = [&]( Rhi::Resource* res, D3D12_RESOURCE_STATES* states, UINT count, Rhi::DescriptorHeap* heap ) {
 			constexpr UINT kChunk = 32;
 			for ( UINT first = 0; first < count; first += kChunk ) {
 				const UINT last = std::min( first + kChunk, count );
 				for ( UINT i = first; i < last; ++i ) pushSlot( res, states, i, D3D12_RESOURCE_STATE_DEPTH_WRITE );
 				flushBarriers();
-				for ( UINT i = first; i < last; ++i ) {
-					D3D12_CPU_DESCRIPTOR_HANDLE h = base;
-					h.ptr += static_cast<SIZE_T>( i ) * m_DsvSize;
-					cmdList->ClearDepthStencilView( h, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
-				}
+				for ( UINT i = first; i < last; ++i ) ClearSlot( cmdList, heap, count, i );
 				for ( UINT i = first; i < last; ++i ) pushSlot( res, states, i, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
 				flushBarriers();
 			}
 			};
-		clearAll( m_StaticCube.Get(), m_StaticSlotState, kMaxStaticCubes, staticDsvBase );
-		clearAll( m_DynCube.Get(), m_DynSlotState, kMaxDynCubes, dynDsvBase );
+		clearAll( m_StaticCube.Get(), m_StaticSlotState, kMaxStaticCubes, m_StaticDsvHeap.Get() );
+		clearAll( m_DynCube.Get(), m_DynSlotState, kMaxDynCubes, m_DynDsvHeap.Get() );
 	}
 
 	// ============================ Phase A — STATIC pass ==========================================================
@@ -1583,7 +1609,7 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 			D3D12_CPU_DESCRIPTOR_HANDLE dsv = staticDsvBase;
 			dsv.ptr += static_cast<SIZE_T>( L.staticSlot ) * m_DsvSize;
 			cmdList->OMSetRenderTargets( 0, nullptr, FALSE, &dsv );
-			cmdList->ClearDepthStencilView( dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
+			ClearSlot( cmdList, m_StaticDsvHeap.Get(), kMaxStaticCubes, L.staticSlot );
 
 			if ( L.staticWorldEnd > L.staticWorldBegin && m_E->m_VertexPullWorld ) {
 				DX_ZONE( cmdList.Get(), "World Mesh" );
@@ -1694,9 +1720,8 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 			dsv.ptr += static_cast<SIZE_T>( L.dynSlot ) * m_DsvSize;
 			cmdList->OMSetRenderTargets( 0, nullptr, FALSE, &dsv );
 			// DO clear, unlike the old composite pass: this array holds only the CURRENT frame's moving casters,
-			// so last frame's overlay must not survive. One call covers all 6 faces (the DSV is a 6-slice array
-			// view), which is why this is cheap where the old 6-subresource copy was not.
-			cmdList->ClearDepthStencilView( dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
+			// so last frame's overlay must not survive.
+			ClearSlot( cmdList, m_DynDsvHeap.Get(), kMaxDynCubes, static_cast<UINT>( L.dynSlot ) );
 
 			if ( L.dynSkel.count ) drawSkinned( L, L.dynSkel );
 			if ( L.dynAttach.count ) {
