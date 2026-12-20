@@ -3195,7 +3195,7 @@ XRESULT D3D12GraphicsEngine::Present() {
     // Signalled with the execute (one submit on Vulkan) rather than after Present, which queues no GPU work of ours.
     Rhi::CommandList* lists[] = { m_CmdList.Get() };
     NoteGpuHeadroom();   // before the signal below, so it still asks about the PREVIOUS frame
-    if ( m_SerializeSubmits ) WaitOnFrameFence( m_LastDirectSignal.load(), "previous frame before submit" );
+    WaitPreviousFrameIfSerialized();
     m_Rhi->GetDirectQueue()->ExecuteCommandListsAndSignal( 1, lists, m_Fence.Get(), frameFenceValue );
     m_LastDirectSignal.store( frameFenceValue );
 
@@ -3233,6 +3233,12 @@ XRESULT D3D12GraphicsEngine::Present() {
 
     MoveToNextFrame( frameFenceValue, submittedOrdinal );
     return XR_SUCCESS;
+}
+
+
+void D3D12GraphicsEngine::WaitPreviousFrameIfSerialized() {
+    // m_LastDirectSignal only moves at frame-end submits (and FlushCommandListSync), so this is the previous frame.
+    if ( m_SerializeSubmits ) WaitOnFrameFence( m_LastDirectSignal.load(), "previous frame before submit" );
 }
 
 
@@ -3444,6 +3450,8 @@ void D3D12GraphicsEngine::SubmitRecordedCommandsAndReopen( Rhi::CommandList* con
     // upload hasn't landed, so flush here too (a no-op when nothing was cached in since the last flush) — the
     // wait then precedes both this batch and the cascade lists that follow it.
     FlushTextureUploads();
+    // NVIDIA: no part of a frame may reach the GPU while the previous frame still runs (see m_SerializeSubmits).
+    WaitPreviousFrameIfSerialized();
 
     if ( FAILED( m_CmdList->Close() ) ) {
         if ( afterCount ) m_Rhi->GetDirectQueue()->ExecuteCommandLists( afterCount, after );

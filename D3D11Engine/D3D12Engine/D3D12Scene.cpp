@@ -913,7 +913,10 @@ void D3D12GraphicsEngine::FinishShadowPasses() {
 			if ( submitMain ) {
 				SubmitRecordedCommandsAndReopen( lists, numLists );
 				BindSceneColorTarget();   // the reopen dropped it; inline re-issues below record into this list
-			} else m_Rhi->GetDirectQueue()->ExecuteCommandLists( numLists, lists );
+			} else {
+				WaitPreviousFrameIfSerialized();
+				m_Rhi->GetDirectQueue()->ExecuteCommandLists( numLists, lists );
+			}
 		}
 
 		bool anyFailed = false;

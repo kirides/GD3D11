@@ -565,6 +565,8 @@ private:
         fence's state (the only blocking primitive on our direct queue) and the device-removed reason, then keeps
         waiting. Returns false if it gave up because the device is gone. */
     bool WaitOnFrameFence( UINT64 value, const char* site );
+    /** Before every direct-queue submit of frame work: waits for the previous frame when m_SerializeSubmits. */
+    void WaitPreviousFrameIfSerialized();
     static constexpr DWORD kFenceWaitTimeoutMs = 2000;
 
     /** Dumps DRED auto-breadcrumbs (+ the CPU-side scope context recorded alongside them) to Log.txt,
