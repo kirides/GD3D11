@@ -47,6 +47,9 @@ enum class VShaderID : size_t {
     VS_UI2D,
     VS_InventoryItem,
     VS_InventoryItemSkinned,
+    VS_SnowGrid,          // snow as geometry (D3D11SnowShell)
+    VS_SnowGridCaster,
+    VS_SnowHeight,
     COUNT
 };
 
@@ -136,6 +139,8 @@ enum class PShaderID : size_t {
     PS_FP_ShadowMask,
     PS_ResolveDepthMSAA,
     PS_UI2D,
+    PS_SnowGrid,          // snow as geometry (D3D11SnowShell)
+    PS_SnowHeight,
     COUNT
 };
 
@@ -182,6 +187,11 @@ enum class CShaderID : size_t {
     CS_SnowRebase,
     CS_SnowStamp,
     CS_SnowProbe,
+    CS_SnowFieldRaw,      // snow as geometry (D3D11SnowShell, CS_SnowField.hlsl)
+    CS_SnowFieldBlurX,
+    CS_SnowFieldBlurY,
+    CS_SnowPressX,
+    CS_SnowPressY,
     COUNT
 };
 

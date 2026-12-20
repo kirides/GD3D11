@@ -747,9 +747,13 @@ void RenderEffectsTab( GothicRendererSettings& settings, ShaderCategory& shaders
     ImGui::BeginDisabled( !settings.GroundSnow );
     CheckRow( "Footprints", &settings.SnowFootprints,
         "Characters within ~25 m leave footprints in the settled snow; they fill in while it snows and fade as it melts." );
-    if ( IsD3D12() ) {
-        CheckRow( "Snow as Geometry", &settings.SnowGeometry,
-            "Within ~40 m the settled snow is a real layer over the ground that characters wade through. Costs some GPU time." );
+    // D3D11: feature level 11 and the deferred renderer (D3D11SnowShell)
+    if ( IsD3D12() || !FeatureLevel10Compatibility ) {
+        const bool forwardPlus = !IsD3D12() && settings.RendererMode == GothicRendererSettings::RM_ForwardPlus;
+        CheckRow( "Snow as Geometry", &settings.SnowGeometry, forwardPlus
+            ? "Within ~40 m the settled snow is a real layer over the ground that characters wade through. Costs some GPU time.\n\n"
+              "D3D11: only with the Deferred renderer."
+            : "Within ~40 m the settled snow is a real layer over the ground that characters wade through. Costs some GPU time." );
         ImGui::BeginDisabled( !settings.SnowGeometry );
         SliderFloatRow( "Snow Layer Depth", "##SnowGeometryDepth", &settings.SnowGeometryDepth, 0.0f, 150.0f, "%.0f cm",
             "How thick full snow is as geometry." );

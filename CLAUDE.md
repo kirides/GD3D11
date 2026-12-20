@@ -95,9 +95,10 @@ refcounted `Rhi::` objects, `D3D12CmdList` = `Rhi::CmdList` (redundant-state fil
 can't consume SM6). D3D12/Vulkan shaders are `Shaders/D3D12/*.hlsl` (+ `include/`), compiled at runtime with the
 DXC COM API to DXIL SM 6.6+ or SPIR-V, so both keep live reload (NUMPAD0, or the automation `reload` step).
 `Shaders/include/` holds renderer-neutral HLSL that both compilers build (snow surface/light `SnowSurface.hlsl`,
-footprint compute `SnowTracksCore.hlsl`, `ParticleWeather.hlsl`, `MaterialLayerBlend.hlsl`, `FogZones.hlsl`, `RainWetnessSample.h`):
-a feature in both renderers keeps its math there and each renderer only wraps its own resources around it. The
-same goes for the host side (`SnowTracks`/`SnowTrackMap`, `ParticleWeather.h`, `FogZones::FillConstants`): plan once, record per backend.
+footprint compute `SnowTracksCore.hlsl`, snow-geometry field and grid `SnowField.hlsl`, `ParticleWeather.hlsl`,
+`MaterialLayerBlend.hlsl`, `FogZones.hlsl`, `RainWetnessSample.h`): a feature in both renderers keeps its math there
+and each renderer only wraps its own resources around it. The same goes for the host side
+(`SnowTracks`/`SnowTrackMap`, `ParticleWeather.h`, `FogZones::FillConstants`): plan once, record per backend.
 `dxcompiler.dll` + `dxil.dll` must sit beside the mod; CI's packaging step fetches DXC 1.10.2611.19 from NuGet.
 
 ## Graphics backends

@@ -78,6 +78,7 @@
 #include "SnowTracks.h"
 #include "SnowTrackMap.h"
 #include "D3D11SnowTracks.h"
+#include "D3D11SnowShell.h"
 #include "StaticLightFarField.h"
 #include "SkeletalNodeAttachments.h"
 
@@ -2779,7 +2780,7 @@ static VS_ExConstantBuffer_SkeletalBoneRange SkeletalBoneRange( const SkeletalVo
     return range;
 }
 
-void D3D11GraphicsEngine::BindSnowResources() {
+void D3D11GraphicsEngine::BindSnowResources( bool snowGeometry ) {
     const GothicRendererSettings& settings = Engine::GAPI->GetRendererState().RendererSettings;
     SnowConstantBuffer sn = {};
     sn.SN_Cover = SnowTracks::ShadedCover();
@@ -2816,6 +2817,19 @@ void D3D11GraphicsEngine::BindSnowResources() {
     std::copy_n( SnowTracks::HeatSources(), SnowTracks::kMaxHeat, sn.SN_Heat );
     static_assert( sizeof( sn.SN_Heat ) == SnowTracks::kMaxHeat * sizeof( XMFLOAT4 ), "SN_Heat mirrors SnowTracks::kMaxHeat" );
 
+    // Snow as geometry: the field from this frame's rain map and prints, before the G-buffer targets are bound
+    if ( snowGeometry && m_SnowShellFrame != Engine::GAPI->GetFrameNumber() ) {
+        m_SnowShellFrame = Engine::GAPI->GetFrameNumber();
+        if ( settings.SnowGeometry && !m_SnowShell ) m_SnowShell = std::make_unique<D3D11SnowShell>();
+        if ( m_SnowShell ) {
+            m_SnowShell->Build( *this, settings, sn, rainValid ? Effects->GetRainShadowmap()->GetShaderResView().Get() : nullptr,
+                sn.SN_PrintValid ? prints.srv : nullptr );
+        }
+    } else if ( !snowGeometry && m_SnowShell && m_SnowShellFrame != Engine::GAPI->GetFrameNumber() ) {
+        m_SnowShell->Release();   // Forward+: not drawn there
+        m_SnowShell.reset();
+    }
+
     ConstantBufferPool* pool = GetConstantBufferPool();
     pool->BindPS( kSnowCbSlot, pool->Allocate( &sn, sizeof( sn ) ) );
     ID3D11ShaderResourceView* srvs[2] = {
@@ -2824,6 +2838,14 @@ void D3D11GraphicsEngine::BindSnowResources() {
     };
     Context->PSSetShaderResources( kSnowRainMapSlot, 2, srvs );
     if ( rainValid && ShadowMaps ) ShadowMaps->BindSampler( Context.Get(), 2 );
+}
+
+void D3D11GraphicsEngine::DrawSnowGeometry() {
+    if ( m_SnowShell ) m_SnowShell->DrawGBuffer( *this );
+}
+
+void D3D11GraphicsEngine::DrawSnowGeometryCaster() {
+    if ( m_SnowShell ) m_SnowShell->DrawCaster( *this );
 }
 
 void D3D11GraphicsEngine::UnbindSnowResources() {
@@ -6692,6 +6714,8 @@ void XM_CALLCONV D3D11GraphicsEngine::DrawWorldAroundForWorldShadow( FXMVECTOR p
         } else {
             ShadowPass_DrawWorldMesh( visibleSections, currentFrustum );
         }
+        // Snow as geometry casts into the sun cascades (D3D11SnowShell)
+        if ( params.CascadeIndex != -1 ) DrawSnowGeometryCaster();
     }
 
     const bool isCloseCascade = params.CascadeIndex < std::clamp(renderState.RendererSettings.NumShadowCascades, 1, 3);

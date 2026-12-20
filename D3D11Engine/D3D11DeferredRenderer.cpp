@@ -79,10 +79,11 @@ void D3D11DeferredRenderer::AddGeometryPasses( RenderGraph& graph,
                     context->ClearRenderTargetView( rtvs[i], black );
             }
             // Ground snow: may draw the rain map first, so before the G-buffer targets are bound
-            engine.BindSnowResources();
+            engine.BindSnowResources( true );
             context->OMSetRenderTargets( std::size( rtvs ), rtvs, engine.GetDepthBuffer()->GetDepthStencilView().Get());
 
             Engine::GAPI->DrawWorldMeshNaive();
+            engine.DrawSnowGeometry();   // snow as geometry (D3D11SnowShell), over the world
             engine.UnbindSnowResources();
 
             engine.SetViewport( ViewportInfo( 0, 0, engine.GetResolution() ) );

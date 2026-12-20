@@ -1231,6 +1231,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="SnowTracks.h" />
     <ClInclude Include="SnowTrackMap.h" />
     <ClInclude Include="D3D11SnowTracks.h" />
+    <ClInclude Include="D3D11SnowShell.h" />
     <ClInclude Include="D3D12Engine\D3D12SnowTracks.h" />
     <ClInclude Include="StaticLightFarField.h" />
     <ClInclude Include="D3D12Engine\D3D12GeometryStreams.h" />
@@ -1702,6 +1703,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="SnowTracks.cpp" />
     <ClCompile Include="SnowTrackMap.cpp" />
     <ClCompile Include="D3D11SnowTracks.cpp" />
+    <ClCompile Include="D3D11SnowShell.cpp" />
     <ClCompile Include="D3D12Engine\D3D12SnowTracks.cpp" />
     <ClCompile Include="D3D11NVAPI.cpp" />
     <ClCompile Include="win32ClipboardWrapper.cpp" />

@@ -564,6 +564,18 @@ void ShaderRegistry::Build() {
         Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowStamp>( "CS_SnowTracks.hlsl" ).with_macros( {{ "CS_SNOW_STAMP", "1" }} ) );
         Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowProbe>( "CS_SnowTracks.hlsl" ).with_macros( {{ "CS_SNOW_PROBE", "1" }} ) );
 
+        // Snow as geometry (D3D11SnowShell.cpp over the shared include/SnowField.hlsl)
+        Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowFieldRaw>( "CS_SnowField.hlsl" ).with_macros( {{ "CS_SNOW_FIELD", "1" }} ) );
+        Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowFieldBlurX>( "CS_SnowField.hlsl" ).with_macros( {{ "CS_SNOW_BLUR_X", "1" }} ) );
+        Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowFieldBlurY>( "CS_SnowField.hlsl" ).with_macros( {{ "CS_SNOW_BLUR_Y", "1" }} ) );
+        Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowPressX>( "CS_SnowField.hlsl" ).with_macros( {{ "CS_SNOW_PRESS_X", "1" }} ) );
+        Shaders.push_back( ShaderInfo::make<CShaderID::CS_SnowPressY>( "CS_SnowField.hlsl" ).with_macros( {{ "CS_SNOW_PRESS_Y", "1" }} ) );
+        Shaders.push_back( ShaderInfo::make<VShaderID::VS_SnowHeight>( "VS_SnowHeight.hlsl" ).with_layout( VERTEX_INPUT_LAYOUT_PACKED_EX ) );
+        Shaders.push_back( ShaderInfo::make<PShaderID::PS_SnowHeight>( "PS_SnowHeight.hlsl" ) );
+        Shaders.push_back( ShaderInfo::make<VShaderID::VS_SnowGrid>( "VS_SnowGrid.hlsl" ) );
+        Shaders.push_back( ShaderInfo::make<VShaderID::VS_SnowGridCaster>( "VS_SnowGrid.hlsl" ).with_macros( {{ "SNOW_GRID_CASTER", "1" }} ) );
+        Shaders.push_back( ShaderInfo::make<PShaderID::PS_SnowGrid>( "PS_SnowGrid.hlsl" ) );
+
         // Optional Forward+ smooth-normals-from-depth pass (feeds SAO/ASSAO AO producers)
         Shaders.push_back( ShaderInfo::make<CShaderID::CS_GenerateNormalsFromDepth>( "CS_GenerateNormalsFromDepth.hlsl" ));
 

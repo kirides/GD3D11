@@ -41,6 +41,8 @@
 #include "TextureStreamer.h"
 #include "TextureLoadPriority.h"
 
+extern bool FeatureLevel10Compatibility;   // D3D11GraphicsEngine.cpp: below feature level 11 (false on D3D12/Vulkan)
+
 namespace ImGui {
     void TextUnformatted( const wchar_t* text ) {
         char dest[64];
@@ -2415,6 +2417,19 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
             ImGui::SliderFloat( "Snow depth", &settings.GroundSnowDepth, 0.0f, 30.0f, "%.0f cm" );
             ImGui::SetItemTooltip( "How deep full flat snow is: characters standing in it sink this far and footprints press about as deep.\n"
                 "0 = flat snow. Ini: GroundSnowDepth." );
+            // Snow as geometry: D3D12/Vulkan, and D3D11 at feature level 11 with the deferred renderer (D3D11SnowShell)
+            const bool d3d11 = Engine::GraphicsEngine->GetBackendAPI() == EGraphicsEngineBackend::D3D11;
+            const bool geometryOk = !d3d11 || ( !FeatureLevel10Compatibility && settings.RendererMode != GothicRendererSettings::RM_ForwardPlus );
+            ImGui::BeginDisabled( !geometryOk );
+            ImGui::Checkbox( "Snow as geometry", &settings.SnowGeometry );
+            ImGui::SetItemTooltip( geometryOk
+                ? "Within ~40 m the settled snow is a real layer over the ground that characters wade through. Ini: SnowGeometry."
+                : "D3D11: needs feature level 11 and the Deferred renderer. Ini: SnowGeometry." );
+            ImGui::BeginDisabled( !settings.SnowGeometry );
+            ImGui::SliderFloat( "Snow layer depth", &settings.SnowGeometryDepth, 0.0f, 150.0f, "%.0f cm" );
+            ImGui::SetItemTooltip( "How thick full snow is as geometry. Ini: SnowGeometryDepth." );
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
             ImGui::EndDisabled();
         }
 

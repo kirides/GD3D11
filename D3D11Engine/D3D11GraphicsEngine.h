@@ -78,6 +78,7 @@ class D3D11PShader;
 class D3D11PfxRenderer;
 class D3D11Ocean;
 class D3D11SnowTracks;
+class D3D11SnowShell;
 class D3D11LineRenderer;
 class zCVobLight;
 class zCVob;
@@ -517,9 +518,13 @@ public:
     static constexpr UINT kSnowRainMapSlot = 27;
     static constexpr UINT kSnowPrintSlot = 28;
     /** Before the opaque scene pass (G-buffer or Forward+ lit): draws the rain map first when snow needs it and
-        binds the snow constants and maps. UnbindSnowResources after the pass. */
-    void BindSnowResources();
+        binds the snow constants and maps. UnbindSnowResources after the pass. snowGeometry: the deferred G-buffer
+        pass, which builds the snow field (D3D11SnowShell) and draws it with DrawSnowGeometry after the world. */
+    void BindSnowResources( bool snowGeometry = false );
     void UnbindSnowResources();
+    /** The snow as geometry: into the G-buffer (after the world), or as a sun cascade's caster. */
+    void DrawSnowGeometry();
+    void DrawSnowGeometryCaster();
 
     const XMFLOAT4X4& GetPrevViewProjMatrix() const { return m_PrevViewProjMatrix; }
     void StorePrevViewProjMatrix();
@@ -831,6 +836,8 @@ private:
     std::unique_ptr<D3D11Ocean> Ocean;   // optional FFT ocean (D3D11Ocean.h); created on first use
     std::unique_ptr<D3D11SnowTracks> m_SnowTracks;   // footprint map + actor probes (D3D11SnowTracks.h); created on first use
     size_t m_SnowTracksFrame = static_cast<size_t>( -1 );   // GetFrameNumber of the last run
+    std::unique_ptr<D3D11SnowShell> m_SnowShell;     // snow as geometry (D3D11SnowShell.h); created on first use
+    size_t m_SnowShellFrame = static_cast<size_t>( -1 );    // GetFrameNumber of the last build
 
     std::unique_ptr<D3D11SkeletalPoseCache> m_SkeletalPoses;
 

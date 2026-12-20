@@ -615,8 +615,11 @@ void SnowTracks::Update() {
     if ( !api ) return;
     const GothicRendererSettings& rs = api->GetRendererState().RendererSettings;
     bool prints = false, weather = false;
-    // With snow as geometry (D3D12/Vulkan) characters stand in the shell instead of sinking into the ground
-    const bool geometry = rs.SnowGeometry && Engine::GraphicsEngine && Engine::GraphicsEngine->GetBackendAPI() != EGraphicsEngineBackend::D3D11;
+    // With snow as geometry (D3D12/Vulkan; D3D11 at feature level 11 with the deferred renderer, D3D11SnowShell)
+    // characters stand in the shell instead of sinking into the ground
+    const bool geometry = rs.SnowGeometry && Engine::GraphicsEngine
+        && ( Engine::GraphicsEngine->GetBackendAPI() != EGraphicsEngineBackend::D3D11
+            || ( !FeatureLevel10Compatibility && rs.RendererMode == GothicRendererSettings::RM_Deferred ) );
     const bool sinking = rs.GroundSnow && rs.GroundSnowDepth > 0.0f && !geometry;
 #if defined(BUILD_GOTHIC_2_6_fix) && !defined(BUILD_SPACER)
     const bool steps = rs.GroundSnow && rs.SnowFootsteps;
