@@ -745,6 +745,17 @@ namespace AutomationInput {
                 reinterpret_cast<void( __thiscall* )( zCSkyController_Outdoor*, float, float )>( 0x005EB230 )( sky, strength, 0.1f );
                 return std::format( "OK snow {:.2f}", strength );
             }
+            if ( cmd == "startrain" ) {
+                // Same as zstartsnow with rain weather: with RainAsSnow on, the renderer draws it as snow
+                zCWorld* world = oCGame::GetGame() ? oCGame::GetGame()->_zCSession_world : nullptr;
+                zCSkyController_Outdoor* sky = world ? world->GetSkyControllerOutdoor() : nullptr;
+                if ( !sky ) return "ERR no outdoor sky controller";
+                const float strength = arg.empty() ? 0.0f : static_cast<float>( atof( arg.c_str() ) );
+                void** vtbl = *reinterpret_cast<void***>( sky );
+                reinterpret_cast<void( __thiscall* )( zCSkyController_Outdoor*, int )>( vtbl[0x88 / 4] )( sky, zTWEATHER_RAIN );
+                reinterpret_cast<void( __thiscall* )( zCSkyController_Outdoor*, float, float )>( 0x005EB230 )( sky, strength, 0.1f );
+                return std::format( "OK rain {:.2f}", strength );
+            }
             if ( cmd == "weather" ) {
                 zCWorld* world = oCGame::GetGame() ? oCGame::GetGame()->_zCSession_world : nullptr;
                 zCSkyController_Outdoor* sky = world ? world->GetSkyControllerOutdoor() : nullptr;
