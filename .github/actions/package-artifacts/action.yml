@@ -35,27 +35,34 @@ runs:
     - name: Prepare Release Structure
       shell: pwsh
       run: |
+        # The zip mirrors the game folder: System\ (renderer) and Data\ (VDF volumes); players extract into the game folder.
         $relDir = "${{ steps.calc-path.outputs.release-dir }}"
+        $sysDir = "$relDir/System"
         $artifactDir = "${{ steps.calc-path.outputs.download-dir }}"
-        $binDir = "$relDir/GD3D11/Bin"
+        $binDir = "$sysDir/GD3D11/Bin"
 
         New-Item -Path $binDir -ItemType Directory -Force
         
-        Copy-Item -Path "D3D11Engine/Shaders" -Destination "$relDir/GD3D11/shaders/" -Recurse -Force
-        Copy-Item -Path "blobs/Fonts" -Destination "$relDir/GD3D11/Fonts/" -Recurse -Force
-        Copy-Item -Path "blobs/Meshes" -Destination "$relDir/GD3D11/Meshes/" -Recurse -Force
-        Copy-Item -Path "blobs/Textures" -Destination "$relDir/GD3D11/Textures/" -Recurse -Force
-        New-Item -Path "$relDir/GD3D11/Previews" -ItemType Directory -Force | Out-Null
-        Copy-Item -Path "blobs/Previews/*.jpg", "blobs/Previews/*.png" -Destination "$relDir/GD3D11/Previews/" -Force -ErrorAction SilentlyContinue
-        Copy-Item -Path "blobs/libs/*" -Destination "$relDir/" -Recurse -Force
+        Copy-Item -Path "D3D11Engine/Shaders" -Destination "$sysDir/GD3D11/shaders/" -Recurse -Force
+        Copy-Item -Path "blobs/Fonts" -Destination "$sysDir/GD3D11/Fonts/" -Recurse -Force
+        Copy-Item -Path "blobs/Meshes" -Destination "$sysDir/GD3D11/Meshes/" -Recurse -Force
+        Copy-Item -Path "blobs/Textures" -Destination "$sysDir/GD3D11/Textures/" -Recurse -Force
+        New-Item -Path "$sysDir/GD3D11/Previews" -ItemType Directory -Force | Out-Null
+        Copy-Item -Path "blobs/Previews/*.jpg", "blobs/Previews/*.png" -Destination "$sysDir/GD3D11/Previews/" -Force -ErrorAction SilentlyContinue
+        Copy-Item -Path "blobs/libs/*" -Destination "$sysDir/" -Recurse -Force
+
+        # Game volumes (GD3D11_Snow.vdf: snow footstep crunches) go to the game's Data folder
+        New-Item -Path "$relDir/Data" -ItemType Directory -Force | Out-Null
+        Copy-Item -Path "blobs/data/*.vdf" -Destination "$relDir/Data/" -Force
+        if (-not (Test-Path "$relDir/Data/GD3D11_Snow.vdf")) { throw "blobs/data/GD3D11_Snow.vdf is missing" }
 
         Copy-Item -Path "$artifactDir/*" -Destination $binDir -Force
-        Move-Item -Path "$binDir/ddraw.dll" -Destination "$relDir/" -Force
-        Move-Item -Path "$binDir/ddraw.pdb" -Destination "$relDir/" -Force
+        Move-Item -Path "$binDir/ddraw.dll" -Destination "$sysDir/" -Force
+        Move-Item -Path "$binDir/ddraw.pdb" -Destination "$sysDir/" -Force
         # GDX_Fixes.dll is found next to the exe (System), not in Bin.
-        Move-Item -Path "$binDir/GDX_Fixes.dll" -Destination "$relDir/" -Force
-        Move-Item -Path "$binDir/GDX_Fixes.pdb" -Destination "$relDir/" -Force
-        Copy-Item -Path "GDX_Fixes/README.md" -Destination "$relDir/GDX_Fixes.README.md" -Force
+        Move-Item -Path "$binDir/GDX_Fixes.dll" -Destination "$sysDir/" -Force
+        Move-Item -Path "$binDir/GDX_Fixes.pdb" -Destination "$sysDir/" -Force
+        Copy-Item -Path "GDX_Fixes/README.md" -Destination "$sysDir/GDX_Fixes.README.md" -Force
 
     - name: Fetch D3D12 Agility SDK
       shell: pwsh
@@ -66,7 +73,7 @@ runs:
 
         $version = $env:AGILITY_SDK_VERSION
         $relDir = "${{ steps.calc-path.outputs.release-dir }}"
-        $targetDir = "$relDir/GD3D11/D3D12"
+        $targetDir = "$relDir/System/GD3D11/D3D12"
         $nupkg = Join-Path ([System.IO.Path]::GetTempPath()) "microsoft.direct3d.d3d12.$version.nupkg"
 
         Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.D3D12/$version" -OutFile $nupkg
@@ -98,7 +105,7 @@ runs:
 
         $version = $env:DXC_VERSION
         $relDir = "${{ steps.calc-path.outputs.release-dir }}"
-        $targetDir = "$relDir"
+        $targetDir = "$relDir/System"
         $nupkg = Join-Path ([System.IO.Path]::GetTempPath()) "microsoft.direct3d.dxc.$version.nupkg"
 
         Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.DXC/$version" -OutFile $nupkg
@@ -130,7 +137,7 @@ runs:
 
         $version = $env:DSTORAGE_VERSION
         $relDir = "${{ steps.calc-path.outputs.release-dir }}"
-        $targetDir = "$relDir/GD3D11/DirectStorage"
+        $targetDir = "$relDir/System/GD3D11/DirectStorage"
         $nupkg = Join-Path ([System.IO.Path]::GetTempPath()) "microsoft.direct3d.directstorage.$version.nupkg"
 
         Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.DirectStorage/$version" -OutFile $nupkg
