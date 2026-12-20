@@ -866,7 +866,7 @@ void D3D12GraphicsEngine::FinishShadowPasses() {
 	//      and reopened m_CmdList, so GPU order ends up [part A][part B1][shadows][part B2].
 	// Anything that failed to record is re-issued inline rather than dropped: skipping a pass would desync its
 	// cross-frame resource-state tracking (D3D12PointShadows' per-slot cube states, m_RainShadowInReadState).
-	const bool submitMain = std::exchange( m_SubmitMainWithShadows, false );
+	m_SubmitMainWithShadows = false;
 	if ( !m_FrameOpen ) return;
 
 	// --- 1. join the per-cascade cull -> build -> record chains ---
@@ -910,13 +910,11 @@ void D3D12GraphicsEngine::FinishShadowPasses() {
 		for ( UINT s = 0; s < kShadowRecordSlots; ++s )
 			if ( m_ShadowListRecorded[s] ) lists[numLists++] = m_ShadowCmdLists[s][m_FrameIndex].Get();
 		if ( numLists > 0 ) {
-			if ( submitMain ) {
-				SubmitRecordedCommandsAndReopen( lists, numLists );
-				BindSceneColorTarget();   // the reopen dropped it; inline re-issues below record into this list
-			} else {
-				WaitPreviousFrameIfSerialized();
-				m_Rhi->GetDirectQueue()->ExecuteCommandLists( numLists, lists );
-			}
+			// Submit mid-frame only onto an idle GPU; otherwise [main][shadows] ride in the frame's final submit,
+			// so no part of this frame ever overlaps the previous one on the queue.
+			if ( MidFrameFlushesWanted() && GpuCaughtUp() ) SubmitRecordedCommandsAndReopen( lists, numLists );
+			else DeferRecordedCommandsAndReopen( lists, numLists );
+			BindSceneColorTarget();   // the reopen dropped it; inline re-issues below record into this list
 		}
 
 		bool anyFailed = false;
@@ -2922,7 +2920,8 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	if ( !m_SceneEnabled ) return XR_SUCCESS;   // Vulkan whose scene failed to initialize: menus and UI only
 	const D3D12CpuTimerScope cpuWorld( "world render" );
 
-    TracyD3D12ZoneCGX(m_CmdList.Get(), "OnStartWorldRendering");
+    // CPU zone only: a GPU zone would end on a different list once FinishShadowPasses defers this one.
+    ZoneScopedN( "OnStartWorldRendering" );
     
     Engine::GAPI->GetRendererState().RendererInfo.RenderStage = RenderStage::STAGE_DRAW_WORLD;
     Engine::GAPI->SetFarPlane( Engine::GAPI->GetRendererState().RendererSettings.SectionDrawRadius * WORLD_SECTION_SIZE);

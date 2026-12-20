@@ -1575,6 +1575,11 @@ private:
     // Each slot owns its OWN state cache: a D3D12CmdList shadow is per-list and unsynchronized, and these
     // lists are recorded concurrently on pool threads while the main thread records m_CmdList.
     D3D12CmdList m_ShadowCmdLists[kShadowRecordSlots][kBackBufferMax];
+    // DeferRecordedCommandsAndReopen: the second main list (swapped with m_CmdList) and the lists waiting to be submitted.
+    Microsoft::WRL::ComPtr<Rhi::CommandList> m_CmdListSpare;
+    static constexpr UINT kMaxDeferredLists = 1 + kShadowRecordSlots;
+    Rhi::CommandList* m_DeferredLists[kMaxDeferredLists] = {};
+    UINT m_DeferredListCount = 0;
     bool m_ShadowCmdListsReady = false;
     bool CreateShadowRecordCommandLists();
     // Closes + submits whatever is currently recorded in m_CmdList and immediately reopens it on the SAME
@@ -1583,6 +1588,11 @@ private:
     // already recorded instead of idling until Present.
     // `after` lists execute in the same call, right behind m_CmdList.
     void SubmitRecordedCommandsAndReopen( Rhi::CommandList* const* after = nullptr, UINT afterCount = 0 );
+    // Same queue order, no submit: closes m_CmdList, continues on the spare list, and queues [closed][after] for
+    // the frame's next submit. Keeps a frame to one ExecuteCommandLists while the GPU still runs the previous one.
+    void DeferRecordedCommandsAndReopen( Rhi::CommandList* const* after, UINT afterCount );
+    // Moves the deferred lists to the front of `out`; every submit of m_CmdList goes through this.
+    UINT TakeDeferredLists( Rhi::CommandList** out, UINT capacity );
     // Persistently-mapped per-frame ring the GPU reads: GPU_UPLOAD (VRAM through ReBAR) when the setting for its
     // class is on and the device has the heap, else UPLOAD (system memory). The CPU may only write it; never read
     // it back (write-combined, and over PCIe on a discrete GPU). Born in GENERIC_READ. See GpuRing.

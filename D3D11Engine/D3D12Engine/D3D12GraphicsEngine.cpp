@@ -2471,6 +2471,12 @@ bool D3D12GraphicsEngine::CreateFrameResources() {
         return false;
     m_CmdList.Get()->SetName( L"Main" );
     m_CmdList->Close();
+    // Optional: without it DeferRecordedCommandsAndReopen submits instead.
+    if ( SUCCEEDED( device->CreateCommandList( D3D12_COMMAND_LIST_TYPE_DIRECT,
+        m_CmdAllocators[m_FrameIndex].Get(), nullptr, m_CmdListSpare.ReleaseAndGetAddressOf() ) ) ) {
+        m_CmdListSpare->SetName( L"Main" );
+        m_CmdListSpare->Close();
+    }
 
     // Frame-sync fence
     if ( FAILED( device->CreateFence( m_FenceValues[m_FrameIndex], m_Fence.ReleaseAndGetAddressOf() ) ) )
@@ -2663,6 +2669,10 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     TextureStreamer::OnBeginFrame();
     TextureLoadPriority::BeginFrame();
 
+    if ( m_DeferredListCount ) {
+        Logging::Wrn( "D3D12: {} deferred command lists never reached a submit; dropped.", m_DeferredListCount );
+        m_DeferredListCount = 0;
+    }
     HRESULT hr = m_CmdAllocators[m_FrameIndex]->Reset();
     if ( FAILED( hr ) ) {
         WaitForGpuIdle();
@@ -3193,10 +3203,12 @@ XRESULT D3D12GraphicsEngine::Present() {
         submittedOrdinal = m_CleanupFrameOrdinal++;
     }
     // Signalled with the execute (one submit on Vulkan) rather than after Present, which queues no GPU work of ours.
-    Rhi::CommandList* lists[] = { m_CmdList.Get() };
+    Rhi::CommandList* lists[kMaxDeferredLists + 1];
+    UINT listCount = TakeDeferredLists( lists, kMaxDeferredLists );
+    lists[listCount++] = m_CmdList.Get();
     NoteGpuHeadroom();   // before the signal below, so it still asks about the PREVIOUS frame
     WaitPreviousFrameIfSerialized();
-    m_Rhi->GetDirectQueue()->ExecuteCommandListsAndSignal( 1, lists, m_Fence.Get(), frameFenceValue );
+    m_Rhi->GetDirectQueue()->ExecuteCommandListsAndSignal( listCount, lists, m_Fence.Get(), frameFenceValue );
     m_LastDirectSignal.store( frameFenceValue );
 
     const bool vsync = Engine::GAPI->GetRendererState().RendererSettings.EnableVSync
@@ -3386,9 +3398,11 @@ void D3D12GraphicsEngine::FlushCommandListSync() {
 
     if ( FAILED( m_CmdList->Close() ) ) return;
 
-    Rhi::CommandList* lists[] = { m_CmdList.Get() };
+    Rhi::CommandList* lists[kMaxDeferredLists + 1];
+    UINT listCount = TakeDeferredLists( lists, kMaxDeferredLists );
+    lists[listCount++] = m_CmdList.Get();
     const UINT64 waitValue = ++m_FenceValues[m_FrameIndex];
-    if ( SUCCEEDED( m_Rhi->GetDirectQueue()->ExecuteCommandListsAndSignal( 1, lists, m_Fence.Get(), waitValue ) ) ) {
+    if ( SUCCEEDED( m_Rhi->GetDirectQueue()->ExecuteCommandListsAndSignal( listCount, lists, m_Fence.Get(), waitValue ) ) ) {
         m_LastDirectSignal.store( waitValue );
         WaitOnFrameFence( waitValue, "FlushCommandListSync" );
     }
@@ -3453,16 +3467,14 @@ void D3D12GraphicsEngine::SubmitRecordedCommandsAndReopen( Rhi::CommandList* con
     // NVIDIA: no part of a frame may reach the GPU while the previous frame still runs (see m_SerializeSubmits).
     WaitPreviousFrameIfSerialized();
 
-    if ( FAILED( m_CmdList->Close() ) ) {
-        if ( afterCount ) m_Rhi->GetDirectQueue()->ExecuteCommandLists( afterCount, after );
-        return;
-    }
-    // `after` rides in the same ExecuteCommandLists: every call boundary drains the GPU.
-    Rhi::CommandList* lists[1 + kShadowRecordSlots];
-    UINT count = 0;
-    lists[count++] = m_CmdList.Get();
+    // Deferred lists, then m_CmdList, then `after`, in one ExecuteCommandLists: every call boundary drains the GPU.
+    Rhi::CommandList* lists[kMaxDeferredLists + 1 + kShadowRecordSlots];
+    UINT count = TakeDeferredLists( lists, kMaxDeferredLists );
+    const bool closed = SUCCEEDED( m_CmdList->Close() );
+    if ( closed ) lists[count++] = m_CmdList.Get();
     for ( UINT i = 0; i < afterCount && count < std::size( lists ); ++i ) lists[count++] = after[i];
-    m_Rhi->GetDirectQueue()->ExecuteCommandLists( count, lists );
+    if ( count ) m_Rhi->GetDirectQueue()->ExecuteCommandLists( count, lists );
+    if ( !closed ) return;
 
     if ( FAILED( m_CmdList->Reset( m_CmdAllocators[m_FrameIndex].Get(), nullptr ) ) ) return;
 
@@ -3470,6 +3482,39 @@ void D3D12GraphicsEngine::SubmitRecordedCommandsAndReopen( Rhi::CommandList* con
         Rhi::DescriptorHeap* heaps[] = { m_SrvHeap.Get() };
         m_CmdList->SetDescriptorHeaps( 1, heaps );
     }
+}
+
+
+void D3D12GraphicsEngine::DeferRecordedCommandsAndReopen( Rhi::CommandList* const* after, UINT afterCount ) {
+    // One deferral per submit: the spare is the deferred list until then. Without a spare, submit now.
+    if ( !m_CmdList || !m_CmdListSpare || m_DeferredListCount || 1 + afterCount > kMaxDeferredLists ) {
+        SubmitRecordedCommandsAndReopen( after, afterCount );
+        return;
+    }
+    if ( FAILED( m_CmdList->Close() ) ) {
+        // Mirrors SubmitRecordedCommandsAndReopen: the failed list is lost, `after` still runs in order.
+        for ( UINT i = 0; i < afterCount; ++i ) m_DeferredLists[m_DeferredListCount++] = after[i];
+        return;
+    }
+    Microsoft::WRL::ComPtr<Rhi::CommandList> head = m_CmdList.Get();
+    m_DeferredLists[m_DeferredListCount++] = head.Get();
+    for ( UINT i = 0; i < afterCount; ++i ) m_DeferredLists[m_DeferredListCount++] = after[i];
+    // Same allocator: a second list may record from it while the closed one waits for its submit.
+    m_CmdList.Attach( m_CmdListSpare.Get() );
+    m_CmdListSpare = head;
+    if ( FAILED( m_CmdList.Reset( m_CmdAllocators[m_FrameIndex].Get(), nullptr ) ) ) return;
+    if ( m_SrvHeap ) {
+        Rhi::DescriptorHeap* heaps[] = { m_SrvHeap.Get() };
+        m_CmdList->SetDescriptorHeaps( 1, heaps );
+    }
+}
+
+
+UINT D3D12GraphicsEngine::TakeDeferredLists( Rhi::CommandList** out, UINT capacity ) {
+    const UINT n = std::min( m_DeferredListCount, capacity );
+    for ( UINT i = 0; i < n; ++i ) out[i] = m_DeferredLists[i];
+    m_DeferredListCount = 0;
+    return n;
 }
 
 
