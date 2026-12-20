@@ -97,6 +97,10 @@ applied at the next frame start (directly inside a frame callback), then go thro
   recomputed by `ApplyDeviceCapabilities( caps )` at device init, on the reset button, and whenever the
   combo changes. Renderer code reads the plain bool, never the override — except
   `WantsDriverExtensions()`, which has to answer before the device exists.
+- **Device- or vendor-specific defaults that must reach existing inis are migrations**, not one-off flags.
+  `[General] SettingsVersion` records the last step run; append a numbered step to `kSettingsMigrations` in
+  `GothicGraphicsState.cpp` (never renumber). `MigrateSettings( caps, modernBackend )` runs pending steps at the end of device init
+  (both backends) and on the reset buttons; a `modernOnly` step stops a D3D11 run so it still applies after a switch.
 
 ## The two UIs
 

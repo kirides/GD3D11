@@ -4,6 +4,7 @@
 #include "GothicAPI.h"
 #include "D3D11ShadowMap.h"
 #include "BaseGraphicsEngine.h"
+#include "RHI/GpuDebug.h"
 
 static void ApplyFeatureLevel10Downgrades( GothicRendererSettings& s ) {
     // one 4k texture, 1/2 2k textures max.
@@ -241,30 +242,62 @@ void GothicRendererSettings::ResetToDeviceDefaults()
         ApplyDx12Defaults();
     }
     ApplyLiveDeviceState( *this );
-    if ( Engine::IsModernBackend() ) {
-        ApplyIntegratedGpuDefaults();
+    if ( Engine::GraphicsEngine ) {
+        MigrateSettings( Engine::GraphicsEngine->GetDeviceCapabilities(), Engine::IsModernBackend() );
     }
 }
 
-std::string GothicRendererSettings::ApplyIntegratedGpuDefaults()
+namespace {
+    struct SettingsMigration {
+        int version;
+        bool modernOnly; // D3D12/Vulkan only: on D3D11 the run stops before it, so it still runs after a switch
+        const char* name;
+        void ( *apply )( GothicRendererSettings& s, const GraphicsDeviceCapabilities& caps, std::string& changed );
+    };
+
+    void AddChange( std::string& changed, const char* what ) {
+        if ( !changed.empty() ) changed += ", ";
+        changed += what;
+    }
+
+    // Append only; never renumber or reorder. Each ini runs every step above its SettingsVersion once.
+    const SettingsMigration kSettingsMigrations[] = {
+        // 680M at 1080p: the 2048 shadow map costs ~0.3 ms more than 512, fog zone volumes 0.6-0.8 ms.
+        // Only values still at the shipping default move.
+        { 1, true, "integrated GPU defaults", []( GothicRendererSettings& s, const GraphicsDeviceCapabilities&, std::string& changed ) {
+            if ( !s.DebugSettings.FeatureSet.IntegratedGpuTuning ) return;
+            GothicRendererSettings shipped{};
+            shipped.SetDefault();
+            if ( s.ShadowMapSize == shipped.ShadowMapSize ) {
+                s.ShadowMapSize = 512;
+                AddChange( changed, "ShadowMapSize 512" );
+            }
+            if ( s.EnableFogZoneVolumes == shipped.EnableFogZoneVolumes && s.EnableFogZoneVolumes ) {
+                s.EnableFogZoneVolumes = false;
+                AddChange( changed, "fog zone volumes off" );
+            }
+        } },
+        // Threaded shadow culling crashes D3D12/Vulkan on NVIDIA. A saved 1 is the modern default, so it moves too.
+        { 2, true, "NVIDIA defaults", []( GothicRendererSettings& s, const GraphicsDeviceCapabilities& caps, std::string& changed ) {
+            if ( caps.VendorId != 0x10DE || !s.ThreadedShadowCulling ) return;
+            s.ThreadedShadowCulling = false;
+            AddChange( changed, "ThreadedShadowCulling off" );
+        } },
+    };
+}
+
+void GothicRendererSettings::MigrateSettings( const GraphicsDeviceCapabilities& caps, bool modernBackend )
 {
-    // A 680M at 1080p (Khorinis, native resolution): the 2048 shadow map costs ~0.3 ms more than 512 in the cascade
-    // passes and the fog zone volumes 0.6-0.8 ms in their composite. Only values still at the shipping default move,
-    // and only once: [Debug] IntegratedGpuDefaults=1 is saved with the ini, so anything set afterwards is kept.
-    if ( !DebugSettings.FeatureSet.IntegratedGpuTuning || IntegratedGpuDefaultsApplied ) return {};
-    GothicRendererSettings shipped{};
-    shipped.SetDefault();
-    std::string changed;
-    if ( ShadowMapSize == shipped.ShadowMapSize ) {
-        ShadowMapSize = 512;
-        changed += "ShadowMapSize 512";
+    // -GPUNOIGPUDEFAULTS: A/B baseline with the ini exactly as written.
+    if ( GpuDebug::CommandLineHas( "-GPUNOIGPUDEFAULTS" ) ) return;
+    for ( const SettingsMigration& m : kSettingsMigrations ) {
+        if ( m.version <= SettingsVersion ) continue;
+        if ( m.modernOnly && !modernBackend ) break;
+        std::string changed;
+        m.apply( *this, caps, changed );
+        SettingsVersion = m.version;
+        if ( !changed.empty() ) Logging::Inf( "Settings migration {} ({}): {}.", m.version, m.name, changed );
     }
-    if ( EnableFogZoneVolumes == shipped.EnableFogZoneVolumes && EnableFogZoneVolumes ) {
-        EnableFogZoneVolumes = false;
-        changed += changed.empty() ? "fog zone volumes off" : ", fog zone volumes off";
-    }
-    IntegratedGpuDefaultsApplied = true;
-    return changed;
 }
 
 void GothicRendererSettings::ResetDebugSettingsToDeviceDefaults()

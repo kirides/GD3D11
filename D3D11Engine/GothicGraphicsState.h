@@ -835,7 +835,7 @@ struct GothicRendererSettings {
         LowCloudSpeed = 1.0f;
         LowCloudSunLight = 1.0f;
         EnableFogZoneVolumes = true;
-        IntegratedGpuDefaultsApplied = false;
+        SettingsVersion = 0;
         FogZoneDensity = 1.0f;
         FogZoneSpeed = 1.0f;
         FogZoneDistance = 40000.0f;
@@ -1204,9 +1204,9 @@ struct GothicRendererSettings {
     /** Reset buttons: defaults resolved against the live device and backend, like device init does.
         Keeps the requested GraphicsAPI so a reset doesn't switch backends on the next start. */
     void ResetToDeviceDefaults();
-    /** D3D12/Vulkan with IntegratedGpuTuning: once per ini, moves the settings that still hold their shipping default
-        to the integrated-GPU default (ShadowMapSize 512, fog zone volumes off). Returns what it changed (empty = none). */
-    std::string ApplyIntegratedGpuDefaults();
+    /** Runs the numbered migration steps above SettingsVersion against the live device (end of device init, reset
+        buttons) and advances SettingsVersion. Steps that need D3D12/Vulkan stop the run on D3D11 until it switches. */
+    void MigrateSettings( const GraphicsDeviceCapabilities& caps, bool modernBackend );
     /** ResetDebugSettings(), then re-resolves the capability-driven FeatureSet entries it cleared. */
     void ResetDebugSettingsToDeviceDefaults();
 
@@ -1349,9 +1349,8 @@ struct GothicRendererSettings {
     float LowCloudSpeed;
     float LowCloudSunLight;     // sun glow on cloud tops and through thin cloud
     bool EnableFogZoneVolumes;  // Gothic's fog zones as drifting volumetric mist, visible from outside
-    // [Debug] IntegratedGpuDefaults: ApplyIntegratedGpuDefaults() already ran for this ini (it runs once, so a value
-    // the player sets afterwards stays).
-    bool IntegratedGpuDefaultsApplied;
+    // [General] SettingsVersion: the last MigrateSettings() step this ini went through (0 = none / new ini).
+    int SettingsVersion;
     float FogZoneDensity;
     float FogZoneSpeed;         // drift and churn of the mist clumps
     float FogZoneDistance;      // world units: how far away a zone is still drawn

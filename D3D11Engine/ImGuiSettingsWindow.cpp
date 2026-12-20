@@ -981,7 +981,8 @@ void RenderSystemTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
     ImGui::SeparatorText( "Performance" );
 
     CheckRow( "Threaded Shadow Culling", &settings.ThreadedShadowCulling,
-        "Culls the shadow cascades on worker threads instead of the render thread." );
+        "Culls the shadow cascades on worker threads instead of the render thread.\n"
+        "Off by default on NVIDIA with D3D12/Vulkan, where it has caused crashes." );
     if ( IsD3D12() ) {
         CheckRow( "Accurate Normals [*]", &settings.AccurateNormals,
             "Precision of the surface normals ambient occlusion and global illumination read. Off halves\n"
