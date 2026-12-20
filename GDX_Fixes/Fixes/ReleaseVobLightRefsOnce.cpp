@@ -28,7 +28,7 @@ namespace Gdx::Fixes {
             { 0x005AF790, "\xB9\xF8\x5E\x8C\x00"sv },
         };
 
-        using DisposeVobsFn = void( __thiscall* )( void* world, void* tree );
+        using DisposeVobsFn = int( __thiscall* )( void* world, void* tree );   // zBOOL: node deleted
         using ReleaseVobLightRefsFn = void( __cdecl* )();
         DisposeVobsFn g_disposeVobs;
         ReleaseVobLightRefsFn g_releaseVobLightRefs;
@@ -36,12 +36,14 @@ namespace Gdx::Fixes {
 
         int g_auditOuter = 0, g_auditCalls = 0;   // -GDXFIXESAUDIT: matched against GD3D11's own count
 
-        void __fastcall HookedDisposeVobs( void* world, void*, void* tree ) {
+        // Pass the zBOOL on: the engine restarts its child loop when the node was deleted.
+        int __fastcall HookedDisposeVobs( void* world, void*, void* tree ) {
             ++g_disposeDepth;
             ++g_auditCalls;
-            g_disposeVobs( world, tree );
+            const int deleted = g_disposeVobs( world, tree );
             if ( --g_disposeDepth == 0 && AuditEnabled() )
                 Inf( "Audit: DisposeVobs #{} done, {} calls through this hook", ++g_auditOuter, std::exchange( g_auditCalls, 0 ) );
+            return deleted;
         }
 
         void __cdecl HookedReleaseVobLightRefs() {

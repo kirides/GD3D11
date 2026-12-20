@@ -128,7 +128,7 @@ public:
     }
     */
 
-    static void __fastcall hooked_zCWorldDisposeVobs( zCWorld* thisptr, void* unknwn, zCTree<zCVob>* tree ) {
+    static int __fastcall hooked_zCWorldDisposeVobs( zCWorld* thisptr, void* unknwn, zCTree<zCVob>* tree ) {
         ZoneScoped;
         // DisposeVobs recurses once per vob tree node; only the outermost call resets.
         // Reset only if this is the main world, inventory worlds are handled differently
@@ -140,9 +140,11 @@ public:
         LoadProfiler::Scope p( "game: zCWorld::DisposeVobs" );
         ++s_disposeDepth;
         ++s_auditCalls;
-        HookedFunctions::OriginalFunctions.original_zCWorldDisposeVobs( thisptr, tree );
+        // Pass the zBOOL on: the engine restarts its child loop when the node was deleted.
+        const int deleted = HookedFunctions::OriginalFunctions.original_zCWorldDisposeVobs( thisptr, tree );
         if ( --s_disposeDepth == 0 && s_audit ) // matched against GDX_Fixes' count (-GDXFIXESAUDIT)
             Logging::Inf( "Audit: DisposeVobs #{} done, {} calls through this hook", ++s_auditOuter, std::exchange( s_auditCalls, 0 ) );
+        return deleted;
     }
 
     static void __fastcall hooked_zCWorldVobRemovedFromWorld( zCWorld* thisptr, void* unknwn, zCVob* vob ) {
