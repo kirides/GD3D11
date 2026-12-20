@@ -367,18 +367,12 @@ float4 PSMainOpaque( VS_OUT i ) : SV_TARGET
 
 // Snow field grid (SnowShell.hlsl): b6 = field SRV (surface, depth, light), press map SRV, field min x (asuint), min z.
 // VSSnowHeight draws the world into the height map.
-#define SNOW_FIELD_N      512
-#define SNOW_HEIGHT_N     1024
-#define SNOW_FIELD_SIZE   5120.0
-#define SNOW_FIELD_STEP   30.0     // field texels further apart in height than this don't blend (a wall, an eave)
-#define SNOW_GRID_N       128      // quads a side per level
-#define SNOW_GRID_LEVELS  4
-#define SNOW_GRID_CELL    4.0      // level 0's quad size; each level doubles it
-#define SNOW_GRID_SINK    3.0      // the sheet sits this far down, so thin snow fades into the ground's flat snow
-#define SNOW_GRID_PRESS   0.85     // share of the depth a full print presses down
-#define SNOW_GRID_PRINTS  450.0    // prints shape the sheet out to this distance (the finer levels)
-#define SNOW_PRESS_N      256      // SnowShell.hlsl PRESS_N, PRESS_BASE
-#define SNOW_PRESS_BASE   384
+#define SNOW_FIELD_GRID
+#define SNOW_GRID_FIELD GD_HEAP( MatNormalIndex )
+#define SNOW_GRID_PRESS_MAP GD_HEAP( MatOrmIndex )
+#define SNOW_GRID_ORIGIN float2( asfloat( MatDiffuseIndex ), MatNormalStrength )
+#define SNOW_GRID_CAM CamPosWS
+#include "../include/SnowField.hlsl"
 
 struct VS_SNOW_HEIGHT { float4 clip : SV_POSITION; float light : TEXCOORD0; };
 
@@ -396,130 +390,11 @@ float PSSnowHeight( VS_SNOW_HEIGHT i ) : SV_Target { return i.light; }
 struct VS_SNOW { precise float4 clip : SV_POSITION; float3 wpos : TEXCOORD0; float3 wnrm : TEXCOORD1; float depth : TEXCOORD2;
                  float light : TEXCOORD3; float fogDist : TEXCOORD4; };
 
-// x = surface height, y = depth, z = 1 where the field has a surface: bilinear over the texels that have one, none
-// where those texels sit at different levels
-float3 SnowFieldAt( float2 xz )
-{
-    Texture2D<float4> field = GD_HEAP( MatNormalIndex );
-    const float2 origin = float2( asfloat( MatDiffuseIndex ), MatNormalStrength );
-    const float2 t = float2( xz.x - origin.x, origin.y + SNOW_FIELD_SIZE - xz.y ) * ( SNOW_FIELD_N / SNOW_FIELD_SIZE ) - 0.5;
-    const float2 c = floor( t );
-    const float2 f = t - c;
-    float wsum = 0.0, surface = 0.0, depth = 0.0, lo = 1.0e9, hi = -1.0e9;
-    [unroll] for ( int k = 0; k < 4; ++k )
-    {
-        const int2 o = int2( k & 1, k >> 1 );
-        const int2 i = int2( c ) + o;
-        const float w = ( o.x != 0 ? f.x : 1.0 - f.x ) * ( o.y != 0 ? f.y : 1.0 - f.y );
-        if ( w <= 0.0 || any( i < 0 ) || any( i >= SNOW_FIELD_N ) ) continue;
-        const float2 v = field.Load( int3( i, 0 ) ).xy;
-        if ( v.x < -1.0e8 ) continue;
-        wsum += w;
-        surface += w * v.x;
-        depth += w * v.y;
-        lo = min( lo, v.x );
-        hi = max( hi, v.x );
-    }
-    if ( wsum <= 0.0 || hi - lo > SNOW_FIELD_STEP ) return float3( 0.0, 0.0, 0.0 );
-    return float3( surface / wsum, depth / wsum, 1.0 );
-}
-
-// How far prints and trenches move the sheet at xz (down in the trough, up on the rim), from the smoothed press map
-float SnowGridPress( float2 xz, float depth )
-{
-    const float fade = 1.0 - smoothstep( SNOW_GRID_PRINTS * 0.8, SNOW_GRID_PRINTS, distance( xz, CamPosWS.xz ) );
-    if ( fade <= 0.0 || depth <= 0.0 ) return 0.0;
-    Texture2D<float> press = GD_HEAP( MatOrmIndex );
-    const float2 origin = float2( asfloat( MatDiffuseIndex ), MatNormalStrength );
-    const float2 t = float2( xz.x - origin.x, origin.y + SNOW_FIELD_SIZE - xz.y ) * ( SNOW_HEIGHT_N / SNOW_FIELD_SIZE ) - 0.5 - SNOW_PRESS_BASE;
-    const float2 c = floor( t );
-    const int2 i0 = int2( c );
-    if ( any( i0 < 0 ) || any( i0 + 1 >= SNOW_PRESS_N ) ) return 0.0;
-    const float2 f = t - c;
-    const float p = lerp( lerp( press.Load( int3( i0, 0 ) ), press.Load( int3( i0 + int2( 1, 0 ), 0 ) ), f.x ),
-        lerp( press.Load( int3( i0 + int2( 0, 1 ), 0 ) ), press.Load( int3( i0 + int2( 1, 1 ), 0 ) ), f.x ), f.y );
-    return fade * depth * SNOW_GRID_PRESS * p;
-}
-
-// The sheet's height at xz (prints pressed in), its depth there, and whether there is a sheet
-float3 SnowGridAt( float2 xz )
-{
-    const float3 s = SnowFieldAt( xz );
-    return float3( s.x - SNOW_GRID_SINK + SnowGridPress( xz, s.y ), s.y, s.z );
-}
-
 VS_SNOW VSSnowField( uint vid : SV_VertexID )
 {
-    static const uint2 kCorner[6] = { uint2( 0, 0 ), uint2( 1, 0 ), uint2( 0, 1 ), uint2( 0, 1 ), uint2( 1, 0 ), uint2( 1, 1 ) };
-    const uint perLevel = SNOW_GRID_N * SNOW_GRID_N * 6u;
-    const uint level = vid / perLevel;
-    const uint q = ( vid % perLevel ) / 6u;
-    const int2 qi = int2( q % SNOW_GRID_N, q / SNOW_GRID_N );
-    const int2 vi = qi + int2( kCorner[vid % 6u] );
-    const float cell = SNOW_GRID_CELL * float( 1u << level );
-    const float2 centre = round( CamPosWS.xz / ( 2.0 * cell ) ) * ( 2.0 * cell );   // on the next level's lattice
-    const float halfN = SNOW_GRID_N * 0.5;
-    const float2 xz = centre + ( float2( vi ) - halfN ) * cell;
-
     VS_SNOW o = (VS_SNOW)0;
     const float nan = asfloat( 0x7fc00000u );
-    // The finer level covers the middle quarter: its quads drop out here
-    const float2 inner = round( CamPosWS.xz / cell ) * cell;
-    const float2 qMin = centre + ( float2( qi ) - halfN ) * cell;
-    bool keep = level == 0u || any( qMin < inner - halfN * 0.5 * cell ) || any( qMin + cell > inner + halfN * 0.5 * cell );
-
-    // The field at this vertex and its eight neighbours one cell away. Ground (surface - depth) steps beyond the
-    // terrain's own slope mark a wall, an eave or a cliff edge.
-    float3 g[9];
-    [unroll] for ( int n = 0; n < 9; ++n ) g[n] = SnowFieldAt( xz + float2( n % 3 - 1, n / 3 - 1 ) * cell );
-    const float stepMax = max( SNOW_FIELD_STEP, 2.0 * cell );
-    bool edge = false;
-    [unroll] for ( int m = 0; m < 9; ++m )
-        edge = edge || g[m].z <= 0.0 || abs( ( g[m].x - g[m].y ) - ( g[4].x - g[4].y ) ) > stepMax;
-    // This vertex's quad spans the neighbours at -corner .. 1 - corner: across a step it drops out (no curtain)
-    const int2 c = int2( kCorner[vid % 6u] );
-    float quadDepth = 0.0;
-    [unroll] for ( int j = 0; j < 4; ++j )
-    {
-        const int2 o2 = int2( j & 1, j >> 1 ) - c + 1;
-        const float3 f = g[o2.y * 3 + o2.x];
-        keep = keep && f.z > 0.0 && abs( ( f.x - f.y ) - ( g[4].x - g[4].y ) ) <= stepMax;
-        quadDepth = max( quadDepth, f.y );
-    }
-    keep = keep && quadDepth > 0.5;   // no snow under the quad: a sunk sheet could still poke through a curved slope
-    // At such an edge the snow thins to nothing, so what remains ends at the ground instead of in a cell-sized tooth
-    float3 h = g[4];
-    if ( edge ) h = float3( h.x - h.y, 0.0, h.z );
-    h.x += SnowGridPress( xz, h.y ) - SNOW_GRID_SINK;
-    // Odd vertices on the outer border follow the coarser level's edge, so the levels meet without cracks
-    if ( level + 1u < SNOW_GRID_LEVELS )
-    {
-        const bool alongX = ( vi.y == 0 || vi.y == SNOW_GRID_N ) && ( vi.x & 1 ) != 0;
-        const bool alongZ = ( vi.x == 0 || vi.x == SNOW_GRID_N ) && ( vi.y & 1 ) != 0;
-        if ( alongX || alongZ )
-        {
-            const float2 e = alongX ? float2( cell, 0.0 ) : float2( 0.0, cell );
-            const float3 a = SnowGridAt( xz - e ), b = SnowGridAt( xz + e );
-            const float ground = h.x - h.y;   // across a step the coarse edge would pull this vertex up a wall: keep its own
-            if ( a.z > 0.0 && b.z > 0.0 && abs( a.x - a.y - ground ) <= stepMax && abs( b.x - b.y - ground ) <= stepMax )
-                h = float3( ( a.x + b.x ) * 0.5, ( a.y + b.y ) * 0.5, 1.0 );
-        }
-    }
-    keep = keep && h.z > 0.0;
-    o.wpos = float3( xz.x, h.x, xz.y );
-    o.depth = h.y;
-    // Normal from the field's slope over the neighbours that are on this side of any step (prints shade per pixel)
-    const float c0 = g[4].x;
-    const bool okL = g[3].z > 0.0 && abs( g[3].x - c0 ) <= stepMax, okR = g[5].z > 0.0 && abs( g[5].x - c0 ) <= stepMax;
-    const bool okB = g[1].z > 0.0 && abs( g[1].x - c0 ) <= stepMax, okF = g[7].z > 0.0 && abs( g[7].x - c0 ) <= stepMax;
-    const float dx = ( ( okR ? g[5].x : c0 ) - ( okL ? g[3].x : c0 ) ) / ( ( okR ? cell : 0.0 ) + ( okL ? cell : 0.0 ) + 1e-4 );
-    const float dz = ( ( okF ? g[7].x : c0 ) - ( okB ? g[1].x : c0 ) ) / ( ( okF ? cell : 0.0 ) + ( okB ? cell : 0.0 ) + 1e-4 );
-    o.wnrm = normalize( float3( -dx, 1.0, -dz ) );
-    // The baked vertex light of the surface below
-    Texture2D<float4> field = GD_HEAP( MatNormalIndex );
-    const float2 origin = float2( asfloat( MatDiffuseIndex ), MatNormalStrength );
-    const int2 lt = clamp( int2( float2( xz.x - origin.x, origin.y + SNOW_FIELD_SIZE - xz.y ) * ( SNOW_FIELD_N / SNOW_FIELD_SIZE ) ), 0, SNOW_FIELD_N - 1 );
-    o.light = field.Load( int3( lt, 0 ) ).z;
+    const bool keep = SnowGridVertex( vid, o.wpos, o.wnrm, o.depth, o.light );
     o.clip = keep ? mul( float4( o.wpos, 1.0 ), ViewProj ) : nan.xxxx;
     o.fogDist = distance( o.wpos, CamPosWS );
     return o;

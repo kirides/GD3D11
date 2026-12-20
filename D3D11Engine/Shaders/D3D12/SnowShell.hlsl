@@ -6,6 +6,8 @@
 #include "include/ShadowCB.hlsl"
 #include "../include/SnowSurface.hlsl"
 #include "../include/SnowTracksCore.hlsl"   // StOpenSky
+#define SNOW_FIELD_DEFINES
+#include "../include/SnowField.hlsl"   // FIELD_* sizes (the field functions follow FieldStat and FieldReach below)
 
 cbuffer SnowShellCB : register( b0 )
 {
@@ -29,19 +31,7 @@ cbuffer SnowShellCB : register( b0 )
     uint   ShellPad;
 };
 
-#define FIELD_N        512u      // depth field texels a side (10 cm)
-#define HEIGHT_N       1024u     // height map texels a side (5 cm)
-#define FIELD_SIZE     5120.0    // world units a side
-#define FIELD_TEXEL    ( FIELD_SIZE / FIELD_N )
-#define HEIGHT_TEXEL   ( FIELD_SIZE / HEIGHT_N )
-#define FIELD_MIN_UP   0.2       // triangles flatter than this (by their vertex normals' side) are drawn into the height map
-#define FIELD_DROP     20.0      // a neighbour this much off the local slope is a drop (eave, ledge) or a rise
-#define FIELD_ROUND    40.0      // the snow rounds off over this distance toward a drop
-#define FIELD_RISE     20.0      // ...and over this one toward a rise (a wall, the drip line under an overhang)
 #define SHELL_STRIDE   16u       // float3 position, float baked light
-#define PRESS_N        256u      // the press map: height texels PRESS_BASE .. + PRESS_N, 12.8 m around the camera
-#define PRESS_BASE     384       // the camera sits at height texel 512..513 (the field origin is snapped below it)
-#define FIELD_STEP     30.0      // height steps inside a 10 cm texel beyond this: no snow surface there
 
 struct WorldMesh
 {
@@ -204,19 +194,6 @@ void CSSelect( uint gid : SV_GroupID, uint lane : SV_GroupIndex )
     }
 }
 
-// ---- The depth field ------------------------------------------------------------------------------------------------
-
-float HeightAt( Texture2D<float> heights, int2 t )
-{
-    const float d = heights.Load( int3( clamp( t, 0, int( HEIGHT_N ) - 1 ), 0 ) );
-    return d >= 1.0 ? -1.0e9 : HeightTop - d * HeightRange;   // nothing drawn: far below everything
-}
-
-float2 FieldTexelXZ( uint2 t, float texel )
-{
-    return float2( FieldOrigin.x + ( t.x + 0.5 ) * texel, FieldOrigin.y + FIELD_SIZE - ( t.y + 0.5 ) * texel );
-}
-
 // Open sky over p from the rain map, 3x3 taps, none where something lies just above (an attic roof)
 float FieldReach( float3 p )
 {
@@ -227,103 +204,17 @@ float FieldReach( float3 p )
     return StOpenSky( rainMap, ShellRainViewProj, p + float3( 0.0, 10.0, 0.0 ), 0.0001 + 20.0 * zPerWorld, float2( w, h ) );
 }
 
-static const int2 kDirs[8] = { int2( -1, -1 ), int2( 0, -1 ), int2( 1, -1 ), int2( -1, 0 ), int2( 1, 0 ), int2( -1, 1 ), int2( 0, 1 ), int2( 1, 1 ) };
+#define SNOW_FIELD_COMPUTE
+#define SNOW_FIELD_PRINTS_VALID ( SnowPrintIndex != 0xffffffffu )
+#define SNOW_FIELD_PRINT_MAP GD_HEAP( SnowPrintIndex )
+#include "../include/SnowField.hlsl"
 
 [numthreads( 8, 8, 1 )]
 void CSField( uint2 t : SV_DispatchThreadID )
 {
     RWTexture2D<float2> raw = GD_HEAP( RawUav );
     Texture2D<float> heights = GD_HEAP( HeightIndex );
-    const int2 h0 = int2( t * 2u );   // the 2x2 height texels under this field texel
-    const float a = HeightAt( heights, h0 ), b = HeightAt( heights, h0 + int2( 1, 0 ) );
-    const float c = HeightAt( heights, h0 + int2( 0, 1 ) ), d = HeightAt( heights, h0 + int2( 1, 1 ) );
-    const float hMax = max( max( a, b ), max( c, d ) ), hMin = min( min( a, b ), min( c, d ) );
-    FieldStat( 24, hMin < -1.0e8 );
-    FieldStat( 28, hMin >= -1.0e8 && hMax - hMin > FIELD_STEP );
-    if ( hMin < -1.0e8 || hMax - hMin > FIELD_STEP ) { raw[t] = float2( 0.0, -1.0e9 ); return; }
-    const float y = ( a + b + c + d ) * 0.25;
-    const float2 xz = FieldTexelXZ( t, FIELD_TEXEL );
-    const float3 p = float3( xz.x, y, xz.y );
-
-    // Slope (rise per unit along +x, +z) from the height map; a step nearby counts as flat here
-    const float gx = HeightAt( heights, h0 + int2( 3, 0 ) ) - HeightAt( heights, h0 + int2( -2, 0 ) );
-    const float gz = HeightAt( heights, h0 + int2( 0, -2 ) ) - HeightAt( heights, h0 + int2( 0, 3 ) );
-    const float2 g = float2( abs( gx ) < FIELD_STEP * 2.0 ? gx : 0.0, abs( gz ) < FIELD_STEP * 2.0 ? gz : 0.0 ) / ( 5.0 * HEIGHT_TEXEL );
-    const float3 n = normalize( float3( -g.x, 1.0, -g.y ) );
-
-    const float cover = SnowCover * ( 1.0 - SnowHeatMelt( SnowHeat, p ) );
-    const float base = cover * FieldReach( p ) * SnowGroundSlope( n.y );
-    const float patch = SnowPatchNoiseFrom( p, ShellCam );
-    const float amount = SnowFromBase( base, patch );
-    FieldStat( 32, amount <= 0.0 );
-    FieldStat( 36, amount > 0.0 );
-    if ( amount <= 0.0 ) { raw[t] = float2( 0.0, y ); return; }
-
-    // Nearest drop and rise off the local slope, in eight directions at four distances
-    float drop = FIELD_ROUND, rise = FIELD_RISE;
-    [unroll] for ( int s = 1; s <= 4; ++s )
-    {
-        const float dist = FIELD_ROUND * s / 4.0;
-        const int k = int( round( dist / HEIGHT_TEXEL ) );
-        [unroll] for ( int dir = 0; dir < 8; ++dir )
-        {
-            const float2 off = float2( kDirs[dir].x, -kDirs[dir].y ) * ( k * HEIGHT_TEXEL );
-            const float dh = HeightAt( heights, h0 + kDirs[dir] * k ) - ( y + dot( g, off ) );
-            if ( dh < -FIELD_DROP ) drop = min( drop, dist );
-            if ( dh > FIELD_DROP ) rise = min( rise, dist );
-        }
-    }
-    const float rounded = smoothstep( 0.0, FIELD_ROUND, drop ) * smoothstep( 0.0, FIELD_RISE, rise );
-    // Drift relief: the snow piles up a little in the noise crests (the shading's own drift field)
-    const float relief = SnowValueNoise( xz * SNOW_DRIFT_SCALE0 + float2( y * 0.004, 3.7 ) ) * 0.6
-        + SnowValueNoise( xz * SNOW_DRIFT_SCALE1 + float2( 41.0, y * 0.01 ) ) * 0.4;
-    // The depth grows with the cover, and over a band three times the pattern's edge: patches thin out, no slabs
-    const float taper = smoothstep( 0.0, 1.0, saturate( ( base * 1.2 - patch * 0.9 ) / ( SNOW_EDGE * 3.0 ) ) );
-    raw[t] = float2( ShellDepth * saturate( SnowCover ) * taper * rounded * lerp( 0.8, 1.2, relief ), y );
-}
-
-static const float kBlur[5] = { 0.0625, 0.25, 0.375, 0.25, 0.0625 };
-#define FIELD_SLOPE  8.0   // the snow drops at most this much per 10 cm texel (about 40 degrees): no walls at melt rings
-#define FIELD_REACH  12    // texels each way the slope limit looks (96 cm of drop)
-#define FIELD_EDGE_SLOPE 4.0   // ...and toward an edge, so far grid levels (32 cm cells) don't end in a tall face
-
-// One axis of the field: the depth limited to a slope away from lower snow (min-plus), then smoothed. dir = (1,0) or
-// (0,1). x = depth, y = ground height (-1e9: none); a ground jump beyond FIELD_STEP between neighbours is an edge.
-bool FieldLinked( float2 a, float2 b ) { return a.y > -1.0e8 && b.y > -1.0e8 && abs( a.y - b.y ) <= FIELD_STEP; }
-
-float2 FieldPass( Texture2D<float2> src, int2 t, int2 dir )
-{
-    float2 row[2 * ( FIELD_REACH + 2 ) + 1];
-    [unroll] for ( int i = 0; i < 2 * ( FIELD_REACH + 2 ) + 1; ++i )
-        row[i] = src.Load( int3( clamp( t + dir * ( i - FIELD_REACH - 2 ), 0, int( FIELD_N ) - 1 ), 0 ) );
-    const int mid = FIELD_REACH + 2;
-    const float2 c = row[mid];
-    const bool linkL1 = FieldLinked( row[mid], row[mid - 1] ), linkR1 = FieldLinked( row[mid], row[mid + 1] );
-    const bool reach[5] = { linkL1 && FieldLinked( row[mid - 1], row[mid - 2] ), linkL1, true, linkR1, linkR1 && FieldLinked( row[mid + 1], row[mid + 2] ) };
-    // The last grid cell before an edge stays at the ground (under the sink): coarse cells grow with distance
-    // (4 cm doubling per level, about distance / 64), and their staircase outline would show over the surface
-    const float2 fromCam = abs( FieldTexelXZ( uint2( t ), FIELD_TEXEL ) - ShellCam.xz );
-    const float band = 1.0 + max( fromCam.x, fromCam.y ) / ( 64.0 * FIELD_TEXEL );
-    float sum = 0.0;
-    [unroll] for ( int k = -2; k <= 2; ++k )
-    {
-        const int at = mid + k;
-        if ( !reach[k + 2] ) { sum += kBlur[k + 2] * c.x; continue; }   // across an edge: this side's own depth
-        // Outward each way up to the first edge, which counts as no snow: the sheet slopes down to an eave or a curb
-        float d = row[at].x;
-        bool openL = true, openR = true;
-        [unroll] for ( int j = 1; j <= FIELD_REACH; ++j )
-        {
-            const bool okL = openL && FieldLinked( row[at - j + 1], row[at - j] );
-            const bool okR = openR && FieldLinked( row[at + j - 1], row[at + j] );
-            if ( openL ) d = min( d, okL ? row[at - j].x + j * FIELD_SLOPE : max( j - band, 0.0 ) * FIELD_EDGE_SLOPE );
-            if ( openR ) d = min( d, okR ? row[at + j].x + j * FIELD_SLOPE : max( j - band, 0.0 ) * FIELD_EDGE_SLOPE );
-            openL = okL;
-            openR = okR;
-        }
-        sum += kBlur[k + 2] * d;
-    }
-    return float2( sum, c.y );
+    raw[t] = SnowFieldRaw( heights, t );
 }
 
 [numthreads( 8, 8, 1 )]
@@ -339,14 +230,10 @@ void CSBlurY( uint2 t : SV_DispatchThreadID )
 {
     Texture2D<float2> src = GD_HEAP( TempSrv );
     RWTexture2D<float4> dst = GD_HEAP( SnowUav );
-    const float2 c = FieldPass( src, int2( t ), int2( 0, 1 ) );
-    const float sum = c.x;
-    const int2 h0 = int2( t * 2u );
     Texture2D<float> light = GD_HEAP( LightIndex );
-    const float l = ( light.Load( int3( h0, 0 ) ) + light.Load( int3( h0 + int2( 1, 0 ), 0 ) ) + light.Load( int3( h0 + int2( 0, 1 ), 0 ) )
-        + light.Load( int3( h0 + int2( 1, 1 ), 0 ) ) ) * 0.25;
-    const bool valid = c.y > -1.0e8;
-    dst[t] = valid ? float4( c.y + sum, sum, l, 0.0 ) : float4( -1.0e9, 0.0, l, 0.0 );
+    float sum;
+    bool valid;
+    dst[t] = SnowFieldFinal( src, light, t, sum, valid );
     FieldStat( 40, valid && sum >= 1.0 );
     if ( ShellStats != 0u && valid )
     {
@@ -355,37 +242,12 @@ void CSBlurY( uint2 t : SV_DispatchThreadID )
     }
 }
 
-// ---- The press map: prints and trenches as a surface offset (SnowPrintHeight: rim > 0, trough down to -1), smoothed over
-// ~5 cm so the grid's vertices don't alias a deep print's hard wall into notches -------------------------------------
-
-static const float kPress[7] = { 1.0 / 64.0, 6.0 / 64.0, 15.0 / 64.0, 20.0 / 64.0, 15.0 / 64.0, 6.0 / 64.0, 1.0 / 64.0 };
-
-float PrintPressAt( Texture2D<float> heights, int2 h )
-{
-    h = clamp( h, 0, int( HEIGHT_N ) - 1 );
-    const float ground = HeightAt( heights, h );
-    if ( SnowPrintIndex == 0xffffffffu || ground < -1.0e8 ) return 0.0;
-    Texture2D<uint> map = GD_HEAP( SnowPrintIndex );
-    const float2 xz = FieldTexelXZ( uint2( h ), HEIGHT_TEXEL );
-    const float2 t = xz / SNOW_PRINT_TEXEL - 0.5;
-    const float2 cell = floor( t );
-    const int2 i0 = int2( cell );
-    if ( any( i0 < SnowPrintOrigin ) || any( i0 + 1 >= SnowPrintOrigin + SNOW_PRINT_N ) ) return 0.0;
-    const float2 f = t - cell;
-    const float d = lerp( lerp( SnowPrintAt( map, i0, ground, SnowPrintFill ), SnowPrintAt( map, i0 + int2( 1, 0 ), ground, SnowPrintFill ), f.x ),
-        lerp( SnowPrintAt( map, i0 + int2( 0, 1 ), ground, SnowPrintFill ), SnowPrintAt( map, i0 + int2( 1, 1 ), ground, SnowPrintFill ), f.x ), f.y );
-    return SnowPrintHeight( d );
-}
-
 [numthreads( 8, 8, 1 )]
 void CSPressX( uint2 t : SV_DispatchThreadID )
 {
     Texture2D<float> heights = GD_HEAP( HeightIndex );
     RWTexture2D<float> dst = GD_HEAP( PressTempUav );
-    const int2 h = int2( t ) + PRESS_BASE;
-    float sum = 0.0;
-    [unroll] for ( int k = -3; k <= 3; ++k ) sum += kPress[k + 3] * PrintPressAt( heights, h + int2( k, 0 ) );
-    dst[t] = sum;
+    dst[t] = SnowPressAcross( heights, t );
 }
 
 [numthreads( 8, 8, 1 )]
@@ -393,7 +255,5 @@ void CSPressY( uint2 t : SV_DispatchThreadID )
 {
     Texture2D<float> src = GD_HEAP( PressTempSrv );
     RWTexture2D<float> dst = GD_HEAP( PressUav );
-    float sum = 0.0;
-    [unroll] for ( int k = -3; k <= 3; ++k ) sum += kPress[k + 3] * src.Load( int3( t.x, clamp( int( t.y ) + k, 0, int( PRESS_N ) - 1 ), 0 ) );
-    dst[t] = sum;
+    dst[t] = SnowPressDown( src, t );
 }
