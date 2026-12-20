@@ -13,7 +13,9 @@ launches (repeats) of the same API + variant. Writes into RESULT_DIR:
 Metrics (GPU ms per frame unless noted): frame (whole GPU frame), fps and cpu (ms/frame, main thread), shadows (csm
 cull + sun cascades + point shadow cubes + rain shadow map), prepass (Depth Prepass), visgbuf (Visibility buffer
 G-buffer), lit (Lit Geometry Pass, contains the resolves when they are on), resolves (world + VOB + skeletal resolve),
-ao (SSAO / XeGTAO zones), water, fog, post (everything at the top level that is none of the above).
+ao (SSAO / XeGTAO zones), water (contains rtwater), fog, rtshadows (Ray-traced shadows), ddgi (DDGI), ssgi (SSGI),
+rtscene (Ray tracing scene: TLAS build + instances), rtwater (Water ray tracing, inside water), post (everything at
+the top level that is none of the above).
 Image diffs need Pillow + numpy (skipped otherwise).
 """
 import argparse, csv, json, re, statistics as st
@@ -30,11 +32,13 @@ TS = re.compile(r'^\[(\d\d):(\d\d):(\d\d(?:\.\d+)?)\]')
 HEAD = re.compile(r'GPU zones: (\d+) frames, ([\d.]+) fps, CPU ([\d.]+) ms/frame')
 ZONE = re.compile(r'GPU zones:\s+([\d.]+) ms (\s*)(.+?)(?: \(x[\d.]+\))?$')
 SWAP = re.compile(r'swapchain created \((\d+)x(\d+)\)', re.I)
-METRICS = ['frame', 'fps', 'cpu', 'shadows', 'prepass', 'visgbuf', 'lit', 'resolves', 'ao', 'water', 'fog', 'post']
+METRICS = ['frame', 'fps', 'cpu', 'shadows', 'prepass', 'visgbuf', 'lit', 'resolves', 'ao', 'water', 'fog', 'rtshadows', 'ddgi', 'ssgi', 'rtscene',
+           'rtwater', 'post']
 TOP = {'csm cull': 'shadows', 'Sun Shadow Cascade': 'shadows', 'Point Shadows (cubes)': 'shadows', 'RainShadowmap': 'shadows',
        'Depth Prepass': 'prepass', 'Visibility buffer G-buffer': 'visgbuf', 'Lit Geometry Pass': 'lit',
        'Water visibility': 'water', 'DrawWaterSurfaces': 'water', 'SSR history capture (gated)': 'water',
-       'Fog Setup': 'fog', 'Fog Composition': 'fog'}
+       'Fog Setup': 'fog', 'Fog Composition': 'fog',
+       'Ray-traced shadows': 'rtshadows', 'DDGI': 'ddgi', 'SSGI': 'ssgi', 'Ray tracing scene': 'rtscene'}
 RESOLVES = {'Visibility buffer world resolve', 'Visibility buffer VOB resolve', 'Visibility buffer skeletal resolve'}
 
 
@@ -90,6 +94,8 @@ def metrics(b):
                 m['post'] += ms
         if parts[-1] in RESOLVES:
             m['resolves'] += ms
+        if parts[-1] == 'Water ray tracing':
+            m['rtwater'] += ms
     return m
 
 
@@ -187,7 +193,8 @@ md.append('')
 if len({s for L in launches for s in L['swap']}) > 1:
     md += ['**Warning: the launches did not all render at the same back-buffer size.**', '']
 
-KEY = ['frame', 'fps', 'cpu', 'prepass', 'visgbuf', 'lit', 'resolves', 'shadows', 'ao', 'water', 'fog', 'post']
+KEY = ['frame', 'fps', 'cpu', 'prepass', 'visgbuf', 'lit', 'resolves', 'shadows', 'ao', 'water', 'fog', 'rtshadows',
+       'ddgi', 'ssgi', 'rtscene', 'rtwater', 'post']
 for api in apis:
     md += [f'## {api}', '']
     for spot in spot_names:
