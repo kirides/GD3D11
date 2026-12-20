@@ -158,7 +158,7 @@ public:
         HookedFunctions::OriginalFunctions.original_zCWorldVobRemovedFromWorld( thisptr, vob );
     }
 
-    static void __fastcall hooked_LoadWorld( zCWorld* thisptr, void* unknwn, const zSTRING& fileName, const int loadMode ) {
+    static int __fastcall hooked_LoadWorld( zCWorld* thisptr, void* unknwn, const zSTRING& fileName, const int loadMode ) {
         ZoneScoped;
         {
             LoadProfiler::Scope p( "ours: OnLoadWorld" );
@@ -168,9 +168,10 @@ public:
         static const char* const kModeNames[] = { "game: zCWorld::LoadWorld STARTUP", "game: zCWorld::LoadWorld SAVED_DYN",
             "game: zCWorld::LoadWorld SAVED_STAT", "game: zCWorld::LoadWorld mode 3", "game: zCWorld::LoadWorld mode 4" };
         LoadProfiler::Scope p( kModeNames[std::clamp( loadMode, 0, 4 )] );
-        HookedFunctions::OriginalFunctions.original_zCWorldLoadWorld( thisptr, fileName, loadMode );
+        const int loaded = HookedFunctions::OriginalFunctions.original_zCWorldLoadWorld( thisptr, fileName, loadMode );
 
         Engine::GAPI->GetLoadedWorldInfo()->MainWorld = thisptr;
+        return loaded; // zBOOL, oCWorld::LoadWorld passes it on
     }
 
     static void __fastcall hooked_VobAddedToWorld( zCWorld* thisptr, void* unknwn, zCVob* vob ) {
