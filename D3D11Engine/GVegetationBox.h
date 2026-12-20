@@ -1,6 +1,7 @@
 #pragma once
 #include "pch.h"
 #include "zFILE_VDFS.h"
+#include "EngineLifetime.h"
 
 struct GrassConstantBuffer;
 class GMeshSimple;
@@ -127,7 +128,7 @@ private:
     std::vector<XMFLOAT4X4> VegetationSpots;
     std::vector<XMFLOAT4> LoadedSpots;        // between LoadFromFILE and TraceLoadedSurface
     bool LoadedHasMeshInfo = false;
-    zCMaterial* LoadedMaterial = nullptr;     // between TraceLoadedSurface and FinishLoad
+    EngineLifetime::Handle LoadedMaterial;    // between TraceLoadedSurface and FinishLoad (null once it died)
 
     /** Non-owning; all instances share a single grass mesh/texture. See Acquire/ReleaseSharedResources. */
     GMeshSimple* VegetationMesh;

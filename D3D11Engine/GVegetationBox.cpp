@@ -736,11 +736,12 @@ void GVegetationBox::TraceLoadedSurface() {
             hitMaterial = it->first;
     }
 
-    LoadedMaterial = hitMaterial;
+    LoadedMaterial = EngineLifetime::Track( EngineLifetime::Kind::Material, hitMaterial );
 }
 
 void GVegetationBox::FinishLoad() {
-    MeshTexture = LoadedMaterial != nullptr ? LoadedMaterial->GetTextureSingle() : nullptr;
+    zCMaterial* material = EngineLifetime::Resolve<zCMaterial>( LoadedMaterial );
+    MeshTexture = material ? material->GetTextureSingle() : nullptr;
 
     RefitBoundingBox();
 
