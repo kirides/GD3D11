@@ -169,7 +169,7 @@ void D3D12GpuWorld::Reset() {
     for ( UINT i = 0; i < kFrames; ++i ) {
         if ( m_Readback[i] ) m_E.QueueResourceForRelease( std::move( m_Readback[i] ) );
         m_ReadbackPtr[i] = nullptr;
-        m_ReadbackPending[i] = false;
+        m_ReadbackOrdinal[i] = 0;
     }
     m_SeenReadable = false;
 }
@@ -368,13 +368,13 @@ bool D3D12GpuWorld::Build( Rhi::CmdList& cmd ) {
             ok = ok && SUCCEEDED( m_Stats[i]->Map( 0, nullptr, &mapped ) );
             m_StatsPtr[i] = static_cast<const uint32_t*>( mapped );
         }
-        m_StatsPending[i] = false;
+        m_StatsOrdinal[i] = 0;
         const D3D12_RESOURCE_DESC rd = BufferDesc( m_Materials.size() * sizeof( uint32_t ), false );
         ok = ok && SUCCEEDED( rhi->CreateResource( D3D12_HEAP_TYPE_READBACK, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, m_Readback[i].ReleaseAndGetAddressOf() ) );
         void* mapped = nullptr;
         ok = ok && SUCCEEDED( m_Readback[i]->Map( 0, nullptr, &mapped ) );
         m_ReadbackPtr[i] = static_cast<const uint32_t*>( mapped );
-        m_ReadbackPending[i] = false;
+        m_ReadbackOrdinal[i] = 0;
     }
     m_SeenReadable = false;
     if ( !ok ) {
@@ -443,8 +443,8 @@ void D3D12GpuWorld::ProcessFeedback() {
 
     // The main view's seen flags, copied kBackBufferCount frames ago; that frame's fence was waited on.
     const UINT f = m_E.GetFrameIndex();
-    if ( m_ReadbackPending[f] && m_ReadbackPtr[f] ) {
-        m_ReadbackPending[f] = false;
+    if ( m_ReadbackOrdinal[f] && m_ReadbackOrdinal[f] != m_E.m_CleanupFrameOrdinal && m_ReadbackPtr[f] ) {
+        m_ReadbackOrdinal[f] = 0;
         const uint32_t* seen = m_ReadbackPtr[f];
         for ( uint32_t i = 0; i < m_Materials.size(); ++i ) {
             Material& m = m_Materials[i];
@@ -546,7 +546,7 @@ bool D3D12GpuWorld::BeginFrame( Rhi::CmdList& cmd ) {
     }
     ZoneScopedN( "GpuWorld prepare" )
     const UINT f = m_E.GetFrameIndex();
-    if ( m_StatsPending[f] && m_StatsPtr[f] && m_E.m_GpuTimers ) {
+    if ( m_StatsOrdinal[f] && m_StatsOrdinal[f] != m_E.m_CleanupFrameOrdinal && m_StatsPtr[f] && m_E.m_GpuTimers ) {
         static constexpr const char* kNames[kStatViews] = { "tris early", "tris late", "tris csm0", "tris csm1", "tris csm2" };
         for ( UINT s = 0; s < kStatViews; ++s ) m_E.m_GpuTimers->Note( kNames[s], m_StatsPtr[f][s * 4 + 2] / 3.0 );
         // Commands the GPU emitted per view (opaque + alpha), against the ExecuteIndirect max count m_Capacity.
@@ -555,7 +555,7 @@ bool D3D12GpuWorld::BeginFrame( Rhi::CmdList& cmd ) {
             m_E.m_GpuTimers->Note( kCmdNames[s], static_cast<double>( m_StatsPtr[f][s * 4] ) + m_StatsPtr[f][s * 4 + 1] );
         m_E.m_GpuTimers->Note( "cmd capacity", m_Capacity );
     }
-    m_StatsPending[f] = false;
+    if ( m_StatsOrdinal[f] != m_E.m_CleanupFrameOrdinal ) m_StatsOrdinal[f] = 0;
     ProcessFeedback();
     Upload( cmd );
     return true;
@@ -746,9 +746,10 @@ bool D3D12GpuWorld::Cull( Rhi::CmdList& cmd, const View* views, UINT first, UINT
     if ( mainLast ) {
         m_SeenReadable = true;
         const UINT f = m_E.GetFrameIndex();
-        if ( m_Readback[f] ) {
+        // One result per frame. A second cull in this slot would overwrite a still-pending copy.
+        if ( m_Readback[f] && m_ReadbackOrdinal[f] != m_E.m_CleanupFrameOrdinal ) {
             cmd.CopyBufferRegion( m_Readback[f].Get(), 0, m_Seen.Get(), 0, m_Materials.size() * sizeof( uint32_t ) );
-            m_ReadbackPending[f] = true;
+            m_ReadbackOrdinal[f] = m_E.m_CleanupFrameOrdinal;
         }
     }
     return true;
@@ -769,7 +770,7 @@ bool D3D12GpuWorld::RequestResident( uint32_t material ) {
 
 void D3D12GpuWorld::RecordStats( Rhi::CmdList& cmd ) {
     const UINT f = m_E.GetFrameIndex();
-    if ( !m_Built || !m_Stats[f] ) return;
+    if ( !m_Built || !m_Stats[f] || m_StatsOrdinal[f] == m_E.m_CleanupFrameOrdinal ) return;
     static constexpr UINT kStatView[kStatViews] = { kViewMain, kViewMainLate, 1, 2, 3 };
     D3D12ResourceTransition pre[kStatViews] = {}, post[kStatViews] = {};
     UINT n = 0;
@@ -785,7 +786,7 @@ void D3D12GpuWorld::RecordStats( Rhi::CmdList& cmd ) {
             cmd.CopyBufferRegion( m_Stats[f].Get(), s * kArgCountBytes, m_ArgCount[kStatView[s]].Get(), 0, kArgCountBytes );
     }
     cmd.TransitionBarriers( post, n );
-    m_StatsPending[f] = true;
+    m_StatsOrdinal[f] = m_E.m_CleanupFrameOrdinal;
 }
 
 

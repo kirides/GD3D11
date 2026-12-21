@@ -164,12 +164,13 @@ private:
     uint8_t* m_StagingPtr[kFrames] = {};
     Microsoft::WRL::ComPtr<Rhi::Resource> m_Readback[kFrames];
     const uint32_t* m_ReadbackPtr[kFrames] = {};
-    bool m_ReadbackPending[kFrames] = {};
+    // Zero = empty. A save thumbnail can render the world again before this frame is submitted.
+    uint64_t m_ReadbackOrdinal[kFrames] = {};
     // b1 per view and frame slot, and the stats readback (main, late, three cascades: 16 B each).
     static constexpr UINT kExtCbStride = 256;
     static constexpr UINT kStatViews = 5;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_ExtCb[kFrames], m_Stats[kFrames];
     uint8_t* m_ExtCbPtr[kFrames] = {};
     const uint32_t* m_StatsPtr[kFrames] = {};
-    bool m_StatsPending[kFrames] = {};
+    uint64_t m_StatsOrdinal[kFrames] = {};
 };
