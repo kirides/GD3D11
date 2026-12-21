@@ -920,17 +920,19 @@ namespace {
             Logging::Inf( "D3D12: inline ray queries {} (raytracing tier 0x{:x}).", m_Caps.RayQuery ? "available" : "unavailable",
                 static_cast<uint32_t>( options5.RaytracingTier ) );
             // Batched async clears, native only (never the runtime fallback); they use enhanced-barrier layouts.
+            // Opt-in: the point-cube ClearBoundDepthStencilView hung an RTX 5070 Ti (driver 32.0.16.2101) on the first frame.
             D3D12_FEATURE_DATA_ASYNC_COMMANDS asyncCommands = {};
             const bool asyncQueried = SUCCEEDED( D3D12CheckFeature( d, D3D12_FEATURE_ASYNC_COMMANDS, asyncCommands ) );
             m_Caps.AsyncClears = m_Caps.EnhancedBarriers && asyncQueried && asyncCommands.Impl == D3D12_ASYNC_COMMANDS_IMPL_NATIVE
-                && !GpuDebug::CommandLineHas( "-D3D12NOASYNCCLEAR" );
+                && GpuDebug::CommandLineHas( "-D3D12ASYNCCLEAR" );
             D3D12_FEATURE_DATA_FENCE_BARRIERS fenceBarriers = {};
             fenceBarriers.CommandListType = D3D12_COMMAND_LIST_TYPE_DIRECT;
             const bool fenceQueried = SUCCEEDED( D3D12CheckFeature( d, D3D12_FEATURE_FENCE_BARRIERS, fenceBarriers ) );
             m_Caps.FenceBarriers = m_Caps.EnhancedBarriers && fenceQueried && fenceBarriers.FenceBarriersTier >= D3D12_FENCE_BARRIERS_TIER_1
                 && !GpuDebug::CommandLineHas( "-D3D12NOFENCEBARRIERS" );
             Logging::Inf( "D3D12: async commands {} -> async clears {}; fence barriers tier {} -> {}.",
-                asyncQueried ? static_cast<int>( asyncCommands.Impl ) : -1, m_Caps.AsyncClears ? "on" : "off",
+                asyncQueried ? static_cast<int>( asyncCommands.Impl ) : -1, m_Caps.AsyncClears ? "on"
+                    : asyncCommands.Impl == D3D12_ASYNC_COMMANDS_IMPL_NATIVE ? "off (-D3D12ASYNCCLEAR turns them on)" : "off",
                 fenceQueried ? static_cast<int>( fenceBarriers.FenceBarriersTier ) : -1, m_Caps.FenceBarriers ? "on" : "off" );
             return true;
         }
