@@ -3,17 +3,20 @@
 
 MSBuild never compiles HLSL: both backends compile at runtime. This script finds every
 (file, entry, target, defines) the D3D12 backend passes to CompileFromFile, compiles each with the
-same DXC SPIR-V arguments the engine uses (D3D12ShaderBackend.cpp: AppendSpirvArguments) and runs
-spirv-val on the result.
+same DXC SPIR-V arguments the engine uses (D3D12ShaderBackend.cpp: AppendSpirvArguments), runs
+spirv-val on the result, then checks the module's reflection (spirv-cross --reflect) against the Vulkan
+lowering (VulkanRhiPipeline.cpp: kShiftB/T/U/S, kRegistersPerClass; see check_reflection).
 
 Usage:  python tools/validate_spirv.py [--dxc PATH] [--spirv-val PATH] [--filter SUBSTR] [--keep DIR] [--debug]
-Needs the Vulkan SDK (dxc.exe with SPIR-V codegen + spirv-val.exe); found via VULKAN_SDK or C:\\VulkanSDK.
+Needs the Vulkan SDK (dxc.exe with SPIR-V codegen, spirv-val.exe, spirv-cross.exe); found via VULKAN_SDK or
+C:\\VulkanSDK. --no-reflect skips the reflection checks.
 To test the x86 dxcompiler.dll the game ships (older than the SDK's), pass --dxc tools/dxc_x86/dxc_x86.exe
 with DXC_DLL set to that DLL; --debug uses the -Zi -O1 flags of DEBUG_D3D11 builds.
 """
 import argparse
 import concurrent.futures
 import glob
+import json
 import os
 import re
 import subprocess
@@ -49,7 +52,109 @@ TARGET_ALIASES = {"Shadermodel_VS": "vs_6_6", "Shadermodel_PS": "ps_6_6", "Shade
 CALLS = {"CompileFromFile": 4, "makeComputePSO": 5, "CompileWorldPullVs": 2}
 
 
-def find_tool(explicit, name):
+# Vulkan lowering of space-0 registers (VulkanRhiPipeline.cpp): binding = class shift + register, 16 per class.
+REGISTERS_PER_CLASS = 16
+CLASS_NAMES = ("b (CBV)", "t (SRV)", "u (UAV)", "s (sampler)")
+HEAP_SET = 1                 # -fvk-bind-resource-heap 0 1: ResourceDescriptorHeap is set 1 binding 0
+PUSH_LIMIT = 256             # push layouts need maxPushConstantsSize >= 256 (VulkanRhiDevice.cpp: PushLayouts)
+UBO_LIMIT = 65536            # a D3D12 cbuffer is at most 64 KiB; Vulkan guarantees only 16 KiB, every desktop GPU 64 KiB
+SCALAR_SIZE = {"float": 4, "int": 4, "uint": 4, "bool": 4, "half": 2, "short": 2, "ushort": 2,
+               "double": 8, "int64": 8, "uint64": 8}
+VEC_PREFIX = {"vec": "float", "ivec": "int", "uvec": "uint", "bvec": "bool", "f16vec": "half",
+              "i16vec": "short", "u16vec": "ushort", "dvec": "double", "i64vec": "int64", "u64vec": "uint64"}
+
+
+def type_size(types, name, member=None):
+    """Byte size of a reflected member/type under its layout decorations; None if not derivable."""
+    member = member or {}
+    if name in types:   # struct
+        size = 0
+        for m in types[name]["members"]:
+            s = type_size(types, m["type"], m)
+            if s is None or "offset" not in m:
+                return None
+            size = max(size, m["offset"] + s)
+        elem = size
+    else:
+        mt = re.fullmatch(r"(f16|d|i|u|)mat(\d)(?:x(\d))?", name)
+        mv = re.fullmatch(r"(\w*?vec)(\d)", name)
+        if mt:
+            cols, rows = int(mt.group(2)), int(mt.group(3) or mt.group(2))
+            scalar = {"f16": 2, "d": 8}.get(mt.group(1), 4)
+            stride = member.get("matrix_stride", 16)
+            # GLSL matCxR; row_major stores rows as the strided vectors
+            elem = (rows - 1) * stride + cols * scalar if member.get("row_major") else (cols - 1) * stride + rows * scalar
+        elif mv and mv.group(1) in VEC_PREFIX:
+            elem = SCALAR_SIZE[VEC_PREFIX[mv.group(1)]] * int(mv.group(2))
+        elif name in SCALAR_SIZE:
+            elem = SCALAR_SIZE[name]
+        else:
+            return None
+    dims = member.get("array", [])
+    if dims:
+        if not all(member.get("array_size_is_literal", [True] * len(dims))) or 0 in dims or "array_stride" not in member:
+            return None
+        count = 1
+        for d in dims:
+            count *= d
+        return (count - 1) * member["array_stride"] + elem
+    return elem
+
+
+def check_reflection(refl):
+    """Problems the Vulkan lowering would only show at runtime (or not at all): a register past its class range
+    lands on another class's binding, a resource outside set 0 / the heap set, a push block or cbuffer too big."""
+    problems = []
+    types = refl.get("types", {})
+    # resource kind -> register class it must come from (0 b, 1 t, 2 u, 3 s)
+    def class_of(kind, r):
+        if kind == "ubos":
+            return 0
+        if kind in ("separate_images", "acceleration_structures"):
+            return 1
+        if kind == "ssbos":
+            return 1 if r.get("readonly") else 2
+        if kind == "images":
+            return 2
+        if kind == "separate_samplers":
+            return 3
+        return None
+    seen = {}
+    for kind in ("ubos", "ssbos", "textures", "separate_images", "separate_samplers", "images",
+                 "acceleration_structures", "subpass_inputs"):
+        for r in refl.get(kind, []):
+            name, dset, binding = r.get("name", "?"), r.get("set"), r.get("binding")
+            if dset == HEAP_SET:
+                if binding != 0:
+                    problems.append(f"{name}: set {HEAP_SET} binding {binding}; the heap set only has binding 0")
+                continue
+            if dset != 0:
+                problems.append(f"{name}: descriptor set {dset}; only register space 0 lowers")
+                continue
+            cls = class_of(kind, r)
+            if cls is None:
+                problems.append(f"{name}: {kind} has no D3D12 register class (combined image samplers are not lowered)")
+                continue
+            if binding is None or binding // REGISTERS_PER_CLASS != cls:
+                got = CLASS_NAMES[binding // REGISTERS_PER_CLASS] if binding is not None and binding < 4 * REGISTERS_PER_CLASS else "none"
+                problems.append(f"{name}: {CLASS_NAMES[cls]} resource at binding {binding}, which is the "
+                                f"{got} range; register {binding - cls * REGISTERS_PER_CLASS if binding is not None else '?'}"
+                                f" >= {REGISTERS_PER_CLASS} spills into the next class")
+            if binding in seen and seen[binding] != (kind, cls):
+                problems.append(f"{name}: binding {binding} is also a {seen[binding][0]}")
+            seen.setdefault(binding, (kind, cls))
+            if kind == "ubos" and r.get("block_size", 0) > UBO_LIMIT:
+                problems.append(f"{name}: cbuffer is {r['block_size']} B, more than {UBO_LIMIT} B")
+    for p in refl.get("push_constants", []):
+        size = type_size(types, p["type"])
+        if size is None:
+            problems.append(f"{p.get('name', '?')}: push block size not derivable from the reflection")
+        elif size > PUSH_LIMIT:
+            problems.append(f"{p.get('name', '?')}: push block is {size} B, more than {PUSH_LIMIT} B")
+    return problems
+
+
+def find_tool(explicit, name, required=True):
     if explicit:
         return os.path.abspath(explicit)   # DXC runs with cwd = the shader folder
     candidates = []
@@ -59,6 +164,8 @@ def find_tool(explicit, name):
     for c in candidates:
         if os.path.isfile(c):
             return c
+    if not required:
+        return None
     sys.exit(f"{name} not found; pass it explicitly or set VULKAN_SDK")
 
 
@@ -141,7 +248,7 @@ def write_wrapper(tmp, file):
     return wrapper
 
 
-def run_one(dxc, spirv_val, entry, globals_, keep_dir):
+def run_one(dxc, spirv_val, spirv_cross, entry, globals_, keep_dir):
     file, ep, target, defines = entry
     macro_args = []
     for name, value in list(defines) + globals_:
@@ -156,6 +263,13 @@ def run_one(dxc, spirv_val, entry, globals_, keep_dir):
                            capture_output=True, text=True)
         if v.returncode != 0:
             return False, "validate", (v.stderr or v.stdout).strip()
+        if spirv_cross:
+            x = subprocess.run([spirv_cross, out, "--reflect"], capture_output=True, text=True)
+            if x.returncode != 0:
+                return False, "reflect", (x.stderr or x.stdout).strip()
+            problems = check_reflection(json.loads(x.stdout))
+            if problems:
+                return False, "reflect", "\n  ".join(problems)
         return True, "", ""
 
 
@@ -163,6 +277,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dxc")
     ap.add_argument("--spirv-val")
+    ap.add_argument("--spirv-cross")
+    ap.add_argument("--no-reflect", action="store_true", help="skip the spirv-cross reflection checks")
     ap.add_argument("--filter", help="only files/entries containing this substring")
     ap.add_argument("--keep", help="keep the .spv files in this directory")
     ap.add_argument("--list", action="store_true", help="only list the extracted entries")
@@ -196,13 +312,17 @@ def main():
 
     dxc = find_tool(opts.dxc, "dxc.exe")
     spirv_val = find_tool(opts.spirv_val, "spirv-val.exe")
+    spirv_cross = None if opts.no_reflect else find_tool(opts.spirv_cross, "spirv-cross.exe", required=False)
+    if not opts.no_reflect and not spirv_cross:
+        print("note: spirv-cross.exe not found, reflection checks skipped")
     if opts.keep:
+        opts.keep = os.path.abspath(opts.keep)   # DXC runs with cwd = the shader folder
         os.makedirs(opts.keep, exist_ok=True)
 
     jobs = [(e, g) for e in entries for g in GLOBAL_MACRO_SETS]
     failures = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
-        futures = {pool.submit(run_one, dxc, spirv_val, e, g, opts.keep): (e, g) for e, g in jobs}
+        futures = {pool.submit(run_one, dxc, spirv_val, spirv_cross, e, g, opts.keep): (e, g) for e, g in jobs}
         for f in concurrent.futures.as_completed(futures):
             ok, stage, msg = f.result()
             if not ok:

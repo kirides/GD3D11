@@ -118,7 +118,7 @@ and each renderer only wraps its own resources around it. The same goes for the 
   (`VK_EXT_descriptor_heap`) are opt-in with `-VKDESCHEAP` (slower on RDNA3). Validation is on in dev builds when
   a 32-bit layer is registered (`-VKVALIDATION`/`-VKNOVALIDATION`); messages go to Log.txt. Never read host-visible
   memory on the CPU unless it is cached (ReBAR/write-combined reads crawl).
-- Offline shader checks: `tools/validate_spirv.py`, `tools/dxil_identity.py` (DXIL byte-identity vs a baseline),
+- Offline shader checks: `tools/validate_spirv.py` (spirv-val, then spirv-cross reflection against the Vulkan binding lowering), `tools/dxil_identity.py` (DXIL byte-identity vs a baseline),
   `tools/check_vk_bindings.py`.
 - PCH: `pch.h` is force-included (`/FI`) and precompiled for every project `.cpp`, so new files need only a plain
   `<ClCompile>` + `.filters` entry (`python tools/vcxproj_add.py --filter "Engine\Vulkan" <files>`). Third-party
