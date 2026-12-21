@@ -60,8 +60,8 @@ namespace MaterialFx {
         times the time of day, which ZenGin's object light carries and the baked light in the shaders lacks. */
     float GetObjectEnvGlobal();
 
-    /** ZenGin's env texture (zEnvMapTextureName / zWaterEnvMapTextureName in Gothic.ini), loaded on first use and kept for
-        the session; nullptr when the sky picture is chosen or the texture is missing. Main thread. */
+    /** ZenGin's env texture (zEnvMapTextureName / zWaterEnvMapTextureName in Gothic.ini), loaded on first use in a
+        world and kept for the session; nullptr before that, with the sky picture chosen or a missing texture. Main thread. */
     zCTexture* GetEnvTexture( bool water );
 
     /** Whether the last FillTable held a material with a blended env overlay. */

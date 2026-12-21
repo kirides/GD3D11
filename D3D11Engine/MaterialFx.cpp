@@ -85,6 +85,9 @@ zCTexture* MaterialFx::GetEnvTexture( bool water ) {
     static zCTexture* textures[2] = {};
     static bool loaded = false;
     if ( !loaded ) {
+        // The first frames come before ZenGin can load textures: it aborts there (Archolos: "DEFAULT.TGA not found")
+        const auto* world = Engine::GAPI->GetLoadedWorldInfo();
+        if ( !world || !world->BspTree ) return nullptr;
         loaded = true;
         const char* const keys[2][2] = { { "zEnvMapTextureName", "zFlare1.tga" }, { "zWaterEnvMapTextureName", "CloudEnv_Bright.tga" } };
         for ( int i = 0; i < 2; ++i ) {
