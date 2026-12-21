@@ -71,6 +71,11 @@ float MaterialFx::GetEnvGlobal() {
     return s.EnvMapping ? Engine::GAPI->GetSkyLightIntensity() * s.EnvMappingStrength : 0.0f;
 }
 
+float MaterialFx::GetObjectEnvGlobal() {
+    const auto& s = Engine::GAPI->GetRendererState().RendererSettings;
+    return s.EnvMapping ? Engine::GAPI->GetSkyLightIntensity( false ) * Engine::GAPI->GetSkyPolyLight() * s.EnvMappingStrength : 0.0f;
+}
+
 bool MaterialFx::HasWaves( zCMaterial* mat ) {
 #ifdef BUILD_GOTHIC_2_6_fix
     return mat && mat->GetWaveMode() != zTMode_NONE && mat->GetWaveMaxAmplitude() > 0.0f;
@@ -159,7 +164,7 @@ uint32_t MaterialFx::PackDiffuseIndex( uint32_t diffuseSlot, zCMaterial* mat ) {
 bool MaterialFx::FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot, const std::function<TextureSlots( zCTexture* )>& resolveTexture ) {
     std::lock_guard lock( g_Mutex );
     count = g_MaterialSlot.empty() ? 1u : g_HighestSlot + 1u;
-    const float envGlobal = GetEnvGlobal();
+    const float envGlobal = GetObjectEnvGlobal();
     table[0] = {};
     table[0].EnvCubeSlot = envGlobal > 0.0f ? envCubeSlot : 0xFFFFFFFFu;
     table[0].EnvGlobal = envGlobal;

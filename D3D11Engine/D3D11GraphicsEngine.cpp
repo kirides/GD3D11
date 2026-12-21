@@ -2566,7 +2566,7 @@ void D3D11GraphicsEngine::BindMaterialFx( zCMaterial* mat, bool objectFx ) {
     ID3D11ShaderResourceView* detailSrv = nullptr;
     if ( objectFx && mat ) {
         if ( const float strength = MaterialFx::GetEnvStrength( mat ); strength != 0.0f && ReflectionCube ) {
-            cb.EnvAlpha = strength * MaterialFx::GetEnvGlobal();
+            cb.EnvAlpha = strength * MaterialFx::GetObjectEnvGlobal();
             XMFLOAT4X4 invView;
             Engine::GAPI->GetInverseViewMatrixXM( &invView );
             for ( int r = 0; r < 3; ++r ) cb.ViewToWorld[r] = XMFLOAT4( invView.m[r][0], invView.m[r][1], invView.m[r][2], 0.0f );

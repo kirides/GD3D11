@@ -1212,20 +1212,32 @@ float GothicAPI::GetEnvMapStageAlpha( zCMaterial* mat ) {
 /** Sky-fog intensity 0..1 (0.299r+0.587g+0.114b, zTypes3D.h:128), pinned to zCOLOR(100,100,100)
     indoors as ZenGin does. Peaks well below 1.0 even at noon, so it is NOT a brightness multiplier -
     used as one it darkens surfaces in broad daylight. GetSkyDayFactor is that. */
-float GothicAPI::GetSkyLightIntensity() {
+float GothicAPI::GetSkyLightIntensity( bool indoor ) {
     float lumaFog = 100.0f * (0.299f + 0.587f + 0.114f);   // the in-sector zCOLOR(100,100,100)
 
-    if ( !IsCameraIndoor() ) {
+    if ( !indoor ) {
         oCGame* ogame = oCGame::GetGame();
         zCSkyController_Outdoor* sc = ogame && ogame->_zCSession_world
             ? ogame->_zCSession_world->GetSkyControllerOutdoor() : nullptr;
-        if ( sc ) {
-            zColor fog = sc->GetBackgroundColor();
-            lumaFog = 0.299f * fog.bgra.r + 0.587f * fog.bgra.g + 0.114f * fog.bgra.b;
+        // Not resultFogColor: ZenGin fills it in its own sky pass, which never runs here
+        if ( const zCSkyState* state = sc ? sc->GetMasterState() : nullptr ) {
+            const XMFLOAT3& fog = state->FogColor;   // 0..255
+            lumaFog = 0.299f * fog.x + 0.587f * fog.y + 0.114f * fog.z;
         }
     }
 
     return std::clamp( lumaFog * (1.0f / 255.0f), 0.0f, 1.0f );
+}
+
+float GothicAPI::GetSkyPolyLight() {
+    oCGame* ogame = oCGame::GetGame();
+    zCSkyController_Outdoor* sc = ogame && ogame->_zCSession_world
+        ? ogame->_zCSession_world->GetSkyControllerOutdoor() : nullptr;
+    const zCSkyState* state = sc ? sc->GetMasterState() : nullptr;
+    if ( !state ) return 1.0f;
+
+    const XMFLOAT3& c = state->PolyColor;   // 0..255
+    return std::clamp( ( 0.299f * c.x + 0.587f * c.y + 0.114f * c.z ) * ( 1.0f / 255.0f ), 0.0f, 1.0f );
 }
 
 /** Day/night brightness for the alpha-blended world surfaces that never receive lighting

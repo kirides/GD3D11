@@ -17,7 +17,7 @@ struct MaterialFxEntry
     float  DetailScale;   // 0 = no detail texture
     uint   DetailSlot;
     uint   EnvCubeSlot;   // entry 0: the reflection cube, 0xFFFFFFFF = env mapping off
-    float  EnvGlobal;     // entry 0: sky-fog luma * user strength
+    float  EnvGlobal;     // entry 0: sky-fog luma * user strength * time-of-day light
     float  WaveTimeMs;    // entry 0: this frame's wave clock
     float4 Wave;          // { amplitude (0 = none), grid, time scale, wall }; entry 0: .x = last frame's clock,
                           // .y = 1 when static VOBs wave too (ObjectMaterialWaves)

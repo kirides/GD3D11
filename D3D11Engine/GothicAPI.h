@@ -773,7 +773,12 @@ public:
 
     /** Sky-fog intensity (0..1) ZenGin's env-map stage scales its sheen by. Peaks well below 1.0
         even at noon - not a brightness multiplier, see GetSkyDayFactor for that. */
-    float GetSkyLightIntensity();
+    float GetSkyLightIntensity() { return GetSkyLightIntensity( IsCameraIndoor() ); }
+    float GetSkyLightIntensity( bool indoor );
+
+    /** Luma (0..1) of the sky state's PolyColor, the time-of-day light ZenGin puts on outdoor objects; near 1
+        by day. 1 without an outdoor sky. */
+    float GetSkyPolyLight();
 
     /** Day/night brightness (kNightFactor..1.0) for the alpha-blended world surfaces that are drawn
         unlit over static, baked-daylight vertex colors. Exactly 1.0 while the sun is up. */

@@ -24,7 +24,7 @@ namespace MaterialFx {
         float DetailScale;      // 0 = no detail texture
         uint32_t DetailSlot;
         uint32_t EnvCubeSlot;   // entry 0: the reflection cube, 0xFFFFFFFF = env mapping off
-        float EnvGlobal;        // entry 0: sky-fog luma * EnvMappingStrength
+        float EnvGlobal;        // entry 0: GetObjectEnvGlobal
         float WaveTimeMs;       // entry 0: this frame's wave clock
         float Wave[4];          // see GetWave; entry 0: [0] = the previous frame's wave clock, [1] = 1 when objects wave too
         // Blend layer (MaterialLayers: system\GD3D11\Materials\<material name>.json), all 0 without one
@@ -54,6 +54,10 @@ namespace MaterialFx {
 
     /** Sky-fog luma times the user strength, 0 with env mapping off: ZenGin's stage alpha is strength * this. */
     float GetEnvGlobal();
+
+    /** GetEnvGlobal for objects: always the outdoor sky, wherever the camera is (indoor objects' own light is near 0),
+        times the time of day, which ZenGin's object light carries and the baked light in the shaders lacks. */
+    float GetObjectEnvGlobal();
 
     /** Whether the material has a waveMode the non-water shaders animate. Ignores settings, so it is stable. */
     bool HasWaves( zCMaterial* mat );
