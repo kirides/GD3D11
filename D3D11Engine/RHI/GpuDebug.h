@@ -91,6 +91,8 @@ namespace GpuDebug {
         VMA block/allocation bytes and budget usage per memory heap, live RHI objects and resource bytes by heap type,
         pending/held deferred destructions and the debug name tables. For finding leaks across world loads. */
     inline bool VkMemLog() { static const bool s = CommandLineHas( "-VKMEMLOG" ); return s; }
+    /** Vulkan: names VMA allocations and writes VMA's detailed JSON map with each host-memory report (GD3D11_vkmem_N.json). */
+    inline bool VkMemDump() { static const bool s = CommandLineHas( "-VKMEMDUMP" ); return s; }
     /** Vulkan: root-signature lowering report. Logs every root signature's parameters (kind, size, visibility, pushed
         or uniform buffer, push offset, push bytes used vs. the device limit), once per distinct shader stage its push
         block and which root constants it reads pushed or as uniform buffers, and every 3000 frames how often each root

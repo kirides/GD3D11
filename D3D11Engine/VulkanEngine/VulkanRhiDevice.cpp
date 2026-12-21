@@ -114,6 +114,8 @@ namespace VulkanRhi {
     void ResourceImpl::SetNameA( const char* name, UINT ) {
         if ( m_Buffer ) m_Device->SetObjectName( VK_OBJECT_TYPE_BUFFER, VkUtil::HandleToU64( m_Buffer ), name );
         else if ( m_Image ) m_Device->SetObjectName( VK_OBJECT_TYPE_IMAGE, VkUtil::HandleToU64( m_Image ), name );
+        // Named VMA allocations make the -VKMEMDUMP JSON readable (VMA copies the string).
+        if ( m_Allocation && GpuDebug::VkMemDump() ) vmaSetAllocationName( m_Device->Allocator(), m_Allocation, name );
     }
 
     VkImageView ResourceImpl::GetView( const ViewKey& key ) {
@@ -766,6 +768,32 @@ namespace VulkanRhi {
             top += std::format( "{}{} x{} {:.1f} MiB", i ? ", " : "", sorted[i].first, sorted[i].second.Count, mib( sorted[i].second.Bytes ) );
         if ( sorted.size() > kShown ) top += std::format( ", {} more groups", sorted.size() - kShown );
         Logging::Inf( "Vulkan host memory {}: {} | live CPU-visible buffers {:.1f} MiB: {}", stage, heaps, mib( total ), top );
+        // Every heap: blocks are vkAllocateMemory calls (dedicated allocations included), which drivers cap and count.
+        VmaTotalStatistics all = {};
+        vmaCalculateStatistics( m_Allocator, &all );
+        std::string perHeap;
+        for ( uint32_t h = 0; h < props.memoryHeapCount; ++h ) {
+            const VmaStatistics& st = all.memoryHeap[h].statistics;
+            if ( !st.blockCount ) continue;
+            perHeap += std::format( "{}heap {}{}: {} blocks {:.1f} MiB, {} allocations {:.1f} MiB", perHeap.empty() ? "" : "; ", h,
+                ( props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ) ? " (device-local)" : "", st.blockCount,
+                mib( st.blockBytes ), st.allocationCount, mib( st.allocationBytes ) );
+        }
+        VkPhysicalDeviceProperties devProps = {};
+        vkGetPhysicalDeviceProperties( m_Vk.GetPhysicalDevice(), &devProps );
+        Logging::Inf( "Vulkan memory {}: {} (device limit {} allocations)", stage, perHeap, devProps.limits.maxMemoryAllocationCount );
+        if ( GpuDebug::VkMemDump() ) {
+            // VMA's detailed map: every block and allocation with its name, for offline sizing work.
+            static int s_dumps = 0;
+            char* json = nullptr;
+            vmaBuildStatsString( m_Allocator, &json, VK_TRUE );
+            if ( json ) {
+                const std::string file = std::format( "GD3D11_vkmem_{}.json", ++s_dumps );
+                std::ofstream( file, std::ios::binary ) << json;
+                vmaFreeStatsString( m_Allocator, json );
+                Logging::Inf( "Vulkan memory {}: detailed map written to {}.", stage, file );
+            }
+        }
     }
 
     // ---- Scope breadcrumbs ----------------------------------------------------------------------
