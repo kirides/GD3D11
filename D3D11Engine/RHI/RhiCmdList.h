@@ -349,6 +349,9 @@ public:
         UINT8 stencil, UINT numRegions = 0, const D3D12_BOX* regions = nullptr ) {
         m_List->ClearBoundDepthStencil( target, dsv, flags, depth, stencil, numRegions, regions );
     }
+    bool CanClearBoundDepthSlices( Resource* target, D3D12_CPU_DESCRIPTOR_HANDLE dsv ) const {
+        return m_List->CanClearBoundDepthSlices( target, dsv );
+    }
     void DiscardResource( Resource* resource ) { m_List->DiscardResource( resource ); }
     void CopyResource( Resource* dst, Resource* src ) { m_List->CopyResource( dst, src ); }
     void CopyBufferRegion( Resource* dst, UINT64 dstOffset, Resource* src, UINT64 srcOffset, UINT64 bytes ) {

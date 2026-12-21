@@ -387,6 +387,10 @@ void D3D12PointShadows::ClearSlots( D3D12CmdList& cmdList, Rhi::Resource* atlas,
 		cmdList->ClearBoundDepthStencil( atlas, all, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0 );
 		return;
 	}
+	if ( !cmdList->CanClearBoundDepthSlices( atlas, all ) ) {
+		ClearSlotsPerPage( cmdList, atlas, heap, faceSize, slots, count );
+		return;
+	}
 	// One box per tile: x/y pick the tile, front/back its page (an array slice of the view).
 	constexpr UINT kBoxes = 96;
 	D3D12_BOX boxes[kBoxes];
@@ -400,6 +404,40 @@ void D3D12PointShadows::ClearSlots( D3D12CmdList& cmdList, Rhi::Resource* atlas,
 			cmdList->ClearBoundDepthStencil( atlas, all, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, n, boxes );
 			n = 0;
 		}
+	}
+}
+
+
+void D3D12PointShadows::ClearSlotsPerPage( D3D12CmdList& cmdList, Rhi::Resource* atlas, Rhi::DescriptorHeap* heap, UINT faceSize,
+	const UINT* slots, UINT count ) const {
+	// Without slice selection a box clears its rect on every slice of the view: bind each page's one-slice view instead.
+	UINT firstPage = UINT_MAX, lastPage = 0;
+	for ( UINT i = 0; i < count; ++i ) {
+		const UINT p = TileOf( slots[i], 0, faceSize ).page;
+		firstPage = std::min( firstPage, p );
+		lastPage = std::max( lastPage, p );
+	}
+	constexpr UINT kBoxes = 16;
+	D3D12_BOX boxes[kBoxes];
+	for ( UINT page = firstPage; page <= lastPage; ++page ) {
+		const D3D12_CPU_DESCRIPTOR_HANDLE dsv = PageDsv( heap, page );
+		bool bound = false;
+		UINT n = 0;
+		auto flush = [&] {
+			if ( !n ) return;
+			if ( !bound ) { cmdList->OMSetRenderTargets( 0, nullptr, FALSE, &dsv ); bound = true; }
+			cmdList->ClearBoundDepthStencil( atlas, dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, n, boxes );
+			n = 0;
+			};
+		for ( UINT i = 0; i < count; ++i ) {
+			if ( TileOf( slots[i], 0, faceSize ).page != page ) continue;
+			for ( UINT f = 0; f < 6; ++f ) {
+				const FaceTile t = TileOf( slots[i], f, faceSize );
+				boxes[n++] = { t.x, t.y, 0, t.x + faceSize, t.y + faceSize, 1 };
+				if ( n == kBoxes ) flush();
+			}
+		}
+		flush();
 	}
 }
 

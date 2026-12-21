@@ -216,6 +216,11 @@ namespace Rhi {
                 done += n;
             } while ( done < numRegions );
         }
+        /** True when ClearBoundDepthStencil on the bound `dsv` would honour regions' front/back (array slices). */
+        virtual bool CanClearBoundDepthSlices( Resource* target, D3D12_CPU_DESCRIPTOR_HANDLE dsv ) const {
+            (void)target; (void)dsv;
+            return false;
+        }
         virtual void DiscardResource( Resource* resource ) = 0;
         virtual void CopyResource( Resource* dst, Resource* src ) = 0;
         virtual void CopyBufferRegion( Resource* dst, UINT64 dstOffset, Resource* src, UINT64 srcOffset, UINT64 bytes ) = 0;

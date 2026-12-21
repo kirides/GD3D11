@@ -343,12 +343,15 @@ namespace {
         }
         void ClearBoundDepthStencil( Rhi::Resource* target, D3D12_CPU_DESCRIPTOR_HANDLE dsv, D3D12_CLEAR_FLAGS flags, FLOAT depth,
             UINT8 stencil, UINT numRegions, const D3D12_BOX* regions ) override {
-            if ( m_List12 && dsv.ptr && m_BoundDsv == dsv.ptr && !InitPending( target ) ) {
+            if ( CanClearBoundDepthSlices( target, dsv ) ) {
                 m_List12->ClearBoundDepthStencilView( flags, depth, stencil, numRegions, numRegions ? regions : nullptr );
                 return;
             }
             Rhi::CommandList::ClearBoundDepthStencil( target, dsv, flags, depth, stencil, numRegions, regions );
             Inited( target );
+        }
+        bool CanClearBoundDepthSlices( Rhi::Resource* target, D3D12_CPU_DESCRIPTOR_HANDLE dsv ) const override {
+            return m_List12 && dsv.ptr && m_BoundDsv == dsv.ptr && !InitPending( target );
         }
         void DiscardResource( Rhi::Resource* resource ) override { m_List->DiscardResource( N( resource ), nullptr ); }
         void CopyResource( Rhi::Resource* dst, Rhi::Resource* src ) override { m_List->CopyResource( N( dst ), N( src ) ); }
