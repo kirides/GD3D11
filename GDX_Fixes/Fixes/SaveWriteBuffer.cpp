@@ -3,8 +3,10 @@
     What: Detours hooks on zFILE_FILE::Create (G2 2.6 0x004439F0, G1 1.08k 0x0043FAE0) and on the exe's static
     CRT fwrite, fputs, fseek, ftell, fflush, fclose, fread and fgets (G2 0x007D1DA3..0x007D23EF, G1
     0x00778405..0x00778A51: the same CRT, the same code). A FILE* that Create opened for a
-    path under Saves\ is kept as a list of pooled 64 KiB blocks; at fclose the blocks go out in large writes before
-    the real fclose. Every other FILE* passes straight through (one lock-free compare).
+    path under Saves\ or a mod's saves_<name>\ is kept as a list of pooled 64 KiB blocks; at fclose the blocks go
+    out in large writes before the real fclose. A file that starts with a write of 1 MiB or more is left alone: a mod
+    that builds the whole file in memory itself (Archolos' KmLib.dll) gains nothing from a second copy.
+    Every other FILE* passes straight through (one lock-free compare).
 
     Why it is safe: the file's bytes are the same: writes, seeks (also past the end, filled with zeros) and ftell
     are replayed on memory exactly as the CRT would, and the data is on disk before fclose returns. A read on a
@@ -54,6 +56,7 @@ namespace Gdx::Fixes {
 
         constexpr size_t kBlock = 64 * 1024;
         constexpr size_t kMaxFile = 64u << 20;   // above this a file goes back to the plain CRT path
+        constexpr size_t kWholeFile = 1u << 20;  // a first write this big is the caller's own buffer: pass it on
         constexpr int kMaxOpen = 8;
         bool g_verify = false;
 
@@ -150,6 +153,10 @@ namespace Gdx::Fixes {
             const int i = Find( f );
             if ( i < 0 ) return g_fwrite( src, size, count, f );
             if ( size == 0 || count == 0 ) return 0;
+            if ( g_files[i]->Size == 0 && g_files[i]->Pos == 0 && size * count >= kWholeFile ) {
+                Forget( i );
+                return g_fwrite( src, size, count, f );
+            }
             if ( !Store( *g_files[i], src, size * count ) ) {
                 Detach( i, "over the in-memory limit" );
                 return g_fwrite( src, size, count, f );
@@ -254,6 +261,18 @@ namespace Gdx::Fixes {
             return result;
         }
 
+        /** A folder named Saves (the game) or saves_<mod> (a mod's own) in an upper-case path. */
+        bool InSaveFolder( std::string_view upper ) {
+            constexpr std::string_view kSaves = "SAVES";
+            for ( size_t at = upper.find( kSaves ); at != upper.npos; at = upper.find( kSaves, at + 1 ) ) {
+                const size_t end = at + kSaves.size();
+                if ( at == 0 || end >= upper.size() || ( upper[at - 1] != '\\' && upper[at - 1] != '/' ) ) continue;
+                if ( upper[end] == '\\' || upper[end] == '/' ) return true;
+                if ( upper[end] == '_' && upper.find_first_of( "\\/", end ) != upper.npos ) return true;
+            }
+            return false;
+        }
+
         int __fastcall HookedCreate( void* zfile, void* edx ) {
             const int result = g_create( zfile, edx );
             FILE* f = *reinterpret_cast<FILE**>( reinterpret_cast<char*>( zfile ) + kFileHandle );
@@ -268,7 +287,7 @@ namespace Gdx::Fixes {
             }
             std::string upper = fullPath;
             for ( char& ch : upper ) ch = static_cast<char>( toupper( static_cast<unsigned char>( ch ) ) );
-            if ( upper.find( "\\SAVES\\" ) == std::string::npos && upper.find( "/SAVES/" ) == std::string::npos ) return result;
+            if ( !InSaveFolder( upper ) ) return result;
             for ( int i = 0; i < kMaxOpen; ++i ) {
                 if ( g_streams[i].load() ) continue;
                 auto* file = new File;
