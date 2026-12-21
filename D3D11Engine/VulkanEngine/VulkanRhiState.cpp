@@ -3,11 +3,11 @@
 
 namespace VulkanRhi {
 
-    // D3D12 resource states -> sync2 (VULKAN_IMPLEMENTATION_PLAN.md 5.6). READ_ONLY_OPTIMAL serves every sampled
-    // read, colour or depth, so SRV descriptors never depend on which read state an image is in.
+    // D3D12 resource states -> sync2 (VULKAN_IMPLEMENTATION_PLAN.md 5.6). The generic 1.3 layouts serve colour and depth
+    // alike: READ_ONLY_OPTIMAL every sampled read (so SRV descriptors never depend on the read state), ATTACHMENT_OPTIMAL
+    // RENDER_TARGET and DEPTH_WRITE.
     StateSync MapState( D3D12_RESOURCE_STATES state, const ResourceImpl* resource ) {
         const bool image = resource && !resource->IsBuffer();
-        const bool depth = image && IsDepthFormat( resource->m_Format );
         StateSync s;
 
         if ( state == D3D12_RESOURCE_STATE_COMMON ) {   // == PRESENT
@@ -44,7 +44,7 @@ namespace VulkanRhi {
         if ( state & D3D12_RESOURCE_STATE_RENDER_TARGET ) {
             s.Stages |= VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
             s.Access |= VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-            want( VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL );
+            want( VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL );
         }
         if ( state & D3D12_RESOURCE_STATE_UNORDERED_ACCESS ) {
             s.Stages |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -54,7 +54,7 @@ namespace VulkanRhi {
         if ( state & D3D12_RESOURCE_STATE_DEPTH_WRITE ) {
             s.Stages |= VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
             s.Access |= VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-            want( VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL );
+            want( VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL );
         }
         if ( state & D3D12_RESOURCE_STATE_DEPTH_READ ) {
             s.Stages |= VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
@@ -93,8 +93,6 @@ namespace VulkanRhi {
         if ( !image ) return s;
         if ( layouts == 1 ) s.Layout = layout;
         else s.Layout = VK_IMAGE_LAYOUT_GENERAL;
-        // Depth images: the colour-read layout stands for the depth-read one; attachment layouts are shared.
-        if ( depth && s.Layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ) s.Layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         return s;
     }
 }

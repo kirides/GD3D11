@@ -524,7 +524,7 @@ namespace VulkanRhi {
             const Descriptor& d = colors[i];
             if ( d.Type != Descriptor::Kind::RenderTarget || !d.Resource ) continue;
             a.imageView = d.Resource->GetView( d.Key );
-            a.imageLayout = AttachmentLayout( d, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL );
+            a.imageLayout = AttachmentLayout( d, VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL );
             a.loadOp = colorLoad ? colorLoad[i] : VK_ATTACHMENT_LOAD_OP_LOAD;
             a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
             if ( colorClear ) a.clearValue = colorClear[i];
@@ -534,7 +534,7 @@ namespace VulkanRhi {
         if ( hasDepth ) {
             ResourceImpl* r = depth->Resource;
             depthInfo.imageView = r->GetView( depth->Key );
-            depthInfo.imageLayout = AttachmentLayout( *depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL );
+            depthInfo.imageLayout = AttachmentLayout( *depth, VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL );
             depthInfo.loadOp = depthLoad;
             // A read-only attachment is sampled in the same pass; STORE would count as a write against those reads.
             depthInfo.storeOp = depthInfo.imageLayout == VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL
@@ -1144,7 +1144,7 @@ namespace VulkanRhi {
         b.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
         b.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
         b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        b.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        b.newLayout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
         b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b.image = r->m_Image;
@@ -1153,7 +1153,7 @@ namespace VulkanRhi {
         dep.imageMemoryBarrierCount = 1;
         dep.pImageMemoryBarriers = &b;
         vkCmdPipelineBarrier2( m_Cmd, &dep );
-        std::fill( r->m_Layouts.begin(), r->m_Layouts.end(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL );
+        std::fill( r->m_Layouts.begin(), r->m_Layouts.end(), VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL );
     }
 
     void CommandListImpl::EnsureLayout( ResourceImpl* r, uint32_t mip, uint32_t mipCount, uint32_t layer, uint32_t layerCount,
