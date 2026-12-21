@@ -1029,6 +1029,15 @@ bool VulkanDevice::Init() {
         // -VKNOHEAPUBO (part of -VKPASCAL): no uniform buffers in the bindless heap, as on GTX 10xx (90 update-after-bind UBOs).
         m_Caps.HeapUniformBuffers = HeapUniformBuffersSupported( *info ) && !FeatureOff( "heapubo" ) && !CommandLineHas( "-VKPASCAL", "-vkpascal" )
             && !CommandLineHas( "-VKNOHEAPUBO", "-vknoheapubo" );
+        // A draw of Vob.hlsl:PSAlphaBlendBindless can lose the device on NVIDIA with
+        // bindless UBOs, even with separate typed arrays. Use the existing StructuredBuffer
+        // path for heap CBVs only. The native descriptor heap has a different writer.
+        if ( m_Caps.HeapUniformBuffers && !m_Caps.DescriptorHeap
+            && info->Props12.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY
+            && !CommandLineHas( "-VKFORCEHEAPUBO", "-vkforceheapubo" ) ) {
+            m_Caps.HeapUniformBuffers = false;
+            Logging::Inf( "Vulkan: using storage buffers for bindless CBVs on NVIDIA." );
+        }
         m_Caps.TimestampQueries = info->TimestampQueries && !FeatureOff( "timestamps" ) && !CommandLineHas( "-VKNOTIMESTAMPS", "-vknotimestamps" );
 
         VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
