@@ -719,9 +719,19 @@ namespace VulkanRhi {
                 break;
             }
         }
-        // Set 0 counts as bound only once something was pushed into it with this layout, and the pipeline's static
-        // samplers live there. A signature whose root constants are all push constants may have nothing else to
-        // write: push the first constant's uniform copy once, so the set is bound (VUID-vkCmdDraw-None-08600).
+        // vkCmdPushDescriptorSet: even immutable samplers must be pushed before use. The sampler
+        // comes from the layout. Push each binding once per bind point and root signature change.
+        if ( !b.SetPushed ) {
+            if ( rs->m_PushSamplerBindings.size() > kMaxWrites - n ) {
+                Logging::Err( "Vulkan: push descriptor capacity exceeded for '{}'.", rs->m_Name );
+                return false;
+            }
+            for ( uint32_t binding : rs->m_PushSamplerBindings ) {
+                write( binding, VK_DESCRIPTOR_TYPE_SAMPLER );
+                images[n++] = {};
+            }
+        }
+        // Keep the set-0 fallback for layouts with only push constants (VUID-vkCmdDraw-None-08600).
         if ( !n && !b.SetPushed ) {
             for ( uint32_t i = 0; i < rs->m_Params.size() && i < kMaxParams; ++i ) {
                 if ( rs->m_Params[i].Kind != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS ) continue;

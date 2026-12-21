@@ -581,10 +581,13 @@ namespace VulkanRhi {
                 StagesOf( s.ShaderVisibility ), m_HeapMode ? nullptr : &rs->m_StaticSamplers[i] );
         }
 
-        uint32_t pushed = 0;
-        for ( const VkDescriptorSetLayoutBinding& b : bindings )
-            if ( b.descriptorType != VK_DESCRIPTOR_TYPE_SAMPLER ) ++pushed;
-        rs->m_PushDescriptorCount = pushed;
+        // Use the merged bindings, since sampler registers can be sparse or shared across stages.
+        if ( !m_HeapMode ) {
+            for ( const auto& b : bindings )
+                if ( b.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER && b.pImmutableSamplers )
+                    rs->m_PushSamplerBindings.push_back( b.binding );
+            rs->m_PushDescriptorCount = static_cast<uint32_t>( bindings.size() );
+        }
         if ( !m_HeapMode && bindings.size() > VkCaps().MaxPushDescriptors ) {
             Logging::Err( "Vulkan: root signature '{}' needs {} push descriptors; the device allows {}.", name, bindings.size(),
                 VkCaps().MaxPushDescriptors );

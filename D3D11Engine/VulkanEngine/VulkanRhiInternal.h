@@ -305,6 +305,7 @@ namespace VulkanRhi {
         VkDescriptorSetLayout m_PushLayout = VK_NULL_HANDLE;
         VkPipelineLayout m_Layout = VK_NULL_HANDLE;
         std::vector<VkSampler> m_StaticSamplers;
+        std::vector<uint32_t> m_PushSamplerBindings;   // unique immutable sampler bindings in push set 0
         // Descriptor heaps (no layouts): what each set-0 binding reads, chained into every stage of its pipelines.
         std::vector<VkDescriptorSetAndBindingMappingEXT> m_Mappings;
         std::vector<VkSamplerCreateInfo> m_EmbeddedSamplers;   // static samplers; the mappings point into it
