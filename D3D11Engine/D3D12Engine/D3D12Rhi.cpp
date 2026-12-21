@@ -9,6 +9,7 @@
 #include "../Toolbox.h"
 #include "../RHI/ShaderNames.h"
 #include "../RHI/GpuDebug.h"
+#include <d3dx12_barriers.h>
 
 #include <psapi.h>
 #include <algorithm>
@@ -112,10 +113,33 @@ namespace {
 
     class CommandAllocatorImpl final : public Rhi::CommandAllocator {
     public:
-        explicit CommandAllocatorImpl( ComPtr<ID3D12CommandAllocator> allocator ) : m_Allocator( std::move( allocator ) ) {}
-        HRESULT Reset() override { return m_Allocator->Reset(); }
+        CommandAllocatorImpl( ComPtr<ID3D12CommandAllocator> allocator, ID3D12Device* fenceBarrierDevice )
+            : m_Allocator( std::move( allocator ) ), m_FenceDevice( fenceBarrierDevice ) {}
+        HRESULT Reset() override {
+            m_NextScopedFence = 0;   // everything recorded from this allocator has completed
+            return m_Allocator->Reset();
+        }
         void SetName( LPCWSTR name ) override { m_Allocator->SetName( name ); }
+
+        /** A command-list scoped fence for one recording; free again after the next Reset(). Null when exhausted. */
+        ID3D12Fence* AcquireScopedFence( UINT64*& value ) {
+            if ( !m_FenceDevice || m_NextScopedFence >= kMaxScopedFences ) return nullptr;
+            ScopedFence& f = m_ScopedFences[m_NextScopedFence];
+            if ( !f.Fence && FAILED( m_FenceDevice->CreateFence( 0, D3D12_FENCE_FLAG_ALLOW_COMMAND_LIST_BARRIERS,
+                IID_PPV_ARGS( f.Fence.GetAddressOf() ) ) ) ) return nullptr;
+            ++m_NextScopedFence;
+            value = &f.Value;
+            return f.Fence.Get();
+        }
+
         ComPtr<ID3D12CommandAllocator> m_Allocator;
+    private:
+        // One per list recording since the last Reset: a fence still used by an in-flight recording must not be signalled.
+        static constexpr UINT kMaxScopedFences = 8;
+        struct ScopedFence { ComPtr<ID3D12Fence> Fence; UINT64 Value = 0; };
+        ID3D12Device* m_FenceDevice;   // null without fence barriers
+        ScopedFence m_ScopedFences[kMaxScopedFences];
+        UINT m_NextScopedFence = 0;
     };
 
     ID3D12Resource* N( Rhi::Resource* r ) { return r ? static_cast<ResourceImpl*>( r )->m_Resource.Get() : nullptr; }
@@ -124,14 +148,18 @@ namespace {
 
     class CommandListImpl final : public Rhi::CommandList {
     public:
-        CommandListImpl( ComPtr<ID3D12GraphicsCommandList> list, const Rhi::Caps& caps ) : m_List( std::move( list ) ) {
+        CommandListImpl( ComPtr<ID3D12GraphicsCommandList> list, CommandAllocatorImpl* allocator, const Rhi::Caps& caps )
+            : m_List( std::move( list ) ), m_Allocator( allocator ) {
             if ( caps.EnhancedBarriers ) m_List.As( &m_List7 );   // stays null on a runtime without the interface
             if ( caps.RayQuery ) m_List.As( &m_List4 );
             if ( caps.AsyncClears ) m_List.As( &m_List12 );
+            if ( caps.FenceBarriers ) m_List.As( &m_List11 );
             if ( !GpuDebug::D3D12GbvPasses().empty() ) m_List.As( &m_GbvDebug );   // null without the debug layer
         }
 
         HRESULT Close() override {
+            for ( UINT i = 0; i < m_SplitCount; ++i ) WaitSplit( m_Splits[i] );   // nothing may stay half-transitioned
+            m_SplitCount = 0;
             for ( UINT i = 0; i < m_InitCount; ++i ) m_Inited[i]->m_RasterInitPending.store( false, std::memory_order_relaxed );
             m_InitCount = 0;
             return m_List->Close();
@@ -139,6 +167,11 @@ namespace {
         HRESULT Reset( Rhi::CommandAllocator* allocator, Rhi::PipelineState* initialState ) override {
             m_Pso = static_cast<PipelineStateImpl*>( initialState );
             m_GfxRootSig = nullptr;
+            m_Allocator = static_cast<CommandAllocatorImpl*>( allocator );
+            m_SplitFence = nullptr;
+            m_SplitFenceValue = nullptr;
+            m_SplitFenceTried = false;
+            m_SplitCount = 0;
             m_InitCount = 0;
             m_BoundRtvCount = 0;
             m_BoundDsv = 0;
@@ -229,6 +262,41 @@ namespace {
             if ( after ) static_cast<ResourceImpl*>( after )->m_RasterInitPending.store( false, std::memory_order_relaxed );   // discarded
         }
 
+        uint32_t BeginTransitions( const Rhi::ResourceTransition* transitions, UINT count ) override {
+            if ( !m_List11 || count == 0 || count > kMaxSplitBarriers || m_SplitCount == kMaxSplits || !SplitFence() ) {
+                TransitionBarriers( transitions, count );
+                return 0;
+            }
+            D3D12NativeTransition native[kMaxSplitBarriers];
+            for ( UINT i = 0; i < count; ++i ) {
+                const Rhi::ResourceTransition& t = transitions[i];
+                native[i] = { N( t.Resource ), t.Before, t.After, t.Subresource, t.SyncBefore, t.SyncAfter };
+            }
+            Split& split = m_Splits[m_SplitCount];
+            D3D12_TEXTURE_BARRIER signalTex[kMaxSplitBarriers];
+            D3D12_BUFFER_BARRIER signalBuf[kMaxSplitBarriers];
+            if ( !D3D12Barriers::BuildSplit( native, count, signalTex, split.Tex, split.NumTex, signalBuf, split.Buf, split.NumBuf ) ) {
+                TransitionBarriers( transitions, count );
+                return 0;
+            }
+            D3D12_BARRIER_GROUP groups[2];
+            UINT numGroups = 0;
+            if ( split.NumTex ) groups[numGroups++] = CD3DX12_BARRIER_GROUP( split.NumTex, signalTex );
+            if ( split.NumBuf ) groups[numGroups++] = CD3DX12_BARRIER_GROUP( split.NumBuf, signalBuf );
+            split.Value = ++*m_SplitFenceValue;
+            m_List11->SignalBarrier( numGroups, groups, m_SplitFence, split.Value );
+            split.Token = ++m_SplitTokens ? m_SplitTokens : ++m_SplitTokens;   // never 0
+            ++m_SplitCount;
+            return split.Token;
+        }
+        void FinishTransitions( uint32_t token ) override {
+            for ( UINT i = 0; i < m_SplitCount; ++i ) {
+                if ( m_Splits[i].Token != token ) continue;
+                WaitSplit( m_Splits[i] );
+                m_Splits[i] = m_Splits[--m_SplitCount];
+                return;
+            }
+        }
 
         void DrawInstanced( UINT vertexCount, UINT instanceCount, UINT startVertex, UINT startInstance ) override {
 #ifdef DEBUG_D3D11
@@ -366,6 +434,7 @@ namespace {
         UINT m_GbvSelectedDepth = 0;
         ComPtr<ID3D12GraphicsCommandList4> m_List4;   // non-null only with ray queries
         ComPtr<ID3D12GraphicsCommandList12> m_List12; // non-null only with native async clears
+        ComPtr<ID3D12GraphicsCommandList11> m_List11; // non-null only with fence barriers
 
     private:
         bool InitPending( Rhi::Resource* r ) const {
@@ -377,7 +446,40 @@ namespace {
             for ( UINT i = 0; i < m_InitCount; ++i ) if ( m_Inited[i] == r ) return;
             m_Inited[m_InitCount++] = static_cast<ResourceImpl*>( r );
         }
+        ID3D12Fence* SplitFence() {
+            if ( !m_SplitFenceTried && m_Allocator ) {
+                m_SplitFenceTried = true;
+                m_SplitFence = m_Allocator->AcquireScopedFence( m_SplitFenceValue );
+            }
+            return m_SplitFence;
+        }
 
+        static constexpr UINT kMaxSplitBarriers = 16;
+        static constexpr UINT kMaxSplits = 4;
+        struct Split {
+            uint32_t Token = 0;
+            UINT64 Value = 0;
+            D3D12_TEXTURE_BARRIER Tex[kMaxSplitBarriers];
+            D3D12_BUFFER_BARRIER Buf[kMaxSplitBarriers];
+            UINT NumTex = 0;
+            UINT NumBuf = 0;
+        };
+        void WaitSplit( const Split& split ) {
+            D3D12_BARRIER_GROUP groups[2];
+            UINT numGroups = 0;
+            if ( split.NumTex ) groups[numGroups++] = CD3DX12_BARRIER_GROUP( split.NumTex, split.Tex );
+            if ( split.NumBuf ) groups[numGroups++] = CD3DX12_BARRIER_GROUP( split.NumBuf, split.Buf );
+            ID3D12Fence* fence = m_SplitFence;
+            m_List11->WaitBarrier( numGroups, groups, 1, &fence, &split.Value );
+        }
+
+        CommandAllocatorImpl* m_Allocator = nullptr;    // of the current recording
+        ID3D12Fence* m_SplitFence = nullptr;            // the recording's scoped fence (owned by m_Allocator)
+        UINT64* m_SplitFenceValue = nullptr;
+        bool m_SplitFenceTried = false;
+        Split m_Splits[kMaxSplits];
+        UINT m_SplitCount = 0;
+        uint32_t m_SplitTokens = 0;
         SIZE_T m_BoundRtvs[8] = {};
         UINT m_BoundRtvCount = 0;
         SIZE_T m_BoundDsv = 0;
@@ -822,8 +924,14 @@ namespace {
             const bool asyncQueried = SUCCEEDED( D3D12CheckFeature( d, D3D12_FEATURE_ASYNC_COMMANDS, asyncCommands ) );
             m_Caps.AsyncClears = m_Caps.EnhancedBarriers && asyncQueried && asyncCommands.Impl == D3D12_ASYNC_COMMANDS_IMPL_NATIVE
                 && !GpuDebug::CommandLineHas( "-D3D12NOASYNCCLEAR" );
-            Logging::Inf( "D3D12: async commands {} -> async clears {}.",
-                asyncQueried ? static_cast<int>( asyncCommands.Impl ) : -1, m_Caps.AsyncClears ? "on" : "off" );
+            D3D12_FEATURE_DATA_FENCE_BARRIERS fenceBarriers = {};
+            fenceBarriers.CommandListType = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            const bool fenceQueried = SUCCEEDED( D3D12CheckFeature( d, D3D12_FEATURE_FENCE_BARRIERS, fenceBarriers ) );
+            m_Caps.FenceBarriers = m_Caps.EnhancedBarriers && fenceQueried && fenceBarriers.FenceBarriersTier >= D3D12_FENCE_BARRIERS_TIER_1
+                && !GpuDebug::CommandLineHas( "-D3D12NOFENCEBARRIERS" );
+            Logging::Inf( "D3D12: async commands {} -> async clears {}; fence barriers tier {} -> {}.",
+                asyncQueried ? static_cast<int>( asyncCommands.Impl ) : -1, m_Caps.AsyncClears ? "on" : "off",
+                fenceQueried ? static_cast<int>( fenceBarriers.FenceBarriersTier ) : -1, m_Caps.FenceBarriers ? "on" : "off" );
             return true;
         }
 
@@ -1042,7 +1150,7 @@ namespace {
             ComPtr<ID3D12CommandAllocator> allocator;
             const HRESULT hr = Native()->CreateCommandAllocator( type, IID_PPV_ARGS( allocator.GetAddressOf() ) );
             if ( g_MemLog.On ) g_MemLog.Allocators.fetch_add( 1, std::memory_order_relaxed );
-            if ( SUCCEEDED( hr ) ) *outAllocator = new CommandAllocatorImpl( std::move( allocator ) );
+            if ( SUCCEEDED( hr ) ) *outAllocator = new CommandAllocatorImpl( std::move( allocator ), m_Caps.FenceBarriers ? Native() : nullptr );
             return hr;
         }
         HRESULT CreateCommandList( D3D12_COMMAND_LIST_TYPE type, Rhi::CommandAllocator* allocator, Rhi::PipelineState* initialState,
@@ -1051,7 +1159,7 @@ namespace {
             const HRESULT hr = Native()->CreateCommandList( 0, type, D3D12Rhi::Native( allocator ), D3D12Rhi::Native( initialState ),
                 IID_PPV_ARGS( list.GetAddressOf() ) );
             if ( g_MemLog.On ) g_MemLog.CommandLists.fetch_add( 1, std::memory_order_relaxed );
-            if ( SUCCEEDED( hr ) ) *outList = new CommandListImpl( std::move( list ), m_Caps );
+            if ( SUCCEEDED( hr ) ) *outList = new CommandListImpl( std::move( list ), static_cast<CommandAllocatorImpl*>( allocator ), m_Caps );
             return hr;
         }
         HRESULT CreateFence( UINT64 initialValue, Rhi::Fence** outFence ) override {

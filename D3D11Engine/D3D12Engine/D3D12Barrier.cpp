@@ -424,3 +424,32 @@ void D3D12Barriers::Aliasing( ID3D12GraphicsCommandList* list, ID3D12GraphicsCom
     // Placed RT textures must be initialized by a Clear/Copy/Discard before first use (debug layer #1422).
     list->DiscardResource( after, nullptr );
 }
+
+bool D3D12Barriers::BuildSplit( const D3D12NativeTransition* transitions, UINT count,
+    D3D12_TEXTURE_BARRIER* signalTex, D3D12_TEXTURE_BARRIER* waitTex, UINT& numTex,
+    D3D12_BUFFER_BARRIER* signalBuf, D3D12_BUFFER_BARRIER* waitBuf, UINT& numBuf ) {
+    numTex = numBuf = 0;
+    for ( UINT i = 0; i < count; ++i ) {
+        const D3D12NativeTransition& t = transitions[i];
+        D3D12_BARRIER_SYNC syncBefore, syncAfter;
+        D3D12_BARRIER_ACCESS accessBefore, accessAfter;
+        D3D12_BARRIER_LAYOUT layoutBefore, layoutAfter;
+        if ( !MapResourceState( t.Before, syncBefore, accessBefore, layoutBefore )
+            || !MapResourceState( t.After, syncAfter, accessAfter, layoutAfter ) )
+            return false;
+        syncBefore = LegalSync( syncBefore, t.SyncBefore, accessBefore );
+        syncAfter = LegalSync( syncAfter, t.SyncAfter, accessAfter );
+        // Signal: the transition itself, blocking nothing after it. Wait: same accesses, no layout change, gates the readers.
+        if ( IsBufferResource( t.Resource ) ) {
+            signalBuf[numBuf] = CD3DX12_BUFFER_BARRIER( syncBefore, D3D12_BARRIER_SYNC_NONE, accessBefore, accessAfter, t.Resource );
+            waitBuf[numBuf++] = CD3DX12_BUFFER_BARRIER( D3D12_BARRIER_SYNC_NONE, syncAfter, accessBefore, accessAfter, t.Resource );
+        } else {
+            const CD3DX12_BARRIER_SUBRESOURCE_RANGE range = SubresourceRange( t.Resource, t.Subresource );
+            signalTex[numTex] = CD3DX12_TEXTURE_BARRIER( syncBefore, D3D12_BARRIER_SYNC_NONE, accessBefore, accessAfter,
+                layoutBefore, layoutAfter, t.Resource, range );
+            waitTex[numTex++] = CD3DX12_TEXTURE_BARRIER( D3D12_BARRIER_SYNC_NONE, syncAfter, accessBefore, accessAfter,
+                D3D12_BARRIER_LAYOUT_UNDEFINED, D3D12_BARRIER_LAYOUT_UNDEFINED, t.Resource, range );
+        }
+    }
+    return true;
+}

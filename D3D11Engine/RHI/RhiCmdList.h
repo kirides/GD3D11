@@ -300,6 +300,10 @@ public:
         TransitionBarriers( transitions.begin(), static_cast<UINT>( transitions.size() ) );
     }
     void TransitionBarriers( const ResourceTransition* transitions, UINT count ) { m_List->TransitionBarriers( transitions, count ); }
+    uint32_t BeginTransitions( std::initializer_list<ResourceTransition> transitions ) {
+        return m_List->BeginTransitions( transitions.begin(), static_cast<UINT>( transitions.size() ) );
+    }
+    void FinishTransitions( uint32_t token ) { if ( token ) m_List->FinishTransitions( token ); }
     void UAVBarrier( Resource* resource, D3D12_BARRIER_SYNC syncHint = kBarrierSyncUnspecified ) {
         m_List->UAVBarriers( &resource, 1, syncHint );
     }

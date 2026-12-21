@@ -176,6 +176,14 @@ namespace Rhi {
         /** Activates freshly placed `after` (left in RENDER_TARGET, contents discarded), retiring `before`
             (may be null; currently in `beforeState`) that shared its memory. */
         virtual void AliasingBarrier( Resource* before, D3D12_RESOURCE_STATES beforeState, Resource* after ) = 0;
+        /** Starts `transitions` now and completes them at FinishTransitions (at the latest when the list closes), so
+            the work recorded in between can overlap them. Nothing may touch the resources until then. Without
+            fence barriers (Caps::FenceBarriers) the transitions complete here; 0 = nothing left pending. */
+        virtual uint32_t BeginTransitions( const ResourceTransition* transitions, UINT count ) {
+            TransitionBarriers( transitions, count );
+            return 0;
+        }
+        virtual void FinishTransitions( uint32_t /*token*/ ) {}
 
         virtual void DrawInstanced( UINT vertexCount, UINT instanceCount, UINT startVertex, UINT startInstance ) = 0;
         virtual void DrawIndexedInstanced( UINT indexCount, UINT instanceCount, UINT startIndex, INT baseVertex, UINT startInstance ) = 0;
@@ -289,6 +297,8 @@ namespace Rhi {
         /** D3D12: the driver implements the batched async clears natively (ClearBoundRenderTargetViews,
             ClearBoundDepthStencilView); the runtime fallback is never enabled. */
         bool AsyncClears = false;
+        /** D3D12: fence barriers tier 1 (SignalBarrier/WaitBarrier on command-list scoped fences). */
+        bool FenceBarriers = false;
         bool LayeredRendering = false;
         bool TypedUAVLoadAdditionalFormats = false;
         /** Native 16-bit shader ops (D3D12_OPTIONS4; Vulkan shaderFloat16); Polaris lacks them and rejects such DXIL,

@@ -107,6 +107,8 @@ public:
     // Hand the cascade array to PIXEL_SHADER_RESOURCE for the lit-pass sampling (reverted at the top of the
     // next Prepare()). Issued on the main command list, after every cascade list has been executed.
     void TransitionToReadState( D3D12CmdList& cmdList );
+    /** Completes TransitionToReadState's transition (a fence-barrier split); call before the first reader. */
+    void FinishReadState( D3D12CmdList& cmdList );
 
     bool IsPassReady() const { return m_PassReady; }
     bool IsSunUp() const { return m_SunUp; }
@@ -164,6 +166,7 @@ private:
     UINT m_DsvSize = 0;
     UINT m_SrvSlot = UINT_MAX;         // R32_FLOAT Texture2DArray SRV (all cascades), bound by the lit passes
     bool m_InPixelState = false;       // DEPTH_WRITE (casters write) <-> PIXEL_SHADER_RESOURCE (lit reads)
+    uint32_t m_ReadStateToken = 0;     // pending split of the DEPTH_WRITE -> PIXEL_SHADER_RESOURCE transition
 
     // Caster PSOs. All reuse the vertex-pulled depth-prepass VS blobs (m_Pipelines.World/Skeletal/Grass) with a
     // normal-Z, front-cull, depth-biased state and a void PS (PSShadowClip, alpha-clip only), fed the

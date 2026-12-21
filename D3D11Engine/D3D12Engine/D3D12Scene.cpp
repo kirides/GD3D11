@@ -3263,6 +3263,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// Sky geometry, now that the depth prepass has something for it to be rejected against. After
 	// FinishShadowPasses because the fixed-function path inherits whatever OM state that re-established.
 	DrawSky();
+    m_ShadowMap.FinishReadState( m_CmdList );   // the lit passes are the cascade map's first readers
     {
         DX_ZONE( m_CmdList.Get(), "Lit Geometry Pass" );
         TracyD3D12ZoneCGX( m_CmdList.Get(), "Lit Geometry Pass" );

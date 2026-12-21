@@ -1714,6 +1714,15 @@ void D3D12ShadowMap::TransitionToReadState( D3D12CmdList& cmdList ) {
 	// frame's Prepare(). (The point-shadow cube and the rain map do their own transition inside their own pass,
 	// which is self-contained in one list.)
 	if ( !cmdList || !m_Map || m_InPixelState ) return;
-	cmdList->TransitionBarrier( m_Map.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+	// Split with fence barriers: the depth decompress overlaps the sky draw until FinishReadState.
+	m_ReadStateToken = cmdList.BeginTransitions( {
+		{ m_Map.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE } } );
 	m_InPixelState = true;
+}
+
+
+void D3D12ShadowMap::FinishReadState( D3D12CmdList& cmdList ) {
+	if ( !cmdList ) return;
+	cmdList.FinishTransitions( m_ReadStateToken );
+	m_ReadStateToken = 0;
 }

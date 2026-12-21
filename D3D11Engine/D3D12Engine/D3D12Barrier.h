@@ -34,4 +34,10 @@ namespace D3D12Barriers {
         ID3D12Resource* const* resources, UINT count, D3D12_BARRIER_SYNC syncHint );
     void Aliasing( ID3D12GraphicsCommandList* list, ID3D12GraphicsCommandList7* list7, ID3D12Resource* before,
         D3D12_RESOURCE_STATES beforeState, ID3D12Resource* after );
+
+    /** Enhanced barriers of a split transition: the SignalBarrier half in `signal*`, the matching WaitBarrier half
+        in `wait*` (each array holds `count`). False when a state has no enhanced mapping. */
+    bool BuildSplit( const D3D12NativeTransition* transitions, UINT count,
+        D3D12_TEXTURE_BARRIER* signalTex, D3D12_TEXTURE_BARRIER* waitTex, UINT& numTex,
+        D3D12_BUFFER_BARRIER* signalBuf, D3D12_BUFFER_BARRIER* waitBuf, UINT& numBuf );
 }
