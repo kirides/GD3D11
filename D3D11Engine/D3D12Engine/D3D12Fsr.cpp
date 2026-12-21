@@ -450,11 +450,10 @@ bool D3D12GraphicsEngine::CreateFsrReactiveMask( INT2 size ) {
 bool D3D12GraphicsEngine::BindFsrReactiveTarget() {
     if ( !m_FsrReactive || !m_Pipelines.RainDraw.ReactivePSO || !IsTemporalFsrEnabled() ) return false;
     BindSceneColorTarget();
-    static constexpr float kNoReactive[4] = {};
-    m_CmdList->ClearRenderTargetView( m_FsrReactiveRtv, kNoReactive, 0, nullptr );
     const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[] = { m_SceneColorRtv, m_FsrReactiveRtv };
     const D3D12_CPU_DESCRIPTOR_HANDLE dsv = SceneDsv();
     m_CmdList->OMSetRenderTargets( 2, rtvs, FALSE, dsv.ptr ? &dsv : nullptr );
+    m_CmdList->ClearBoundRenderTargets( { { 1, m_FsrReactive.Get(), m_FsrReactiveRtv } } );
     m_FsrReactiveWritten = true;
     return true;
 }

@@ -1481,7 +1481,7 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 	cmdList->OMSetRenderTargets( 0, nullptr, FALSE, &dsv );   // DSV stays bound across the PSO switches below
 	// normal-Z under the LESS_EQUAL comparison sampler: far (1.0) reads as unshadowed, near (0.0) as
 	// fully shadowed - which is what an enclosed view wants, and what its shell would have cast.
-	cmdList->ClearDepthStencilView( dsv, D3D12_CLEAR_FLAG_DEPTH, m_SunOccluded ? 0.0f : 1.0f, 0, 0, nullptr );
+	cmdList->ClearBoundDepthStencil( m_Map.Get(), dsv, D3D12_CLEAR_FLAG_DEPTH, m_SunOccluded ? 0.0f : 1.0f, 0 );
 	// Sun below the horizon (or enclosed) → the slice keeps that clear and nothing casts.
 	if ( !sunUp ) return;
 

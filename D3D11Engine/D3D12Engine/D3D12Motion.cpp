@@ -300,21 +300,6 @@ void D3D12GraphicsEngine::BeginMotionGBuffer() {
         m_VisBufferReadable = false;
     }
 
-    // The sentinel clear is what lets FillCameraVelocity tell "no prepass draw covered this pixel" from a
-    // genuine zero velocity (a static pixel under a static camera legitimately has velocity exactly 0).
-    const float velocityClear[4] = { kVelocitySentinel, kVelocitySentinel, 0.0f, 0.0f };
-    m_CmdList->ClearRenderTargetView( m_VelocityRtv, velocityClear, 0, nullptr );
-    // With the visibility buffer the prepass writes IDs instead of normals, and D3D12VisGBuffer fills every pixel.
-    if ( !m_VisBuffer ) {
-        const float normalSentinel = m_Pipelines.NormalFormat == kGBufferNormalFormat ? kGBufferNormalSentinel : -1.0f;
-        const float normalClear[4] = { normalSentinel, normalSentinel, 0.0f, 0.0f };
-        m_CmdList->ClearRenderTargetView( m_NormalRtv, normalClear, 0, nullptr );
-    }
-    if ( m_VisBuffer ) {
-        const float visClear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };   // draw key 0 = nothing drawn
-        m_CmdList->ClearRenderTargetView( m_VisBufferRtv, visClear, 0, nullptr );
-    }
-
     const bool haveDepth = m_DepthBuffer && m_DsvHeap;
     D3D12_CPU_DESCRIPTOR_HANDLE dsv = {};
     if ( haveDepth ) dsv = m_DsvHeap->GetCPUDescriptorHandleForHeapStart();
@@ -323,6 +308,19 @@ void D3D12GraphicsEngine::BeginMotionGBuffer() {
     // FALSE = the handles are not a contiguous heap range (they are, but being explicit costs nothing and
     // survives someone reshuffling the RTV heap later).
     m_CmdList->OMSetRenderTargets( 2, rtvs, FALSE, haveDepth ? &dsv : nullptr );
+
+    // The sentinel clear is what lets FillCameraVelocity tell "no prepass draw covered this pixel" from a
+    // genuine zero velocity (a static pixel under a static camera legitimately has velocity exactly 0).
+    Rhi::BoundRenderTargetClear clears[2];
+    clears[0] = { 0, m_VelocityBuffer.Get(), m_VelocityRtv, { kVelocitySentinel, kVelocitySentinel, 0.0f, 0.0f } };
+    if ( m_VisBuffer ) {
+        clears[1] = { 1, m_VisBuffer.Get(), m_VisBufferRtv, {}, true };   // draw key 0 = nothing drawn
+    } else {
+        // With the visibility buffer the prepass writes IDs instead of normals, and D3D12VisGBuffer fills every pixel.
+        const float normalSentinel = m_Pipelines.NormalFormat == kGBufferNormalFormat ? kGBufferNormalSentinel : -1.0f;
+        clears[1] = { 1, m_NormalBuffer.Get(), m_NormalRtv, { normalSentinel, normalSentinel, 0.0f, 0.0f } };
+    }
+    m_CmdList->ClearBoundRenderTargets( 2, clears );
 }
 
 /** Restores the scene-color render target after the prepass. The velocity and normal targets stay in

@@ -125,6 +125,7 @@ namespace {
 	// point-shadow pass is single-consumer (one recorder list) and the project's standing rule is no per-frame
 	// (re)allocations on the frame path.
 	std::vector<D3D12ResourceTransition> g_PsBarriers;
+	std::vector<UINT> g_PsClearSlots;   // the slots of one batched clear (m_BatchedClear)
 }
 
 
@@ -163,6 +164,8 @@ bool D3D12PointShadows::Init() {
 	if ( GpuDebug::CommandLineHas( "-D3D12POINTSHADOWNOSPLITCLEAR" ) ) m_SplitClear = false;
 	if ( m_SplitClear )
 		Logging::Inf( "D3D12: point-light shadow cubes are cleared face by face (NVIDIA default; -D3D12POINTSHADOWNOSPLITCLEAR turns it off)." );
+	m_BatchedClear = m_E->m_Rhi->GetCaps().AsyncClears;
+	if ( m_BatchedClear ) Logging::Inf( "D3D12: point-light shadow cubes are cleared in one async clear per pass." );
 
 	// The cube arrays (~200 MB) exist only while point-light shadows are on; otherwise tiny placeholders keep the SRVs
 	// valid. SyncCubeArrays() swaps them when the setting changes.
@@ -287,9 +290,9 @@ bool D3D12PointShadows::CreateCubeArrays( bool full ) {
 	if ( !m_StaticDsvHeap || !m_DynDsvHeap ) {
 		D3D12_DESCRIPTOR_HEAP_DESC hd = {};
 		hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-		hd.NumDescriptors = kMaxStaticCubes * 7;   // slot views, then the one-slice clear views
+		hd.NumDescriptors = kMaxStaticCubes * 7 + 1;   // slot views, the one-slice clear views, the whole-array view
 		if ( FAILED( m_E->m_Rhi->CreateDescriptorHeap( &hd, m_StaticDsvHeap.ReleaseAndGetAddressOf() ) ) ) return false;
-		hd.NumDescriptors = kMaxDynCubes * 7;
+		hd.NumDescriptors = kMaxDynCubes * 7 + 1;
 		if ( FAILED( m_E->m_Rhi->CreateDescriptorHeap( &hd, m_DynDsvHeap.ReleaseAndGetAddressOf() ) ) ) return false;
 		m_DsvSize = m_E->m_Rhi->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_DSV );
 	}
@@ -310,6 +313,11 @@ bool D3D12PointShadows::CreateCubeArrays( bool full ) {
 				device->CreateDepthStencilView( res, &dsv, SlotDsv( heap, maxSlots + s * 6 + f ) );
 			}
 		}
+		D3D12_DEPTH_STENCIL_VIEW_DESC all = {};
+		all.Format = DXGI_FORMAT_D16_UNORM;
+		all.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+		all.Texture2DArray.ArraySize = count * 6;
+		device->CreateDepthStencilView( res, &all, SlotDsv( heap, maxSlots * 7 ) );
 	};
 	writeDsvs( newStatic.Get(), m_StaticDsvHeap.Get(), staticCount, kMaxStaticCubes );
 	writeDsvs( newDyn.Get(), m_DynDsvHeap.Get(), dynCount, kMaxDynCubes );
@@ -385,6 +393,34 @@ void D3D12PointShadows::ClearSlot( D3D12CmdList& cmdList, Rhi::DescriptorHeap* h
 	}
 	for ( UINT f = 0; f < 6; ++f )
 		cmdList->ClearDepthStencilView( SlotDsv( heap, maxSlots + slot * 6 + f ), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
+}
+
+
+void D3D12PointShadows::ClearSlots( D3D12CmdList& cmdList, Rhi::Resource* cube, Rhi::DescriptorHeap* heap, UINT maxSlots,
+	UINT faceSize, const UINT* slots, UINT count ) const {
+	if ( !count ) return;
+	const D3D12_CPU_DESCRIPTOR_HANDLE all = SlotDsv( heap, maxSlots * 7 );
+	cmdList->OMSetRenderTargets( 0, nullptr, FALSE, &all );
+	if ( !slots ) {   // the whole array
+		cmdList->ClearBoundDepthStencil( cube, all, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0 );
+		return;
+	}
+	// Box front/back pick array slices of the view; NVIDIA gets one box per face (see m_SplitClear).
+	constexpr UINT kBoxes = 96;
+	D3D12_BOX boxes[kBoxes];
+	UINT n = 0;
+	for ( UINT i = 0; i < count; ++i ) {
+		const UINT first = slots[i] * 6;
+		if ( m_SplitClear ) {
+			for ( UINT f = 0; f < 6; ++f ) boxes[n++] = { 0, 0, first + f, faceSize, faceSize, first + f + 1 };
+		} else {
+			boxes[n++] = { 0, 0, first, faceSize, faceSize, first + 6 };
+		}
+		if ( n + 6 > kBoxes || i + 1 == count ) {
+			cmdList->ClearBoundDepthStencil( cube, all, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, n, boxes );
+			n = 0;
+		}
+	}
 }
 
 
@@ -1574,8 +1610,21 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 	// scratch does not keep a one-off capacity for the rest of the session.
 	if ( m_NeedsInitialClear ) {
 		m_NeedsInitialClear = false;
-		auto clearAll = [&]( Rhi::Resource* res, D3D12_RESOURCE_STATES* states, UINT count, Rhi::DescriptorHeap* heap ) {
+		auto clearAll = [&]( Rhi::Resource* res, D3D12_RESOURCE_STATES* states, UINT count, Rhi::DescriptorHeap* heap, UINT faceSize ) {
 			constexpr UINT kChunk = 32;
+			if ( m_BatchedClear ) {
+				for ( UINT first = 0; first < count; first += kChunk ) {
+					for ( UINT i = first; i < std::min( first + kChunk, count ); ++i ) pushSlot( res, states, i, D3D12_RESOURCE_STATE_DEPTH_WRITE );
+					flushBarriers();
+				}
+				ClearSlots( cmdList, res, heap, count, faceSize, nullptr, count );
+				cmdList->OMSetRenderTargets( 0, nullptr, FALSE, nullptr );
+				for ( UINT first = 0; first < count; first += kChunk ) {
+					for ( UINT i = first; i < std::min( first + kChunk, count ); ++i ) pushSlot( res, states, i, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+					flushBarriers();
+				}
+				return;
+			}
 			for ( UINT first = 0; first < count; first += kChunk ) {
 				const UINT last = std::min( first + kChunk, count );
 				for ( UINT i = first; i < last; ++i ) pushSlot( res, states, i, D3D12_RESOURCE_STATE_DEPTH_WRITE );
@@ -1585,8 +1634,8 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 				flushBarriers();
 			}
 			};
-		clearAll( m_StaticCube.Get(), m_StaticSlotState, kMaxStaticCubes, m_StaticDsvHeap.Get() );
-		clearAll( m_DynCube.Get(), m_DynSlotState, kMaxDynCubes, m_DynDsvHeap.Get() );
+		clearAll( m_StaticCube.Get(), m_StaticSlotState, kMaxStaticCubes, m_StaticDsvHeap.Get(), kStaticCubeSize );
+		clearAll( m_DynCube.Get(), m_DynSlotState, kMaxDynCubes, m_DynDsvHeap.Get(), kDynCubeSize );
 	}
 
 	// ============================ Phase A — STATIC pass ==========================================================
@@ -1597,11 +1646,15 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 		cmdList->RSSetScissorRects( 1, &staticSc );
 		DX_ZONE( cmdList.Get(), "Static Pass" );
 		TracyD3D12ZoneCGX( cmdList.Get(), "Static Pass" );
+		g_PsClearSlots.clear();
 		for ( const PointShadowLightRecord& L : g_PsLights ) {
 			if ( !L.renderStatic ) continue;
 			pushSlot( m_StaticCube.Get(), m_StaticSlotState, L.staticSlot, D3D12_RESOURCE_STATE_DEPTH_WRITE );
+			g_PsClearSlots.push_back( L.staticSlot );
 		}
 		flushBarriers();
+		if ( m_BatchedClear ) ClearSlots( cmdList, m_StaticCube.Get(), m_StaticDsvHeap.Get(), kMaxStaticCubes, kStaticCubeSize,
+			g_PsClearSlots.data(), static_cast<UINT>( g_PsClearSlots.size() ) );
 
 		for ( const PointShadowLightRecord& L : g_PsLights ) {
 			if ( !L.renderStatic ) continue;
@@ -1609,7 +1662,7 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 			D3D12_CPU_DESCRIPTOR_HANDLE dsv = staticDsvBase;
 			dsv.ptr += static_cast<SIZE_T>( L.staticSlot ) * m_DsvSize;
 			cmdList->OMSetRenderTargets( 0, nullptr, FALSE, &dsv );
-			ClearSlot( cmdList, m_StaticDsvHeap.Get(), kMaxStaticCubes, L.staticSlot );
+			if ( !m_BatchedClear ) ClearSlot( cmdList, m_StaticDsvHeap.Get(), kMaxStaticCubes, L.staticSlot );
 
 			if ( L.staticWorldEnd > L.staticWorldBegin && m_E->m_VertexPullWorld ) {
 				DX_ZONE( cmdList.Get(), "World Mesh" );
@@ -1707,10 +1760,15 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 		// about to be cleared+drawn needs pulling into DEPTH_WRITE. Only slots with actual draws appear here — a
 		// scheduled light whose overlay resolved to nothing touches neither the cube nor a barrier; it just drops
 		// its dynamicValid below and the shader stops reading the array for it.
-		for ( const PointShadowLightRecord& L : g_PsLights )
-			if ( L.dynSlot >= 0 && ( L.dynSkel.count || L.dynAttach.count || L.dynItemEnd > L.dynItemBegin ) )
-				pushSlot( m_DynCube.Get(), m_DynSlotState, static_cast<UINT>( L.dynSlot ), D3D12_RESOURCE_STATE_DEPTH_WRITE );
+		g_PsClearSlots.clear();
+		for ( const PointShadowLightRecord& L : g_PsLights ) {
+			if ( L.dynSlot < 0 || ( !L.dynSkel.count && !L.dynAttach.count && L.dynItemEnd <= L.dynItemBegin ) ) continue;
+			pushSlot( m_DynCube.Get(), m_DynSlotState, static_cast<UINT>( L.dynSlot ), D3D12_RESOURCE_STATE_DEPTH_WRITE );
+			g_PsClearSlots.push_back( static_cast<UINT>( L.dynSlot ) );
+		}
 		flushBarriers();
+		if ( m_BatchedClear ) ClearSlots( cmdList, m_DynCube.Get(), m_DynDsvHeap.Get(), kMaxDynCubes, kDynCubeSize,
+			g_PsClearSlots.data(), static_cast<UINT>( g_PsClearSlots.size() ) );
 
 		for ( const PointShadowLightRecord& L : g_PsLights ) {
 			const bool haveItemDraws = L.dynItemEnd > L.dynItemBegin;
@@ -1721,7 +1779,7 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 			cmdList->OMSetRenderTargets( 0, nullptr, FALSE, &dsv );
 			// DO clear, unlike the old composite pass: this array holds only the CURRENT frame's moving casters,
 			// so last frame's overlay must not survive.
-			ClearSlot( cmdList, m_DynDsvHeap.Get(), kMaxDynCubes, static_cast<UINT>( L.dynSlot ) );
+			if ( !m_BatchedClear ) ClearSlot( cmdList, m_DynDsvHeap.Get(), kMaxDynCubes, static_cast<UINT>( L.dynSlot ) );
 
 			if ( L.dynSkel.count ) drawSkinned( L, L.dynSkel );
 			if ( L.dynAttach.count ) {

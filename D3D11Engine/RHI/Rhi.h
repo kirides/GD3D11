@@ -131,6 +131,16 @@ namespace Rhi {
         D3D12_BARRIER_SYNC SyncAfter = kBarrierSyncUnspecified;
     };
 
+    /** One target of ClearBoundRenderTargets: `Rtv` must be what OMSetRenderTargets bound at `Slot`. */
+    struct BoundRenderTargetClear {
+        UINT Slot = 0;
+        Resource* Target = nullptr;
+        D3D12_CPU_DESCRIPTOR_HANDLE Rtv = {};
+        FLOAT Color[4] = {};
+        /** UINT target: the colour is converted to integers, as ClearRenderTargetView does. */
+        bool Integer = false;
+    };
+
     /** The backend command list. The renderer records through the redundant-state filter in front of it
         (Rhi::CmdList, RhiCmdList.h), never through this directly. */
     class CommandList : public Object {
@@ -176,6 +186,28 @@ namespace Rhi {
         virtual void ClearRenderTargetView( D3D12_CPU_DESCRIPTOR_HANDLE rtv, const FLOAT color[4], UINT numRects, const D3D12_RECT* rects ) = 0;
         virtual void ClearDepthStencilView( D3D12_CPU_DESCRIPTOR_HANDLE dsv, D3D12_CLEAR_FLAGS flags, FLOAT depth,
             UINT8 stencil, UINT numRects, const D3D12_RECT* rects ) = 0;
+        /** Clears bound render targets as a raster operation (D3D12 batched async clears where Caps::AsyncClears);
+            otherwise the same as ClearRenderTargetView on each `Rtv`. */
+        virtual void ClearBoundRenderTargets( UINT count, const BoundRenderTargetClear* clears ) {
+            for ( UINT i = 0; i < count; ++i ) ClearRenderTargetView( clears[i].Rtv, clears[i].Color, 0, nullptr );
+        }
+        /** Clears the bound `dsv` (of `target`) as a raster operation where Caps::AsyncClears. A region's front/back
+            selects array slices of the view only with Caps::AsyncClears; otherwise only its rectangle counts. */
+        virtual void ClearBoundDepthStencil( Resource* target, D3D12_CPU_DESCRIPTOR_HANDLE dsv, D3D12_CLEAR_FLAGS flags,
+            FLOAT depth, UINT8 stencil, UINT numRegions, const D3D12_BOX* regions ) {
+            (void)target;
+            D3D12_RECT rects[16];
+            UINT done = 0;
+            do {   // whole view when numRegions is 0
+                const UINT n = numRegions - done < 16 ? numRegions - done : 16;
+                for ( UINT i = 0; i < n; ++i ) {
+                    const D3D12_BOX& b = regions[done + i];
+                    rects[i] = { static_cast<LONG>( b.left ), static_cast<LONG>( b.top ), static_cast<LONG>( b.right ), static_cast<LONG>( b.bottom ) };
+                }
+                ClearDepthStencilView( dsv, flags, depth, stencil, n, n ? rects : nullptr );
+                done += n;
+            } while ( done < numRegions );
+        }
         virtual void DiscardResource( Resource* resource ) = 0;
         virtual void CopyResource( Resource* dst, Resource* src ) = 0;
         virtual void CopyBufferRegion( Resource* dst, UINT64 dstOffset, Resource* src, UINT64 srcOffset, UINT64 bytes ) = 0;
@@ -254,6 +286,9 @@ namespace Rhi {
         Backend      Api = Backend::D3D12;
         ShaderTarget Shaders = ShaderTarget::DXIL;
         bool EnhancedBarriers = false;
+        /** D3D12: the driver implements the batched async clears natively (ClearBoundRenderTargetViews,
+            ClearBoundDepthStencilView); the runtime fallback is never enabled. */
+        bool AsyncClears = false;
         bool LayeredRendering = false;
         bool TypedUAVLoadAdditionalFormats = false;
         /** Native 16-bit shader ops (D3D12_OPTIONS4; Vulkan shaderFloat16); Polaris lacks them and rejects such DXIL,

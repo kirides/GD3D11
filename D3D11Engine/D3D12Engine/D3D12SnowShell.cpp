@@ -550,9 +550,8 @@ void D3D12SnowShell::Build() {
             const D3D12_CPU_DESCRIPTOR_HANDLE dsv = m_DsvHeap->GetCPUDescriptorHandleForHeapStart();
             const D3D12_CPU_DESCRIPTOR_HANDLE rtv = m_RtvHeap->GetCPUDescriptorHandleForHeapStart();
             cmd->OMSetRenderTargets( 1, &rtv, FALSE, &dsv );
-            cmd->ClearDepthStencilView( dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
-            const float black[4] = {};
-            cmd->ClearRenderTargetView( rtv, black, 0, nullptr );
+            cmd->ClearBoundDepthStencil( m_Height.Get(), dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0 );
+            cmd->ClearBoundRenderTargets( { { 0, m_Light.Get(), rtv } } );
             const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( kHeightN ), static_cast<float>( kHeightN ), 0.0f, 1.0f };
             const D3D12_RECT sc = { 0, 0, static_cast<LONG>( kHeightN ), static_cast<LONG>( kHeightN ) };
             cmd->RSSetViewports( 1, &vp );

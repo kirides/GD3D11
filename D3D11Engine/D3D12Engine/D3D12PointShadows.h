@@ -156,6 +156,11 @@ private:
     bool m_SplitClear = false;
     D3D12_CPU_DESCRIPTOR_HANDLE SlotDsv( Rhi::DescriptorHeap* heap, UINT slot ) const;
     void ClearSlot( D3D12CmdList& cmdList, Rhi::DescriptorHeap* heap, UINT maxSlots, UINT slot ) const;   // all 6 faces to 1.0
+    // Native async clears: every slot of a phase in one ClearBoundDepthStencil through the whole-array view
+    // (heap [kMax * 7]), so the GPU need not serialise them. Leaves that view bound.
+    bool m_BatchedClear = false;
+    void ClearSlots( D3D12CmdList& cmdList, Rhi::Resource* cube, Rhi::DescriptorHeap* heap, UINT maxSlots, UINT faceSize,
+        const UINT* slots, UINT count ) const;
     UINT m_StaticSrvSlot = UINT_MAX;   // R16_UNORM TextureCubeArray SRV, fetched bindlessly
 
     // --- DYNAMIC overlay cube array: ONLY this frame's moving casters, never a composite. A slot is cleared

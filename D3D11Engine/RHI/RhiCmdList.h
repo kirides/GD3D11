@@ -337,6 +337,14 @@ public:
         UINT8 stencil, UINT numRects, const D3D12_RECT* rects ) {
         m_List->ClearDepthStencilView( dsv, flags, depth, stencil, numRects, rects );
     }
+    void ClearBoundRenderTargets( UINT count, const BoundRenderTargetClear* clears ) { m_List->ClearBoundRenderTargets( count, clears ); }
+    void ClearBoundRenderTargets( std::initializer_list<BoundRenderTargetClear> clears ) {
+        m_List->ClearBoundRenderTargets( static_cast<UINT>( clears.size() ), clears.begin() );
+    }
+    void ClearBoundDepthStencil( Resource* target, D3D12_CPU_DESCRIPTOR_HANDLE dsv, D3D12_CLEAR_FLAGS flags, FLOAT depth,
+        UINT8 stencil, UINT numRegions = 0, const D3D12_BOX* regions = nullptr ) {
+        m_List->ClearBoundDepthStencil( target, dsv, flags, depth, stencil, numRegions, regions );
+    }
     void DiscardResource( Resource* resource ) { m_List->DiscardResource( resource ); }
     void CopyResource( Resource* dst, Resource* src ) { m_List->CopyResource( dst, src ); }
     void CopyBufferRegion( Resource* dst, UINT64 dstOffset, Resource* src, UINT64 srcOffset, UINT64 bytes ) {

@@ -43,6 +43,8 @@ namespace {
 
         ComPtr<ID3D12Resource> m_Resource;
         ComPtr<D3D12MA::Allocation> m_Allocation;
+        /** Placed render target / depth texture not yet initialised: an async clear can't do that (legacy clear first). */
+        std::atomic<bool> m_RasterInitPending{ false };
     };
 
     class DescriptorHeapImpl final : public Rhi::DescriptorHeap {
@@ -122,16 +124,24 @@ namespace {
 
     class CommandListImpl final : public Rhi::CommandList {
     public:
-        CommandListImpl( ComPtr<ID3D12GraphicsCommandList> list, bool enhancedBarriers, bool rayQuery ) : m_List( std::move( list ) ) {
-            if ( enhancedBarriers ) m_List.As( &m_List7 );   // stays null on a runtime without the interface
-            if ( rayQuery ) m_List.As( &m_List4 );
+        CommandListImpl( ComPtr<ID3D12GraphicsCommandList> list, const Rhi::Caps& caps ) : m_List( std::move( list ) ) {
+            if ( caps.EnhancedBarriers ) m_List.As( &m_List7 );   // stays null on a runtime without the interface
+            if ( caps.RayQuery ) m_List.As( &m_List4 );
+            if ( caps.AsyncClears ) m_List.As( &m_List12 );
             if ( !GpuDebug::D3D12GbvPasses().empty() ) m_List.As( &m_GbvDebug );   // null without the debug layer
         }
 
-        HRESULT Close() override { return m_List->Close(); }
+        HRESULT Close() override {
+            for ( UINT i = 0; i < m_InitCount; ++i ) m_Inited[i]->m_RasterInitPending.store( false, std::memory_order_relaxed );
+            m_InitCount = 0;
+            return m_List->Close();
+        }
         HRESULT Reset( Rhi::CommandAllocator* allocator, Rhi::PipelineState* initialState ) override {
             m_Pso = static_cast<PipelineStateImpl*>( initialState );
             m_GfxRootSig = nullptr;
+            m_InitCount = 0;
+            m_BoundRtvCount = 0;
+            m_BoundDsv = 0;
             const HRESULT hr = m_List->Reset( D3D12Rhi::Native( allocator ), D3D12Rhi::Native( initialState ) );
             if ( m_GbvDebug ) {
                 m_GbvScopes.clear();
@@ -162,6 +172,10 @@ namespace {
         void RSSetScissorRects( UINT num, const D3D12_RECT* rects ) override { m_List->RSSetScissorRects( num, rects ); }
         void OMSetRenderTargets( UINT numRTs, const D3D12_CPU_DESCRIPTOR_HANDLE* rtvs, BOOL single, const D3D12_CPU_DESCRIPTOR_HANDLE* dsv ) override {
             m_List->OMSetRenderTargets( numRTs, rtvs, single, dsv );
+            // What a ClearBound* call clears; a handle range is not tracked (those clears take the legacy path).
+            m_BoundRtvCount = single ? 0 : std::min<UINT>( numRTs, 8 );
+            for ( UINT i = 0; i < m_BoundRtvCount; ++i ) m_BoundRtvs[i] = rtvs[i].ptr;
+            m_BoundDsv = dsv ? dsv->ptr : 0;
         }
         void IASetIndexBuffer( const D3D12_INDEX_BUFFER_VIEW* view ) override { m_List->IASetIndexBuffer( view ); }
         void IASetVertexBuffers( UINT startSlot, UINT numViews, const D3D12_VERTEX_BUFFER_VIEW* views ) override {
@@ -212,7 +226,9 @@ namespace {
         }
         void AliasingBarrier( Rhi::Resource* before, D3D12_RESOURCE_STATES beforeState, Rhi::Resource* after ) override {
             D3D12Barriers::Aliasing( m_List.Get(), m_List7.Get(), N( before ), beforeState, N( after ) );
+            if ( after ) static_cast<ResourceImpl*>( after )->m_RasterInitPending.store( false, std::memory_order_relaxed );   // discarded
         }
+
 
         void DrawInstanced( UINT vertexCount, UINT instanceCount, UINT startVertex, UINT startInstance ) override {
 #ifdef DEBUG_D3D11
@@ -238,6 +254,33 @@ namespace {
         void ClearDepthStencilView( D3D12_CPU_DESCRIPTOR_HANDLE dsv, D3D12_CLEAR_FLAGS flags, FLOAT depth, UINT8 stencil,
             UINT numRects, const D3D12_RECT* rects ) override {
             m_List->ClearDepthStencilView( dsv, flags, depth, stencil, numRects, rects );
+        }
+        void ClearBoundRenderTargets( UINT count, const Rhi::BoundRenderTargetClear* clears ) override {
+            UINT mask = 0;
+            D3D12_CLEAR_DATA values[8] = {};
+            for ( UINT i = 0; i < count; ++i ) {
+                const Rhi::BoundRenderTargetClear& c = clears[i];
+                if ( m_List12 && c.Slot < m_BoundRtvCount && m_BoundRtvs[c.Slot] == c.Rtv.ptr && !InitPending( c.Target ) ) {
+                    mask |= 1u << c.Slot;
+                    for ( int k = 0; k < 4; ++k ) {
+                        if ( c.Integer ) values[c.Slot].Uints[k] = static_cast<UINT>( std::max( 0.0f, c.Color[k] ) );
+                        else values[c.Slot].Floats[k] = c.Color[k];
+                    }
+                } else {
+                    m_List->ClearRenderTargetView( c.Rtv, c.Color, 0, nullptr );
+                    Inited( c.Target );
+                }
+            }
+            if ( mask ) m_List12->ClearBoundRenderTargetViews( mask, values, nullptr, nullptr );
+        }
+        void ClearBoundDepthStencil( Rhi::Resource* target, D3D12_CPU_DESCRIPTOR_HANDLE dsv, D3D12_CLEAR_FLAGS flags, FLOAT depth,
+            UINT8 stencil, UINT numRegions, const D3D12_BOX* regions ) override {
+            if ( m_List12 && dsv.ptr && m_BoundDsv == dsv.ptr && !InitPending( target ) ) {
+                m_List12->ClearBoundDepthStencilView( flags, depth, stencil, numRegions, numRegions ? regions : nullptr );
+                return;
+            }
+            Rhi::CommandList::ClearBoundDepthStencil( target, dsv, flags, depth, stencil, numRegions, regions );
+            Inited( target );
         }
         void DiscardResource( Rhi::Resource* resource ) override { m_List->DiscardResource( N( resource ), nullptr ); }
         void CopyResource( Rhi::Resource* dst, Rhi::Resource* src ) override { m_List->CopyResource( N( dst ), N( src ) ); }
@@ -322,6 +365,25 @@ namespace {
         std::vector<bool> m_GbvScopes;                   // per open scope: selected by -D3D12GBVPASSES
         UINT m_GbvSelectedDepth = 0;
         ComPtr<ID3D12GraphicsCommandList4> m_List4;   // non-null only with ray queries
+        ComPtr<ID3D12GraphicsCommandList12> m_List12; // non-null only with native async clears
+
+    private:
+        bool InitPending( Rhi::Resource* r ) const {
+            return r && static_cast<ResourceImpl*>( r )->m_RasterInitPending.load( std::memory_order_relaxed );
+        }
+        /** A legacy clear initialised `r`; every view of it may be cleared the legacy way until this list closes. */
+        void Inited( Rhi::Resource* r ) {
+            if ( !InitPending( r ) || m_InitCount == kMaxInited ) return;
+            for ( UINT i = 0; i < m_InitCount; ++i ) if ( m_Inited[i] == r ) return;
+            m_Inited[m_InitCount++] = static_cast<ResourceImpl*>( r );
+        }
+
+        SIZE_T m_BoundRtvs[8] = {};
+        UINT m_BoundRtvCount = 0;
+        SIZE_T m_BoundDsv = 0;
+        static constexpr UINT kMaxInited = 16;
+        ResourceImpl* m_Inited[kMaxInited] = {};        // alive until Close: in-flight resources are released late
+        UINT m_InitCount = 0;
     };
 
     // ---- Memory telemetry counters (-D3D12MEMLOG; untouched otherwise) --------------------------
@@ -755,6 +817,13 @@ namespace {
             }
             Logging::Inf( "D3D12: inline ray queries {} (raytracing tier 0x{:x}).", m_Caps.RayQuery ? "available" : "unavailable",
                 static_cast<uint32_t>( options5.RaytracingTier ) );
+            // Batched async clears, native only (never the runtime fallback); they use enhanced-barrier layouts.
+            D3D12_FEATURE_DATA_ASYNC_COMMANDS asyncCommands = {};
+            const bool asyncQueried = SUCCEEDED( D3D12CheckFeature( d, D3D12_FEATURE_ASYNC_COMMANDS, asyncCommands ) );
+            m_Caps.AsyncClears = m_Caps.EnhancedBarriers && asyncQueried && asyncCommands.Impl == D3D12_ASYNC_COMMANDS_IMPL_NATIVE
+                && !GpuDebug::CommandLineHas( "-D3D12NOASYNCCLEAR" );
+            Logging::Inf( "D3D12: async commands {} -> async clears {}.",
+                asyncQueried ? static_cast<int>( asyncCommands.Impl ) : -1, m_Caps.AsyncClears ? "on" : "off" );
             return true;
         }
 
@@ -799,7 +868,11 @@ namespace {
             }
             if ( FAILED( hr ) ) return hr;
             if ( m_MemLog ) m_MemLog->OnResource( heapType, *desc, allocation.Get() );
-            *outResource = new ResourceImpl( std::move( resource ), std::move( allocation ) );
+            const bool placedRaster = allocation && allocation->GetHeap()
+                && ( desc->Flags & ( D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL ) );
+            ResourceImpl* impl = new ResourceImpl( std::move( resource ), std::move( allocation ) );
+            impl->m_RasterInitPending.store( placedRaster, std::memory_order_relaxed );
+            *outResource = impl;
             return S_OK;
         }
         HRESULT CreateHeap( const D3D12_HEAP_DESC* desc, Rhi::Heap** outHeap ) override {
@@ -833,7 +906,11 @@ namespace {
                 hr = Native()->CreatePlacedResource( D3D12Rhi::Native( heap ), offset, desc, D3D12_RESOURCE_STATE_RENDER_TARGET,
                     clearValue, IID_PPV_ARGS( resource.GetAddressOf() ) );
             }
-            if ( SUCCEEDED( hr ) ) *outResource = new ResourceImpl( std::move( resource ), nullptr );
+            if ( SUCCEEDED( hr ) ) {
+                ResourceImpl* impl = new ResourceImpl( std::move( resource ), nullptr );
+                impl->m_RasterInitPending.store( true, std::memory_order_relaxed );   // until its aliasing barrier
+                *outResource = impl;
+            }
             return hr;
         }
         D3D12_RESOURCE_ALLOCATION_INFO GetResourceAllocationInfo( const D3D12_RESOURCE_DESC& desc ) const override {
@@ -974,7 +1051,7 @@ namespace {
             const HRESULT hr = Native()->CreateCommandList( 0, type, D3D12Rhi::Native( allocator ), D3D12Rhi::Native( initialState ),
                 IID_PPV_ARGS( list.GetAddressOf() ) );
             if ( g_MemLog.On ) g_MemLog.CommandLists.fetch_add( 1, std::memory_order_relaxed );
-            if ( SUCCEEDED( hr ) ) *outList = new CommandListImpl( std::move( list ), m_Caps.EnhancedBarriers, m_Caps.RayQuery );
+            if ( SUCCEEDED( hr ) ) *outList = new CommandListImpl( std::move( list ), m_Caps );
             return hr;
         }
         HRESULT CreateFence( UINT64 initialValue, Rhi::Fence** outFence ) override {

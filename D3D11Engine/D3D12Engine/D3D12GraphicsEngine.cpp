@@ -2660,10 +2660,12 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
         m_CmdList->CopyResource( dst, m_MenuBackdrop.Get() );
         m_CmdList->TransitionBarrier( dst, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET );
     } else {
-        m_CmdList->ClearRenderTargetView( rtv, m_ClearColor, 0, nullptr );
+        Rhi::BoundRenderTargetClear clear = { 0, GetDisplayTarget(), rtv };
+        std::copy( std::begin( m_ClearColor ), std::end( m_ClearColor ), clear.Color );
+        m_CmdList->ClearBoundRenderTargets( 1, &clear );
     }
-    if ( haveDepth )  // reversed-Z: clear to 0.0
-        m_CmdList->ClearDepthStencilView( dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr );
+    if ( haveDepth )  // reversed-Z: clear to 0.0; unbound below 100% render scale, then a plain clear
+        m_CmdList->ClearBoundDepthStencil( m_DepthBuffer.Get(), dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0 );
 
     // Bind the shader-visible SRV heap for this frame's 2D draws (descriptor tables reference it).
     Rhi::DescriptorHeap* heaps[] = { m_SrvHeap.Get() };

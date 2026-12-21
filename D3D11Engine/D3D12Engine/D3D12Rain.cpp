@@ -960,7 +960,7 @@ void D3D12GraphicsEngine::RecordRainShadowmap( D3D12CmdList& cmdList ) {
     }
 
     cmdList->OMSetRenderTargets( 0, nullptr, FALSE, &m_RainShadowDsv );
-    cmdList->ClearDepthStencilView( m_RainShadowDsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
+    cmdList->ClearBoundDepthStencil( m_RainShadowMap.Get(), m_RainShadowDsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0 );
 
     const bool gpuWorld = m_RainWorldGpu && m_GpuWorld->Drawable( D3D12GpuWorld::kViewRain );
     if ( ( gpuWorld || !g_RainShadowDraws.empty() ) && g_RainShadowVb && g_RainShadowIb ) {
