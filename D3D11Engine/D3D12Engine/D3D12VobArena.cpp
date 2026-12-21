@@ -226,6 +226,17 @@ bool D3D12VobArena::Flush( D3D12GraphicsEngine* engine ) {
     }
     m_Forgotten.clear();
 
+    // A world swap that skipped Reset() leaves every range forgotten but the cursors high; with nothing live the
+    // whole arena is dead space, so refill it from 0 instead of growing it by a world per load.
+    if ( m_Ranges.empty() && ( m_VertexCursor || m_IndexCursor ) ) {
+        Logging::Inf( "D3D12: VOB arena has no live sub-meshes; reclaiming {} vertices and {} indices of dead space",
+            m_VertexCursor, m_IndexCursor );
+        m_VertexCursor = 0;
+        m_IndexCursor = 0;
+        m_Resident.clear();
+        m_Dynamic.clear();
+    }
+
     std::vector<PendingMesh> pending;
     pending.swap( m_Pending );
 

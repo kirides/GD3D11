@@ -426,6 +426,7 @@ void D3D12GraphicsEngine::OnVobBecameDynamic( zCVob* vob ) {
 
 void D3D12GraphicsEngine::OnVobsReset() {
     m_GpuScene->Reset();
+    m_VobArena->Reset();   // every MeshInfo it indexes dies with the vobs; not every load mode reaches OnLoadWorld
     // Every VobLightInfo is deleted with the vobs; no slot may keep naming one.
     m_PointShadows.ReleaseAllSlots();
     m_VisPick->Invalidate();
