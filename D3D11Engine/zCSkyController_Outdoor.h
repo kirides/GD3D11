@@ -169,6 +169,8 @@ public:
 
     static void __fastcall hooked_RenderSkyPre( void* thisPtr, void* ) {
         if ( SuppressStockSky ) return;
+        // Only zCWorld::Render empties the unchecked clip pools, and savegame thumbnails draw the sky without it.
+        zCPolygon::PrepareRendering();
         HookedFunctions::OriginalFunctions.original_zCSkyControler_Outdoor_RenderSkyPre( thisPtr );
     }
 

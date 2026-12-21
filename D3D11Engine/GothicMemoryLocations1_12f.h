@@ -323,6 +323,7 @@ struct GothicMemoryLocations {
         static const unsigned int GetLightStatAtPos = 0x005B3950;
         static const unsigned int AllocVerts = 0x005B59A0;
         static const unsigned int CalcNormal = 0x005B24D0;
+        static const unsigned int PrepareRendering = 0x005B2060;
 
         static const unsigned int Constructor = 0x005B19F0;
         static const unsigned int Destructor = 0x005B1A20;

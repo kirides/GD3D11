@@ -92,6 +92,12 @@ public:
 #endif
     }
 
+    /** Empties the engine's fixed-size pools of clipped vertices. No-op if the address isn't known (Spacer). */
+    static void PrepareRendering() {
+        if constexpr ( GothicMemoryLocations::zCPolygon::PrepareRendering != 0 )
+            reinterpret_cast<void( __cdecl* )()>( GothicMemoryLocations::zCPolygon::PrepareRendering )();
+    }
+
     void AllocVertData() {
         for ( int i = 0; i < GetNumPolyVertices(); i++ ) {
             getVertices()[i] = new zCVertex;

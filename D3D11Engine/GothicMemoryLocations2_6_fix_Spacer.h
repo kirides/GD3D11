@@ -462,6 +462,9 @@ struct GothicMemoryLocations {
         static const unsigned int Offset_PolyFlags = 0x31;
         static const unsigned int Offset_Material = 0x18;
         static const unsigned int Offset_Lightmap = 0x1C;
+
+        // Not determined for Spacer.exe. 0 means unknown.
+        static const unsigned int PrepareRendering = 0;
     };
 
     struct zSTRING {

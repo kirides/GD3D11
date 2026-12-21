@@ -716,6 +716,7 @@ struct GothicMemoryLocations {
         static const unsigned int Offset_Lightmap = 0x1C;
 
         static const unsigned int GetLightStatAtPos = 0x005B9410;
+        static const unsigned int PrepareRendering = 0x005B79F0;
 
     };
 
