@@ -1,7 +1,7 @@
 /*  VdfReadAhead: the game's small vdfs reads come from a 64 KiB read-ahead buffer per file.
 
-    What: Detours hooks on the vdfs32g.dll exports vdf_fopen (name for the log), vdf_fread, vdf_fseek, vdf_ftell, vdf_fclose and
-    vdf_getfilehandle (found by name, so any game and any vdfs32g build). Reads under 16 KiB are served from a
+    What: Detours hooks on the vdfs32g.dll exports vdf_fopen (name for the log), vdf_fread, vdf_fseek, vdf_ftell, vdf_fclose,
+    vdf_getfilehandle and vdf_fexists (found by name, so any game and any vdfs32g build). Reads under 16 KiB are served from a
     per-handle buffer; bigger reads take what the buffer holds and the rest straight from vdfs.
 
     Why it is safe: callers see exactly what vdfs would give them: seeks go to vdfs (which decides validity and
@@ -10,6 +10,11 @@
     own spin lock, so the loader thread and the game thread stay correct. -GVDFVERIFY re-reads every buffered
     request straight from vdfs and compares: 0 of 9.8 million reads differed on G2, 0 of 87 million on Gothic2NB.
     -GNOVDFREADAHEAD or VdfReadAhead=0 turn it off.
+
+    Threads: vdf_fopen, vdf_fclose and vdf_fexists share one lock; reads, seeks and tells never take it. Union's
+    vdfs32g corrupts the heap when two threads open or close at once: close frees the handle number before it looks
+    up the file, the free-handle list has no atomic count, and every open reallocates one static name buffer. Archolos
+    clears the engine's zFILE_VDFS lock, and its KmLib.dll calls vdf_* past that lock anyway.
 
     Failed seeks: Union's vdfs32g keeps two positions per handle, the one vdf_ftell reports and the stream's own read
     position. A failed vdf_fseek (outside the file, or exactly to its end) moves only the first; the next vdf_fread
@@ -40,6 +45,7 @@ namespace Gdx::Fixes {
         using FClose = long( __cdecl* )( long );
         using FGetHandle = long( __cdecl* )( long, long );
         using FOpen = long( __cdecl* )( const char*, long );
+        using FExists = long( __cdecl* )( const char*, long );
 
         FRead g_fread = nullptr;
         FSeek g_fseek = nullptr;
@@ -47,6 +53,7 @@ namespace Gdx::Fixes {
         FClose g_fclose = nullptr;
         FGetHandle g_getfilehandle = nullptr;
         FOpen g_fopen = nullptr;
+        FExists g_fexists = nullptr;
         bool g_verify = false;
 
         constexpr long kBlock = 64 * 1024;
@@ -76,6 +83,21 @@ namespace Gdx::Fixes {
             }
             ~SlotLock() { S.Lock.store( 0, std::memory_order_release ); }
         };
+
+        /** Around vdfs's open, close and exists only. Taken after a slot's lock (close), never before one. */
+        CRITICAL_SECTION g_openCloseLock;
+
+        struct OpenCloseLock {
+            OpenCloseLock() { EnterCriticalSection( &g_openCloseLock ); }
+            ~OpenCloseLock() { LeaveCriticalSection( &g_openCloseLock ); }
+            OpenCloseLock( const OpenCloseLock& ) = delete;
+            OpenCloseLock& operator=( const OpenCloseLock& ) = delete;
+        };
+
+        long CloseLocked( long h ) {
+            OpenCloseLock lock;
+            return g_fclose( h );
+        }
 
         // 64 KiB buffers are reused: same-size blocks, no churn in the 32-bit address space
         std::mutex g_poolMutex;
@@ -228,7 +250,11 @@ namespace Gdx::Fixes {
         }
 
         long __cdecl HookedOpen( const char* name, long flags ) {
-            const long h = g_fopen( name, flags );
+            long h;
+            {
+                OpenCloseLock lock;
+                h = g_fopen( name, flags );
+            }
             if ( Slot* sp = SlotFor( h ); sp && name ) {
                 SlotLock lock( *sp );
                 const size_t len = strlen( name ), keep = std::min( len, sizeof( sp->Name ) - 1 );
@@ -243,9 +269,14 @@ namespace Gdx::Fixes {
                 SlotLock lock( *sp );
                 Release( *sp );
                 sp->Bypass = false;
-                return g_fclose( h );
+                return CloseLocked( h );
             }
-            return g_fclose( h );
+            return CloseLocked( h );
+        }
+
+        long __cdecl HookedExists( const char* name, long flags ) {
+            OpenCloseLock lock;
+            return g_fexists( name, flags );
         }
 
         long __cdecl HookedGetFileHandle( long h, long arg ) {
@@ -267,8 +298,10 @@ namespace Gdx::Fixes {
             g_fclose = reinterpret_cast<FClose>( GetProcAddress( vdfs, "vdf_fclose" ) );
             g_getfilehandle = reinterpret_cast<FGetHandle>( GetProcAddress( vdfs, "vdf_getfilehandle" ) );
             g_fopen = reinterpret_cast<FOpen>( GetProcAddress( vdfs, "vdf_fopen" ) );
-            if ( !g_fread || !g_fseek || !g_ftell || !g_fclose || !g_getfilehandle || !g_fopen )
-                return FixResult::Skip( "vdfs32g.dll lacks one of vdf_fopen/fread/fseek/ftell/fclose/getfilehandle" );
+            g_fexists = reinterpret_cast<FExists>( GetProcAddress( vdfs, "vdf_fexists" ) );
+            if ( !g_fread || !g_fseek || !g_ftell || !g_fclose || !g_getfilehandle || !g_fopen || !g_fexists )
+                return FixResult::Skip( "vdfs32g.dll lacks one of vdf_fopen/fread/fseek/ftell/fclose/getfilehandle/fexists" );
+            InitializeCriticalSectionAndSpinCount( &g_openCloseLock, 1000 );
             g_verify = CommandLineHas( "-GVDFVERIFY" );
             // Exports of whichever vdfs32g.dll is installed: no fixed prologue, only the jump check
             HookTransaction tx( "VdfReadAhead" );
@@ -278,6 +311,7 @@ namespace Gdx::Fixes {
             tx.Attach( reinterpret_cast<void**>( &g_fopen ), reinterpret_cast<void*>( &HookedOpen ), {} );
             tx.Attach( reinterpret_cast<void**>( &g_fclose ), reinterpret_cast<void*>( &HookedClose ), {} );
             tx.Attach( reinterpret_cast<void**>( &g_getfilehandle ), reinterpret_cast<void*>( &HookedGetFileHandle ), {} );
+            tx.Attach( reinterpret_cast<void**>( &g_fexists ), reinterpret_cast<void*>( &HookedExists ), {} );
             FixResult result = tx.Commit();
             if ( result.Applied && g_verify ) Inf( "VdfReadAhead: verifying every read (-GVDFVERIFY)" );
             return result;
