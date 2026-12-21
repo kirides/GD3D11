@@ -682,6 +682,10 @@ private:
     UINT64 m_CopyFenceValue = 0;
     HANDLE m_CopyFenceEvent = nullptr;
     std::atomic<UINT64> m_LastDirectSignal{ 0 };     // latest m_Fence value signalled on the direct queue
+    // Mid-frame submits (SubmitRecordedCommandsAndReopen) signal their own fence: m_Fence only moves at frame end,
+    // so without it GpuCaughtUp() would call the queue idle while an earlier split of this frame still runs.
+    Microsoft::WRL::ComPtr<Rhi::Fence> m_SplitFence;
+    std::atomic<UINT64> m_LastSplitSignal{ 0 };
     // Pascal-and-older NVIDIA (D3D12): the previous frame must be done before the next is submitted (see Init).
     bool m_SerializeSubmits = false;
     std::atomic<bool>   m_CopyWaitsForDirect{ false };
@@ -1600,8 +1604,9 @@ private:
     bool m_UploadRingGrowFailed[static_cast<size_t>( UploadRing::Count )] = {};   // warn once per ring
     UINT m_UploadRingWindowPeak[static_cast<size_t>( UploadRing::Count )] = {};   // since m_UploadRingWindowStart
     uint64_t m_UploadRingWindowStart = 0;                                          // GetTickCount64
-    // True once the GPU finished every earlier frame, i.e. what this frame submitted is all it has left.
+    // True once the GPU finished everything submitted so far, earlier splits of this frame included.
     bool GpuCaughtUp() const;
+    bool PreviousFrameDone() const;   // only the frame fence: the headroom heuristic's question
     // Submits the scene so far when the GPU would otherwise run dry, then restores the scene RT/viewport.
     bool FlushSceneIfGpuCaughtUp();
     // Optional mid-frame submits only pay off while the GPU is the bottleneck; CPU-bound they just cost submit time.

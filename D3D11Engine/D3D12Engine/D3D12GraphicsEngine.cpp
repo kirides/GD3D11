@@ -2420,6 +2420,9 @@ bool D3D12GraphicsEngine::CreateFrameResources() {
     if ( FAILED( device->CreateFence( m_FenceValues[m_FrameIndex], m_Fence.ReleaseAndGetAddressOf() ) ) )
         return false;
     m_FenceValues[m_FrameIndex]++;
+    // Recreated with the swapchain: start at the last value so GpuCaughtUp() doesn't wait for one never signalled.
+    if ( FAILED( device->CreateFence( m_LastSplitSignal.load(), m_SplitFence.ReleaseAndGetAddressOf() ) ) )
+        return false;
 
     if ( !m_FenceEvent ) {
         m_FenceEvent = CreateEvent( nullptr, FALSE, FALSE, nullptr );
@@ -3413,7 +3416,13 @@ void D3D12GraphicsEngine::SubmitRecordedCommandsAndReopen( Rhi::CommandList* con
     const bool closed = SUCCEEDED( m_CmdList->Close() );
     if ( closed ) lists[count++] = m_CmdList.Get();
     for ( UINT i = 0; i < afterCount && count < std::size( lists ); ++i ) lists[count++] = after[i];
-    if ( count ) m_Rhi->GetDirectQueue()->ExecuteCommandLists( count, lists );
+    if ( count ) {
+        const UINT64 splitValue = m_LastSplitSignal.load() + 1;
+        if ( m_SplitFence && SUCCEEDED( m_Rhi->GetDirectQueue()->ExecuteCommandListsAndSignal( count, lists, m_SplitFence.Get(), splitValue ) ) )
+            m_LastSplitSignal.store( splitValue );
+        else if ( !m_SplitFence )
+            m_Rhi->GetDirectQueue()->ExecuteCommandLists( count, lists );
+    }
     if ( !closed ) return;
 
     if ( FAILED( m_CmdList->Reset( m_CmdAllocators[m_FrameIndex].Get(), nullptr ) ) ) return;
@@ -3628,15 +3637,21 @@ void D3D12GraphicsEngine::TrimStagingPool() {
 }
 
 
-bool D3D12GraphicsEngine::GpuCaughtUp() const {
+bool D3D12GraphicsEngine::PreviousFrameDone() const {
     return m_Fence && m_Fence->GetCompletedValue() >= m_LastDirectSignal.load();
+}
+
+
+bool D3D12GraphicsEngine::GpuCaughtUp() const {
+    // Everything submitted so far, mid-frame splits included (the direct queue runs submits in order).
+    return PreviousFrameDone() && ( !m_SplitFence || m_SplitFence->GetCompletedValue() >= m_LastSplitSignal.load() );
 }
 
 
 void D3D12GraphicsEngine::NoteGpuHeadroom() {
     // Sampled before the frame's final submit: if the previous frame has already drained, the GPU waits on the CPU.
     // Leaky so an occasional GPU spike doesn't flip it, while a GPU-bound stretch re-enables flushes within frames.
-    m_GpuHeadroomScore = GpuCaughtUp() ? std::min( m_GpuHeadroomScore + 1, kGpuHeadroomMaxScore )
+    m_GpuHeadroomScore = PreviousFrameDone() ? std::min( m_GpuHeadroomScore + 1, kGpuHeadroomMaxScore )
         : std::max( m_GpuHeadroomScore - kGpuHeadroomMissCost, 0 );
 }
 
