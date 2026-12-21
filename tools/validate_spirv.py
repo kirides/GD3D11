@@ -12,6 +12,8 @@ Needs the Vulkan SDK (dxc.exe with SPIR-V codegen, spirv-val.exe, spirv-cross.ex
 C:\\VulkanSDK. --no-reflect skips the reflection checks.
 To test the x86 dxcompiler.dll the game ships (older than the SDK's), pass --dxc tools/dxc_x86/dxc_x86.exe
 with DXC_DLL set to that DLL; --debug uses the -Zi -O1 flags of DEBUG_D3D11 builds.
+--descriptor-heap (native VK_EXT_descriptor_heap) needs DXC 1.10.2611+ (Microsoft.Direct3D.DXC nuget, x64/dxc.exe)
+and --heap-stride, the device's slot stride (default 64).
 """
 import argparse
 import concurrent.futures
@@ -285,6 +287,8 @@ def main():
     ap.add_argument("--debug", action="store_true", help="-Zi -O1 like DEBUG_D3D11 builds instead of -O3")
     ap.add_argument("--descriptor-heap", action="store_true",
                     help="native VK_EXT_descriptor_heap lowering (-fspv-use-descriptor-heap) instead of the emulated heap")
+    ap.add_argument("--heap-stride", type=int, default=64,
+                    help="--descriptor-heap slot stride in bytes (VulkanDevice.cpp: HeapSlotStride, a power of two 8..256)")
     ap.add_argument("--no-16bit", action="store_true",
                     help="the path for GPUs without shaderFloat16 (Pascal): no -enable-16bit-types, USE_FP16_LIGHTING=0")
     opts = ap.parse_args()
@@ -294,7 +298,9 @@ def main():
             g.append(("USE_FP16_LIGHTING", "0"))
     if opts.descriptor_heap:
         i = SPIRV_ARGS.index("-fvk-bind-resource-heap")
-        SPIRV_ARGS[i:i + 3] = ["-fspv-use-descriptor-heap", "-D", "GD_NATIVE_HEAP=1"]
+        # Like AppendSpirvArguments + the GD_NATIVE_HEAP macros: without a stride DXC emits an unlaid-out heap array.
+        SPIRV_ARGS[i:i + 3] = ["-fspv-use-descriptor-heap", "-fvk-resource-heap-stride", str(opts.heap_stride),
+                               "-D", "GD_NATIVE_HEAP=1", "-D", f"GD_NATIVE_HEAP_STRIDE={opts.heap_stride}"]
     if opts.debug:
         i = SPIRV_ARGS.index("-O3")
         SPIRV_ARGS[i:i + 1] = ["-Zi", "-O1"]
@@ -311,6 +317,13 @@ def main():
         return 0
 
     dxc = find_tool(opts.dxc, "dxc.exe")
+    if opts.descriptor_heap:
+        # -fvk-resource-heap-stride needs DXC 1.10.2611+ (the engine's own probe: IsDescriptorHeapCodegenAvailable);
+        # the Vulkan SDK's dxc.exe is older. The nuget package Microsoft.Direct3D.DXC has a fitting x64 dxc.exe.
+        ver = subprocess.run([dxc, "--version"], capture_output=True, text=True).stdout
+        m = re.search(r"\((\d+)\.(\d+)\.(\d+)", ver)
+        if not m or tuple(map(int, m.groups())) < (1, 10, 2611):
+            sys.exit(f"--descriptor-heap needs DXC 1.10.2611 or newer; {dxc} is {ver.strip() or 'unknown'}. Pass --dxc.")
     spirv_val = find_tool(opts.spirv_val, "spirv-val.exe")
     spirv_cross = None if opts.no_reflect else find_tool(opts.spirv_cross, "spirv-cross.exe", required=False)
     if not opts.no_reflect and not spirv_cross:
