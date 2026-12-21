@@ -278,13 +278,12 @@ bool D3D12PointShadows::CreateCubeArrays( bool full, UINT staticSlots, UINT dynS
 		return false;
 	newDyn->SetName( full ? L"PointShadowDynAtlas(D16)" : L"PointShadowDynPlaceholder(D16)" );
 
-	// Per page a one-slice view (clears; a one-slice view also keeps NVIDIA's multi-slice clear bug away), then the
-	// whole array, which the layered caster draws pick pages in through SV_RenderTargetArrayIndex. CPU-only heaps,
-	// consumed at record time, so rewriting them here does not disturb frames still in flight.
+	// One one-slice view per page, for clears and caster draws: no whole-array view, whose binding makes the debug layer
+	// and driver check every page's layout. CPU-only heaps, consumed at record time, so frames in flight are not disturbed.
 	if ( !m_StaticDsvHeap || !m_DynDsvHeap ) {
 		D3D12_DESCRIPTOR_HEAP_DESC hd = {};
 		hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-		hd.NumDescriptors = kMaxPages + 1;
+		hd.NumDescriptors = kMaxPages;
 		if ( FAILED( m_E->m_Rhi->CreateDescriptorHeap( &hd, m_StaticDsvHeap.ReleaseAndGetAddressOf() ) ) ) return false;
 		if ( FAILED( m_E->m_Rhi->CreateDescriptorHeap( &hd, m_DynDsvHeap.ReleaseAndGetAddressOf() ) ) ) return false;
 		m_DsvSize = m_E->m_Rhi->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_DSV );
@@ -298,9 +297,6 @@ bool D3D12PointShadows::CreateCubeArrays( bool full, UINT staticSlots, UINT dynS
 			dsv.Texture2DArray.FirstArraySlice = p;
 			device->CreateDepthStencilView( res, &dsv, PageDsv( heap, p ) );
 		}
-		dsv.Texture2DArray.FirstArraySlice = 0;
-		dsv.Texture2DArray.ArraySize = pages;
-		device->CreateDepthStencilView( res, &dsv, PageDsv( heap, kMaxPages ) );
 	};
 
 	// Texture2DArray SRVs (R16_UNORM): the static one bound as t5, the overlay fetched bindlessly through LightCB's
@@ -381,37 +377,9 @@ void D3D12PointShadows::ClearSlot( D3D12CmdList& cmdList, Rhi::DescriptorHeap* h
 
 void D3D12PointShadows::ClearSlots( D3D12CmdList& cmdList, Rhi::Resource* atlas, Rhi::DescriptorHeap* heap, UINT faceSize,
 	const UINT* slots, UINT count ) const {
+	// Per touched page its one-slice view, so only pages already in DEPTH_WRITE are bound (a whole-array view made the
+	// native ClearBoundDepthStencilView validate untouched SHADER_RESOURCE pages: #1334, a hang on some drivers).
 	if ( !count ) return;
-	const D3D12_CPU_DESCRIPTOR_HANDLE all = PageDsv( heap, kMaxPages );
-	cmdList->OMSetRenderTargets( 0, nullptr, FALSE, &all );
-	if ( !slots ) {   // the whole atlas
-		cmdList->ClearBoundDepthStencil( atlas, all, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0 );
-		return;
-	}
-	if ( !cmdList->CanClearBoundDepthSlices( atlas, all ) ) {
-		ClearSlotsPerPage( cmdList, atlas, heap, faceSize, slots, count );
-		return;
-	}
-	// One box per tile: x/y pick the tile, front/back its page (an array slice of the view).
-	constexpr UINT kBoxes = 96;
-	D3D12_BOX boxes[kBoxes];
-	UINT n = 0;
-	for ( UINT i = 0; i < count; ++i ) {
-		for ( UINT f = 0; f < 6; ++f ) {
-			const FaceTile t = TileOf( slots[i], f, faceSize );
-			boxes[n++] = { t.x, t.y, t.page, t.x + faceSize, t.y + faceSize, t.page + 1 };
-		}
-		if ( n + 6 > kBoxes || i + 1 == count ) {
-			cmdList->ClearBoundDepthStencil( atlas, all, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, n, boxes );
-			n = 0;
-		}
-	}
-}
-
-
-void D3D12PointShadows::ClearSlotsPerPage( D3D12CmdList& cmdList, Rhi::Resource* atlas, Rhi::DescriptorHeap* heap, UINT faceSize,
-	const UINT* slots, UINT count ) const {
-	// Without slice selection a box clears its rect on every slice of the view: bind each page's one-slice view instead.
 	UINT firstPage = UINT_MAX, lastPage = 0;
 	for ( UINT i = 0; i < count; ++i ) {
 		const UINT p = TileOf( slots[i], 0, faceSize ).page;

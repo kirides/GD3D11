@@ -173,18 +173,16 @@ private:
     // --- STATIC (core) cube array. Baked once per light and cached; nothing is ever composited into it, so
     // its depth stays valid for as long as StaticSlot::valid says it does.
     Microsoft::WRL::ComPtr<Rhi::Resource>       m_StaticCube;      // the static atlas pages
-    Microsoft::WRL::ComPtr<Rhi::DescriptorHeap> m_StaticDsvHeap;   // [page] one-slice views, [kMaxPages] the whole array
+    Microsoft::WRL::ComPtr<Rhi::DescriptorHeap> m_StaticDsvHeap;   // [page] one-slice views
     UINT m_DsvSize = 0;
     static constexpr UINT kMaxPages = kStaticPages > kDynPages ? kStaticPages : kDynPages;
-    D3D12_CPU_DESCRIPTOR_HANDLE PageDsv( Rhi::DescriptorHeap* heap, UINT page ) const;   // page = kMaxPages: whole array
+    D3D12_CPU_DESCRIPTOR_HANDLE PageDsv( Rhi::DescriptorHeap* heap, UINT page ) const;
     void ClearSlot( D3D12CmdList& cmdList, Rhi::DescriptorHeap* heap, UINT faceSize, UINT slot ) const;   // its 6 tiles to 1.0
-    // Native async clears: every slot of a phase in one ClearBoundDepthStencil through the whole-array view, so the
-    // GPU need not serialise them. Leaves that view (or, without slice selection, a page view) bound.
+    // Native async clears: each touched page's tiles in one ClearBoundDepthStencil through its one-slice view, so the
+    // GPU need not serialise them. Leaves the last page view bound.
     bool m_BatchedClear = false;
     void ClearSlots( D3D12CmdList& cmdList, Rhi::Resource* atlas, Rhi::DescriptorHeap* heap, UINT faceSize,
         const UINT* slots, UINT count ) const;
-    void ClearSlotsPerPage( D3D12CmdList& cmdList, Rhi::Resource* atlas, Rhi::DescriptorHeap* heap, UINT faceSize,
-        const UINT* slots, UINT count ) const;   // the fallback: each page's tiles through its one-slice view
     UINT m_StaticSrvSlot = UINT_MAX;   // R16_UNORM Texture2DArray SRV over the pages
 
     // --- DYNAMIC overlay cube array: ONLY this frame's moving casters, never a composite. A slot is cleared
