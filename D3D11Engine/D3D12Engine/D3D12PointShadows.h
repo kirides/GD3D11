@@ -156,8 +156,8 @@ private:
     bool m_SplitClear = false;
     D3D12_CPU_DESCRIPTOR_HANDLE SlotDsv( Rhi::DescriptorHeap* heap, UINT slot ) const;
     void ClearSlot( D3D12CmdList& cmdList, Rhi::DescriptorHeap* heap, UINT maxSlots, UINT slot ) const;   // all 6 faces to 1.0
-    // Native async clears: every slot of a phase in one ClearBoundDepthStencil through the whole-array view
-    // (heap [kMax * 7]), so the GPU need not serialise them. Leaves that view bound.
+    // Batch through the whole-array view (heap [kMax * 7]) when the list can select slices.
+    // Otherwise clear just the requested slots using their own views. Rebind the DSV before drawing.
     bool m_BatchedClear = false;
     void ClearSlots( D3D12CmdList& cmdList, Rhi::Resource* cube, Rhi::DescriptorHeap* heap, UINT maxSlots, UINT faceSize,
         const UINT* slots, UINT count ) const;

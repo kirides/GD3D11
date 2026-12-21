@@ -165,7 +165,7 @@ bool D3D12PointShadows::Init() {
 	if ( m_SplitClear )
 		Logging::Inf( "D3D12: point-light shadow cubes are cleared face by face (NVIDIA default; -D3D12POINTSHADOWNOSPLITCLEAR turns it off)." );
 	m_BatchedClear = m_E->m_Rhi->GetCaps().AsyncClears;
-	if ( m_BatchedClear ) Logging::Inf( "D3D12: point-light shadow cubes are cleared in one async clear per pass." );
+	if ( m_BatchedClear ) Logging::Inf( "D3D12: point-light shadow cubes use batched clears when slice selection is available." );
 
 	// The cube arrays (~200 MB) exist only while point-light shadows are on; otherwise tiny placeholders keep the SRVs
 	// valid. SyncCubeArrays() swaps them when the setting changes.
@@ -403,6 +403,13 @@ void D3D12PointShadows::ClearSlots( D3D12CmdList& cmdList, Rhi::Resource* cube, 
 	cmdList->OMSetRenderTargets( 0, nullptr, FALSE, &all );
 	if ( !slots ) {   // the whole array
 		cmdList->ClearBoundDepthStencil( cube, all, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0 );
+		return;
+	}
+	// The initial whole-array clear above can use the legacy path. Until Close(), a placed
+	// array can still take that path here, but only selected slots are in DEPTH_WRITE now.
+	if ( !cmdList->CanClearBoundDepthSlices( cube, all ) ) {
+		cmdList->OMSetRenderTargets( 0, nullptr, FALSE, nullptr );
+		for ( UINT i = 0; i < count; ++i ) ClearSlot( cmdList, heap, maxSlots, slots[i] );
 		return;
 	}
 	// Box front/back pick array slices of the view; NVIDIA gets one box per face (see m_SplitClear).

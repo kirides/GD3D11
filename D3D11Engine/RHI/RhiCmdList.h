@@ -345,6 +345,9 @@ public:
     void ClearBoundRenderTargets( std::initializer_list<BoundRenderTargetClear> clears ) {
         m_List->ClearBoundRenderTargets( static_cast<UINT>( clears.size() ), clears.begin() );
     }
+    bool CanClearBoundDepthSlices( Resource* target, D3D12_CPU_DESCRIPTOR_HANDLE dsv ) const {
+        return m_List->CanClearBoundDepthSlices( target, dsv );
+    }
     void ClearBoundDepthStencil( Resource* target, D3D12_CPU_DESCRIPTOR_HANDLE dsv, D3D12_CLEAR_FLAGS flags, FLOAT depth,
         UINT8 stencil, UINT numRegions = 0, const D3D12_BOX* regions = nullptr ) {
         m_List->ClearBoundDepthStencil( target, dsv, flags, depth, stencil, numRegions, regions );

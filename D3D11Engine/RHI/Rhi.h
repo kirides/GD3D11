@@ -199,8 +199,10 @@ namespace Rhi {
         virtual void ClearBoundRenderTargets( UINT count, const BoundRenderTargetClear* clears ) {
             for ( UINT i = 0; i < count; ++i ) ClearRenderTargetView( clears[i].Rtv, clears[i].Color, 0, nullptr );
         }
-        /** Clears the bound `dsv` (of `target`) as a raster operation where Caps::AsyncClears. A region's front/back
-            selects array slices of the view only with Caps::AsyncClears; otherwise only its rectangle counts. */
+        /** True if a bound clear will honor box front/back for this view right now. The legacy fallback
+            converts boxes to rectangles and cannot restrict an array clear to the requested slices. */
+        virtual bool CanClearBoundDepthSlices( Resource*, D3D12_CPU_DESCRIPTOR_HANDLE ) const { return false; }
+        /** Use CanClearBoundDepthSlices first when a clear depends on array slice selection. */
         virtual void ClearBoundDepthStencil( Resource* target, D3D12_CPU_DESCRIPTOR_HANDLE dsv, D3D12_CLEAR_FLAGS flags,
             FLOAT depth, UINT8 stencil, UINT numRegions, const D3D12_BOX* regions ) {
             (void)target;
