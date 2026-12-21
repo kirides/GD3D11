@@ -57,7 +57,7 @@ struct VS_INPUT
     float4 InstancePrevWorld2 : INSTANCE_PREV_WORLD_MATRIX2;
     float4 InstanceColor : INSTANCE_COLOR;
     float2 InstanceWind : INSTANCE_WINDFLUENCE;
-    uint InstanceWindMetaIndex : INSTANCE_WIND_META_INDEX; // VobInstanceInfo::GP_Slot: bits 0..18 wind metadata index, 19..27 engine light, 31 focused
+    uint InstanceWindMetaIndex : INSTANCE_WIND_META_INDEX; // VobInstanceInfo::GP_Slot: bits 0..15 wind metadata index, 16..18 item shine, 19..27 engine light, 31 focused
 };
 
 #define InstWorld(I)     float3x4((I).InstanceWorld0, (I).InstanceWorld1, (I).InstanceWorld2)
@@ -246,7 +246,7 @@ VS_OUTPUT VSMain( VS_INPUT Input )
     float localMinHeight = minHeight;
     float localMaxHeight = maxHeight;
 #if WIND_META_SRV
-    WindMetaDataEntry meta = WindMetaData[Input.InstanceWindMetaIndex & 0x7FFFFu];   // kGpSlotWindIndexMask
+    WindMetaDataEntry meta = WindMetaData[Input.InstanceWindMetaIndex & 0xFFFFu];   // kGpSlotWindIndexMask
     localMinHeight = meta.minHeight;
     localMaxHeight = meta.maxHeight;
 #endif
@@ -291,7 +291,8 @@ VS_OUTPUT VSMain( VS_INPUT Input )
     // Use UNJITTERED matrices for correct velocity (jitter would cause incorrect motion)
     Output.vCurrClipPos = mul(float4(worldPos, 1.0), frame.M_UnjitteredViewProj);
     Output.vPrevClipPos = mul(float4(prevWorldPos, 1.0), frame.M_PrevViewProj);
-    Output.vTangent = float4(0,0,0,0);
+    // No tangent, so .w is free for the item shine (VobInfo::ItemEnv), read by PS_Diffuse
+    Output.vTangent = float4(0, 0, 0, (Input.InstanceWindMetaIndex >> 16u) & 7u);
 
     return Output;
 }

@@ -45,5 +45,19 @@ public:
     static const zCClassDef* GetStaticClassDef() {
         return reinterpret_cast<const zCClassDef*>(GothicMemoryLocations::zCClassDef::oCItem);
     }
+
+#ifdef BUILD_GOTHIC_2_6_fix
+    static constexpr int kMainFlagMelee = 1 << 1;     // ITM_CAT_NF
+    static constexpr int kSoundMaterialMetal = 2;     // SND_MAT_METAL
+    static constexpr int kSoundMaterialGlass = 5;     // SND_MAT_GLAS
+
+    int GetMainFlag() const {
+        return *reinterpret_cast<int*>(THISPTR_OFFSET( GothicMemoryLocations::oCItem::Offset_MainFlag ));
+    }
+
+    int GetSoundMaterial() const {
+        return *reinterpret_cast<int*>(THISPTR_OFFSET( GothicMemoryLocations::oCItem::Offset_SoundMaterial ));
+    }
+#endif
 };
 

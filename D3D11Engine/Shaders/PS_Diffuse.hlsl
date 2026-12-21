@@ -49,10 +49,18 @@ float3 ApplyDetailTexture( float3 albedo, float2 uv )
 }
 
 // ZenGin's env overlay stage: blended (additive when the alpha is negative), alpha scaled by the object's light.
-float3 ApplyEnvMap( float3 color, float3 nrmVS, float3 geomNrmVS, float3 viewPosVS, float objectLight )
+// Metal and glass items (VS_ExInstancedObj: no tangent, the shine in .w) replace the material's strength.
+float3 ApplyEnvMap( float3 color, float3 nrmVS, float3 geomNrmVS, float3 viewPosVS, float objectLight, float4 tangent )
 {
+	float envAlpha = MaterialEnvAlpha;
+	const uint item = dot( tangent.xyz, tangent.xyz ) < 0.25f ? (uint)( max( tangent.w, 0.0f ) + 0.5f ) : 0u;
+	if ( item != 0u && MaterialItemEnv.x != 0.0f )
+	{
+		envAlpha = MaterialItemEnv.x * ( ( item & 3u ) == 2u ? ZENGIN_ITEM_ENV_METAL : ZENGIN_ITEM_ENV_GLASS );
+		if ( item & 4u ) objectLight = MaterialItemEnv.y;
+	}
 	[branch]
-	if ( MaterialEnvAlpha != 0.0f )
+	if ( envAlpha != 0.0f )
 	{
 		// ZenGin's own texture follows the vertex normal
 		float3 r = reflect( normalize( viewPosVS ), normalize( MaterialEnvSphere > 0.5f ? geomNrmVS : nrmVS ) );
@@ -60,8 +68,8 @@ float3 ApplyEnvMap( float3 color, float3 nrmVS, float3 geomNrmVS, float3 viewPos
 		float4 env = MaterialEnvSphere > 0.5f
 			? TX_EnvTexture.Sample( SS_Linear, MaterialEnvSphere > 1.5f ? ZenGinWaterEnvUv( rWS ) : ZenGinEnvUv( r ) )
 			: float4( TX_ReflectionCube.Sample( SS_Linear, rWS ).rgb, 1.0f );
-		float a = saturate( abs( MaterialEnvAlpha ) * objectLight ) * env.a;
-		color = MaterialEnvAlpha < 0.0f ? color + env.rgb * a : lerp( color, env.rgb, a );
+		float a = saturate( abs( envAlpha ) * objectLight ) * env.a;
+		color = envAlpha < 0.0f ? color + env.rgb * a : lerp( color, env.rgb, a );
 	}
 	return color;
 }
@@ -228,7 +236,7 @@ FORWARD_PLUS_PS_OUTPUT PSMain( PS_INPUT Input )
 		litPixel += FP_ComputePointLighting(wsPosition, vsPosition, nrm, color.rgb, specIntensity, specPower, Input.vPosition.xy, farFieldWeight);
 	}
 	litPixel += color.rgb * Input.vFarField.rgb * farFieldWeight;
-	litPixel = ApplyEnvMap(litPixel, nrm, Input.vNormalVS, vsPosition, Input.vDiffuse.x);
+	litPixel = ApplyEnvMap(litPixel, nrm, Input.vNormalVS, vsPosition, Input.vDiffuse.x, Input.vTangent);
 
 	float focusBrightness = 1.0f + step(1.5f, Input.vDiffuse.w);
 #if ALPHATEST == 1
@@ -294,7 +302,7 @@ DEFERRED_PS_OUTPUT PSMain( PS_INPUT Input ) : SV_TARGET
 	ApplyMaterialLayer(Input.vTexcoord, Input.vNormalVS, Input.vViewPosition, Input.vTangent, color.rgb, nrm);
 	color.rgb = ApplyDetailTexture(color.rgb, Input.vTexcoord);
 	// The G-buffer has no room for an unlit term, so the env stage joins the albedo and gets lit with it.
-	color.rgb = ApplyEnvMap(color.rgb, nrm, Input.vNormalVS, Input.vViewPosition, Input.vDiffuse.x);
+	color.rgb = ApplyEnvMap(color.rgb, nrm, Input.vNormalVS, Input.vViewPosition, Input.vDiffuse.x, Input.vTangent);
 
 	const bool ignoreSun = Input.vDiffuse.w < -0.5f;   // VS_ExPacked: an ignoreSunLight world poly
 	float rawSpecIntensity = ignoreSun ? 0.0f : MI_SpecularIntensity * fx.r; // fix negative specular intensity here.

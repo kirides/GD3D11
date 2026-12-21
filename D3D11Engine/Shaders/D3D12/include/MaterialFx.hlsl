@@ -14,11 +14,11 @@ static const uint kDiffuseSlotMask = 0x0000FFFFu;
 struct MaterialFxEntry
 {
     float2 Scroll;
-    float  EnvStrength;   // < 0: additive
+    float  EnvStrength;   // < 0: additive; entry 0: an item's light inside a room (ApplyItemEnv)
     float  DetailScale;   // 0 = no detail texture
     uint   DetailSlot;
     uint   EnvCubeSlot;   // entry 0: the reflection cube, 0xFFFFFFFF = env mapping off
-    float  EnvGlobal;     // entry 0: sky-fog luma * user strength * time-of-day light
+    float  EnvGlobal;     // entry 0: sky-fog luma * user strength * time-of-day light; else the ApplyItemEnv factor
     float  WaveTimeMs;    // entry 0: this frame's wave clock
     float4 Wave;          // { amplitude (0 = none), grid, time scale, wall }; entry 0: .x = last frame's clock,
                           // .y = 1 when static VOBs wave too (ObjectMaterialWaves)
@@ -234,6 +234,23 @@ float3 ApplyEnvMap( float3 rgb, float3 N, float3 geomN, float3 V, float3 rDx, fl
         }
     }
     return rgb;
+}
+
+/** Metal and glass items (GP_Slot bits 16..18, VobInfo::ItemEnv) shine whatever their material says (oCItem::Render). */
+void ApplyItemEnv( uint gpSlot, inout MaterialFxEntry fx, inout float objectLight )
+{
+    const uint item = ( gpSlot >> 16u ) & 7u;
+    [branch]
+    if ( item != 0u && fx.EnvGlobal != 0.0 )
+    {
+        fx.EnvStrength = fx.EnvGlobal * ( ( item & 3u ) == 2u ? ZENGIN_ITEM_ENV_METAL : ZENGIN_ITEM_ENV_GLASS );
+        [branch]
+        if ( item & 4u )
+        {
+            StructuredBuffer<MaterialFxEntry> table = GD_HEAP( kMaterialFxTableSlot );
+            objectLight = table[0].EnvStrength;
+        }
+    }
 }
 
 // Mip feedback (D3D12MipFeedback.h): the texture size, as log2 + 1, at which one texel would cover one pixel, maxed per

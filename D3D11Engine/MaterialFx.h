@@ -20,11 +20,11 @@ namespace MaterialFx {
     // Mirrors Shaders/D3D12/include/MaterialFx.hlsl. Entry 0 carries the frame globals instead.
     struct Entry {
         float ScrollU, ScrollV;
-        float EnvStrength;      // < 0: additive (water)
+        float EnvStrength;      // < 0: additive (water); entry 0: GothicAPI::GetRoomEnvLight
         float DetailScale;      // 0 = no detail texture
         uint32_t DetailSlot;
         uint32_t EnvCubeSlot;   // entry 0: the reflection cube, 0xFFFFFFFF = env mapping off
-        float EnvGlobal;        // entry 0: GetObjectEnvGlobal
+        float EnvGlobal;        // entry 0: GetObjectEnvGlobal; else GetItemEnvFactor
         float WaveTimeMs;       // entry 0: this frame's wave clock
         float Wave[4];          // see GetWave; entry 0: [0] = the previous frame's wave clock, [1] = 1 when objects wave too
         // Blend layer (MaterialLayers: system\GD3D11\Materials\<material name>.json), all 0 without one
@@ -52,6 +52,13 @@ namespace MaterialFx {
 
     /** The env overlay strength of an object material, negative when additive; 0 without env mapping or with it off. */
     float GetEnvStrength( zCMaterial* mat );
+
+    /** Registers a material of a metal or glass item (VobInfo::UpdateItemEnv), so it gets a table slot. */
+    void AddItemMaterial( zCMaterial* mat );
+
+    /** How much of an item's env strength (VobInfo::ItemEnv) this material of it takes, by material group as in
+        oCItem::Render; negative when additive, 0 for materials of no such item or with env mapping off. */
+    float GetItemEnvFactor( zCMaterial* mat );
 
     /** Sky-fog luma times the user strength, 0 with env mapping off: ZenGin's stage alpha is strength * this. */
     float GetEnvGlobal();

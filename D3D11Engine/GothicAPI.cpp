@@ -1240,14 +1240,16 @@ float GothicAPI::GetSkyPolyLight() {
     return std::clamp( ( 0.299f * c.x + 0.587f * c.y + 0.114f * c.z ) * ( 1.0f / 255.0f ), 0.0f, 1.0f );
 }
 
+float GothicAPI::GetRoomEnvLight() {
+    constexpr float kRoomLight = 100.0f / 255.0f;   // a mid-lit room
+    return kRoomLight * GetSkyLightIntensity( true ) / std::max( GetSkyLightIntensity( false ) * GetSkyPolyLight(), 1e-3f );
+}
+
 float GothicAPI::GetVobEnvLight( zCVob* vob ) {
     zCPolygon* ground = vob ? vob->GetGroundPoly() : nullptr;
     if ( !ground ) return 160.0f / 255.0f;   // zCVob::CalcStaticLight's neutral value
-    if ( vob->IsIndoorVob() || ground->GetLightmap() ) {
-        // GetLightStatAtPos would sample the lightmap, whose texture is never loaded here: a mid-lit room instead
-        constexpr float kRoomLight = 100.0f / 255.0f;
-        return kRoomLight * GetSkyLightIntensity( true ) / std::max( GetSkyLightIntensity( false ) * GetSkyPolyLight(), 1e-3f );
-    }
+    // GetLightStatAtPos would sample the lightmap, whose texture is never loaded here
+    if ( vob->IsIndoorVob() || ground->GetLightmap() ) return GetRoomEnvLight();
     float3 pos = vob->GetPositionWorld();
     const float3 c = ground->GetLightStatAtPos( pos );
     return std::clamp( ( 0.114f * c.x + 0.587f * c.y + 0.299f * c.z ) * ( 1.0f / 255.0f ), 0.0f, 1.0f );
@@ -5366,7 +5368,7 @@ void GothicAPI::CollectVisibleVobs(
             vii.GP_Slot |= playerFocusVob == it->Vob ? 1 << 31 : 0;
             // Bit 30: StaticVob flag, read by the D3D12 point-shadow static-VOB gather (CPU-only, no shader use).
             vii.GP_Slot |= it->Vob->GetFlags().StaticVob ? 1u << 30 : 0;
-            vii.GP_Slot |= GpSlotEngineLightBits( it->EngineLight );
+            vii.GP_Slot |= GpSlotEngineLightBits( it->EngineLight ) | ( DWORD( it->ItemEnv ) << kGpSlotItemEnvShift );
 
             zTAnimationMode aniMode = it->Vob->GetVisualAniMode();
             if ( aniMode != zVISUAL_ANIMODE_NONE ) {
@@ -6104,6 +6106,7 @@ void GothicAPI::BuildBspVobMapCacheHelper( zCBspBase* base ) {
             if ( vit != State->VobMap.end() ) {
                 VobInfo* v = vit->second;
                 if ( v ) {
+                    if ( v->ParentBSPNodes.empty() ) v->UpdateItemEnv();   // the ground poly may be newer than OnAddVob
                     float vobSmallSize = Engine::GAPI->GetRendererState().RendererSettings.SmallVobSize;
 
                     // Position is read straight off the zCVob rather than from VobInfo::LastRenderPosition:

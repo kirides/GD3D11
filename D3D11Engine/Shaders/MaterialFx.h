@@ -13,6 +13,7 @@ cbuffer MaterialFx : register( b12 )
 	float  MaterialFxPad;
 	float4 MaterialLayerParams;      // blend layer: { uv scale, mask uv scale, contrast, mask channel } (include/MaterialLayer.h)
 	uint4  MaterialLayerFlags;       // { layer t24, mask t25, layer normal map t26, 0 }, 0 = absent
+	float4 MaterialItemEnv;          // metal and glass items: { env alpha at strength 1, < 0 additive; light inside a room; 0; 0 }
 };
 
 #include "include/WaterVertexWaves.hlsl"

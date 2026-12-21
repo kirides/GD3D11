@@ -9,6 +9,9 @@
 #include "BaseGraphicsEngine.h"
 #include "zCVob.h"
 #include "zCMaterial.h"
+#include "zCProgMeshProto.h"
+#include "oCVisFX.h"
+#include "MaterialFx.h"
 #include "zCTexture.h"
 #include "D3D11_Helpers.h"
 #include "SharedVisualRegistry.h"
@@ -93,6 +96,26 @@ void VobInfo::UpdateState() {
         // Get the color of the first found feature of the ground poly
         GroundColor = Vob->GetGroundPoly() ? Vob->GetGroundPoly()->getFeatures()[0]->lightStatic : 0xFFFFFFFF;
     }
+    UpdateItemEnv();
+}
+
+void VobInfo::UpdateItemEnv() {
+    ItemEnv = 0;
+#ifdef BUILD_GOTHIC_2_6_fix
+    if ( Vob->GetVobType() != zVOB_TYPE_ITEM ) return;
+    const oCItem* item = Vob->As<oCItem>();
+    if ( !item || item->GetMainFlag() == oCItem::kMainFlagMelee ) return;
+    const int material = item->GetSoundMaterial();
+    if ( material != oCItem::kSoundMaterialMetal && material != oCItem::kSoundMaterialGlass ) return;
+
+    // As ZenGin, plain meshes only (no morph meshes)
+    zCVisual* visual = Vob->GetVisual();
+    if ( !visual || strcmp( reinterpret_cast<zCObject*>(visual)->_GetClassDef()->className.ToChar(), "zCProgMeshProto" ) != 0 ) return;
+    zCProgMeshProto* mesh = static_cast<zCProgMeshProto*>(visual);
+    for ( int i = 0; i < mesh->GetNumSubmeshes(); ++i ) MaterialFx::AddItemMaterial( mesh->GetSubmesh( i )->Material );
+
+    ItemEnv = ( material == oCItem::kSoundMaterialMetal ? kItemEnvMetal : kItemEnvGlass ) | ( Vob->IsIndoorVob() ? kItemEnvRoom : 0 );
+#endif
 }
 
 VobInfo::EngineLightStats VobInfo::s_EngineLightStats;

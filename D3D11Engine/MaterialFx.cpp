@@ -17,6 +17,7 @@ namespace {
     uint32_t g_HighestSlot = 0;
     bool g_OverflowLogged = false;
     bool g_HasEnvObjects = false;
+    std::unordered_set<zCMaterial*> g_ItemMaterials;   // AddItemMaterial
 
     // Lock order: g_Mutex before g_BorderMutex
     std::mutex g_BorderMutex;
@@ -25,9 +26,25 @@ namespace {
     std::vector<uint32_t> g_WorldWaveSources;
     uint32_t g_WorldWaveSourcesVersion = 0;
 
+    bool IsItemMaterial( zCMaterial* mat ) {
+        std::lock_guard lock( g_Mutex );
+        return g_ItemMaterials.contains( mat );
+    }
+
+    float ItemEnvFactor( zCMaterial* mat ) {
+        if ( !Engine::GAPI->GetRendererState().RendererSettings.EnvMapping ) return 0.0f;
+        switch ( mat->GetMatGroup() ) {
+        case zMAT_GROUP_WOOD:  return 0.2f;
+        case zMAT_GROUP_EARTH: return 0.5f;
+        case zMAT_GROUP_STONE: return 0.6f;
+        case zMAT_GROUP_WATER: return -1.0f;
+        default:               return 1.0f;
+        }
+    }
+
     bool HasStage( zCMaterial* mat ) {
         return mat->HasTexAniMap() || ( mat->GetEnvMapEnabled() && mat->GetEnvMapStrength() > 0.0f ) || mat->GetDetailTexture()
-            || MaterialFx::HasVertexMotion( mat ) || MaterialLayers::Has( mat );
+            || MaterialFx::HasVertexMotion( mat ) || MaterialLayers::Has( mat ) || IsItemMaterial( mat );
     }
 
     size_t g_WaveFrame = SIZE_MAX;
@@ -67,6 +84,16 @@ float MaterialFx::GetEnvStrength( zCMaterial* mat ) {
     if ( !mat || !Engine::GAPI->GetRendererState().RendererSettings.EnvMapping || !mat->GetEnvMapEnabled() ) return 0.0f;
     const float strength = std::max( mat->GetEnvMapStrength(), 0.0f );
     return mat->GetMatGroup() == zMAT_GROUP_WATER ? -strength : strength;   // ZenGin adds the water env stage
+}
+
+void MaterialFx::AddItemMaterial( zCMaterial* mat ) {
+    if ( !mat ) return;
+    std::lock_guard lock( g_Mutex );
+    g_ItemMaterials.insert( mat );
+}
+
+float MaterialFx::GetItemEnvFactor( zCMaterial* mat ) {
+    return mat && IsItemMaterial( mat ) ? ItemEnvFactor( mat ) : 0.0f;
 }
 
 float MaterialFx::GetEnvGlobal() {
@@ -205,6 +232,7 @@ bool MaterialFx::FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot,
     table[0] = {};
     table[0].EnvCubeSlot = envGlobal > 0.0f ? envCubeSlot : 0xFFFFFFFFu;
     table[0].EnvGlobal = envGlobal;
+    table[0].EnvStrength = envGlobal > 0.0f ? Engine::GAPI->GetRoomEnvLight() : 0.0f;
     table[0].LayerDiffuse = table[0].LayerMask = 0xFFFFFFFFu;
     if ( envGlobal > 0.0f ) {
         if ( zCTexture* env = GetEnvTexture( false ) ) table[0].LayerDiffuse = resolveTexture( env ).Diffuse;
@@ -223,7 +251,8 @@ bool MaterialFx::FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot,
         float2 offset;
         if ( GetOffset( mat, offset ) ) { e.ScrollU = offset.x; e.ScrollV = offset.y; }
         e.EnvStrength = GetEnvStrength( mat );
-        g_HasEnvObjects |= e.EnvStrength > 0.0f;
+        if ( g_ItemMaterials.contains( mat ) ) e.EnvGlobal = ItemEnvFactor( mat );
+        g_HasEnvObjects |= e.EnvStrength > 0.0f || e.EnvGlobal > 0.0f;
         float scale;
         if ( zCTexture* detail = GetDetailTexture( mat, scale ) ) {
             e.DetailSlot = resolveTexture( detail ).Diffuse;
@@ -269,6 +298,7 @@ bool MaterialFx::FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot,
 void MaterialFx::OnMaterialDeleted( zCMaterial* mat ) {
     MaterialLayers::OnMaterialDeleted( mat );
     std::lock_guard lock( g_Mutex );
+    g_ItemMaterials.erase( mat );
     if ( auto it = g_MaterialSlot.find( mat ); it != g_MaterialSlot.end() ) {
         g_SlotMaterial[it->second] = nullptr;
         g_MaterialSlot.erase( it );

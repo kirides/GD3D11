@@ -153,7 +153,7 @@ float4 PSResolveVob( VS_RESOLVE_OUT input ) : SV_Target
     i.wpos = VisBary3( b, wpos[0], wpos[1], wpos[2] );
     i.wnrm = VisBary3( b, wnrm[0], wnrm[1], wnrm[2] );
     i.fogDist = dot( b, float3( distance( wpos[0], CamPosWS ), distance( wpos[1], CamPosWS ), distance( wpos[2], CamPosWS ) ) );
-    i.focus = ( inst.gpSlot >> 31u ) ? 2.0f : 0.0f;
+    i.gpSlot = inst.gpSlot;
     i.light = EngineLightScale( inst.gpSlot );
 
     // The scroll ShadeVob adds is a constant: the gradients of the raw uv are those of the scrolled one.

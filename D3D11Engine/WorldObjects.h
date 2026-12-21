@@ -548,6 +548,12 @@ struct VobInfo : public BaseVobInfo {
     uint8_t EngineLight = 255;
     /** Recomputes EngineLight (main thread: traces rays for indoor movers). */
     void UpdateEngineLight();
+    /** The env overlay oCItem::Render puts on metal and glass items lying in the world, whatever their materials say:
+        0 = none, else one of the two kinds, plus kItemEnvRoom on lightmapped ground (GP_Slot bits 16..18). */
+    static constexpr uint8_t kItemEnvGlass = 1, kItemEnvMetal = 2, kItemEnvRoom = 4;
+    uint8_t ItemEnv = 0;
+    /** Recomputes ItemEnv and registers the item's materials with MaterialFx. Main thread. */
+    void UpdateItemEnv();
     /** UpdateEngineLight totals since the last reset (main thread), for the world-load log line. */
     struct EngineLightStats { size_t Sampled = 0, Limited = 0, Black = 0; double Seconds = 0.0; };
     static EngineLightStats s_EngineLightStats;

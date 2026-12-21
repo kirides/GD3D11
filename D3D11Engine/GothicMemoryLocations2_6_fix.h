@@ -913,6 +913,8 @@ struct GothicMemoryLocations {
         static const unsigned int RenderItemPlaceCamera = 0x00713800;
         static const unsigned int RotateForInventory = 0x00712F10;
         static const unsigned int RotateInInventory = 0x007132E0;
+        static const unsigned int Offset_MainFlag = 0x154;
+        static const unsigned int Offset_SoundMaterial = 0x260;
     };
 
     class VobTypes // vftables

@@ -392,7 +392,8 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
 
     CheckRow( "Environment Mapping", &settings.EnvMapping,
         "The reflective overlay Gothic draws on metal, ice and other materials flagged\n"
-        "environmentalMapping. Metal Reflections picks what it shows." );
+        "environmentalMapping, and on metal and glass items lying in the world.\n"
+        "Metal Reflections picks what it shows." );
     ImGui::BeginDisabled( !settings.EnvMapping );
     SliderFloatRow( "Environment Map Strength", "##EnvMappingStrength", &settings.EnvMappingStrength, 0.0f, 2.0f );
     {

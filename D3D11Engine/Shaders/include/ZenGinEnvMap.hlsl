@@ -3,6 +3,10 @@
 #ifndef ZENGIN_ENV_MAP_HLSL
 #define ZENGIN_ENV_MAP_HLSL
 
+// oCItem::Render: the env strength of metal and glass items, before the material group's factor
+#define ZENGIN_ITEM_ENV_METAL 0.8f
+#define ZENGIN_ITEM_ENV_GLASS 0.4f
+
 // zSHD_TCMOD_ENVIRONMENT. The matrix's (0.5, 0.5) row meets the vector's z, so this is not the usual sphere map.
 float2 ZenGinEnvUv( float3 reflView )
 {

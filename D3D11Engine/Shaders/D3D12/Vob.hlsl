@@ -112,11 +112,11 @@ struct VS_IN
     // VobInstanceInfo::{windStrenth, canBeAffectedByPlayer} (@132/@136) — 0 for non-wind-flagged vobs, so the
     // branches below are no-ops for ordinary instances (matches D3D11's per-instance InstanceWind.x/y > 0 gate).
     float2   iwind    : INSTANCE_WINDFLUENCE;
-    // VobInstanceInfo::GP_Slot (@140) — bit 31 is the focus-highlight flag, bits 19..27 the engine light (below).
+    // VobInstanceInfo::GP_Slot (@140) — bit 31 is the focus-highlight flag, bits 19..27 the engine light (below), 16..18 the item shine.
     uint     igpslot  : INSTANCE_GP_SLOT;
 };
 // light: the original renderer's ambient level for this vob (EngineLightScale); scales everything but point lights.
-struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; float3 wpos : TEXCOORD3; float3 wnrm : TEXCOORD4; float focus : TEXCOORD5; float light : TEXCOORD6; VOB_CMD_LIT_VARYING };
+struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; float3 wpos : TEXCOORD3; float3 wnrm : TEXCOORD4; nointerpolation uint gpSlot : TEXCOORD5; float light : TEXCOORD6; VOB_CMD_LIT_VARYING };
 
 // GP_Slot bits 19..27 (kGpSlotEngineLightFlag in ConstantBufferStructs.h): the ambient of an indoor mover the DX7
 // renderer took from its own static-light sample, 0 where no static light reaches it (the Adanos temple trap plates).
@@ -159,7 +159,7 @@ VS_OUT VSMain( VS_ENTRY_IN e )
     o.wpos = worldPos;
     o.wnrm = mul( (float3x3)i.iworld, ApplyVobWindNormal( i.pos, i.nrm, i.iwind, i.iworld, WindGlobalTime ) );
     o.fogDist = distance(worldPos, CamPosWS);
-    o.focus = ( i.igpslot >> 31u ) ? 2.0f : 0.0f;
+    o.gpSlot = i.igpslot;
     o.light = EngineLightScale( i.igpslot );
     VOB_CMD_LIT_VS_STORE( o );
     return o;
@@ -204,7 +204,7 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
         float3 ssrFresnel = PBR_FresnelSchlick( saturate( dot( N, V ) ), ssrF0 );
         rgb += ssrColor * ssrConfidence * ssrFresnel * i.light;
     }
-    rgb *= 1.0f + step( 1.5f, i.focus );   // focus highlight
+    rgb *= ( i.gpSlot >> 31u ) ? 2.0f : 1.0f;   // focus highlight
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
     rgb = lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f );
     return float4( rgb, GiBounceWeight( rgb, f ) );   // alpha: what SSGI may bounce (no static lights)
@@ -282,7 +282,7 @@ VS_OUT VSMainAttach( VS_ENTRY_IN e )
     o.wpos = worldPos;
     o.wnrm = mul( (float3x3)i.iworld, i.nrm );
     o.fogDist = distance(worldPos, CamPosWS);
-    o.focus = ( i.igpslot >> 31u ) ? 2.0f : 0.0f;
+    o.gpSlot = i.igpslot;
     o.light = 1.0;
     VOB_CMD_LIT_VS_STORE( o );
     return o;
@@ -316,7 +316,9 @@ SurfGrad VobQuadGrad( VS_OUT i )
 // and defines SHADE_VOB_NO_CLIP: its pixels passed the prepass's alpha test already.
 float4 ShadeVob( VS_OUT i, SurfGrad g )
 {
-    const MaterialFxEntry fx = LoadMaterialFx( MatDiffuseIndex );
+    MaterialFxEntry fx = LoadMaterialFx( MatDiffuseIndex );
+    float envLight = i.col.g;
+    ApplyItemEnv( i.gpSlot, fx, envLight );
     i.uv += fx.Scroll;
 #if VIS_MATERIAL_LOOP
     const MaterialTexels mt = FetchMaterialTexels( i.uv, g, true );
@@ -387,8 +389,8 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     if ( MetalStrength > 0.0 && fx.EnvStrength > 0.0 )
         rgb = ApplyMetalReflection( rgb, i.wpos, N, geomN, V, albedo, fx.EnvStrength, i.col.g, orm.r * ssao );
     else
-        rgb = ApplyEnvMap( rgb, N, geomN, V, rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, i.col.g, smp );
-    rgb *= 1.0f + step( 1.5f, i.focus );   // focus highlight
+        rgb = ApplyEnvMap( rgb, N, geomN, V, rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, envLight, smp );
+    rgb *= ( i.gpSlot >> 31u ) ? 2.0f : 1.0f;   // focus highlight
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
     rgb = lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f );
     return float4( rgb, GiBounceWeight( rgb, f ) );   // alpha: what SSGI may bounce (no static lights)
@@ -422,7 +424,9 @@ float4 PSMainBindless( VS_OUT i ) : SV_TARGET
 // Self-fogs by its own position (drawn after the fog pass): BLEND fades to the fog colour, ADD toward black.
 float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
 {
-    const MaterialFxEntry fx = LoadMaterialFx( MatDiffuseIndex );
+    MaterialFxEntry fx = LoadMaterialFx( MatDiffuseIndex );
+    float envLight = i.col.g;
+    ApplyItemEnv( i.gpSlot, fx, envLight );
     i.uv += fx.Scroll;
     const SurfGrad g = SurfGradFromQuad( i.uv, i.wpos );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
@@ -445,7 +449,7 @@ float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
     rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b );
     float3 rDx, rDy;
     ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
-    rgb = ApplyEnvMap( rgb, N, geomN, normalize( CamPosWS - i.wpos ), rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, i.col.g, smp );
+    rgb = ApplyEnvMap( rgb, N, geomN, normalize( CamPosWS - i.wpos ), rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, envLight, smp );
     // ZenGin blend alpha = material color alpha x texture alpha; i.col is ground light, not an alpha.
     float a = t.a * MatAlpha;
     const uint frameIndex = ( TransparencyFrameAdd & 0x7FFFFFFFu ) - 1u;   // 0 wraps to 0xFFFFFFFF = none

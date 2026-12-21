@@ -2573,10 +2573,15 @@ void D3D11GraphicsEngine::BindMaterialFx( zCMaterial* mat, bool objectFx ) {
 
     ID3D11ShaderResourceView* detailSrv = nullptr;
     if ( objectFx && mat ) {
-        if ( const float strength = MaterialFx::GetEnvStrength( mat ); strength != 0.0f && ReflectionCube ) {
-            cb.EnvAlpha = strength * MaterialFx::GetObjectEnvGlobal();
-            if ( ID3D11ShaderResourceView* env = EnvTextureSrv( strength < 0.0f ) ) {
-                cb.EnvSphere = strength < 0.0f ? 2.0f : 1.0f;
+        const float strength = MaterialFx::GetEnvStrength( mat );
+        const float itemFactor = MaterialFx::GetItemEnvFactor( mat );
+        if ( ( strength != 0.0f || itemFactor != 0.0f ) && ReflectionCube ) {
+            const float envGlobal = MaterialFx::GetObjectEnvGlobal();
+            const bool water = strength < 0.0f || itemFactor < 0.0f;
+            cb.EnvAlpha = strength * envGlobal;
+            if ( itemFactor != 0.0f ) cb.ItemEnv = XMFLOAT4( itemFactor * envGlobal, Engine::GAPI->GetRoomEnvLight(), 0.0f, 0.0f );
+            if ( ID3D11ShaderResourceView* env = EnvTextureSrv( water ) ) {
+                cb.EnvSphere = water ? 2.0f : 1.0f;
                 GetContext()->PSSetShaderResources( kEnvTextureSlot, 1, &env );
             }
             XMFLOAT4X4 invView;
@@ -2622,7 +2627,7 @@ void D3D11GraphicsEngine::BindMaterialFx( zCMaterial* mat, bool objectFx ) {
     if ( layerSrv[0] && memcmp( layerSrv, m_MaterialFxLayerBound, sizeof( layerSrv ) ) != 0 )
         GetContext()->PSSetShaderResources( kMaterialLayerSlot, 3, layerSrv );
     if ( layerSrv[0] ) std::memcpy( m_MaterialFxLayerBound, layerSrv, sizeof( layerSrv ) );
-    if ( cb.EnvAlpha != 0.0f ) GetContext()->PSSetShaderResources( kReflectionCubeSlot, 1, ReflectionCube.GetAddressOf() );
+    if ( cb.EnvAlpha != 0.0f || cb.ItemEnv.x != 0.0f ) GetContext()->PSSetShaderResources( kReflectionCubeSlot, 1, ReflectionCube.GetAddressOf() );
 
     const MaterialFxCB zero = {};
     if ( memcmp( &cb, &zero, sizeof( cb ) ) == 0 ) {

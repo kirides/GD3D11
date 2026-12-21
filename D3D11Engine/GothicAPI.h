@@ -783,6 +783,8 @@ public:
     /** The light ZenGin scales a vob's env overlay by, relative to MaterialFx::GetObjectEnvGlobal: its ground's static
         light, or inside a room a fixed light and the indoor strength. Without dynamic lights. */
     float GetVobEnvLight( zCVob* vob );
+    /** GetVobEnvLight's value inside a room. */
+    float GetRoomEnvLight();
 
     /** Day/night brightness (kNightFactor..1.0) for the alpha-blended world surfaces that are drawn
         unlit over static, baked-daylight vertex colors. Exactly 1.0 while the sun is up. */
