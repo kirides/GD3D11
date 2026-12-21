@@ -3772,6 +3772,9 @@ void D3D12GraphicsEngine::GetBackbufferData( bool thumbnail, byte** data, INT2& 
     // ResolveSceneToBackBuffer normally left the scene color in PIXEL_SHADER_RESOURCE already.
     TransitionSceneColor( m_CmdList, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
     m_CmdList->OMSetRenderTargets( 1, &captureRtv, FALSE, nullptr );
+    // The draw covers every pixel, but a NOT_ZEROED RT must see a Clear/Discard first (debug layer #1422).
+    const FLOAT captureClear[4] = {};
+    m_CmdList->ClearRenderTargetView( captureRtv, captureClear, 0, nullptr );
     const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( buffersize.x ), static_cast<float>( buffersize.y ), 0.0f, 1.0f };
     const D3D12_RECT     sc = { 0, 0, buffersize.x, buffersize.y };
     m_CmdList->RSSetViewports( 1, &vp );
