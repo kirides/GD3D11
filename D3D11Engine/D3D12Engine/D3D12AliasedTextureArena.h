@@ -37,6 +37,9 @@ public:
     // headroom; overflow just means a slot's resource creation fails and that pass' output is skipped,
     // exactly like today's DoF/Motion resource-creation-failure paths.
     static constexpr UINT64 kArenaCapacityBytes = 256ull * 1024 * 1024;
+    // The cap is reached in heaps of this size, created as names first need them: the transient set is ~20 MB at
+    // 1440p, so one fixed 256 MB heap left most of it unused (GD3D11_vkmem / the reservation log show it).
+    static constexpr UINT64 kChunkBytes = 32ull * 1024 * 1024;
     // RTV heap sized like D3D12TexturePool's — a handful of transient targets per graph in practice.
     static constexpr UINT kMaxSlots = 64;
 
@@ -100,7 +103,11 @@ private:
 
     Rhi::Device* m_Device = nullptr;
     D3D12GraphicsEngine* m_Engine = nullptr;
-    Microsoft::WRL::ComPtr<Rhi::Heap> m_Heap;
+    // Offsets are virtual: chunk i covers [Base, Base + Size). A name never straddles two chunks.
+    struct Chunk { Microsoft::WRL::ComPtr<Rhi::Heap> Heap; UINT64 Base = 0, Size = 0; };
+    std::vector<Chunk> m_Chunks;
+    const Chunk* ChunkAt( UINT64 offset ) const;
+    bool AddChunk( UINT64 minSize );
     D3D12PooledDescriptorHeap m_RtvHeap;
 
     std::vector<std::unique_ptr<Slot>> m_Slots;

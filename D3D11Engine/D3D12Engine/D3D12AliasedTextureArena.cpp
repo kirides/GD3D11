@@ -31,8 +31,18 @@ bool D3D12AliasedTextureArena::Attach( D3D12GraphicsEngine& engine, bool aliasin
         return m_RtvHeap.Init( engine.GetRhi(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kMaxSlots, L"D3D12AliasedTextureArena_RTV" );
     }
 
+    // The first chunk now, so a device that can't place render targets at all still falls back at Attach.
+    if ( !AddChunk( kChunkBytes ) ) return false;
+    return m_RtvHeap.Init( engine.GetRhi(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kMaxSlots, L"D3D12AliasedTextureArena_RTV" );
+}
+
+bool D3D12AliasedTextureArena::AddChunk( UINT64 minSize ) {
+    const UINT64 base = m_Chunks.empty() ? 0 : m_Chunks.back().Base + m_Chunks.back().Size;
+    const UINT64 size = std::max( kChunkBytes, ( minSize + kChunkBytes - 1 ) / kChunkBytes * kChunkBytes );
+    if ( base + size > kArenaCapacityBytes ) return false;
+
     D3D12_HEAP_DESC heapDesc = {};
-    heapDesc.SizeInBytes = kArenaCapacityBytes;
+    heapDesc.SizeInBytes = size;
     heapDesc.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
     // RT/DS-category textures only: every transient graph texture carries ALLOW_RENDER_TARGET, so this
     // is the correct (and, on a resource-heap-tier-1 device, the ONLY legal) category for a heap they
@@ -41,13 +51,23 @@ bool D3D12AliasedTextureArena::Attach( D3D12GraphicsEngine& engine, bool aliasin
     heapDesc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES;
     heapDesc.Alignment = D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT;
 
-    if ( FAILED( m_Device->CreateHeap( &heapDesc, m_Heap.ReleaseAndGetAddressOf() ) ) ) {
-        Logging::Wrn( "D3D12AliasedTextureArena: failed to create the {} MB aliasing heap.", ( kArenaCapacityBytes / ( 1024 * 1024 ) ) );
+    Chunk chunk;
+    if ( FAILED( m_Device->CreateHeap( &heapDesc, chunk.Heap.ReleaseAndGetAddressOf() ) ) ) {
+        Logging::Wrn( "D3D12AliasedTextureArena: failed to create a {} MB aliasing heap.", size >> 20 );
         return false;
     }
-    m_Heap->SetName( L"D3D12RenderGraph_AliasArena" );
+    chunk.Heap->SetName( L"D3D12RenderGraph_AliasArena" );
+    chunk.Base = base;
+    chunk.Size = size;
+    m_Chunks.push_back( std::move( chunk ) );
+    Logging::Inf( "D3D12AliasedTextureArena: heap {} of {} MB ({} MB in all).", m_Chunks.size(), size >> 20, ( base + size ) >> 20 );
+    return true;
+}
 
-    return m_RtvHeap.Init( engine.GetRhi(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kMaxSlots, L"D3D12AliasedTextureArena_RTV" );
+const D3D12AliasedTextureArena::Chunk* D3D12AliasedTextureArena::ChunkAt( UINT64 offset ) const {
+    for ( const Chunk& c : m_Chunks )
+        if ( offset >= c.Base && offset < c.Base + c.Size ) return &c;
+    return nullptr;
 }
 
 UINT64 D3D12AliasedTextureArena::ReserveNamedRange( const std::wstring& name, UINT64 size, UINT64 alignment ) {
@@ -56,11 +76,24 @@ UINT64 D3D12AliasedTextureArena::ReserveNamedRange( const std::wstring& name, UI
 
     // A grown name (e.g. AO Half -> Full without a resize) moves to a fresh range rather than spilling into its
     // neighbour; the old range stays unused until Clear().
-    const UINT64 offset = alignment ? ( ( m_BumpOffset + alignment - 1 ) / alignment ) * alignment : m_BumpOffset;
-    if ( offset + size > kArenaCapacityBytes ) return UINT64_MAX;
+    auto alignUp = [alignment]( UINT64 v ) { return alignment ? ( v + alignment - 1 ) / alignment * alignment : v; };
+    UINT64 offset = alignUp( m_BumpOffset );
+    if ( m_Aliasing ) {
+        // Into the chunk the cursor is in, else the next one big enough (skipping a too-small rest), else a new one.
+        for ( ;; ) {
+            const Chunk* c = ChunkAt( offset );
+            if ( c && offset + size <= c->Base + c->Size ) break;
+            const Chunk* next = c ? ChunkAt( c->Base + c->Size ) : nullptr;
+            if ( !next && !AddChunk( size ) ) return UINT64_MAX;
+            offset = alignUp( ( c ? c->Base + c->Size : m_Chunks.back().Base ) );
+        }
+    } else if ( offset + size > kArenaCapacityBytes ) {
+        return UINT64_MAX;
+    }
     m_BumpOffset = offset + size;
 
     m_NamedRanges[name] = { offset, size };
+    Logging::Inf( "D3D12AliasedTextureArena: '{}' {} KiB at {} KiB, {} KiB of the arena used.", Toolbox::ToMultiByte( name ), size >> 10, offset >> 10, m_BumpOffset >> 10 );
     return offset;
 }
 
@@ -86,7 +119,8 @@ D3D12AliasedTextureArena::Slot* D3D12AliasedTextureArena::FindOrCreateSlot( UINT
 
 D3D12RenderTarget* D3D12AliasedTextureArena::Acquire( UINT64 slotOffset, UINT width, UINT height, DXGI_FORMAT format,
     bool needsUav, D3D12CmdList& cmdList ) {
-    if ( !m_Device || ( m_Aliasing && !m_Heap ) ) return nullptr;
+    const Chunk* chunk = m_Aliasing ? ChunkAt( slotOffset ) : nullptr;
+    if ( !m_Device || ( m_Aliasing && !chunk ) ) return nullptr;
 
     Slot* slot = FindOrCreateSlot( slotOffset );
     const bool matches = slot->Texture && slot->Width == width && slot->Height == height
@@ -100,7 +134,7 @@ D3D12RenderTarget* D3D12AliasedTextureArena::Acquire( UINT64 slotOffset, UINT wi
     Microsoft::WRL::ComPtr<Rhi::Resource> newResource;
     // Layout-tracked from creation on enhanced-barrier devices (see Rhi::Device::CreatePlacedRenderTarget).
     const HRESULT hr = m_Aliasing
-        ? m_Device->CreatePlacedRenderTarget( m_Heap.Get(), slotOffset, &desc, &clear, newResource.ReleaseAndGetAddressOf() )
+        ? m_Device->CreatePlacedRenderTarget( chunk->Heap.Get(), slotOffset - chunk->Base, &desc, &clear, newResource.ReleaseAndGetAddressOf() )
         : m_Device->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &desc, D3D12_RESOURCE_STATE_RENDER_TARGET, &clear,
             newResource.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT );
     if ( FAILED( hr ) ) {
