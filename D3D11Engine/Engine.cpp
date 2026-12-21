@@ -81,6 +81,7 @@ namespace Engine {
     /** Creates main graphics engine */
     void CreateGraphicsEngine() {
         Logging::Inf( "Creating Main graphics engine" );
+        VdfsLock::Install();   // something may have cleared the engine's since DLL load (Archolos)
         VdfsLock::LogState();
         AutomationInput::Init();
 
