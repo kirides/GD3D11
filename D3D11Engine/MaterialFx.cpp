@@ -3,6 +3,8 @@
 #include "Engine.h"
 #include "GothicAPI.h"
 #include "zCMaterial.h"
+#include "zCOption.h"
+#include "zCTexture.h"
 #include "MaterialLayers.h"
 #include <atomic>
 
@@ -14,6 +16,7 @@ namespace {
     uint32_t g_UploadedCount = 0;
     uint32_t g_HighestSlot = 0;
     bool g_OverflowLogged = false;
+    bool g_HasEnvObjects = false;
 
     // Lock order: g_Mutex before g_BorderMutex
     std::mutex g_BorderMutex;
@@ -75,6 +78,37 @@ float MaterialFx::GetObjectEnvGlobal() {
     const auto& s = Engine::GAPI->GetRendererState().RendererSettings;
     return s.EnvMapping ? Engine::GAPI->GetSkyLightIntensity( false ) * Engine::GAPI->GetSkyPolyLight() * s.EnvMappingStrength : 0.0f;
 }
+
+zCTexture* MaterialFx::GetEnvTexture( bool water ) {
+#ifdef BUILD_GOTHIC_2_6_fix
+    if ( Engine::GAPI->GetRendererState().RendererSettings.MetalReflections == GothicRendererSettings::METAL_REFLECTIONS_SKY_PICTURE ) return nullptr;
+    static zCTexture* textures[2] = {};
+    static bool loaded = false;
+    if ( !loaded ) {
+        loaded = true;
+        const char* const keys[2][2] = { { "zEnvMapTextureName", "zFlare1.tga" }, { "zWaterEnvMapTextureName", "CloudEnv_Bright.tga" } };
+        for ( int i = 0; i < 2; ++i ) {
+            const zSTRING section( "ENGINE" );
+            zSTRING name;
+            {
+                // Returns by value: the callee constructs the string in `raw`
+                alignas( zSTRING ) std::byte raw[sizeof( zSTRING )];
+                zSTRING* read = reinterpret_cast<zSTRING*( __fastcall* )( void*, int, void*, const zSTRING&, const char*, const char* )>(
+                    GothicMemoryLocations::zCOption::ReadString )( zCOption::GetOptions(), 0, raw, section, keys[i][0], keys[i][1] );
+                name = read->ToChar();
+                read->~zSTRING();
+            }
+            textures[i] = reinterpret_cast<zCTexture*( __cdecl* )( zSTRING&, int )>( GothicMemoryLocations::zCTexture::Load )( name, 0 );
+            if ( !textures[i] ) Logging::Wrn( "MaterialFx: env texture {} ({}) not found; using the sky picture", name.ToChar(), keys[i][0] );
+        }
+    }
+    return textures[water ? 1 : 0];
+#else
+    return nullptr;   // G1 has no env mapping; the Spacer keeps the sky picture
+#endif
+}
+
+bool MaterialFx::HasEnvObjects() { return g_HasEnvObjects; }
 
 bool MaterialFx::HasWaves( zCMaterial* mat ) {
 #ifdef BUILD_GOTHIC_2_6_fix
@@ -168,7 +202,13 @@ bool MaterialFx::FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot,
     table[0] = {};
     table[0].EnvCubeSlot = envGlobal > 0.0f ? envCubeSlot : 0xFFFFFFFFu;
     table[0].EnvGlobal = envGlobal;
+    table[0].LayerDiffuse = table[0].LayerMask = 0xFFFFFFFFu;
+    if ( envGlobal > 0.0f ) {
+        if ( zCTexture* env = GetEnvTexture( false ) ) table[0].LayerDiffuse = resolveTexture( env ).Diffuse;
+        if ( zCTexture* env = GetEnvTexture( true ) ) table[0].LayerMask = resolveTexture( env ).Diffuse;
+    }
     bool anyWave = false;
+    g_HasEnvObjects = false;
     const bool wavesOn = Engine::GAPI->GetRendererState().RendererSettings.WaterWaves != GothicRendererSettings::WATER_WAVES_OFF;
     const bool layersOn = Engine::GAPI->GetRendererState().RendererSettings.MaterialLayers;
     std::lock_guard borderLock( g_BorderMutex );
@@ -180,6 +220,7 @@ bool MaterialFx::FillTable( Entry* table, uint32_t& count, uint32_t envCubeSlot,
         float2 offset;
         if ( GetOffset( mat, offset ) ) { e.ScrollU = offset.x; e.ScrollV = offset.y; }
         e.EnvStrength = GetEnvStrength( mat );
+        g_HasEnvObjects |= e.EnvStrength > 0.0f;
         float scale;
         if ( zCTexture* detail = GetDetailTexture( mat, scale ) ) {
             e.DetailSlot = resolveTexture( detail ).Diffuse;

@@ -28,6 +28,7 @@ namespace MaterialFx {
         float WaveTimeMs;       // entry 0: this frame's wave clock
         float Wave[4];          // see GetWave; entry 0: [0] = the previous frame's wave clock, [1] = 1 when objects wave too
         // Blend layer (MaterialLayers: system\GD3D11\Materials\<material name>.json), all 0 without one
+        // Entry 0: LayerDiffuse / LayerMask = ZenGin's env texture for objects / water, 0xFFFFFFFF = the cube
         uint32_t LayerDiffuse;  // the blend texture's SRV slot, 0 = no layer
         uint32_t LayerMask;     // the mask's SRV slot, 0xFFFFFFFF = the blend texture's alpha is the mask
         uint32_t LayerNormal;   // the blend texture's normal map, 0xFFFFFFFF = none (flat)
@@ -58,6 +59,13 @@ namespace MaterialFx {
     /** GetEnvGlobal for objects: always the outdoor sky, wherever the camera is (indoor objects' own light is near 0),
         times the time of day, which ZenGin's object light carries and the baked light in the shaders lacks. */
     float GetObjectEnvGlobal();
+
+    /** ZenGin's env texture (zEnvMapTextureName / zWaterEnvMapTextureName in Gothic.ini), loaded on first use and kept for
+        the session; nullptr when the sky picture is chosen or the texture is missing. Main thread. */
+    zCTexture* GetEnvTexture( bool water );
+
+    /** Whether the last FillTable held a material with a blended env overlay. */
+    bool HasEnvObjects();
 
     /** Whether the material has a waveMode the non-water shaders animate. Ignores settings, so it is stable. */
     bool HasWaves( zCMaterial* mat );

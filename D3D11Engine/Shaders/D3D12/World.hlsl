@@ -496,7 +496,8 @@ cbuffer TransparencyCB : register(b5) {
     uint EnvCubeIndex;
     uint TransparencyFrameIndex;   // heap CBV of TransparencyFrameData, 0xFFFFFFFF = unavailable
     uint FogMode;                  // TF_MODE_* of the current alpha func (include/TransparencyFog.hlsl)
-    uint EnvReflect;               // PSTransparentEnv: 1 = real reflections (include/TransparentReflection.hlsl), 0 = the cube
+    uint EnvReflect;               // PSTransparentEnv: 1 = real reflections (include/TransparentReflection.hlsl), 0 = the cube,
+                                   // 2 / 3 = EnvCubeIndex is ZenGin's own env texture, plain / water
 };
 // World->view, VS only, used ONLY by VSTransparentPortal (see below). World.hlsl declares nothing else at
 // b4 — the shared World.RootSig's b4 (wind) is never read by this file, and an unused declaration emits no
@@ -551,7 +552,8 @@ float4 PSTransparent( VST_OUT i ) : SV_TARGET
 // Divergence shared with D3D11's PS_EnvMap: ZenGin sphere-maps zFlare1.tga by the CAMERA-space reflection
 // vector, which swims with the camera; we sample the reflect_cube.dds the water pass already loads, by the
 // WORLD-space reflection vector. Needs the world normal, so this gets its own VS.
-struct VSTE_OUT { float4 clip : SV_POSITION; float3 wpos : TEXCOORD0; float3 wnrm : TEXCOORD1; float2 uv : TEXCOORD2; };
+struct VSTE_OUT { float4 clip : SV_POSITION; float3 wpos : TEXCOORD0; float3 wnrm : TEXCOORD1; float2 uv : TEXCOORD2;
+                  nointerpolation float3 viewX : TEXCOORD3; nointerpolation float3 viewY : TEXCOORD4; };
 
 VSTE_OUT VSTransparentEnv( VS_ENTRY_IN e )
 {
@@ -562,12 +564,17 @@ VSTE_OUT VSTransparentEnv( VS_ENTRY_IN e )
     o.wpos = wpos;
     o.wnrm = DecodeOctNormal( i.nrm );       // already world-space
     o.uv = i.uv;
+    // The camera's axes out of ViewProj: clip.w is the view depth, clip.x and .y the scaled axes plus the jitter times it
+    const float3 fwd = normalize( float3( ViewProj._14, ViewProj._24, ViewProj._34 ) );
+    const float3 x = float3( ViewProj._11, ViewProj._21, ViewProj._31 ), y = float3( ViewProj._12, ViewProj._22, ViewProj._32 );
+    o.viewX = normalize( x - fwd * dot( x, fwd ) );
+    o.viewY = normalize( y - fwd * dot( y, fwd ) );
     return o;
 }
 
 float4 PSTransparentEnv( VSTE_OUT i ) : SV_TARGET
 {
-    [branch] if ( EnvReflect != 0 && TransparencyFrameIndex != 0xFFFFFFFF )
+    [branch] if ( EnvReflect == 1 && TransparencyFrameIndex != 0xFFFFFFFF )
     {
         // Replaces ZenGin's sheen: the scene and sky mirrored, weighted by Fresnel instead of the stage alpha. The ice
         // texture's luminance bumps the surface, so the reflection wavers like uneven ice. EnvReflect is uniform.
@@ -582,14 +589,27 @@ float4 PSTransparentEnv( VSTE_OUT i ) : SV_TARGET
     float3 eye = normalize( i.wpos - EnvCamPosWS );
     float3 r = normalize( reflect( eye, normalize( i.wnrm ) ) );
 
-    TextureCube envTex = GD_HEAP( EnvCubeIndex );
-    float3 env = envTex.Sample( smp, r ).rgb;
+    float3 env;
+    float alpha = TextureFactor.a;
+    [branch] if ( EnvReflect >= 2 )
+    {
+        Texture2D envTex2D = GD_HEAP( EnvCubeIndex );
+        const float4 e = envTex2D.Sample( smp, EnvReflect == 3 ? ZenGinWaterEnvUv( r )
+            : ZenGinEnvUv( mul( float3x3( i.viewX, i.viewY, cross( i.viewX, i.viewY ) ), r ) ) );
+        env = e.rgb;
+        alpha *= e.a;
+    }
+    else
+    {
+        TextureCube envTex = GD_HEAP( EnvCubeIndex );
+        env = envTex.Sample( smp, r ).rgb;
+    }
 
     // rgbGen IDENTITY: emitted unlit and unmodulated, only the alpha is driven. The scene target is linear
     // HDR here, so the sRGB cube texel is linearized like every other albedo read (same rule PSTransparent
     // follows above).
     return float4( FinishTransparentColor( TransparencyFrameIndex, FogMode, i.clip.xy, i.wpos,
-        env, SrgbToLinear( env ), TextureFactor.a ), TextureFactor.a );
+        env, SrgbToLinear( env ), alpha ), alpha );
 }
 
 // --- MT_WaterfallFoam (D3D11: PS_WaterfallFoam.hlsl) -------------------------------------------------

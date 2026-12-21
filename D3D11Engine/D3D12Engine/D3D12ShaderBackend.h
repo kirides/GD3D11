@@ -77,6 +77,8 @@ public:
     // The scene colour is R11G11B10_FLOAT: compiles the gradient passes with SCENE_COLOR_R11G11B10 (they dither their
     // writes, Shaders/include/SceneColorDither.hlsl). Set before the first compile, precompile included.
     static void SetSceneColorR11G11B10( bool enabled );
+    /** Whether the device has ray queries; call before the first SettingsKey. */
+    static void SetRayQuery( bool available );
     // false: DXIL and SPIR-V compile without -enable-16bit-types and with USE_FP16_LIGHTING=0. Set before the first compile.
     static void SetNative16Bit( bool enabled );
     // false: SPIR-V compiles with GD_HEAP_CB_STRUCTURED (heap CBVs read as StructuredBuffer<T>), as

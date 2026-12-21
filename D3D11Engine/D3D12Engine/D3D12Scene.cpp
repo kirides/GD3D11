@@ -1847,6 +1847,7 @@ float D3D12GraphicsEngine::RtSceneVobRadius() const {
 	if ( m_RtPointShadowsActive ) radius = std::max( radius, 15000.0f );
 	if ( rs.WaterRayTracing != GothicRendererSettings::WATER_RT_OFF && !FrameWaterSurfacesEmpty() )
 		radius = std::max( radius, D3D12RayTracing::WaterVobRadius( rs.WaterRayTracing ) );
+	if ( MetalRtWanted() ) radius = std::max( radius, 8000.0f );   // MetalReflection.hlsl METAL_RT_DISTANCE
 	return std::max( radius, DdgiSceneRadius() );
 }
 
@@ -1867,15 +1868,46 @@ void D3D12GraphicsEngine::UploadRtSunConstants() {
 	uint8_t* mapped = m_ShadowCBMapped[m_FrameIndex];
 	if ( !mapped ) return;
 	RtSunCBData cb = {};
-	if ( m_RtSunTraced ) {
+	if ( m_RtSunTraced || m_MetalRtTraced ) {
 		const UINT base = m_RayTracing->PixelScene();
 		if ( base != UINT_MAX ) {
 			cb.SceneIndex = base + 1;
-			cb.Distance = Engine::GAPI->GetRendererState().RendererSettings.RayTracedSunShadowDistance;
+			// Distance 0 keeps the blended surfaces on the CSM while only metal reflections trace
+			cb.Distance = m_RtSunTraced ? Engine::GAPI->GetRendererState().RendererSettings.RayTracedSunShadowDistance : 0.0f;
 			cb.FadeBand = D3D12RayTracing::SunFadeBand( cb.Distance );
 		}
 	}
 	memcpy( mapped + kRtSunCbOffset, &cb, sizeof( cb ) );
+}
+
+
+bool D3D12GraphicsEngine::MetalRtWanted() const {
+	const GothicRendererSettings& rs = Engine::GAPI->GetRendererState().RendererSettings;
+	return m_RayTracing && rs.EnvMapping && rs.MetalReflections == GothicRendererSettings::METAL_REFLECTIONS_RAY_TRACED
+		&& m_RayTracing->CanTrace() && MaterialFx::HasEnvObjects();
+}
+
+
+void D3D12GraphicsEngine::PrepareMetalReflections() {
+	m_MetalRtTraced = false;
+	uint8_t* mapped = m_ShadowCBMapped[m_FrameIndex];
+	if ( !mapped || !m_FrameOpen ) return;
+	const GothicRendererSettings& rs = Engine::GAPI->GetRendererState().RendererSettings;
+	const bool active = rs.EnvMapping && rs.MetalReflections >= GothicRendererSettings::METAL_REFLECTIONS_SCREEN_SPACE;
+	const float strength = active ? rs.EnvMappingStrength : 0.0f;
+	uint32_t lights = 0;
+	if ( MetalRtWanted() && m_RayTracing->EnsureScene( RtSceneVobRadius(), m_RtPointShadowsActive ) ) {
+		m_MetalRtTraced = true;
+		const UINT slot = m_RtLightSrv[m_FrameIndex];
+		if ( slot < ( 1u << 20 ) && m_RtLightCount > 0 ) lights = slot | ( m_RtLightCount << 20 );
+	}
+	UploadRtSunConstants();
+	memcpy( mapped + kSnowCbOffset + offsetof( SnowCBData, MetalStrength ), &strength, sizeof( strength ) );
+	memcpy( mapped + kSnowCbOffset + offsetof( SnowCBData, MetalRtLights ), &lights, sizeof( lights ) );
+	XMFLOAT4X4 invView;
+	Engine::GAPI->GetInverseViewMatrixXM( &invView );
+	const XMFLOAT4 axes[2] = { { invView.m[0][0], invView.m[1][0], invView.m[2][0], 0.0f }, { invView.m[0][1], invView.m[1][1], invView.m[2][1], 0.0f } };
+	memcpy( mapped + kViewAxesCbOffset, axes, sizeof( axes ) );
 }
 
 
@@ -3239,6 +3271,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	GatherRtLights();
 	// Ray-traced probe-volume GI; reuses (or builds) the frame's ray-traced scene.
 	RenderDDGI();
+	PrepareMetalReflections();   // after GatherRtLights, before the lit passes
 	// SSAO and the RT trace leave the depth readable; the sky and lit passes below write it.
 	TransitionSceneDepth( m_CmdList, D3D12_RESOURCE_STATE_DEPTH_WRITE );
 
@@ -6088,6 +6121,7 @@ void D3D12GraphicsEngine::PrepareFrameSkeletals( std::vector<SkeletalVobInfo*>& 
 
             // Once per vob per frame (one polygon lookup); it is what darkens skeletal meshes indoors (vertLighting).
             const float4 groundLight = SkeletalGroundLight( vi->Vob );
+            const float envLight = Engine::GAPI->GetVobEnvLight( vi->Vob );   // ModelColor.r: the env overlay's light
 
             // First-person hands: when the player model is set to hands-only (Gothic's own first-person
             // view mode), the base skinned mesh (the whole body) must NOT draw, and node attachments are
@@ -6140,7 +6174,7 @@ void D3D12GraphicsEngine::PrepareFrameSkeletals( std::vector<SkeletalVobInfo*>& 
                     ? XMLoadFloat4x4( &vi->PrevWorldMatrix ) : xmWorld );
                 // ModelColor.w doubles as the focus-highlight sentinel — Skeletal.hlsl's PSMain reads it as i.col.a.
                 const float focusSentinel = ( playerFocusVob && playerFocusVob == vi->Vob ) ? 2.0f : groundLight.w;
-                inst.ModelColor = XMFLOAT4( groundLight.x, groundLight.y, groundLight.z, focusSentinel );
+                inst.ModelColor = XMFLOAT4( envLight, groundLight.y, groundLight.z, focusSentinel );
                 inst.Fatness = model->GetModelFatness();
                 inst.BoneRow = boneOff / kSkeletalRowBytes;
                 inst.PrevBoneRow = ( boneOff + boneSize ) / kSkeletalRowBytes;

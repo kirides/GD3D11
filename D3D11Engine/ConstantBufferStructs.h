@@ -725,7 +725,7 @@ struct PsSimpleFFdata {
 /** cbEnvMap of PS_EnvMap.hlsl — the env-map overlay stage (ZenGin zRenderManager.cpp:671-712). */
 struct PsEnvMapData {
     XMFLOAT4X4 InvView;     // view -> world, takes the reflection vector into cube space
-    float4 Params;          // x = stage alpha (EnvMapStrength * luma(fogColor)), yzw unused
+    float4 Params;          // x = stage alpha (EnvMapStrength * luma(fogColor)), y = 1 / 2: ZenGin's env texture, plain / water
 };
 
 /** MoonCB of PS_Atmosphere.hlsl - the moon sprite the atmospheric-scattering sky composites in place of

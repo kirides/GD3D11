@@ -197,7 +197,7 @@ void D3D12GraphicsEngine::GatherRtLights() {
     constexpr float kReflectionLightReach = 12000.0f;
     const bool waterRt = m_RayTracing && m_Pipelines.WaterRT.PSO
         && Engine::GAPI->GetRendererState().RendererSettings.WaterRayTracing != GothicRendererSettings::WATER_RT_OFF;
-    const float reach = std::max( DdgiLightReach(), waterRt ? kReflectionLightReach : 0.0f );
+    const float reach = std::max( DdgiLightReach(), waterRt || MetalRtWanted() ? kReflectionLightReach : 0.0f );
     if ( reach <= 0.0f ) return;
 
     const UINT frame = m_FrameIndex;

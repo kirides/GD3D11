@@ -1240,6 +1240,19 @@ float GothicAPI::GetSkyPolyLight() {
     return std::clamp( ( 0.299f * c.x + 0.587f * c.y + 0.114f * c.z ) * ( 1.0f / 255.0f ), 0.0f, 1.0f );
 }
 
+float GothicAPI::GetVobEnvLight( zCVob* vob ) {
+    zCPolygon* ground = vob ? vob->GetGroundPoly() : nullptr;
+    if ( !ground ) return 160.0f / 255.0f;   // zCVob::CalcStaticLight's neutral value
+    if ( vob->IsIndoorVob() || ground->GetLightmap() ) {
+        // GetLightStatAtPos would sample the lightmap, whose texture is never loaded here: a mid-lit room instead
+        constexpr float kRoomLight = 100.0f / 255.0f;
+        return kRoomLight * GetSkyLightIntensity( true ) / std::max( GetSkyLightIntensity( false ) * GetSkyPolyLight(), 1e-3f );
+    }
+    float3 pos = vob->GetPositionWorld();
+    const float3 c = ground->GetLightStatAtPos( pos );
+    return std::clamp( ( 0.114f * c.x + 0.587f * c.y + 0.299f * c.z ) * ( 1.0f / 255.0f ), 0.0f, 1.0f );
+}
+
 /** Day/night brightness for the alpha-blended world surfaces that never receive lighting
     (D3D11ForwardPlusRenderer::BindShaderForTexture routes every BLEND/ADD material to the unlit
     fallbacks) over a vertex color baked at full daylight - without it ice and foam stay noon-bright at
@@ -3724,7 +3737,9 @@ void GothicAPI::DrawSkeletalMeshVob( SkeletalVobInfo* vi, float distance, bool u
 #else
         if ( !model->GetDrawHandVisualsOnly() ) {
 #endif
-            Engine::GraphicsEngine->DrawSkeletalMesh( vi, std::span( transforms ), modelColor, world, fatness );
+            float4 bodyColor = modelColor;
+            bodyColor.x = GetVobEnvLight( vi->Vob );   // PS_Diffuse's env overlay reads .x
+            Engine::GraphicsEngine->DrawSkeletalMesh( vi, std::span( transforms ), bodyColor, world, fatness );
         }
     } else {
         if ( model->GetMeshSoftSkinList()->NumInArray > 0 ) {
@@ -6938,6 +6953,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "General", "AllowNormalmaps", to_string_locale_independent( s.AllowNormalmaps ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "EnvMapping", to_string_locale_independent( s.EnvMapping ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "EnvMappingStrength", float_to_string( s.EnvMappingStrength, 2 ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "General", "MetalReflections", to_string_locale_independent( (int)s.MetalReflections ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "DetailTextures", to_string_locale_independent( s.DetailTextures ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "MaterialLayers", to_string_locale_independent( s.MaterialLayers ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "AllowNumpadKeys", to_string_locale_independent( s.AllowNumpadKeys ? TRUE : FALSE ).c_str(), ini.c_str() );
@@ -7259,6 +7275,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.AllowNormalmaps = GetPrivateProfileIntA( "General", "AllowNormalmaps", ds.AllowNormalmaps, ini.c_str() );
         s.EnvMapping = GetPrivateProfileBoolA( "General", "EnvMapping", ds.EnvMapping, ini );
         s.EnvMappingStrength = std::clamp( GetPrivateProfileFloatA( "General", "EnvMappingStrength", ds.EnvMappingStrength, ini ), 0.0f, 2.0f );
+        s.MetalReflections = static_cast<GothicRendererSettings::E_MetalReflections>( std::clamp<INT>( GetPrivateProfileIntA( "General", "MetalReflections", ds.MetalReflections, ini.c_str() ), 0, 3 ) );
         s.DetailTextures = GetPrivateProfileBoolA( "General", "DetailTextures", ds.DetailTextures, ini );
         s.MaterialLayers = GetPrivateProfileBoolA( "General", "MaterialLayers", ds.MaterialLayers, ini );
         s.AllowNumpadKeys = GetPrivateProfileBoolA( "General", "AllowNumpadKeys", ds.AllowNumpadKeys, ini );

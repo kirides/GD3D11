@@ -320,6 +320,7 @@ XRESULT D3D12GraphicsEngine::Init() {
         }
     }
     D3D12ShaderBackend::SetSceneColorR11G11B10( kSceneColorFormat == DXGI_FORMAT_R11G11B10_FLOAT );
+    D3D12ShaderBackend::SetRayQuery( caps.RayQuery );
     m_ShaderBackend.SetTarget( caps.Shaders );
     // Compile everything a previous run used on all cores (a no-op until a run has recorded the manifest).
     // The workers run ahead of / next to the serial pipeline creation below: a shader that is still being compiled

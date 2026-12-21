@@ -392,9 +392,30 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
 
     CheckRow( "Environment Mapping", &settings.EnvMapping,
         "The reflective overlay Gothic draws on metal, ice and other materials flagged\n"
-        "environmentalMapping. Uses the sky reflection cube instead of Gothic's sphere map." );
+        "environmentalMapping. Metal Reflections picks what it shows." );
     ImGui::BeginDisabled( !settings.EnvMapping );
     SliderFloatRow( "Environment Map Strength", "##EnvMappingStrength", &settings.EnvMappingStrength, 0.0f, 2.0f );
+    {
+        using RS = GothicRendererSettings;
+        constexpr ListItem<RS::E_MetalReflections> looks[] = {
+            { "Original", RS::METAL_REFLECTIONS_ORIGINAL,
+                "As the original engine: the textures named by zEnvMapTextureName and\nzWaterEnvMapTextureName in Gothic.ini, sliding with the view." },
+            { "Sky Picture", RS::METAL_REFLECTIONS_SKY_PICTURE, "A fixed picture of a daytime sky that stays put as you turn." },
+            { "Sky + Screen Space", RS::METAL_REFLECTIONS_SCREEN_SPACE,
+                "Objects mirror the current sky, and what is on screen while Wet Surface Reflections is on." },
+            { "Ray-Traced", RS::METAL_REFLECTIONS_RAY_TRACED,
+                "Objects mirror the world, objects and characters, also behind the camera.\nChanging this reloads shaders." },
+        };
+        constexpr ListItem<RS::E_MetalReflections> looksNoRt[] = { looks[0], looks[1], looks[2] };
+        constexpr ListItem<RS::E_MetalReflections> looksD3D11[] = { looks[0], looks[1] };
+        const char* tooltip = "What metal armor and other environment-mapped surfaces reflect.\nScreen-space and ray-traced reflections need D3D12 or Vulkan.";
+        if ( !IsD3D12() )
+            ComboRow( "Metal Reflections", "##MetalReflections", looksD3D11, &settings.MetalReflections, tooltip );
+        else if ( !Engine::GraphicsEngine->GetDeviceCapabilities().RayQuery )
+            ComboRow( "Metal Reflections", "##MetalReflections", looksNoRt, &settings.MetalReflections, tooltip );
+        else
+            ComboRow( "Metal Reflections", "##MetalReflections", looks, &settings.MetalReflections, tooltip );
+    }
     ImGui::EndDisabled();
     CheckRow( "Detail Textures", &settings.DetailTextures,
         "Gothic's close-up detail layer on materials that name a detail texture\n"

@@ -142,6 +142,7 @@ namespace {
     // GD_SHADER_ID -> "File.hlsl:Entry", for the heap-check reports.
     bool g_HeapCheck = false;
     bool g_MipFeedback = false;
+    bool g_RayQuery = false;   // device traces inline rays (SetRayQuery)
     bool g_SceneColor11 = false;   // scene colour is R11G11B10_FLOAT: the gradient passes dither (SetSceneColorR11G11B10)
     bool g_Native16Bit = true;   // false on Polaris-class GPUs (DXIL) and without shaderFloat16 (SPIR-V: Pascal)
     bool g_PushLayouts = true;   // SPIR-V only: Rhi::Caps::PushLayouts
@@ -562,6 +563,7 @@ namespace {
 
     constexpr uint32_t kKeyTuning = 1u << 0, kKeyRtShadows = 1u << 1, kKeyOpaqueSsr = 1u << 2, kKeyWetness = 1u << 3;
     constexpr uint32_t kKeySnow = 1u << 4;
+    constexpr uint32_t kKeyMetalRt = 1u << 5;   // ray-traced metal reflections; not tied to the tuning
     // Bits 8..9: the SMAA preset (SmaaQuality 0..3), stored inverted so the default (ULTRA = 3) is 0 and the key of
     // the default settings stays what it was before the preset became a setting.
     constexpr uint32_t kKeySmaaShift = 8, kKeySmaaMask = 3u << kKeySmaaShift;
@@ -605,6 +607,14 @@ namespace {
     }
 }
 
+static bool IsObjectShaderFile( const std::string& fileName ) {
+    const size_t slash = fileName.find_last_of( "/\\" );
+    const char* base = fileName.c_str() + ( slash == std::string::npos ? 0 : slash + 1 );
+    for ( const char* f : { "Vob.hlsl", "Skeletal.hlsl", "VisResolveVob.hlsl", "VisResolveSkel.hlsl" } )
+        if ( _stricmp( base, f ) == 0 ) return true;
+    return false;
+}
+
 void D3D12ShaderBackend::ObserveWeather( const GothicRendererSettings& s ) {
     if ( !s.DebugSettings.FeatureSet.IntegratedGpuTuning ) return;
     if ( !g_WetSeen && ( s.RainSceneWettness > 0.0f || Engine::GAPI->GetSceneWetness() > 0.0f ) ) g_WetSeen = true;
@@ -614,6 +624,7 @@ void D3D12ShaderBackend::ObserveWeather( const GothicRendererSettings& s ) {
 uint32_t D3D12ShaderBackend::SettingsKey( const GothicRendererSettings& s ) {
     const uint32_t smaa = 3u - static_cast<uint32_t>( std::clamp<int>( static_cast<int>( s.SmaaQuality ), 0, 3 ) );
     uint32_t key = smaa << kKeySmaaShift;
+    if ( g_RayQuery && s.EnvMapping && s.MetalReflections == GothicRendererSettings::METAL_REFLECTIONS_RAY_TRACED ) key |= kKeyMetalRt;
     // Feature bits only matter while the tuning is on: the desktop permutation never reads them.
     if ( !s.DebugSettings.FeatureSet.IntegratedGpuTuning ) return key;
     key |= kKeyTuning;
@@ -652,6 +663,8 @@ void D3D12ShaderBackend::AppendGlobalMacros( std::vector<D3D_SHADER_MACRO>& list
     const uint32_t key = t_Precompiling ? t_PrecompileKey : SettingsKey( s );
     if ( !t_Precompiling ) g_CompiledSettingsKey = key;
     list.push_back( { "IGPU_TUNING", ( key & kKeyTuning ) ? "1" : "0" } );
+    // A ray query costs every pixel of the object shaders registers, so it is only compiled in while used
+    if ( ( key & kKeyMetalRt ) && IsObjectShaderFile( fileName ) ) list.push_back( { "METAL_REFLECT_RT", "1" } );
     static const char* const sExp[] = { "0", "1", "2", "3", "4" };
     if ( const int e = GpuDebug::ExpPointShadow(); e > 0 && e < 5 ) list.push_back( { "GPU_EXP_POINT_SHADOW", sExp[e] } );
     if ( key & kKeyTuning ) {
@@ -961,6 +974,8 @@ void D3D12ShaderBackend::SetHeapCheck( bool enabled ) {
 void D3D12ShaderBackend::SetMipFeedback( bool enabled ) {
     g_MipFeedback = enabled;
 }
+
+void D3D12ShaderBackend::SetRayQuery( bool available ) { g_RayQuery = available; }
 
 void D3D12ShaderBackend::SetSceneColorR11G11B10( bool enabled ) {
     g_SceneColor11 = enabled;

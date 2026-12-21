@@ -9,7 +9,8 @@ cbuffer MaterialFx : register( b12 )
 	float4 MaterialWave;             // { amplitude (0 = none), grid, time scale, wall } (MaterialFx::GetWave)
 	float  MaterialWaveTimeMs;
 	float  MaterialWavePrevTimeMs;
-	float2 MaterialFxPad;
+	float  MaterialEnvSphere;        // 1 / 2 = ZenGin's own env texture (t29), plain / water; 0 = the cube
+	float  MaterialFxPad;
 	float4 MaterialLayerParams;      // blend layer: { uv scale, mask uv scale, contrast, mask channel } (include/MaterialLayer.h)
 	uint4  MaterialLayerFlags;       // { layer t24, mask t25, layer normal map t26, 0 }, 0 = absent
 };

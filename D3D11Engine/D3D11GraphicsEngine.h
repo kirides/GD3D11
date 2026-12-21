@@ -866,7 +866,8 @@ private:
         XMFLOAT4 ViewToWorld[3];
         XMFLOAT4 Wave;           // MaterialFx::GetWave, zero = no waves
         float WaveTimeMs, WavePrevTimeMs;
-        XMFLOAT2 Pad;
+        float EnvSphere;         // 1 / 2 = ZenGin's own env texture in t29, plain / water; 0 = the cube
+        float Pad;
         // Blend layer (MaterialLayers.h): { uv scale, mask uv scale, contrast, mask channel 0..3 } and
         // { layer (t24), mask (t25, else the layer's alpha), layer normal map (t26), 0 }
         XMFLOAT4 LayerParams;

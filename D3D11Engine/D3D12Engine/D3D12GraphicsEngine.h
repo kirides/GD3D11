@@ -2636,6 +2636,10 @@ private:
     static_assert( kRtSunCbOffset + sizeof( RtSunCBData ) == 512, "RtSunCBData is followed by the far-field block" );
     /** Every frame before the transparency queue: the scene the blended surfaces trace their sun against. */
     void UploadRtSunConstants();
+    /** Before the lit passes: builds the ray-traced scene metal objects reflect and publishes their constants. */
+    void PrepareMetalReflections();
+    bool MetalRtWanted() const;
+    bool m_MetalRtTraced = false;   // this frame's object shaders trace the scene
     // Static-light far field (StaticLightFarField.h): the crossfade band the lit shaders blend over
     static constexpr UINT kFarFieldCbOffset = 512;
     struct FarFieldCBData {
@@ -2678,7 +2682,9 @@ private:
         float PrintFill;       // the map's fill clock (see include/SnowPrints.hlsl)
         float PrintDepth;      // world units a full print sinks at this cover
         int32_t PrintOrigin[2];   // the map window's minimum world texel
-        float Pad[2];
+        // Written later by PrepareMetalReflections (include/MetalReflection.hlsl)
+        float MetalStrength;      // EnvMappingStrength, 0 = classic overlay
+        uint32_t MetalRtLights;   // RT light buffer SRV slot | count << 20, 0 = none
     };
     // Darkening fog zones, written by UploadFogSubConstants; mirrors the FogSub fields of include/ShadowCB.hlsl
     static constexpr UINT kFogSubCbOffset = kSnowCbOffset + sizeof( SnowCBData );
@@ -2717,6 +2723,8 @@ private:
     static constexpr UINT kSnowHeatCbOffset = kWorldTessCbOffset + sizeof( WorldTessCBData );
     static constexpr UINT kSnowHeatCbBytes = 8 * 16;   // SNOW_HEAT_MAX float4
     static constexpr UINT kShadowCbSize = 1024;
+    static constexpr UINT kViewAxesCbOffset = kSnowHeatCbOffset + kSnowHeatCbBytes;   // PrepareMetalReflections, two float4
+    static_assert( kViewAxesCbOffset + 32 <= kShadowCbSize, "the view axes end the shadow CB" );
     static_assert( kSnowHeatCbOffset == 864 && kSnowHeatCbOffset + kSnowHeatCbBytes <= kShadowCbSize, "SnowHeat ends the shadow CB" );
     static_assert( kFarFieldCbOffset + sizeof( FarFieldCBData ) <= kWorldTessCbOffset, "FarFieldCBData ends before the tessellation block" );
     static_assert( kSsgiCbOffset + sizeof( SsgiCBData ) <= kWorldTessCbOffset, "SsgiCBData ends before the tessellation block" );

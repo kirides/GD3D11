@@ -67,6 +67,7 @@ SamplerState smpAoClamp : register(s1);
 // wetness pass covers every opaque G-buffer pixel), so the skinned pass applies it as well.
 #include "include/Wetness.hlsl"
 #include "include/MaterialFetch.hlsl"   // VIS_MATERIAL_LOOP: the resolves fetch a material's textures in one loop
+#include "include/MetalReflection.hlsl"
 #include "include/MaterialLayer.hlsl"   // layered materials (Materials\<name>.json): blend layer by mask
 
 // motion vectors + octahedral normals; b9 because b5 is the shadow CB on this root signature.
@@ -204,7 +205,11 @@ float4 ShadeSkeletal( VS_OUT i, SurfGrad g )
     }
     float3 rDx, rDy;
     ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
-    rgb = ApplyEnvMap( rgb, N, V, rDx, rDy, fx, i.col.g, smp );
+    [branch]
+    if ( MetalStrength > 0.0 && fx.EnvStrength > 0.0 )
+        rgb = ApplyMetalReflection( rgb, i.wpos, N, geomN, V, albedo, fx.EnvStrength, i.col.g, orm.r * ssao );
+    else
+        rgb = ApplyEnvMap( rgb, N, geomN, V, rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, i.col.r, smp )   /* .r: GetVobEnvLight */;
     rgb *= 1.0f + step( 1.5f, i.col.a );   // focus highlight
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
     rgb = lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f );

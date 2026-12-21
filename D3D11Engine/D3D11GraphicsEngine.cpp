@@ -2528,9 +2528,17 @@ XRESULT D3D11GraphicsEngine::DrawVertexBufferFF( GfxVertexBuffer* vbGfx,
 }
 
 namespace {
+    /** ZenGin's env texture when it is chosen and resident, else nullptr (the cube). */
+    ID3D11ShaderResourceView* EnvTextureSrv( bool water ) {
+        zCTexture* env = MaterialFx::GetEnvTexture( water );
+        if ( !env || env->CacheIn( 0.6f ) != zRES_CACHED_IN || !env->GetSurface() ) return nullptr;
+        return GetSrvFromGfx( env->GetSurface()->GetEngineTexture() );
+    }
+
     constexpr UINT kMaterialFxSlot = 12;       // Shaders/MaterialFx.h
     constexpr UINT kDetailTextureSlot = 20;    // PS_Diffuse.hlsl
     constexpr UINT kReflectionCubeSlot = 4;    // PS_Diffuse.hlsl
+    constexpr UINT kEnvTextureSlot = 29;       // PS_Diffuse.hlsl, PS_EnvMap.hlsl
     constexpr UINT kMaterialLayerSlot = 24;    // Shaders/include/MaterialLayer.h: t24 layer, t25 mask, t26 layer normal map
 }
 
@@ -2567,6 +2575,10 @@ void D3D11GraphicsEngine::BindMaterialFx( zCMaterial* mat, bool objectFx ) {
     if ( objectFx && mat ) {
         if ( const float strength = MaterialFx::GetEnvStrength( mat ); strength != 0.0f && ReflectionCube ) {
             cb.EnvAlpha = strength * MaterialFx::GetObjectEnvGlobal();
+            if ( ID3D11ShaderResourceView* env = EnvTextureSrv( strength < 0.0f ) ) {
+                cb.EnvSphere = strength < 0.0f ? 2.0f : 1.0f;
+                GetContext()->PSSetShaderResources( kEnvTextureSlot, 1, &env );
+            }
             XMFLOAT4X4 invView;
             Engine::GAPI->GetInverseViewMatrixXM( &invView );
             for ( int r = 0; r < 3; ++r ) cb.ViewToWorld[r] = XMFLOAT4( invView.m[r][0], invView.m[r][1], invView.m[r][2], 0.0f );
@@ -3293,7 +3305,8 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
                 if ( !model->GetDrawHandVisualsOnly() ) {
 #endif
                     const auto transforms = m_SkeletalPoses->Bones( pose );
-                    const auto color = modelColor;
+                    auto color = modelColor;
+                    color.x = Engine::GAPI->GetVobEnvLight( vi->Vob );   // PS_Diffuse's env overlay reads .x
 
                     VS_ExConstantBuffer_PerInstanceSkeletal cb2;
                     cb2.World = world;
@@ -5251,7 +5264,9 @@ void D3D11GraphicsEngine::DrawWorldTransparencyRun( std::span<const TransparentI
                 BindTransparencyFog( envAdditive ? ETransparencyFog::Add : ETransparencyFog::Blend );
                 UpdateRenderStates();
 
-                envData.Params = float4( Engine::GAPI->GetEnvMapStageAlpha( mat ), 0.0f, 0.0f, 0.0f );
+                ID3D11ShaderResourceView* envSrv = EnvTextureSrv( envAdditive );
+                if ( envSrv ) GetContext()->PSSetShaderResources( kEnvTextureSlot, 1, &envSrv );
+                envData.Params = float4( Engine::GAPI->GetEnvMapStageAlpha( mat ), envSrv ? ( envAdditive ? 2.0f : 1.0f ) : 0.0f, 0.0f, 0.0f );
                 ActivePS->UpdateBuffer( "cbEnvMap", &envData, sizeof( envData ) );
 
                 DrawVertexBufferIndexedUINT( nullptr, nullptr, meshInfo->Indices.size(),

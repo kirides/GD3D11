@@ -6,21 +6,22 @@
 // after the base pass over the same geometry, with rgbGen IDENTITY (the env texture alone, unlit) and
 // alphaGen FACTOR (alpha = env-map strength scaled by the sky fog color's luma).
 //
-// Deliberate divergence: ZenGin uses a 2D sphere map (zFlare1.tga) addressed by the CAMERA-space reflection
-// vector, which makes the reflection swim with the camera. We sample the already-loaded reflect_cube.dds
-// with the WORLD-space reflection vector instead: same stage, same alpha, stable reflection.
+// EM_Params.y picks the picture: ZenGin's own env texture (include/ZenGinEnvMap.hlsl), or reflect_cube.dds by the
+// world-space reflection vector, which stays put as the camera turns (MetalReflections = Sky Picture).
 //--------------------------------------------------------------------------------------
 
 #include <TransparencyFog.h>
+#include <include/ZenGinEnvMap.hlsl>
 
 SamplerState SS_Linear : register( s0 );
 // t4, matching the slot PS_Diffuse reserves for the reflection cube.
 TextureCube	TX_ReflectionCube : register( t4 );
+Texture2D	TX_EnvTexture : register( t29 );
 
 cbuffer cbEnvMap : register( b0 )
 {
 	matrix EM_InvView;      // view -> world, to take the reflection vector into cube space
-	float4 EM_Params;       // x = stage alpha (EnvMapStrength * luma(fogColor)), yzw unused
+	float4 EM_Params;       // x = stage alpha (EnvMapStrength * luma(fogColor)), y = 1 / 2: ZenGin's env texture, plain / water, 0 = the cube
 };
 
 //--------------------------------------------------------------------------------------
@@ -49,10 +50,13 @@ float4 PSMain( PS_INPUT Input ) : SV_TARGET
 	// direction (the eye sits at the view-space origin).
 	float3 nrmVS  = normalize( Input.vNormalVS );
 	float3 eyeVS  = normalize( Input.vViewPosition );
-	float3 reflWS = normalize( mul( float4( reflect( eyeVS, nrmVS ), 0.0f ), EM_InvView ).xyz );
+	float3 reflVS = reflect( eyeVS, nrmVS );
+	float3 reflWS = normalize( mul( float4( reflVS, 0.0f ), EM_InvView ).xyz );
 
-	float3 env = TX_ReflectionCube.Sample( SS_Linear, reflWS ).rgb;
+	float4 env = EM_Params.y > 0.5f
+		? TX_EnvTexture.Sample( SS_Linear, EM_Params.y > 1.5f ? ZenGinWaterEnvUv( reflWS ) : ZenGinEnvUv( reflVS ) )
+		: float4( TX_ReflectionCube.Sample( SS_Linear, reflWS ).rgb, 1.0f );
 
 	// rgbGen IDENTITY: the env texture is emitted unlit and unmodulated; only the alpha is driven.
-	return float4( ApplyTransparencyFog( env, Input.vViewPosition ), EM_Params.x );
+	return float4( ApplyTransparencyFog( env.rgb, Input.vViewPosition ), EM_Params.x * env.a );
 }

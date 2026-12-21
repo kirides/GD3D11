@@ -68,6 +68,7 @@ SamplerState smpAoClamp : register(s1);
 // Wet-ground / scene-wetness (rain) — see World.hlsl.
 #include "include/Wetness.hlsl"
 #include "include/MaterialFetch.hlsl"   // VIS_MATERIAL_LOOP: the resolves fetch a material's textures in one loop
+#include "include/MetalReflection.hlsl"
 #include "include/MaterialLayer.hlsl"   // layered materials (Materials\<name>.json): blend layer by mask
 
 // Shared by VSMain and VSDepth so the depth prepass writes EXACTLY the bit-for-bit same swayed position as the
@@ -382,7 +383,11 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     }
     float3 rDx, rDy;
     ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
-    rgb = ApplyEnvMap( rgb, N, V, rDx, rDy, fx, i.col.g, smp );
+    [branch]
+    if ( MetalStrength > 0.0 && fx.EnvStrength > 0.0 )
+        rgb = ApplyMetalReflection( rgb, i.wpos, N, geomN, V, albedo, fx.EnvStrength, i.col.g, orm.r * ssao );
+    else
+        rgb = ApplyEnvMap( rgb, N, geomN, V, rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, i.col.g, smp );
     rgb *= 1.0f + step( 1.5f, i.focus );   // focus highlight
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
     rgb = lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f );
@@ -440,7 +445,7 @@ float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
     rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b );
     float3 rDx, rDy;
     ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
-    rgb = ApplyEnvMap( rgb, N, normalize( CamPosWS - i.wpos ), rDx, rDy, fx, i.col.g, smp );
+    rgb = ApplyEnvMap( rgb, N, geomN, normalize( CamPosWS - i.wpos ), rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, i.col.g, smp );
     // ZenGin blend alpha = material color alpha x texture alpha; i.col is ground light, not an alpha.
     float a = t.a * MatAlpha;
     const uint frameIndex = ( TransparencyFrameAdd & 0x7FFFFFFFu ) - 1u;   // 0 wraps to 0xFFFFFFFF = none

@@ -430,6 +430,7 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_INT( AllowNormalmaps ).Range( 0, 2 ).ReloadD3D11( ShaderCategory::All ).RefreshTextures();
     GDX_BOOL( EnvMapping );
     GDX_FLOAT( EnvMappingStrength ).Range( 0.0f, 2.0f );
+    GDX_ENUM( MetalReflections, RS::METAL_REFLECTIONS_ORIGINAL, RS::METAL_REFLECTIONS_RAY_TRACED );
     GDX_BOOL( DetailTextures );
     GDX_BOOL( MaterialLayers );
 

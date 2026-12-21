@@ -744,6 +744,15 @@ struct GothicRendererSettings {
         WATER_RT_ULTRA  = 4,   // full res, four rays per pixel
     };
 
+    /** What environmentalMapping surfaces (armor, iron, ice) mirror. The last two are D3D12/Vulkan only and for objects;
+        D3D11 and the world mesh draw ORIGINAL for them. */
+    enum E_MetalReflections {
+        METAL_REFLECTIONS_ORIGINAL     = 0,   // ZenGin's overlay with the env textures Gothic.ini names
+        METAL_REFLECTIONS_SKY_PICTURE  = 1,   // the same overlay with reflect_cube.dds, fixed in the world
+        METAL_REFLECTIONS_SCREEN_SPACE = 2,   // the live sky plus last frame's screen
+        METAL_REFLECTIONS_RAY_TRACED   = 3,   // the ray-traced scene; needs ray queries, else as SCREEN_SPACE
+    };
+
     enum E_WaterReflectionMode {
         WATER_REFLECTION_GEOMETRY     = 0,   // SSR geometry hits, the reflection cube elsewhere
         WATER_REFLECTION_GEOMETRY_SKY = 1,   // plus the screen-space sky march
@@ -1064,6 +1073,7 @@ struct GothicRendererSettings {
         AllowNormalmaps = 1;
         EnvMapping = true;
         EnvMappingStrength = 1.0f;
+        MetalReflections = METAL_REFLECTIONS_ORIGINAL;
         DetailTextures = true;
         MaterialLayers = true;
         CompressedNormalsSupport = true;
@@ -1646,6 +1656,7 @@ struct GothicRendererSettings {
     // ZenGin material stages: the environmentalMapping overlay (scaled by EnvMappingStrength) and detail textures
     bool EnvMapping;
     float EnvMappingStrength;
+    E_MetalReflections MetalReflections;   // needs EnvMapping
     bool DetailTextures;
     bool MaterialLayers;   // materials with system\GD3D11\Materials\<name>.json blend a layer by its mask (MaterialLayers.h)
 

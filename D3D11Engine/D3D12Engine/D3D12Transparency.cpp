@@ -267,8 +267,15 @@ void D3D12GraphicsEngine::DrawWorldTransparencyRun( std::span<const TransparentI
                 const float4 envFactor( 1.0f, 1.0f, 1.0f, envAlpha );
                 m_CmdList->SetGraphicsRoot32BitConstants( 1, 4, &envFactor, 0 );
                 m_CmdList->SetGraphicsRoot32BitConstants( 1, 3, &camPosWS, 5 );
-                m_CmdList->SetGraphicsRoot32BitConstants( 1, 1, &m_ReflectionCubeSrvSlot, 8 );
-                const uint32_t envReflect = reflect ? 1u : 0u;   // b5.EnvReflect
+                uint32_t envSlot = m_ReflectionCubeSrvSlot;
+                uint32_t envReflect = reflect ? 1u : 0u;   // b5.EnvReflect
+                if ( !reflect ) {
+                    const bool water = mat->GetMatGroup() == zMAT_GROUP_WATER;
+                    zCTexture* envTex = MaterialFx::GetEnvTexture( water );
+                    const uint32_t slot = envTex ? ResolveMaterialFxTexture( envTex ).Diffuse : UINT32_MAX;
+                    if ( slot != UINT32_MAX ) { envSlot = slot; envReflect = water ? 3u : 2u; }
+                }
+                m_CmdList->SetGraphicsRoot32BitConstants( 1, 1, &envSlot, 8 );
                 m_CmdList->SetGraphicsRoot32BitConstants( 1, 1, &envReflect, 11 );
 
                 m_CmdList->DrawIndexedInstanced( static_cast<UINT>( entry.Mesh->Indices.size() ), 1,

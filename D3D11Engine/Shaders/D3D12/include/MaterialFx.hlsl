@@ -5,6 +5,7 @@
 
 #include "../../include/WaterVertexWaves.hlsl"
 #include "SurfaceGrad.hlsl"
+#include "../../include/ZenGinEnvMap.hlsl"
 
 static const uint kMaterialFxTableSlot = 65535;
 static const uint kMaterialFxSlotShift = 16;
@@ -22,6 +23,7 @@ struct MaterialFxEntry
     float4 Wave;          // { amplitude (0 = none), grid, time scale, wall }; entry 0: .x = last frame's clock,
                           // .y = 1 when static VOBs wave too (ObjectMaterialWaves)
     // Blend layer (MaterialLayer.hlsl; MaterialLayers.h: system\GD3D11\Materials\<material name>.json)
+    // Entry 0: LayerDiffuse / LayerMask = ZenGin's env texture for objects / water, 0xFFFFFFFF = the cube
     uint   LayerDiffuse;  // the blend texture's slot, 0 = no layer
     uint   LayerMask;     // the mask's slot, 0xFFFFFFFF = the blend texture's alpha
     uint   LayerNormal;   // the blend texture's normal map, 0xFFFFFFFF = none
@@ -195,16 +197,34 @@ float3 ApplyDetailTexture( float3 albedoGamma, float2 uv, SurfGrad g, MaterialFx
 
 /** ZenGin's env overlay stage on the lit linear color: blended (additive for water) with alpha strength * sky-fog
     luma * the object's light, like zCProgMeshProto. Samples the reflection cube by the world reflection vector
-    R = reflect( -V, N ), whose screen gradients come in as rDx/rDy. */
-float3 ApplyEnvMap( float3 rgb, float3 N, float3 V, float3 rDx, float3 rDy, MaterialFxEntry fx, float objectLight, SamplerState s )
+    R = reflect( -V, N ), whose screen gradients come in as rDx/rDy. With ZenGin's own env texture (entry 0) R is taken
+    off the vertex normal `geomN` and the blend runs in gamma space, as in the original frame buffer. */
+float3 ApplyEnvMap( float3 rgb, float3 N, float3 geomN, float3 V, float3 rDx, float3 rDy, float3 viewX, float3 viewY,
+                    MaterialFxEntry fx, float objectLight, SamplerState s )
 {
     [branch]
     if ( fx.EnvStrength != 0.0 )
     {
         StructuredBuffer<MaterialFxEntry> table = GD_HEAP( kMaterialFxTableSlot );
         const MaterialFxEntry frame = table[0];
+        const bool water = fx.EnvStrength < 0.0;
+        const uint envSlot = water ? frame.LayerMask : frame.LayerDiffuse;
         [branch]
-        if ( frame.EnvCubeSlot != 0xFFFFFFFFu )
+        if ( frame.EnvGlobal > 0.0 && envSlot != 0xFFFFFFFFu )
+        {
+            Texture2D envTex = GD_HEAP( envSlot );
+            const float3 R = reflect( -V, geomN );
+            const float3x3 toView = float3x3( viewX, viewY, cross( viewX, viewY ) );
+            float4 env;
+            if ( water ) env = envTex.SampleGrad( s, ZenGinWaterEnvUv( R ), ZenGinWaterEnvUv( rDx ), ZenGinWaterEnvUv( rDy ) );
+            else env = envTex.SampleGrad( s, ZenGinEnvUv( mul( toView, R ) ), ZenGinEnvUv( mul( toView, rDx ) ), ZenGinEnvUv( mul( toView, rDy ) ) );
+            const float alpha = saturate( abs( fx.EnvStrength ) * frame.EnvGlobal * objectLight ) * env.a;
+            const float3 base = max( rgb, 0.0 );
+            const float3 gamma = select( base <= 0.0031308, base * 12.92, 1.055 * pow( base, 1.0 / 2.4 ) - 0.055 );
+            const float3 c = water ? gamma + env.rgb * alpha : lerp( gamma, env.rgb, alpha );
+            rgb = select( c <= 0.04045, c / 12.92, pow( ( c + 0.055 ) / 1.055, 2.4 ) );
+        }
+        else if ( frame.EnvCubeSlot != 0xFFFFFFFFu )
         {
             TextureCube cube = GD_HEAP( frame.EnvCubeSlot );
             const float3 c = cube.SampleGrad( s, reflect( -V, N ), rDx, rDy ).rgb;
