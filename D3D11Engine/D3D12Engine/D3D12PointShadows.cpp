@@ -165,7 +165,7 @@ bool D3D12PointShadows::Init() {
 	// The atlases (~33 MB) exist only while point-light shadows are on; otherwise tiny placeholders keep the SRVs
 	// valid. SyncCubeArrays() swaps them when the setting changes.
 	if ( !CreateCubeArrays( Engine::GAPI->GetRendererState().RendererSettings.EnablePointlightShadows
-		!= GothicRendererSettings::PLS_DISABLED ) )
+		!= GothicRendererSettings::PLS_DISABLED, m_StaticSlots, m_DynSlots ) )
 		return false;
 
 	// Per-frame ring for the face CB: two 512-byte entries per shadowed light (one per atlas: the same six face
@@ -242,14 +242,14 @@ bool D3D12PointShadows::Init() {
 }
 
 
-bool D3D12PointShadows::CreateCubeArrays( bool full ) {
-	// full: the real atlases, pages of 2048^2 D16 for m_StaticSlots and m_DynSlots cubes (8.3 MB a page). Otherwise
+bool D3D12PointShadows::CreateCubeArrays( bool full, UINT staticSlots, UINT dynSlots ) {
+	// full: the real atlases, pages of 2048^2 D16 for staticSlots and dynSlots cubes (8.3 MB a page). Otherwise
 	// one 16 px page per atlas, so every lit pass still binds a valid Texture2DArray while point-light shadows are off.
 	constexpr UINT kPlaceholderSize = 16;
 	Rhi::Device* device = m_E->m_Rhi.Get();
 	const UINT pageSize = full ? kPageSize : kPlaceholderSize;
-	const UINT staticPages = full ? PointShadowPagesFor( m_StaticSlots, kStaticCubeSize ) : 1;
-	const UINT dynPages = full ? PointShadowPagesFor( m_DynSlots, kDynCubeSize ) : 1;
+	const UINT staticPages = full ? PointShadowPagesFor( staticSlots, kStaticCubeSize ) : 1;
+	const UINT dynPages = full ? PointShadowPagesFor( dynSlots, kDynCubeSize ) : 1;
 
 	// Born in PIXEL_SHADER_RESOURCE, the resting state Phase D returns pages to: barriers are per page, so a page
 	// the pass never touches must already be in the state the lit pass can sample. NORMAL-Z: clear 1.0, LESS_EQUAL.
@@ -302,8 +302,6 @@ bool D3D12PointShadows::CreateCubeArrays( bool full ) {
 		dsv.Texture2DArray.ArraySize = pages;
 		device->CreateDepthStencilView( res, &dsv, PageDsv( heap, kMaxPages ) );
 	};
-	writeDsvs( newStatic.Get(), m_StaticDsvHeap.Get(), staticPages );
-	writeDsvs( newDyn.Get(), m_DynDsvHeap.Get(), dynPages );
 
 	// Texture2DArray SRVs (R16_UNORM): the static one bound as t5, the overlay fetched bindlessly through LightCB's
 	// PointShadowDynIndex - see PBRLighting.hlsl. Fresh slots on every swap: frames in flight still read the old
@@ -314,6 +312,9 @@ bool D3D12PointShadows::CreateCubeArrays( bool full ) {
 		m_E->FreeSrvSlot( staticSrv );
 		return false;
 	}
+	// Keep live page descriptors intact until both SRV slots are reserved.
+	writeDsvs( newStatic.Get(), m_StaticDsvHeap.Get(), staticPages );
+	writeDsvs( newDyn.Get(), m_DynDsvHeap.Get(), dynPages );
 	D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
 	srv.Format = DXGI_FORMAT_R16_UNORM;
 	srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
@@ -451,22 +452,25 @@ void D3D12PointShadows::SyncCubeArrays( bool wanted ) {
 		UINT staticSlots = 0, dynSlots = 0;
 		ResolveSlotCounts( staticSlots, dynSlots );
 		const bool sameCounts = staticSlots == m_StaticSlots && dynSlots == m_DynSlots;
-		if ( sameCounts && ( m_CubesFull || m_CubesCreateFailed ) ) return;
-		if ( !sameCounts ) ApplySlotCounts( staticSlots, dynSlots );
-		if ( CreateCubeArrays( true ) ) {
+		if ( staticSlots == m_FailedStaticSlots && dynSlots == m_FailedDynSlots ) return;
+		m_FailedStaticSlots = m_FailedDynSlots = 0;
+		if ( sameCounts && m_CubesFull ) return;
+		if ( CreateCubeArrays( true, staticSlots, dynSlots ) ) {
+			// Publish the new selector bounds only once all pages and views exist.
+			if ( !sameCounts ) ApplySlotCounts( staticSlots, dynSlots );
 			const UINT staticPages = PointShadowPagesFor( m_StaticSlots, kStaticCubeSize ), dynPages = PointShadowPagesFor( m_DynSlots, kDynCubeSize );
 			Logging::Inf( "D3D12: point-light shadow atlases allocated: {} static cubes ({} pages), {} dynamic ({} pages), {:.1f} MB.",
 				m_StaticSlots, staticPages, m_DynSlots, dynPages, ( staticPages + dynPages ) * kPageSize * kPageSize * 2.0 / 1e6 );
-			m_CubesCreateFailed = false;
 		} else {
-			m_CubesCreateFailed = true;   // stay unshadowed rather than retry every frame
-			Logging::Wrn( "D3D12: point-light shadow cube arrays could not be allocated; point lights stay unshadowed." );
+			m_FailedStaticSlots = staticSlots;
+			m_FailedDynSlots = dynSlots;
+			Logging::Wrn( "D3D12: point-light shadow atlas allocation failed. Keeping previous resources." );
 		}
 		return;
 	}
-	m_CubesCreateFailed = false;
+	m_FailedStaticSlots = m_FailedDynSlots = 0;
 	if ( !m_CubesFull || ++m_CubesUnwantedFrames < kReleaseAfterFrames ) return;
-	if ( CreateCubeArrays( false ) ) Logging::Inf( "D3D12: point-light shadows off; released the shadow cube arrays." );
+	if ( CreateCubeArrays( false, m_StaticSlots, m_DynSlots ) ) Logging::Inf( "D3D12: point-light shadows off; released the shadow cube arrays." );
 }
 
 

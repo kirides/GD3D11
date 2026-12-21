@@ -89,7 +89,8 @@ public:
     // init: on failure the point lights simply stay unshadowed.
     bool Init();
     bool CreateCasterSignature();   // again after a pipeline reload (new root signature)
-    bool CreateCubeArrays( bool full );   // full arrays, or 16 px one-cube placeholders; swaps SRV slots, defers frees
+    // Full arrays sized for the given slots, or 16 px placeholders; swaps SRV slots, defers frees.
+    bool CreateCubeArrays( bool full, UINT staticSlots, UINT dynSlots );
     void SyncCubeArrays( bool wanted );   // per frame: allocate when point-light shadows are on, release when off
 
     /** The slot counts the settings ask for on this GPU: 0 in a setting picks by GPU class. */
@@ -196,7 +197,7 @@ private:
     UINT m_StaticSlots = 340, m_DynSlots = 64;   // the selector's slot spaces and the full atlases' sizes
     void ApplySlotCounts( UINT staticSlots, UINT dynSlots );
     bool m_NeedsPlaceholderClear = false;
-    bool m_CubesCreateFailed = false;    // allocation failed while wanted; retried after shadows go off and on
+    UINT m_FailedStaticSlots = 0, m_FailedDynSlots = 0;   // suppress retries of the same failed resize
     UINT m_CubesUnwantedFrames = 0;
 
     // PER-PAGE resource state: only the pages holding a touched slot leave PIXEL_SHADER_RESOURCE, so a frame that
