@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "VdfsLock.h"
 #include "Engine.h"
 #include "GothicAPI.h"
 #include "D3D11GraphicsEngine.h"
@@ -80,6 +81,7 @@ namespace Engine {
     /** Creates main graphics engine */
     void CreateGraphicsEngine() {
         Logging::Inf( "Creating Main graphics engine" );
+        VdfsLock::LogState();
         AutomationInput::Init();
 
         // Backend selection. D3D11 is the default and the fallback for both D3D12 and Vulkan.

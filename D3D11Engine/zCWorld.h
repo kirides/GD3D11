@@ -1,5 +1,6 @@
 #pragma once
 #include "pch.h"
+#include "VdfsLock.h"
 #include "HookedFunctions.h"
 #include "EngineLifetime.h"
 #include "LoadProfiler.h"
@@ -160,6 +161,7 @@ public:
 
     static int __fastcall hooked_LoadWorld( zCWorld* thisptr, void* unknwn, const zSTRING& fileName, const int loadMode ) {
         ZoneScoped;
+        VdfsLock::Install();   // before extraction workers read VDFS beside the loading main thread
         {
             LoadProfiler::Scope p( "ours: OnLoadWorld" );
             Engine::GAPI->OnLoadWorld( fileName.ToChar(), loadMode );

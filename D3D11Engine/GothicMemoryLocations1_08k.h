@@ -856,6 +856,7 @@ struct GothicMemoryLocations {
 
         static const unsigned int Constructor2 = 0x00444d90;
         static const unsigned int Destructor = 0x00444e40;
+        static const unsigned int s_criticalSection = 0x0085F2D0;   // zCSyncObject*, NULL when Union set up VDFS
         static const unsigned int zCObjectFactory__CreateZFile = 0x0058bd60;
     };
 

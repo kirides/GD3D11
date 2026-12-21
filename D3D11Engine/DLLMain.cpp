@@ -9,6 +9,7 @@
 #include "Logger.h"
 #include "Detours/detours.h"
 #include "DbgHelp.h"
+#include "VdfsLock.h"
 #include "HookedFunctions.h"
 #include <csignal>
 #include "VersionCheck.h"
@@ -504,6 +505,8 @@ void InitializeEngine() {
 
     // Create GothicAPI here to make all hooks work
     Engine::CreateGothicAPI();
+    // Our worker threads read VDFS too: zFILE_VDFS needs its engine lock even where Union left it out
+    VdfsLock::Install();
     HookedFunctions::OriginalFunctions.InitHooks();
 
     EnableCrashingOnCrashes();

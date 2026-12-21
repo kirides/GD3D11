@@ -1260,6 +1260,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="..\Shared\TextureZstd.h" />
     <ClInclude Include="D3D12Engine\D3D12DirectStorage.h" />
     <ClInclude Include="D3D12Engine\D3D12SnowShell.h" />
+    <ClInclude Include="VdfsLock.h" />
     <ClInclude Include="D3D12Engine\D3D12Device.h" />
     <ClInclude Include="D3D12Engine\D3D12GraphicsEngine.h" />
     <ClInclude Include="D3D12Engine\D3D12EngineCommon.h" />
@@ -1542,6 +1543,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="ZTexGztxHooks.cpp" />
     <ClCompile Include="D3D12Engine\D3D12DirectStorage.cpp" />
     <ClCompile Include="D3D12Engine\D3D12SnowShell.cpp" />
+    <ClCompile Include="VdfsLock.cpp" />
     <ClCompile Include="D3D12Engine\D3D12Device.cpp" />
     <ClCompile Include="HookedFunctions.cpp" />
     <ClCompile Include="include\meshoptimizer\src\indexgenerator.cpp">

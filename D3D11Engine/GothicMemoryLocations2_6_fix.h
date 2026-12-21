@@ -938,6 +938,7 @@ struct GothicMemoryLocations {
         static const unsigned int Exists = 0x00449020;
         static const unsigned int Open = 0x00449120;
         static const unsigned int Close = 0x004493a0;
+        static const unsigned int s_criticalSection = 0x008C34C8;   // zCSyncObject*, NULL when Union set up VDFS
         static const unsigned int Read = 0x0044abf0;
         static const unsigned int Size = 0x00449410;
         static const unsigned int SetPath = 0x004455d0;
