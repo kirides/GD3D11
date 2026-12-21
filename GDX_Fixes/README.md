@@ -25,7 +25,7 @@ SaveWriteBuffer=0
 | `ResourceCacheLock` | G2, G1 | Resource manager: locks the class cache lists that the loader thread and the game thread both edit (corrupted lists, hangs, crashes). |
 | `PurgeCachesProgress` | G2, G1 | Resource manager: `PurgeCaches` can't spin forever on a resource it can't remove (hang on texture quality changes). |
 | `SaveWriteBuffer` | G2, G1 | Savegames are written from memory at close instead of thousands of small writes and seeks (~5x faster saves), also in a mod's own `saves_<name>` folder. `-GNOSAVEBUFFER` also turns it off, `-GSAVEVERIFY` checks every file. |
-| `VdfReadAhead` | G2, G1 | Small VDF reads are served from a 64 KiB buffer per file (faster loading). Opening and closing files is serialized (heap corruption in Union's vdfs32g), reading is not. `-GNOVDFREADAHEAD` also turns it off, `-GVDFVERIFY` checks every read. |
+| `VdfReadAhead` | G2, G1 | Small VDF reads are served from a 64 KiB buffer per file (faster loading). Opening and closing files is serialized (heap corruption in Union's vdfs32g). With Union's vdfs32g, archive files are read at their own offset without any global lock, the engine's included. `-GNOVDFREADAHEAD` also turns it off, `-GVDFVERIFY` checks every read. |
 | `OctreeBuild` | G2 | Ray-cast octrees compute each polygon's center once and sort polygons into all 8 children in one SIMD pass (after each world load). `-GOCTREEVERIFY` compares with the game's build. |
 | `NpcCleanUpModel` | G2 | NPC disposal doesn't rebuild a shrunk NPC's model just to throw it away. |
 | `ZSpyBroadcast` | G2, G1 | zSpy control messages go to the zSpy window only, not as a broadcast to every window. |
