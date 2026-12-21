@@ -42,4 +42,14 @@ struct GPULight {
 static const int kShadowSlotShift = 16;
 static const int kShadowSlotMask = 0xFFFF;
 
+// Point-shadow atlases (D3D12PointShadows): each tier is a Texture2DArray of square D16 pages, and a cube's six faces
+// are six square tiles in it. A page holds whole cubes only (its last few tiles stay unused): slot s lives on page
+// s / cubesPerPage, its face f is tile (s % cubesPerPage) * 6 + f, numbered row-major. So a cube's draws bind one page,
+// and only that page leaves the sampled state. One page per array slice instead of six slices per cube: a depth
+// texture pays its tiling and depth-metadata overhead per slice, which made the old cube arrays ~8x (D3D12) to ~24x
+// (Vulkan) their raw size on RDNA3, and capped a cube array at 2048 / 6 = 341 cubes.
+static const int kPointShadowPageSize = 2048;
+static const int kPointShadowStaticFace = 64;    // static (core) tier: 1024 tiles, 170 cubes per page
+static const int kPointShadowDynFace = 128;      // dynamic (overlay) tier: 256 tiles, 42 cubes per page
+
 #endif // GD3D12_GPULIGHT_SHARED_H

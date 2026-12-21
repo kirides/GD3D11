@@ -49,7 +49,7 @@ WORLD_CBUFFER( MATERIAL, MaterialCB )
 #endif
 #include "include/WorldCmdStream.hlsl"   // WORLD_CMD_STREAM: the material statics, fed by the command stream
 #include "include/MaterialFx.hlsl"
-TextureCubeArray        PointShadowCubes : register(t5);   // point-light shadow cubes (P2.10d), R16 linear depth
+Texture2DArray          PointShadowCubes : register(t5);   // point-light shadow atlas, static tier (GPULightShared.h)
 WORLD_CBUFFER( AO, AOCB )
 // Point-clamp for the AO mask: MUST be Sample-based (normalized UV, CLAMP addressing), not Load — Load() with
 // raw pixel coords returns 0 out-of-bounds, which the 1x1 "AO disabled" fallback always is at screen res.

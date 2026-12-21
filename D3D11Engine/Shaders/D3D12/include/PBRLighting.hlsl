@@ -32,7 +32,7 @@
 //                      float3 SunColor; float SunIntensity; float3 CascadeTexelWorld; float AmbientStrength;
 //                      float ShadowAOStrength; float WorldAOStrength; ...; }
 //   StructuredBuffer<GPULight> Lights; StructuredBuffer<LightGrid> LightGridBuf;
-//   Texture2DArray ShadowMap; SamplerComparisonState shadowCmp; TextureCubeArray PointShadowCubes;
+//   Texture2DArray ShadowMap; SamplerComparisonState shadowCmp; Texture2DArray PointShadowCubes;
 // PointShadowCubes is the STATIC (core) cube array. The DYNAMIC overlay array is not a declared binding: it
 // is fetched bindlessly (SM6.6 ResourceDescriptorHeap) from LightCB's PointShadowDynIndex, so the second tier
 // cost no root signature changes — LightCB already had a spare root constant in every one of these shaders.
@@ -93,6 +93,37 @@ float3 DelightDiffuse( float3 linearAlbedo )
 // Snow as geometry (World.hlsl PSSnowField): looks the cubes up this far below the surface, at the ground they hold
 static float g_PointShadowSink = 0.0;
 
+// A direction from a cube's centre to its texel in the tier's atlas (GPULightShared.h): page uv in xy, page in z.
+// Faces follow the D3D cube convention, which D3D12PointShadows' kFaceDir/kFaceUp render. The face texel is kept
+// half a texel inside its tile, so the comparison sampler's 2x2 footprint never reads a neighbouring tile.
+float3 PointShadowAtlasUv( float3 dir, uint slot, uint faceSize )
+{
+    const float3 a = abs( dir );
+    uint face;
+    float ma;
+    float2 st;
+    if ( a.x >= a.y && a.x >= a.z ) {
+        face = dir.x >= 0.0 ? 0u : 1u;
+        ma = a.x;
+        st = float2( dir.x >= 0.0 ? -dir.z : dir.z, -dir.y );
+    } else if ( a.y >= a.z ) {
+        face = dir.y >= 0.0 ? 2u : 3u;
+        ma = a.y;
+        st = float2( dir.x, dir.y >= 0.0 ? dir.z : -dir.z );
+    } else {
+        face = dir.z >= 0.0 ? 4u : 5u;
+        ma = a.z;
+        st = float2( dir.z >= 0.0 ? dir.x : -dir.x, -dir.y );
+    }
+    const float fs = (float)faceSize;
+    const float2 texel = clamp( ( st / ma * 0.5 + 0.5 ) * fs, 0.5, fs - 0.5 );
+    const uint perRow = (uint)kPointShadowPageSize / faceSize;
+    const uint cubesPerPage = perRow * perRow / 6u;
+    const uint tile = ( slot % cubesPerPage ) * 6u + face;
+    const float2 px = float2( tile % perRow, tile / perRow ) * fs + texel;
+    return float3( px * ( 1.0 / kPointShadowPageSize ), (float)( slot / cubesPerPage ) );
+}
+
 float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPos, float range )
 {
     wpos.y -= g_PointShadowSink;
@@ -147,16 +178,16 @@ float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPo
         const int s = lite ? k * 3 : k;   // lite: kDisk[0] and kDisk[3]
         float3 off = kDisk[s].x * t + kDisk[s].y * bt;
         float3 o = normalize( L + off * r );
-        float v = PointShadowCubes.SampleCmpLevelZero( shadowCmp, float4( o, (float)staticSlot ), compareDepth );
+        float v = PointShadowCubes.SampleCmpLevelZero( shadowCmp, PointShadowAtlasUv( o, (uint)staticSlot, kPointShadowStaticFace ), compareDepth );
         [branch]
         // Not `&& v > 0.0`: skipping the overlay under an occluded static tap is exact, but the divergent branch cost
         // the torch-lit Xardas' tower +0.05 ms world resolve on the 7900 XTX (2bca5d0 vs 912d0ca, reproducible).
         if ( hasDyn )
         {
             // The overlay's texels are finer, so it takes the un-scaled bias and a proportionally tighter disk.
-            TextureCubeArray dynCubes = GD_HEAP( PointShadowDynIndex );
+            Texture2DArray dynCubes = GD_HEAP( PointShadowDynIndex );
             float3 od = normalize( L + off * ( r / coarse ) );
-            v = min( v, dynCubes.SampleCmpLevelZero( shadowCmp, float4( od, (float)dynSlot ), compareDepthDyn ) );
+            v = min( v, dynCubes.SampleCmpLevelZero( shadowCmp, PointShadowAtlasUv( od, (uint)dynSlot, kPointShadowDynFace ), compareDepthDyn ) );
         }
         sh += v;
     }

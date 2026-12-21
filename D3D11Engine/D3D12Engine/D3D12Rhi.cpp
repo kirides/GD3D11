@@ -901,7 +901,17 @@ namespace {
             }
             m_Caps.AdapterLuid = d->GetAdapterLuid();
             DXGI_ADAPTER_DESC1 adapterDesc = {};
-            if ( m_D3D.GetAdapter() && SUCCEEDED( m_D3D.GetAdapter()->GetDesc1( &adapterDesc ) ) ) m_Caps.VendorId = adapterDesc.VendorId;
+            if ( m_D3D.GetAdapter() && SUCCEEDED( m_D3D.GetAdapter()->GetDesc1( &adapterDesc ) ) ) {
+                m_Caps.VendorId = adapterDesc.VendorId;
+                m_Caps.DedicatedVideoMemory = adapterDesc.DedicatedVideoMemory;
+            }
+            // DXGI_ADAPTER_DESC1 sizes are SIZE_T, capped at 4 GB in this 32-bit process. The local segment's budget
+            // is 64-bit (the OS's share of VRAM for us, a little under the card's size).
+            ComPtr<IDXGIAdapter3> adapter3;
+            DXGI_QUERY_VIDEO_MEMORY_INFO local = {};
+            if ( m_D3D.GetAdapter() && SUCCEEDED( m_D3D.GetAdapter()->QueryInterface( IID_PPV_ARGS( adapter3.GetAddressOf() ) ) )
+                && SUCCEEDED( adapter3->QueryVideoMemoryInfo( 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local ) ) )
+                m_Caps.DedicatedVideoMemory = std::max<UINT64>( m_Caps.DedicatedVideoMemory, local.Budget );
             BOOL tearing = FALSE;
             ComPtr<IDXGIFactory5> factory5;
             if ( m_D3D.GetFactory() && SUCCEEDED( m_D3D.GetFactory()->QueryInterface( IID_PPV_ARGS( factory5.GetAddressOf() ) ) ) )

@@ -2191,6 +2191,14 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
             "enabling this may bring back a large self-shadow on whatever an attached light is mounted\n"
             "on (e.g. a belt-worn torch shadowing the player).");
 
+        ImGui::SliderInt( "Static shadow cubes", &settings.PointlightShadowStaticCubes, 0, 1020, settings.PointlightShadowStaticCubes ? "%d" : "Auto" );
+        ImGui::SetItemTooltip( "D3D12/Vulkan: how many lights keep a cached shadow of the world and static objects.\n"
+            "Auto: 170 on integrated GPUs, 340 below 6 GB of VRAM, 680 below 12 GB, 1020 above.\n"
+            "Rounded up to pages of 170 cubes, 8 MB of video memory each." );
+        ImGui::SliderInt( "Dynamic shadow cubes", &settings.PointlightShadowDynamicCubes, 0, 252, settings.PointlightShadowDynamicCubes ? "%d" : "Auto" );
+        ImGui::SetItemTooltip( "D3D12/Vulkan: how many lights at once also cast shadows of moving characters.\n"
+            "Auto: 42 on integrated GPUs, 84 below 12 GB of VRAM, 126 above.\n"
+            "Rounded up to pages of 42 cubes, 8 MB of video memory each." );
         ImGui::Checkbox( "Unshadowed lights bleed", &settings.UnshadowedPointlightsBleed );
         ImGui::SetItemTooltip( "Skip the range clamp on lights without a shadow cube: no pop-in, but wall bleed." );
 

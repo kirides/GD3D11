@@ -50,7 +50,7 @@ SamplerComparisonState  shadowCmp : register(s2);
 WORLD_CBUFFER( MATERIAL, MaterialCB )
 #endif
 #include "include/MaterialFx.hlsl"
-TextureCubeArray        PointShadowCubes : register(t5);
+Texture2DArray          PointShadowCubes : register(t5);
 WORLD_CBUFFER( AO, AOCB )
 // PSAlphaBlendBindless only: bits 0-30 = TransparencyFrameData CBV index + 1 (0 = none), bit 31 = ADD.
 WORLD_CBUFFER( SCENEADD, TransparencyFrameCB )

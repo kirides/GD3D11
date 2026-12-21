@@ -40,9 +40,10 @@ void D3D12PointShadows::Attach( D3D12GraphicsEngine& engine ) {
 
     // Size the shared slot tables. The two tiers are independent index spaces, which the barrier arrays and
     // every DSV lookup index by directly.
+    // Until the device is known (SyncCubeArrays sizes them for the GPU): the counts the old cube arrays had.
     PointLightSlotSelector::Config cfg;
-    cfg.MaxStaticSlots = kMaxStaticCubes;
-    cfg.MaxDynamicSlots = kMaxDynCubes;
+    cfg.MaxStaticSlots = m_StaticSlots;
+    cfg.MaxDynamicSlots = m_DynSlots;
     m_Sel.Configure( cfg );
 }
 
@@ -97,7 +98,7 @@ namespace {
 	struct PointShadowLightRecord {
 		UINT staticSlot = 0;
 		int  dynSlot = -1;          // -1 = this light holds no overlay slot
-		D3D12_GPU_VIRTUAL_ADDRESS faceCb = 0;
+		D3D12_GPU_VIRTUAL_ADDRESS faceCb = 0;      // CubeCB for the static atlas; the overlay's is faceCb + 512
 		UINT staticWorldBegin = 0, staticWorldEnd = 0;
 		UINT staticVobBegin = 0,   staticVobEnd = 0;
 		UINT dynItemBegin = 0,     dynItemEnd = 0;
@@ -158,30 +159,24 @@ bool D3D12PointShadows::Init() {
 	Rhi::Device* device = m_E->m_Rhi.Get();
 	if ( !device ) return false;
 
-	// Before CreateCubeArrays, which writes the clear views. Vulkan clears correctly (DXVK never needed the D3D11 fallback).
-	m_SplitClear = m_E->GetBackendAPI() == EGraphicsEngineBackend::D3D12 && m_E->GetDeviceCapabilities().VendorId == 0x10DE;
-	if ( GpuDebug::CommandLineHas( "-D3D12POINTSHADOWSPLITCLEAR" ) ) m_SplitClear = true;
-	if ( GpuDebug::CommandLineHas( "-D3D12POINTSHADOWNOSPLITCLEAR" ) ) m_SplitClear = false;
-	if ( m_SplitClear )
-		Logging::Inf( "D3D12: point-light shadow cubes are cleared face by face (NVIDIA default; -D3D12POINTSHADOWNOSPLITCLEAR turns it off)." );
 	m_BatchedClear = m_E->m_Rhi->GetCaps().AsyncClears;
 	if ( m_BatchedClear ) Logging::Inf( "D3D12: point-light shadow cubes are cleared in one async clear per pass." );
 
-	// The cube arrays (~200 MB) exist only while point-light shadows are on; otherwise tiny placeholders keep the SRVs
+	// The atlases (~33 MB) exist only while point-light shadows are on; otherwise tiny placeholders keep the SRVs
 	// valid. SyncCubeArrays() swaps them when the setting changes.
 	if ( !CreateCubeArrays( Engine::GAPI->GetRendererState().RendererSettings.EnablePointlightShadows
 		!= GothicRendererSettings::PLS_DISABLED ) )
 		return false;
 
-	// Per-frame ring for the face-matrix CB: one 512-byte (256-aligned; 6 matrices = 384B) slot per shadowed
-	// light, so each light's cube draw binds its own root CBV without clobbering earlier same-frame draws.
-	// Indexed by STATIC slot: a light always has one, and its overlay shares the same six face matrices.
+	// Per-frame ring for the face CB: two 512-byte entries per shadowed light (one per atlas: the same six face
+	// matrices, each tier's tiles and pages), so each light's draws bind their own root CBV without clobbering
+	// earlier same-frame draws. Indexed by STATIC slot: a light always has one.
 	D3D12MA::ALLOCATION_DESC uploadAlloc = {};
 	uploadAlloc.HeapType = DefaultUploadHeapType;
 
 	D3D12_RESOURCE_DESC cbDesc = {};
 	cbDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-	cbDesc.Width = static_cast<UINT64>(kMaxStaticCubes) * 512;
+	cbDesc.Width = static_cast<UINT64>(kMaxStaticCubes) * kFaceCbStride;
 	cbDesc.Height = 1;
 	cbDesc.DepthOrArraySize = 1;
 	cbDesc.MipLevels = 1;
@@ -248,20 +243,21 @@ bool D3D12PointShadows::Init() {
 
 
 bool D3D12PointShadows::CreateCubeArrays( bool full ) {
-	// full: the real arrays (kMaxStaticCubes x 64 px + kMaxDynCubes x 128 px, ~200 MB of D16). Otherwise one 16 px
-	// cube per array, so every lit pass still binds a valid TextureCubeArray while point-light shadows are off.
+	// full: the real atlases, pages of 2048^2 D16 for m_StaticSlots and m_DynSlots cubes (8.3 MB a page). Otherwise
+	// one 16 px page per atlas, so every lit pass still binds a valid Texture2DArray while point-light shadows are off.
 	constexpr UINT kPlaceholderSize = 16;
 	Rhi::Device* device = m_E->m_Rhi.Get();
-	const UINT staticSize = full ? kStaticCubeSize : kPlaceholderSize, staticCount = full ? kMaxStaticCubes : 1;
-	const UINT dynSize = full ? kDynCubeSize : kPlaceholderSize, dynCount = full ? kMaxDynCubes : 1;
+	const UINT pageSize = full ? kPageSize : kPlaceholderSize;
+	const UINT staticPages = full ? PointShadowPagesFor( m_StaticSlots, kStaticCubeSize ) : 1;
+	const UINT dynPages = full ? PointShadowPagesFor( m_DynSlots, kDynCubeSize ) : 1;
 
-	// Born in PIXEL_SHADER_RESOURCE, the resting state Phase D returns slots to: barriers are per-slot, so a slot
+	// Born in PIXEL_SHADER_RESOURCE, the resting state Phase D returns pages to: barriers are per page, so a page
 	// the pass never touches must already be in the state the lit pass can sample. NORMAL-Z: clear 1.0, LESS_EQUAL.
 	D3D12_RESOURCE_DESC dd = {};
 	dd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-	dd.Width = staticSize;
-	dd.Height = staticSize;
-	dd.DepthOrArraySize = static_cast<UINT16>( staticCount * 6 );
+	dd.Width = pageSize;
+	dd.Height = pageSize;
+	dd.DepthOrArraySize = static_cast<UINT16>( staticPages );
 	dd.MipLevels = 1;
 	dd.Format = DXGI_FORMAT_R16_TYPELESS;
 	dd.SampleDesc.Count = 1;
@@ -274,57 +270,44 @@ bool D3D12PointShadows::CreateCubeArrays( bool full ) {
 	if ( FAILED( m_E->m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &dd, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear,
 		newStatic.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) )
 		return false;
-	newStatic->SetName( full ? L"PointShadowStaticCubeArray(D16)" : L"PointShadowStaticCubePlaceholder(D16)" );
+	newStatic->SetName( full ? L"PointShadowStaticAtlas(D16)" : L"PointShadowStaticPlaceholder(D16)" );
 	D3D12_RESOURCE_DESC yd = dd;
-	yd.Width = dynSize;
-	yd.Height = dynSize;
-	yd.DepthOrArraySize = static_cast<UINT16>( dynCount * 6 );
+	yd.DepthOrArraySize = static_cast<UINT16>( dynPages );
 	if ( FAILED( m_E->m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &yd, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear,
 		newDyn.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) )
 		return false;
-	newDyn->SetName( full ? L"PointShadowDynCubeArray(D16)" : L"PointShadowDynCubePlaceholder(D16)" );
+	newDyn->SetName( full ? L"PointShadowDynAtlas(D16)" : L"PointShadowDynPlaceholder(D16)" );
 
-	// One DSV per cube slot: a 6-slice Texture2DArray view (FirstArraySlice = slot*6). SV_RenderTargetArrayIndex
-	// 0..5 from the VS then selects the face within the bound slot. CPU-only heaps, consumed at record time, so
-	// rewriting them here does not disturb frames still in flight.
+	// Per page a one-slice view (clears; a one-slice view also keeps NVIDIA's multi-slice clear bug away), then the
+	// whole array, which the layered caster draws pick pages in through SV_RenderTargetArrayIndex. CPU-only heaps,
+	// consumed at record time, so rewriting them here does not disturb frames still in flight.
 	if ( !m_StaticDsvHeap || !m_DynDsvHeap ) {
 		D3D12_DESCRIPTOR_HEAP_DESC hd = {};
 		hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-		hd.NumDescriptors = kMaxStaticCubes * 7 + 1;   // slot views, the one-slice clear views, the whole-array view
+		hd.NumDescriptors = kMaxPages + 1;
 		if ( FAILED( m_E->m_Rhi->CreateDescriptorHeap( &hd, m_StaticDsvHeap.ReleaseAndGetAddressOf() ) ) ) return false;
-		hd.NumDescriptors = kMaxDynCubes * 7 + 1;
 		if ( FAILED( m_E->m_Rhi->CreateDescriptorHeap( &hd, m_DynDsvHeap.ReleaseAndGetAddressOf() ) ) ) return false;
 		m_DsvSize = m_E->m_Rhi->GetDescriptorHandleIncrementSize( D3D12_DESCRIPTOR_HEAP_TYPE_DSV );
 	}
-	auto writeDsvs = [&]( Rhi::Resource* res, Rhi::DescriptorHeap* heap, UINT count, UINT maxSlots ) {
-		D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
-		for ( UINT s = 0; s < count; ++s ) {
-			D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {};
-			dsv.Format = DXGI_FORMAT_D16_UNORM;
-			dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
-			dsv.Texture2DArray.FirstArraySlice = s * 6;
-			dsv.Texture2DArray.ArraySize = 6;
-			device->CreateDepthStencilView( res, &dsv, h );
-			h.ptr += m_DsvSize;
-			if ( !m_SplitClear ) continue;
-			dsv.Texture2DArray.ArraySize = 1;
-			for ( UINT f = 0; f < 6; ++f ) {
-				dsv.Texture2DArray.FirstArraySlice = s * 6 + f;
-				device->CreateDepthStencilView( res, &dsv, SlotDsv( heap, maxSlots + s * 6 + f ) );
-			}
+	auto writeDsvs = [&]( Rhi::Resource* res, Rhi::DescriptorHeap* heap, UINT pages ) {
+		D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {};
+		dsv.Format = DXGI_FORMAT_D16_UNORM;
+		dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+		dsv.Texture2DArray.ArraySize = 1;
+		for ( UINT p = 0; p < pages; ++p ) {
+			dsv.Texture2DArray.FirstArraySlice = p;
+			device->CreateDepthStencilView( res, &dsv, PageDsv( heap, p ) );
 		}
-		D3D12_DEPTH_STENCIL_VIEW_DESC all = {};
-		all.Format = DXGI_FORMAT_D16_UNORM;
-		all.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
-		all.Texture2DArray.ArraySize = count * 6;
-		device->CreateDepthStencilView( res, &all, SlotDsv( heap, maxSlots * 7 ) );
+		dsv.Texture2DArray.FirstArraySlice = 0;
+		dsv.Texture2DArray.ArraySize = pages;
+		device->CreateDepthStencilView( res, &dsv, PageDsv( heap, kMaxPages ) );
 	};
-	writeDsvs( newStatic.Get(), m_StaticDsvHeap.Get(), staticCount, kMaxStaticCubes );
-	writeDsvs( newDyn.Get(), m_DynDsvHeap.Get(), dynCount, kMaxDynCubes );
+	writeDsvs( newStatic.Get(), m_StaticDsvHeap.Get(), staticPages );
+	writeDsvs( newDyn.Get(), m_DynDsvHeap.Get(), dynPages );
 
-	// TextureCubeArray SRVs (R16_UNORM): the static one bound as t5, the overlay fetched bindlessly through LightCB's
+	// Texture2DArray SRVs (R16_UNORM): the static one bound as t5, the overlay fetched bindlessly through LightCB's
 	// PointShadowDynIndex - see PBRLighting.hlsl. Fresh slots on every swap: frames in flight still read the old
-	// descriptors, which are freed (with the old arrays) once those frames have completed.
+	// descriptors, which are freed (with the old atlases) once those frames have completed.
 	const UINT staticSrv = m_E->AllocateSrvSlot();
 	const UINT dynSrv = staticSrv == UINT_MAX ? UINT_MAX : m_E->AllocateSrvSlot();
 	if ( dynSrv == UINT_MAX ) {
@@ -333,12 +316,12 @@ bool D3D12PointShadows::CreateCubeArrays( bool full ) {
 	}
 	D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
 	srv.Format = DXGI_FORMAT_R16_UNORM;
-	srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+	srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
 	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-	srv.TextureCubeArray.MipLevels = 1;
-	srv.TextureCubeArray.NumCubes = staticCount;
+	srv.Texture2DArray.MipLevels = 1;
+	srv.Texture2DArray.ArraySize = staticPages;
 	device->CreateShaderResourceView( newStatic.Get(), &srv, m_E->GetSrvCpuHandle( staticSrv ) );
-	srv.TextureCubeArray.NumCubes = dynCount;
+	srv.Texture2DArray.ArraySize = dynPages;
 	device->CreateShaderResourceView( newDyn.Get(), &srv, m_E->GetSrvCpuHandle( dynSrv ) );
 
 	if ( m_StaticCube ) m_E->QueueResourceForRelease( std::move( m_StaticCube ) );
@@ -350,8 +333,10 @@ bool D3D12PointShadows::CreateCubeArrays( bool full ) {
 	m_DynCube = std::move( newDyn );
 	m_StaticSrvSlot = staticSrv;
 	m_DynSrvSlot = dynSrv;
-	for ( D3D12_RESOURCE_STATES& st : m_StaticSlotState ) st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-	for ( D3D12_RESOURCE_STATES& st : m_DynSlotState ) st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	m_StaticPageCount = staticPages;
+	m_DynPageCount = dynPages;
+	for ( D3D12_RESOURCE_STATES& st : m_StaticPageState ) st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	for ( D3D12_RESOURCE_STATES& st : m_DynPageState ) st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 	m_CubesFull = full;
 	m_NeedsInitialClear = full;
 	m_NeedsPlaceholderClear = !full;
@@ -360,64 +345,59 @@ bool D3D12PointShadows::CreateCubeArrays( bool full ) {
 
 
 void D3D12PointShadows::RecordPlaceholderClear( D3D12CmdList& cmdList ) {
-	// The placeholders are depth textures born with undefined (not-zeroed) contents: clear their one cube to far
+	// The placeholders are depth textures born with undefined (not-zeroed) contents: clear their one page to far
 	// once, so the lit passes that bind them never see uninitialised memory.
 	if ( !cmdList || !m_NeedsPlaceholderClear || m_CubesFull || !m_StaticCube || !m_DynCube ) return;
 	m_NeedsPlaceholderClear = false;
-	D3D12ResourceTransition barriers[12];
-	auto fill = [&]( D3D12ResourceTransition* out, Rhi::Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after ) {
-		for ( UINT face = 0; face < 6; ++face ) out[face] = { res, before, after, face };
-	};
-	fill( barriers, m_StaticCube.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE );
-	fill( barriers + 6, m_DynCube.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE );
-	cmdList->TransitionBarriers( barriers, 12 );
-	ClearSlot( cmdList, m_StaticDsvHeap.Get(), kMaxStaticCubes, 0 );
-	ClearSlot( cmdList, m_DynDsvHeap.Get(), kMaxDynCubes, 0 );
-	fill( barriers, m_StaticCube.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
-	fill( barriers + 6, m_DynCube.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
-	cmdList->TransitionBarriers( barriers, 12 );
+	D3D12ResourceTransition barriers[2] = {
+		{ m_StaticCube.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE, 0 },
+		{ m_DynCube.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE, 0 } };
+	cmdList->TransitionBarriers( barriers, 2 );
+	cmdList->ClearDepthStencilView( PageDsv( m_StaticDsvHeap.Get(), 0 ), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
+	cmdList->ClearDepthStencilView( PageDsv( m_DynDsvHeap.Get(), 0 ), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
+	for ( D3D12ResourceTransition& b : barriers ) std::swap( b.Before, b.After );
+	cmdList->TransitionBarriers( barriers, 2 );
 }
 
 
-D3D12_CPU_DESCRIPTOR_HANDLE D3D12PointShadows::SlotDsv( Rhi::DescriptorHeap* heap, UINT slot ) const {
+D3D12_CPU_DESCRIPTOR_HANDLE D3D12PointShadows::PageDsv( Rhi::DescriptorHeap* heap, UINT page ) const {
 	D3D12_CPU_DESCRIPTOR_HANDLE h = heap->GetCPUDescriptorHandleForHeapStart();
-	h.ptr += static_cast<SIZE_T>( slot ) * m_DsvSize;
+	h.ptr += static_cast<SIZE_T>( page ) * m_DsvSize;
 	return h;
 }
 
 
-void D3D12PointShadows::ClearSlot( D3D12CmdList& cmdList, Rhi::DescriptorHeap* heap, UINT maxSlots, UINT slot ) const {
-	if ( !m_SplitClear ) {
-		cmdList->ClearDepthStencilView( SlotDsv( heap, slot ), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
-		return;
+void D3D12PointShadows::ClearSlot( D3D12CmdList& cmdList, Rhi::DescriptorHeap* heap, UINT faceSize, UINT slot ) const {
+	// The six tiles, through their page's one-slice view.
+	D3D12_RECT rects[6];
+	for ( UINT f = 0; f < 6; ++f ) {
+		const FaceTile t = TileOf( slot, f, faceSize );
+		rects[f] = { static_cast<LONG>( t.x ), static_cast<LONG>( t.y ), static_cast<LONG>( t.x + faceSize ), static_cast<LONG>( t.y + faceSize ) };
 	}
-	for ( UINT f = 0; f < 6; ++f )
-		cmdList->ClearDepthStencilView( SlotDsv( heap, maxSlots + slot * 6 + f ), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
+	cmdList->ClearDepthStencilView( PageDsv( heap, TileOf( slot, 0, faceSize ).page ), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 6, rects );
 }
 
 
-void D3D12PointShadows::ClearSlots( D3D12CmdList& cmdList, Rhi::Resource* cube, Rhi::DescriptorHeap* heap, UINT maxSlots,
-	UINT faceSize, const UINT* slots, UINT count ) const {
+void D3D12PointShadows::ClearSlots( D3D12CmdList& cmdList, Rhi::Resource* atlas, Rhi::DescriptorHeap* heap, UINT faceSize,
+	const UINT* slots, UINT count ) const {
 	if ( !count ) return;
-	const D3D12_CPU_DESCRIPTOR_HANDLE all = SlotDsv( heap, maxSlots * 7 );
+	const D3D12_CPU_DESCRIPTOR_HANDLE all = PageDsv( heap, kMaxPages );
 	cmdList->OMSetRenderTargets( 0, nullptr, FALSE, &all );
-	if ( !slots ) {   // the whole array
-		cmdList->ClearBoundDepthStencil( cube, all, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0 );
+	if ( !slots ) {   // the whole atlas
+		cmdList->ClearBoundDepthStencil( atlas, all, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0 );
 		return;
 	}
-	// Box front/back pick array slices of the view; NVIDIA gets one box per face (see m_SplitClear).
+	// One box per tile: x/y pick the tile, front/back its page (an array slice of the view).
 	constexpr UINT kBoxes = 96;
 	D3D12_BOX boxes[kBoxes];
 	UINT n = 0;
 	for ( UINT i = 0; i < count; ++i ) {
-		const UINT first = slots[i] * 6;
-		if ( m_SplitClear ) {
-			for ( UINT f = 0; f < 6; ++f ) boxes[n++] = { 0, 0, first + f, faceSize, faceSize, first + f + 1 };
-		} else {
-			boxes[n++] = { 0, 0, first, faceSize, faceSize, first + 6 };
+		for ( UINT f = 0; f < 6; ++f ) {
+			const FaceTile t = TileOf( slots[i], f, faceSize );
+			boxes[n++] = { t.x, t.y, t.page, t.x + faceSize, t.y + faceSize, t.page + 1 };
 		}
 		if ( n + 6 > kBoxes || i + 1 == count ) {
-			cmdList->ClearBoundDepthStencil( cube, all, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, n, boxes );
+			cmdList->ClearBoundDepthStencil( atlas, all, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, n, boxes );
 			n = 0;
 		}
 	}
@@ -430,9 +410,16 @@ void D3D12PointShadows::SyncCubeArrays( bool wanted ) {
 	constexpr UINT kReleaseAfterFrames = 120;
 	if ( wanted ) {
 		m_CubesUnwantedFrames = 0;
-		if ( m_CubesFull || m_CubesCreateFailed ) return;
+		UINT staticSlots = 0, dynSlots = 0;
+		ResolveSlotCounts( staticSlots, dynSlots );
+		const bool sameCounts = staticSlots == m_StaticSlots && dynSlots == m_DynSlots;
+		if ( sameCounts && ( m_CubesFull || m_CubesCreateFailed ) ) return;
+		if ( !sameCounts ) ApplySlotCounts( staticSlots, dynSlots );
 		if ( CreateCubeArrays( true ) ) {
-			Logging::Inf( "D3D12: point-light shadow cube arrays allocated." );
+			const UINT staticPages = PointShadowPagesFor( m_StaticSlots, kStaticCubeSize ), dynPages = PointShadowPagesFor( m_DynSlots, kDynCubeSize );
+			Logging::Inf( "D3D12: point-light shadow atlases allocated: {} static cubes ({} pages), {} dynamic ({} pages), {:.1f} MB.",
+				m_StaticSlots, staticPages, m_DynSlots, dynPages, ( staticPages + dynPages ) * kPageSize * kPageSize * 2.0 / 1e6 );
+			m_CubesCreateFailed = false;
 		} else {
 			m_CubesCreateFailed = true;   // stay unshadowed rather than retry every frame
 			Logging::Wrn( "D3D12: point-light shadow cube arrays could not be allocated; point lights stay unshadowed." );
@@ -442,6 +429,40 @@ void D3D12PointShadows::SyncCubeArrays( bool wanted ) {
 	m_CubesCreateFailed = false;
 	if ( !m_CubesFull || ++m_CubesUnwantedFrames < kReleaseAfterFrames ) return;
 	if ( CreateCubeArrays( false ) ) Logging::Inf( "D3D12: point-light shadows off; released the shadow cube arrays." );
+}
+
+
+void D3D12PointShadows::ResolveSlotCounts( UINT& staticSlots, UINT& dynSlots ) const {
+	// By GPU class: an iGPU's atlases come out of system RAM, so one page per tier; past that, VRAM decides.
+	const Rhi::Caps& caps = m_E->m_Rhi->GetCaps();
+	const UINT64 vramGiB = caps.DedicatedVideoMemory >> 30;
+	UINT autoStatic = 340, autoDyn = 84;
+	if ( caps.Integrated ) { autoStatic = 170; autoDyn = 42; }
+	else if ( vramGiB >= 10 ) { autoStatic = 1020; autoDyn = 126; }   // D3D12 reports the budget: ~90% of the card
+	else if ( vramGiB >= 5 ) { autoStatic = 680; }
+	const auto& s = Engine::GAPI->GetRendererState().RendererSettings;
+	staticSlots = s.PointlightShadowStaticCubes > 0 ? static_cast<UINT>( s.PointlightShadowStaticCubes ) : autoStatic;
+	dynSlots = s.PointlightShadowDynamicCubes > 0 ? static_cast<UINT>( s.PointlightShadowDynamicCubes ) : autoDyn;
+	// Whole pages: the rest of a page is memory already paid for.
+	staticSlots = std::min( PointShadowPagesFor( staticSlots, kStaticCubeSize ) * PointShadowCubesPerPage( kStaticCubeSize ), kMaxStaticCubes );
+	dynSlots = std::min( PointShadowPagesFor( dynSlots, kDynCubeSize ) * PointShadowCubesPerPage( kDynCubeSize ), kMaxDynCubes );
+}
+
+
+void D3D12PointShadows::ApplySlotCounts( UINT staticSlots, UINT dynSlots ) {
+	// New slot spaces: the selector drops every assignment and cached bake (Configure resizes), and nothing that
+	// names an old slot may survive - pending texture waits go, and bumped serials void GPU bake reports in flight.
+	m_StaticSlots = staticSlots;
+	m_DynSlots = dynSlots;
+	PointLightSlotSelector::Config cfg = m_Sel.GetConfig();
+	cfg.MaxStaticSlots = staticSlots;
+	cfg.MaxDynamicSlots = dynSlots;
+	m_Sel.Configure( cfg );
+	for ( UINT slot : m_PendingSlots ) ClearPending( m_PendingBake[slot] );
+	m_PendingSlots.clear();
+	for ( uint32_t& serial : m_BakeSerial ) ++serial;
+	m_PendingStatic.clear();
+	m_PendingDynamic.clear();
 }
 
 
@@ -1085,16 +1106,37 @@ void D3D12PointShadows::ScheduleGpuBakes() {
 
 
 D3D12_GPU_VIRTUAL_ADDRESS D3D12PointShadows::WriteFaceCb( const FrameLight& ps ) {
-	// A slot's 6 face view-projs into its per-frame CB slot (transpose(view*proj): the column-major convention the
-	// world/CSM shaders read back). Only the lights drawn this frame bind it, so only they write it.
+	// A slot's CubeCB pair (PointShadow.hlsl) into its per-frame ring entry: the 6 face view-projs
+	// (transpose(view*proj): the column-major convention the world/CSM shaders read back), then per atlas where each
+	// face's tile sits. Only the lights drawn this frame bind it, so only they write it.
+	struct CubeCB {
+		XMFLOAT4X4 ViewProj[6];
+		XMFLOAT4 Tile[6];      // clip.xy scale, clip.w offset onto the tile (PointShadow.hlsl CubeFaceClip)
+		uint32_t Pad[8];       // to the 512-byte entry
+	};
+	static_assert( sizeof( CubeCB ) == kFaceCbStride / 2, "CubeCB entries are 512 bytes" );
 	const XMVECTOR eye = XMLoadFloat3( &ps.posWS );
 	const XMMATRIX proj = XMMatrixPerspectiveFovLH( XM_PIDIV2, 1.0f, 15.0f, ps.range * 2.0f );
-	XMFLOAT4X4* faceVP = reinterpret_cast<XMFLOAT4X4*>( m_FaceCBMapped[g_In.frame] + static_cast<size_t>( ps.staticSlot ) * 512 );
+	CubeCB cb[2] = {};
 	for ( int f = 0; f < 6; ++f ) {
 		const XMMATRIX view = XMMatrixLookAtLH( eye, XMVectorAdd( eye, kFaceDir[f] ), kFaceUp[f] );
-		XMStoreFloat4x4( &faceVP[f], XMMatrixTranspose( XMMatrixMultiply( view, proj ) ) );
+		XMStoreFloat4x4( &cb[0].ViewProj[f], XMMatrixTranspose( XMMatrixMultiply( view, proj ) ) );
+		cb[1].ViewProj[f] = cb[0].ViewProj[f];
 	}
-	return m_FaceCBGpu[g_In.frame] + static_cast<UINT64>( ps.staticSlot ) * 512;
+	// A face's NDC [-1,1] onto its tile of the page: x' = s*x + (2*tx + size)/P - 1, y' = s*y + 1 - (2*ty + size)/P
+	// (D3D's y-down viewport), s = size/P, all in clip space by the face's w.
+	auto tiles = [&]( CubeCB& c, UINT slot, UINT faceSize ) {
+		const float P = static_cast<float>( kPageSize ), sz = static_cast<float>( faceSize );
+		for ( UINT f = 0; f < 6; ++f ) {
+			const FaceTile t = TileOf( slot, f, faceSize );
+			c.Tile[f] = XMFLOAT4( sz / P, sz / P, ( 2.0f * t.x + sz ) / P - 1.0f, 1.0f - ( 2.0f * t.y + sz ) / P );
+		}
+	};
+	tiles( cb[0], ps.staticSlot, kStaticCubeSize );
+	if ( ps.dynSlot >= 0 ) tiles( cb[1], static_cast<UINT>( ps.dynSlot ), kDynCubeSize );
+	const size_t offset = static_cast<size_t>( ps.staticSlot ) * kFaceCbStride;
+	memcpy( m_FaceCBMapped[g_In.frame] + offset, cb, sizeof( cb ) );
+	return m_FaceCBGpu[g_In.frame] + offset;
 }
 
 
@@ -1492,25 +1534,23 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 	DX_ZONE( cmdList.Get(), "Point Shadows (cubes)" );
 	TracyD3D12ZoneCGX( cmdList.Get(), "Point Shadows (cubes)" );
 
-	// Different face sizes per tier, so each phase sets its own viewport. Both share the PSOs.
-	const D3D12_VIEWPORT staticVp = { 0.0f, 0.0f, static_cast<float>(kStaticCubeSize), static_cast<float>(kStaticCubeSize), 0.0f, 1.0f };
-	const D3D12_RECT     staticSc = { 0, 0, static_cast<LONG>(kStaticCubeSize), static_cast<LONG>(kStaticCubeSize) };
-	const D3D12_VIEWPORT dynVp = { 0.0f, 0.0f, static_cast<float>(kDynCubeSize), static_cast<float>(kDynCubeSize), 0.0f, 1.0f };
-	const D3D12_RECT     dynSc = { 0, 0, static_cast<LONG>(kDynCubeSize), static_cast<LONG>(kDynCubeSize) };
+	// A light's draws bind the one page its cube lives on; each face's clip position is moved onto its tile and
+	// clipped to it (PointShadow.hlsl CubeFaceClip), so one page-sized viewport serves every light. Both tiers share
+	// the PSOs.
+	const D3D12_VIEWPORT pageVp = { 0.0f, 0.0f, static_cast<float>(kPageSize), static_cast<float>(kPageSize), 0.0f, 1.0f };
+	const D3D12_RECT     pageSc = { 0, 0, static_cast<LONG>(kPageSize), static_cast<LONG>(kPageSize) };
 	cmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
 
-	const D3D12_CPU_DESCRIPTOR_HANDLE staticDsvBase = m_StaticDsvHeap->GetCPUDescriptorHandleForHeapStart();
-	const D3D12_CPU_DESCRIPTOR_HANDLE dynDsvBase    = m_DynDsvHeap->GetCPUDescriptorHandleForHeapStart();
 
-	// ---- Per-slot (6-subresource) barriers. Never transition these two cubes with ALL_SUBRESOURCES — see the
-	// m_StaticSlotState comment in the header. Transitions are batched into g_PsBarriers and issued in one call
-	// per phase so the GPU pays one pipeline flush per phase rather than one per slot.
-	auto pushSlot = [&]( Rhi::Resource* res, D3D12_RESOURCE_STATES* slotStates, UINT slot, D3D12_RESOURCE_STATES after ) {
-		if ( slotStates[slot] == after ) return;   // already there — no redundant barrier
-		for ( UINT face = 0; face < 6; ++face ) {
-			g_PsBarriers.push_back( { res, slotStates[slot], after, slot * 6 + face } );
-		}
-		slotStates[slot] = after;
+	// ---- Per-page barriers: only the pages holding a slot this pass touches leave PIXEL_SHADER_RESOURCE (see
+	// m_StaticPageState). Batched into g_PsBarriers and issued in one call per phase, one pipeline flush per phase.
+	auto pushPage = [&]( Rhi::Resource* res, D3D12_RESOURCE_STATES* pageStates, UINT page, D3D12_RESOURCE_STATES after ) {
+		if ( pageStates[page] == after ) return;   // already there — no redundant barrier
+		g_PsBarriers.push_back( { res, pageStates[page], after, page } );
+		pageStates[page] = after;
+		};
+	auto pushSlot = [&]( Rhi::Resource* res, D3D12_RESOURCE_STATES* pageStates, UINT faceSize, UINT slot, D3D12_RESOURCE_STATES after ) {
+		pushPage( res, pageStates, TileOf( slot, 0, faceSize ).page, after );
 		};
 	auto flushBarriers = [&]() {
 		if ( g_PsBarriers.empty() ) return;
@@ -1585,9 +1625,10 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 		boundPso = nullptr;   // the split set the PSO behind bindCasterPso's back
 		resetBindCache();     // ...and left b1 and the IA views to the command stream
 		};
+	UINT64 faceCbTier = 0;   // 0 in the static phase, 512 in the overlay phase: which atlas the CubeCB places faces in
 	auto beginRun = [&]( const PointShadowLightRecord& L ) {
 		cmdList->SetGraphicsRootSignature( psPipe.RootSig.Get() );
-		cmdList->SetGraphicsRootConstantBufferView( 0, L.faceCb );
+		cmdList->SetGraphicsRootConstantBufferView( 0, L.faceCb + faceCbTier );
 		};
 	auto drawSkinned = [&]( const PointShadowLightRecord& L, const CasterRun& run ) {
 		if ( !casterArgs || !g_PsCasterStream || !g_PsPosedVbv.BufferLocation ) return;
@@ -1610,59 +1651,43 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 	// scratch does not keep a one-off capacity for the rest of the session.
 	if ( m_NeedsInitialClear ) {
 		m_NeedsInitialClear = false;
-		auto clearAll = [&]( Rhi::Resource* res, D3D12_RESOURCE_STATES* states, UINT count, Rhi::DescriptorHeap* heap, UINT faceSize ) {
-			constexpr UINT kChunk = 32;
-			if ( m_BatchedClear ) {
-				for ( UINT first = 0; first < count; first += kChunk ) {
-					for ( UINT i = first; i < std::min( first + kChunk, count ); ++i ) pushSlot( res, states, i, D3D12_RESOURCE_STATE_DEPTH_WRITE );
-					flushBarriers();
-				}
-				ClearSlots( cmdList, res, heap, count, faceSize, nullptr, count );
-				cmdList->OMSetRenderTargets( 0, nullptr, FALSE, nullptr );
-				for ( UINT first = 0; first < count; first += kChunk ) {
-					for ( UINT i = first; i < std::min( first + kChunk, count ); ++i ) pushSlot( res, states, i, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
-					flushBarriers();
-				}
-				return;
-			}
-			for ( UINT first = 0; first < count; first += kChunk ) {
-				const UINT last = std::min( first + kChunk, count );
-				for ( UINT i = first; i < last; ++i ) pushSlot( res, states, i, D3D12_RESOURCE_STATE_DEPTH_WRITE );
-				flushBarriers();
-				for ( UINT i = first; i < last; ++i ) ClearSlot( cmdList, heap, count, i );
-				for ( UINT i = first; i < last; ++i ) pushSlot( res, states, i, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
-				flushBarriers();
-			}
+		auto clearAll = [&]( Rhi::Resource* res, D3D12_RESOURCE_STATES* states, UINT pages, Rhi::DescriptorHeap* heap ) {
+			for ( UINT p = 0; p < pages; ++p ) pushPage( res, states, p, D3D12_RESOURCE_STATE_DEPTH_WRITE );
+			flushBarriers();
+			for ( UINT p = 0; p < pages; ++p )
+				cmdList->ClearDepthStencilView( PageDsv( heap, p ), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr );
+			for ( UINT p = 0; p < pages; ++p ) pushPage( res, states, p, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+			flushBarriers();
 			};
-		clearAll( m_StaticCube.Get(), m_StaticSlotState, kMaxStaticCubes, m_StaticDsvHeap.Get(), kStaticCubeSize );
-		clearAll( m_DynCube.Get(), m_DynSlotState, kMaxDynCubes, m_DynDsvHeap.Get(), kDynCubeSize );
+		clearAll( m_StaticCube.Get(), m_StaticPageState, m_StaticPageCount, m_StaticDsvHeap.Get() );
+		clearAll( m_DynCube.Get(), m_DynPageState, m_DynPageCount, m_DynDsvHeap.Get() );
 	}
 
 	// ============================ Phase A — STATIC pass ==========================================================
 	// Straight into m_StaticCube; nothing is ever composited into it, so its depth stays valid for as long as
 	// StaticSlot::valid says it does.
 	if ( g_PsAnyStatic ) {
-		cmdList->RSSetViewports( 1, &staticVp );
-		cmdList->RSSetScissorRects( 1, &staticSc );
+		cmdList->RSSetViewports( 1, &pageVp );
+		cmdList->RSSetScissorRects( 1, &pageSc );
+		faceCbTier = 0;
 		DX_ZONE( cmdList.Get(), "Static Pass" );
 		TracyD3D12ZoneCGX( cmdList.Get(), "Static Pass" );
 		g_PsClearSlots.clear();
 		for ( const PointShadowLightRecord& L : g_PsLights ) {
 			if ( !L.renderStatic ) continue;
-			pushSlot( m_StaticCube.Get(), m_StaticSlotState, L.staticSlot, D3D12_RESOURCE_STATE_DEPTH_WRITE );
+			pushSlot( m_StaticCube.Get(), m_StaticPageState, kStaticCubeSize, L.staticSlot, D3D12_RESOURCE_STATE_DEPTH_WRITE );
 			g_PsClearSlots.push_back( L.staticSlot );
 		}
 		flushBarriers();
-		if ( m_BatchedClear ) ClearSlots( cmdList, m_StaticCube.Get(), m_StaticDsvHeap.Get(), kMaxStaticCubes, kStaticCubeSize,
+		if ( m_BatchedClear ) ClearSlots( cmdList, m_StaticCube.Get(), m_StaticDsvHeap.Get(), kStaticCubeSize,
 			g_PsClearSlots.data(), static_cast<UINT>( g_PsClearSlots.size() ) );
 
 		for ( const PointShadowLightRecord& L : g_PsLights ) {
 			if ( !L.renderStatic ) continue;
 
-			D3D12_CPU_DESCRIPTOR_HANDLE dsv = staticDsvBase;
-			dsv.ptr += static_cast<SIZE_T>( L.staticSlot ) * m_DsvSize;
+			if ( !m_BatchedClear ) ClearSlot( cmdList, m_StaticDsvHeap.Get(), kStaticCubeSize, L.staticSlot );
+			const D3D12_CPU_DESCRIPTOR_HANDLE dsv = PageDsv( m_StaticDsvHeap.Get(), TileOf( L.staticSlot, 0, kStaticCubeSize ).page );
 			cmdList->OMSetRenderTargets( 0, nullptr, FALSE, &dsv );
-			if ( !m_BatchedClear ) ClearSlot( cmdList, m_StaticDsvHeap.Get(), kMaxStaticCubes, L.staticSlot );
 
 			if ( L.staticWorldEnd > L.staticWorldBegin && m_E->m_VertexPullWorld ) {
 				DX_ZONE( cmdList.Get(), "World Mesh" );
@@ -1752,10 +1777,9 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 	{
 		DX_ZONE( cmdList.Get(), "Dynamic Overlay (skeletals)" );
 		TracyD3D12ZoneCGX( cmdList.Get(), "Dynamic Overlay (skeletals)" );
-		// The overlay's faces are LARGER than the static tier's, so Phase A's viewport must not survive into
-		// this phase - it would squeeze the whole overlay into the top-left corner of each face.
-		cmdList->RSSetViewports( 1, &dynVp );
-		cmdList->RSSetScissorRects( 1, &dynSc );
+		cmdList->RSSetViewports( 1, &pageVp );
+		cmdList->RSSetScissorRects( 1, &pageSc );
+		faceCbTier = kFaceCbStride / 2;   // the overlay atlas's tiles (WriteFaceCb)
 		// The dynamic array rests in PIXEL_SHADER_RESOURCE (it is sampled by the lit pass), so every slot that is
 		// about to be cleared+drawn needs pulling into DEPTH_WRITE. Only slots with actual draws appear here — a
 		// scheduled light whose overlay resolved to nothing touches neither the cube nor a barrier; it just drops
@@ -1763,23 +1787,22 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 		g_PsClearSlots.clear();
 		for ( const PointShadowLightRecord& L : g_PsLights ) {
 			if ( L.dynSlot < 0 || ( !L.dynSkel.count && !L.dynAttach.count && L.dynItemEnd <= L.dynItemBegin ) ) continue;
-			pushSlot( m_DynCube.Get(), m_DynSlotState, static_cast<UINT>( L.dynSlot ), D3D12_RESOURCE_STATE_DEPTH_WRITE );
+			pushSlot( m_DynCube.Get(), m_DynPageState, kDynCubeSize, static_cast<UINT>( L.dynSlot ), D3D12_RESOURCE_STATE_DEPTH_WRITE );
 			g_PsClearSlots.push_back( static_cast<UINT>( L.dynSlot ) );
 		}
 		flushBarriers();
-		if ( m_BatchedClear ) ClearSlots( cmdList, m_DynCube.Get(), m_DynDsvHeap.Get(), kMaxDynCubes, kDynCubeSize,
+		if ( m_BatchedClear ) ClearSlots( cmdList, m_DynCube.Get(), m_DynDsvHeap.Get(), kDynCubeSize,
 			g_PsClearSlots.data(), static_cast<UINT>( g_PsClearSlots.size() ) );
 
 		for ( const PointShadowLightRecord& L : g_PsLights ) {
 			const bool haveItemDraws = L.dynItemEnd > L.dynItemBegin;
 			if ( L.dynSlot < 0 || ( !L.dynSkel.count && !L.dynAttach.count && !haveItemDraws ) ) continue;
 
-			D3D12_CPU_DESCRIPTOR_HANDLE dsv = dynDsvBase;
-			dsv.ptr += static_cast<SIZE_T>( L.dynSlot ) * m_DsvSize;
-			cmdList->OMSetRenderTargets( 0, nullptr, FALSE, &dsv );
-			// DO clear, unlike the old composite pass: this array holds only the CURRENT frame's moving casters,
+			// DO clear, unlike the old composite pass: this atlas holds only the CURRENT frame's moving casters,
 			// so last frame's overlay must not survive.
-			if ( !m_BatchedClear ) ClearSlot( cmdList, m_DynDsvHeap.Get(), kMaxDynCubes, static_cast<UINT>( L.dynSlot ) );
+			if ( !m_BatchedClear ) ClearSlot( cmdList, m_DynDsvHeap.Get(), kDynCubeSize, static_cast<UINT>( L.dynSlot ) );
+			const D3D12_CPU_DESCRIPTOR_HANDLE dsv = PageDsv( m_DynDsvHeap.Get(), TileOf( static_cast<UINT>( L.dynSlot ), 0, kDynCubeSize ).page );
+			cmdList->OMSetRenderTargets( 0, nullptr, FALSE, &dsv );
 
 			if ( L.dynSkel.count ) drawSkinned( L, L.dynSkel );
 			if ( L.dynAttach.count ) {
@@ -1791,7 +1814,7 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 				DX_ZONE( cmdList.Get(), "Items" );
 				TracyD3D12ZoneCGX( cmdList.Get(), "Items" );
 				cmdList->SetGraphicsRootSignature( psPipe.RootSig.Get() );
-				cmdList->SetGraphicsRootConstantBufferView( 0, L.faceCb );
+				cmdList->SetGraphicsRootConstantBufferView( 0, L.faceCb + faceCbTier );
 				resetBindCache();
 				for ( UINT i = L.dynItemBegin; i < L.dynItemEnd; ++i ) {
 					const PointShadowDraw& d = g_PsDynItemDraws[i];
@@ -1809,11 +1832,11 @@ void D3D12PointShadows::Record( D3D12CmdList& cmdList ) {
 	// already sampleable and are never named in a barrier. Slots in g_PsLights that ended up doing no work at all
 	// never left PSR either, and pushSlot drops those as redundant.
 	for ( const PointShadowLightRecord& L : g_PsLights ) {
-		pushSlot( m_StaticCube.Get(), m_StaticSlotState, L.staticSlot, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+		pushSlot( m_StaticCube.Get(), m_StaticPageState, kStaticCubeSize, L.staticSlot, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
 		// ...and the overlay array, which is sampled as well. pushSlot drops this as redundant for every slot
 		// Phase C did not actually draw into, so it costs nothing for lights with no casters in range.
 		if ( L.dynSlot >= 0 )
-			pushSlot( m_DynCube.Get(), m_DynSlotState, static_cast<UINT>( L.dynSlot ), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+			pushSlot( m_DynCube.Get(), m_DynPageState, kDynCubeSize, static_cast<UINT>( L.dynSlot ), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
 	}
 	flushBarriers();
 	// Leave nothing bound: the cube DSVs this list used have just left DEPTH_WRITE, and a DSV that is still the

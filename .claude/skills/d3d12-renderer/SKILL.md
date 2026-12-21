@@ -92,6 +92,10 @@ the engine call into it.
   later `MoveToNextFrame` returns early and rings get overwritten under the GPU.
 - Under RenderDoc (`GpuDebug::CaptureFriendly()`, or `-CAPTUREFRIENDLY`) staging chunks are unmapped between
   batches and rings shrink faster.
+- Point-light shadows are atlases, not cube arrays: per tier a Texture2DArray of 2048^2 D16 pages, a cube's faces six
+  tiles (layout in `include/GPULightShared.h`, casters `PointShadow.hlsl CubeFaceClip`, lookup `PointShadowAtlasUv`).
+  Depth textures pay alignment + metadata per array slice (64-192 KiB per 64^2 slice on RDNA3), so never go back to
+  one slice per face. Slot counts: `PointlightShadowStaticCubes` / `DynamicCubes`, 0 = by GPU class.
 
 ## Debug and measurement switches
 

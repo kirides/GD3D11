@@ -39,22 +39,40 @@ class zCVob;
 class zCTexture;
 struct zTBBox3D;
 
+// Whole cubes on one page of `faceSize` tiles, and the pages `slots` cubes take (layout in GPULightShared.h).
+constexpr UINT PointShadowCubesPerPage( UINT faceSize ) {
+    return ( kPointShadowPageSize / faceSize ) * ( kPointShadowPageSize / faceSize ) / 6;
+}
+constexpr UINT PointShadowPagesFor( UINT slots, UINT faceSize ) {
+    return ( slots + PointShadowCubesPerPage( faceSize ) - 1 ) / PointShadowCubesPerPage( faceSize );
+}
+
 class D3D12PointShadows {
 public:
     // Two independent tiers, two independent slot spaces - see POINTLIGHT_TWO_TIER_PLAN.md.
     //
-    //     static: 340 slots @64^2 = 16.7 MB      dynamic: 64 slots @128^2 = 12.6 MB
+    //     static: 170 cubes @64^2 per 2048^2 page, 8.4 MB      dynamic: 42 cubes @128^2 per page
     //
-    // 340 is the hard ceiling of ONE array: a cube array is a Texture2DArray of slot*6 slices, and D3D12 caps
-    // that at D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION (2048) - 2048/6 = 341. Past it resource creation fails
-    // outright, so more cubes would need MORE ARRAYS. Raise this only with an occupancy measurement in hand.
-    static constexpr UINT kStaticCubeSize = 64;
-    static constexpr UINT kMaxStaticCubes = 340;
-    static constexpr UINT kDynCubeSize = 128;
-    static constexpr UINT kMaxDynCubes = 64;
-    // Asserted for BOTH so raising either can never silently produce an undersized/failed resource.
-    static_assert( kMaxStaticCubes * 6 <= 2048, "static cube array exceeds D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION" );
-    static_assert( kMaxDynCubes * 6 <= 2048, "dynamic cube array exceeds D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION" );
+    // Each tier is an atlas: a Texture2DArray of 2048^2 D16 pages, a cube's faces six tiles in it (layout in
+    // GPULightShared.h). As cube arrays (6 slices per cube) the same slots took ~450 MB on RDNA3: a depth texture
+    // pays its alignment and depth-metadata overhead per slice. A cube never straddles two pages.
+    // The slot counts are settings (PointlightShadowStaticCubes / DynamicCubes, 0 = by GPU class, ResolveSlotCounts),
+    // rounded up to whole pages; kMax* are their ceilings (6 pages each), which size the per-slot tables.
+    static constexpr UINT kPageSize = kPointShadowPageSize;
+    static constexpr UINT kStaticCubeSize = kPointShadowStaticFace;
+    static constexpr UINT kMaxStaticCubes = 1020;
+    static constexpr UINT kDynCubeSize = kPointShadowDynFace;
+    static constexpr UINT kMaxDynCubes = 252;
+    static constexpr UINT kStaticPages = PointShadowPagesFor( kMaxStaticCubes, kStaticCubeSize );
+    static constexpr UINT kDynPages = PointShadowPagesFor( kMaxDynCubes, kDynCubeSize );
+    static_assert( kPageSize % kStaticCubeSize == 0 && kPageSize % kDynCubeSize == 0, "faces must tile a page" );
+    // Where face `face` of `slot` sits: its page and its tile's top-left texel.
+    struct FaceTile { UINT page, x, y; };
+    static FaceTile TileOf( UINT slot, UINT face, UINT faceSize ) {
+        const UINT perRow = kPageSize / faceSize, cubes = PointShadowCubesPerPage( faceSize );
+        const UINT tile = ( slot % cubes ) * 6 + face;
+        return { slot / cubes, ( tile % perRow ) * faceSize, ( tile / perRow ) * faceSize };
+    }
 
     static constexpr UINT kBackBufferMax = 3;   // must match D3D12GraphicsEngine::kBackBufferMax (asserted in the .cpp)
     // Lights per frame whose static casters the GPU scene / GPU world cull (asserted against both in the .cpp).
@@ -66,7 +84,7 @@ public:
     // only forward-declared here, so reading engine.kBackBufferCount needs the complete type.
     void Attach( D3D12GraphicsEngine& engine );
 
-    // Both cube arrays + their per-slot DSVs + the array SRV + the per-frame face-CB / VOB-instance rings. The
+    // Both atlases + their page DSVs + the array SRVs + the per-frame face-CB / VOB-instance rings. The
     // caster PIPELINES live in m_Pipelines.PointShadow (D3D12PipelineState::CreatePointShadow). Non-fatal at
     // init: on failure the point lights simply stay unshadowed.
     bool Init();
@@ -74,8 +92,13 @@ public:
     bool CreateCubeArrays( bool full );   // full arrays, or 16 px one-cube placeholders; swaps SRV slots, defers frees
     void SyncCubeArrays( bool wanted );   // per frame: allocate when point-light shadows are on, release when off
 
-    UINT GetStaticSrvSlot() const { return m_StaticSrvSlot; }   // bindless heap slot of the static core cube array
-    UINT GetDynSrvSlot() const { return m_DynSrvSlot; }         // bindless heap slot of the overlay cube array
+    /** The slot counts the settings ask for on this GPU: 0 in a setting picks by GPU class. */
+    void ResolveSlotCounts( UINT& staticSlots, UINT& dynSlots ) const;
+    UINT GetStaticSlots() const { return m_StaticSlots; }
+    UINT GetDynSlots() const { return m_DynSlots; }
+
+    UINT GetStaticSrvSlot() const { return m_StaticSrvSlot; }   // bindless heap slot of the static atlas (Texture2DArray)
+    UINT GetDynSrvSlot() const { return m_DynSrvSlot; }         // bindless heap slot of the overlay atlas
     bool IsPassReady() const { return m_PassReady; }
 
     // Exposed so the static-light CLUSTERING pass in D3D12Scene can redirect co-located members onto one
@@ -148,20 +171,18 @@ private:
 
     // --- STATIC (core) cube array. Baked once per light and cached; nothing is ever composited into it, so
     // its depth stays valid for as long as StaticSlot::valid says it does.
-    Microsoft::WRL::ComPtr<Rhi::Resource>       m_StaticCube;
-    Microsoft::WRL::ComPtr<Rhi::DescriptorHeap> m_StaticDsvHeap;
+    Microsoft::WRL::ComPtr<Rhi::Resource>       m_StaticCube;      // the static atlas pages
+    Microsoft::WRL::ComPtr<Rhi::DescriptorHeap> m_StaticDsvHeap;   // [page] one-slice views, [kMaxPages] the whole array
     UINT m_DsvSize = 0;
-    // NVIDIA D3D12: a clear through the 6-slice view at slice slot*6 only clears its first slice, so slots are
-    // cleared through six one-slice views instead (heap [kMax + slot*6 + face]). The layered draws are fine.
-    bool m_SplitClear = false;
-    D3D12_CPU_DESCRIPTOR_HANDLE SlotDsv( Rhi::DescriptorHeap* heap, UINT slot ) const;
-    void ClearSlot( D3D12CmdList& cmdList, Rhi::DescriptorHeap* heap, UINT maxSlots, UINT slot ) const;   // all 6 faces to 1.0
-    // Native async clears: every slot of a phase in one ClearBoundDepthStencil through the whole-array view
-    // (heap [kMax * 7]), so the GPU need not serialise them. Leaves that view bound.
+    static constexpr UINT kMaxPages = kStaticPages > kDynPages ? kStaticPages : kDynPages;
+    D3D12_CPU_DESCRIPTOR_HANDLE PageDsv( Rhi::DescriptorHeap* heap, UINT page ) const;   // page = kMaxPages: whole array
+    void ClearSlot( D3D12CmdList& cmdList, Rhi::DescriptorHeap* heap, UINT faceSize, UINT slot ) const;   // its 6 tiles to 1.0
+    // Native async clears: every slot of a phase in one ClearBoundDepthStencil through the whole-array view, so the
+    // GPU need not serialise them. Leaves that view bound.
     bool m_BatchedClear = false;
-    void ClearSlots( D3D12CmdList& cmdList, Rhi::Resource* cube, Rhi::DescriptorHeap* heap, UINT maxSlots, UINT faceSize,
+    void ClearSlots( D3D12CmdList& cmdList, Rhi::Resource* atlas, Rhi::DescriptorHeap* heap, UINT faceSize,
         const UINT* slots, UINT count ) const;
-    UINT m_StaticSrvSlot = UINT_MAX;   // R16_UNORM TextureCubeArray SRV, fetched bindlessly
+    UINT m_StaticSrvSlot = UINT_MAX;   // R16_UNORM Texture2DArray SRV over the pages
 
     // --- DYNAMIC overlay cube array: ONLY this frame's moving casters, never a composite. A slot is cleared
     // and redrawn only on a frame that actually has movers in range; a light with no NPC nearby carries a zero
@@ -170,17 +191,21 @@ private:
     Microsoft::WRL::ComPtr<Rhi::DescriptorHeap> m_DynDsvHeap;
     UINT m_DynSrvSlot = UINT_MAX;
     bool m_CubesFull = false;            // the real arrays, not the placeholders
+    UINT m_StaticSlots = 340, m_DynSlots = 64;   // the selector's slot spaces and the full atlases' sizes
+    void ApplySlotCounts( UINT staticSlots, UINT dynSlots );
     bool m_NeedsPlaceholderClear = false;
     bool m_CubesCreateFailed = false;    // allocation failed while wanted; retried after shadows go off and on
     UINT m_CubesUnwantedFrames = 0;
 
-    // PER-SLOT resource state (a slot's DSV views exactly its 6 faces). An ALL_SUBRESOURCES transition out of
-    // DEPTH_WRITE makes the driver resummarize depth metadata for EVERY slice whether the frame touched 5
-    // slots or 300, so EVERY barrier on these two resources must be per-subresource.
-    D3D12_RESOURCE_STATES m_StaticSlotState[kMaxStaticCubes] = {};   // static core cube; PSR at rest
-    D3D12_RESOURCE_STATES m_DynSlotState[kMaxDynCubes] = {};         // overlay cube; PSR at rest
+    // PER-PAGE resource state: only the pages holding a touched slot leave PIXEL_SHADER_RESOURCE, so a frame that
+    // bakes one cube does not resummarize the depth metadata of every page.
+    UINT m_StaticPageCount = 0, m_DynPageCount = 0;   // the live arrays' pages (1 for the placeholders)
+    D3D12_RESOURCE_STATES m_StaticPageState[kStaticPages] = {};   // PSR at rest
+    D3D12_RESOURCE_STATES m_DynPageState[kDynPages] = {};
 
-    // Per-frame ring of the 6-face view-proj CB, one 512-aligned slot per shadowed light (bound as root CBV b0).
+    // Per-frame ring of the face CBs (PointShadow.hlsl CubeCB: view-projs, tiles, pages), two 512-byte entries per
+    // static slot: [0] for the static atlas, [512] for the overlay atlas (bound as root CBV b0).
+    static constexpr UINT kFaceCbStride = 1024;
     Microsoft::WRL::ComPtr<Rhi::Resource>      m_FaceCB[kBackBufferMax];
     uint8_t*                  m_FaceCBMapped[kBackBufferMax] = {};
     D3D12_GPU_VIRTUAL_ADDRESS m_FaceCBGpu[kBackBufferMax] = {};

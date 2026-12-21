@@ -1170,6 +1170,8 @@ struct GothicRendererSettings {
         ShadowQuality = E_GraphicsPreset::GRAPHICS_HIGH;
         AllowSelfShadowingPointlights = true;
         PointlightShadowCasterFlags = PLSC_DYNAMIC_LIGHTS;
+        PointlightShadowStaticCubes = 0;
+        PointlightShadowDynamicCubes = 0;
         DisableStaticPointlights = false;
         UnshadowedPointlightsBleed = false;
         StaticLightFarField = true; // default to baked static lights
@@ -1789,6 +1791,10 @@ struct GothicRendererSettings {
         PLSC_PARTICLE_FX = 1 << 2,
     };
     int PointlightShadowCasterFlags;
+    // D3D12/Vulkan point-shadow atlas sizes in cubes (D3D12PointShadows): how many lights keep a baked static cube,
+    // and how many carry a moving-caster overlay. 0 = by GPU class (integrated, VRAM).
+    int PointlightShadowStaticCubes;
+    int PointlightShadowDynamicCubes;
     // Drop every zCVobLight with IsStatic() from the frame's point-light set. Gothic lights its rooms and caves
     // with 10-30 co-located "atmospheric" static fill lights that exist only to raise the ambient level; under
     // an HDR pipeline they stack into a badly over-bright interior. D3D12 backend only (see BuildFrameLightBuffer).

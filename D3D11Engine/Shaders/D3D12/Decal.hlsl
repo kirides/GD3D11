@@ -32,7 +32,7 @@ SamplerState smp : register(s0);   // linear CLAMP: a decal is a single [0,1] sp
 #include "include/ShadowCB.hlsl"
 Texture2DArray          ShadowMap : register(t4);
 SamplerComparisonState  shadowCmp : register(s2);
-TextureCubeArray        PointShadowCubes : register(t5);
+Texture2DArray          PointShadowCubes : register(t5);
 #include "include/AOCB.hlsl"
 SamplerState smpAoClamp : register(s1);
 #include "include/ScreenSpaceAO.hlsl"

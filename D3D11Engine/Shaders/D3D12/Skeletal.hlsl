@@ -49,7 +49,7 @@ float4 SampleSkelDiffuse( float2 uv, SurfGrad g )
     Texture2D difTex = GD_HEAP_MAT( DiffuseSlot( MatDiffuseIndex ) );
     return difTex.SampleGrad( smp, uv, g.uvDx, g.uvDy );
 }
-TextureCubeArray        PointShadowCubes : register(t5);   // point-light shadow cubes (P2.10d), R16 linear depth
+Texture2DArray          PointShadowCubes : register(t5);   // point-light shadow atlas, static tier (GPULightShared.h)
 // Simple-SSAO mask (bindless, set once per frame — see D3D12GraphicsEngine::RenderSSAO/m_ActiveAOMaskSrvSlot).
 // b8, not b7: b7 is GhostCB below, read only by the separate GhostSkeletal root sig/PSO (PSGhost), not PSMain.
 #define AOCB_REGISTER b8

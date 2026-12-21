@@ -506,6 +506,8 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_BOOL( CompressedNormalsSupport ).Reload( ShaderCategory::All );
     GDX_BOOL( AllowSelfShadowingPointlights );
     GDX_INT( PointlightShadowCasterFlags ).Range( RS::PLSC_NONE, RS::PLSC_DYNAMIC_LIGHTS | RS::PLSC_STATIC_LIGHTS | RS::PLSC_PARTICLE_FX );
+    GDX_INT( PointlightShadowStaticCubes ).Range( 0, 1020 );
+    GDX_INT( PointlightShadowDynamicCubes ).Range( 0, 252 );
     GDX_BOOL( DisableStaticPointlights );
     GDX_BOOL( UnshadowedPointlightsBleed );
     GDX_BOOL( StaticLightFarField );

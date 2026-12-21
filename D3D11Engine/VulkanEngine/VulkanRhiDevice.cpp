@@ -280,6 +280,9 @@ namespace VulkanRhi {
         // GPU_UPLOAD = device-local + host-visible + coherent: the 256 MB BAR, or all of VRAM with ReBAR.
         VkPhysicalDeviceMemoryProperties memory = {};
         vkGetPhysicalDeviceMemoryProperties( m_Vk.GetPhysicalDevice(), &memory );
+        for ( uint32_t h = 0; h < memory.memoryHeapCount; ++h )
+            if ( memory.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT )
+                m_Caps.DedicatedVideoMemory = std::max<UINT64>( m_Caps.DedicatedVideoMemory, memory.memoryHeaps[h].size );
         constexpr VkMemoryPropertyFlags kGpuUpload = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
             | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         m_Caps.GpuUploadHeap = false;

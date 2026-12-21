@@ -37,7 +37,7 @@ Texture2DArray          ShadowMap : register(t5);
 SamplerComparisonState  shadowCmp : register(s2);
 // PBRLighting.hlsl's AccumTiledPointLights hard-requires this symbol to exist (it samples it for any nearby
 // light that has a shadow cube) even though grass otherwise gets no dedicated point-shadow support here.
-TextureCubeArray        PointShadowCubes : register(t6);
+Texture2DArray          PointShadowCubes : register(t6);
 // Simple-SSAO mask (bindless, set once per frame — see D3D12GraphicsEngine::RenderSSAO/m_ActiveAOMaskSrvSlot).
 // b5: b0..b4 above are all spoken for on this root sig.
 #define AOCB_REGISTER b5

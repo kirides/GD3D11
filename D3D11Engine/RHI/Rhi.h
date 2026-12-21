@@ -319,6 +319,9 @@ namespace Rhi {
         bool Tessellation = true;
         /** The GPU shares system memory (D3D12 UMA / Vulkan integrated device type): a mobile or APU iGPU. */
         bool Integrated = false;
+        /** Dedicated video memory in bytes (D3D12: the local segment's budget, ~90% of the card; Vulkan: the largest
+            device-local heap). Sizes VRAM-hungry defaults by GPU class; 0 = unknown. */
+        UINT64 DedicatedVideoMemory = 0;
         /** D3D12 only: the UMA's CPU and GPU caches are coherent (ARCHITECTURE1.CacheCoherentUMA). Logged for now. */
         bool CacheCoherentUma = false;
         /** Vulkan: root constants with an explicit push offset (D3D12RootLayout::AddConstantsAt, the shared
