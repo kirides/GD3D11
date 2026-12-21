@@ -1610,7 +1610,8 @@ private:
     // Submits the scene so far when the GPU would otherwise run dry, then restores the scene RT/viewport.
     bool FlushSceneIfGpuCaughtUp();
     // Optional mid-frame submits only pay off while the GPU is the bottleneck; CPU-bound they just cost submit time.
-    bool MidFrameFlushesWanted() const { return m_GpuHeadroomScore < kGpuHeadroomSkipScore; }
+    bool MidFrameFlushesWanted() const { return !m_NoMidFrameSplits && m_GpuHeadroomScore < kGpuHeadroomSkipScore; }
+    bool m_NoMidFrameSplits = false;   // -D3D12NOSPLITS: no optional mid-frame submits at all (A/B for the NVIDIA hang)
     void NoteGpuHeadroom();
     static constexpr int kGpuHeadroomSkipScore = 30, kGpuHeadroomMaxScore = 60, kGpuHeadroomMissCost = 8;
     int m_GpuHeadroomScore = 0;

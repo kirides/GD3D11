@@ -219,6 +219,8 @@ XRESULT D3D12GraphicsEngine::Init() {
     m_SerializeSubmits = caps.VendorId == 0x10DE;
     if ( GpuDebug::CommandLineHas( "-D3D12SERIALIZESUBMIT" ) ) m_SerializeSubmits = true;
     if ( GpuDebug::CommandLineHas( "-D3D12NOSERIALIZESUBMIT" ) ) m_SerializeSubmits = false;
+    m_NoMidFrameSplits = GpuDebug::CommandLineHas( "-D3D12NOSPLITS" );
+    if ( m_NoMidFrameSplits ) Logging::Inf( "D3D12: optional mid-frame submits off (-D3D12NOSPLITS)." );
     if ( m_SerializeSubmits )
         Logging::Inf( "{}: each frame is submitted after the previous one finished on the GPU (NVIDIA default; -D3D12NOSERIALIZESUBMIT turns it off).",
             m_Api == Rhi::Backend::Vulkan ? "Vulkan" : "D3D12" );
