@@ -976,6 +976,12 @@ bool VulkanDevice::Init() {
         f.shaderClipDistance = VK_TRUE;
         f.shaderStorageImageReadWithoutFormat = VK_TRUE;
         f.shaderStorageImageWriteWithoutFormat = VK_TRUE;
+        // The bindless shaders index descriptor arrays with draw-time indices. The
+        // Vulkan 1.2 non-uniform indexing bits do not set these core feature bits.
+        f.shaderUniformBufferArrayDynamicIndexing = sup.shaderUniformBufferArrayDynamicIndexing;
+        f.shaderSampledImageArrayDynamicIndexing = sup.shaderSampledImageArrayDynamicIndexing;
+        f.shaderStorageBufferArrayDynamicIndexing = sup.shaderStorageBufferArrayDynamicIndexing;
+        f.shaderStorageImageArrayDynamicIndexing = sup.shaderStorageImageArrayDynamicIndexing;
         f.fragmentStoresAndAtomics = sup.fragmentStoresAndAtomics;
         f.vertexPipelineStoresAndAtomics = sup.vertexPipelineStoresAndAtomics;
         f.depthBiasClamp = sup.depthBiasClamp;
