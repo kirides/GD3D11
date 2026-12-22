@@ -36,7 +36,8 @@ namespace {
         UINT HalfIndex;        // PSUpsample: the half-resolution fog's SRV
         UINT HalfDepthIndex;   // PSUpsample: the half-resolution log2 view distance
         UINT SkyVisIndex;      // kFogFlagSkyVisTex: this frame's viewer sky visibility (1x1 R32F)
-        UINT Pad[2];
+        UINT MsaaDepthIndex;   // the MSAA twins: multisampled depth and colour of the opaque scene
+        UINT MsaaColorIndex;
     };
     constexpr UINT kFogFlagHeightFog = 1u;
     constexpr UINT kFogFlagGodRays = 2u;
@@ -834,8 +835,13 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
                 consts.SkyVisIndex = skyVis->GetSrvSlot();
             }
 
-            cmdList.SetPipelineState( half ? m_Pipelines.Fog.UpsamplePSO.Get() : m_Pipelines.Fog.CompositePSO.Get() );
-            cmdList.SetGraphicsRootSignature( m_Pipelines.Fog.CompositeRootSig.Get() );
+            // With MSAA the twins fog every sample of an edge pixel (D3D12Msaa.cpp)
+            const bool msaa = m_MsaaSceneReady && ( half ? m_MsaaPipelines->Fog.UpsamplePSO : m_MsaaPipelines->Fog.CompositePSO );
+            const D3D12PipelineState::FogPipeline& fogPipes = msaa ? m_MsaaPipelines->Fog : m_Pipelines.Fog;
+            consts.MsaaDepthIndex = m_MsaaDepthSrvSlot;
+            consts.MsaaColorIndex = m_MsaaColorSrvSlot;
+            cmdList.SetPipelineState( half ? fogPipes.UpsamplePSO.Get() : fogPipes.CompositePSO.Get() );
+            cmdList.SetGraphicsRootSignature( fogPipes.CompositeRootSig.Get() );
             cmdList.SetGraphicsRootConstantBufferView( 0, m_FogCBGpu[m_FrameIndex] );                            // b0 height fog
             cmdList.SetGraphicsRootConstantBufferView( 1, m_FogCBGpu[m_FrameIndex] + kFogAtmosphereCbOffset );   // b1 atmosphere
             cmdList.SetGraphicsRoot32BitConstants( 2, 8, &consts, 0 );

@@ -39,6 +39,9 @@ namespace VulkanRhi {
     VkFormat ToVkFormat( DXGI_FORMAT format );
     /** The image format for a D3D12 resource format, honouring depth use of TYPELESS formats. */
     VkFormat ToVkImageFormat( DXGI_FORMAT format, bool depthStencil );
+    inline VkSampleCountFlagBits SampleCountOf( const DXGI_SAMPLE_DESC& desc ) {   // the flag bits equal the counts
+        return desc.Count > 1 ? static_cast<VkSampleCountFlagBits>( desc.Count ) : VK_SAMPLE_COUNT_1_BIT;
+    }
     bool IsDepthFormat( VkFormat format );
     bool HasStencil( VkFormat format );
     VkImageAspectFlags AspectOf( VkFormat format );
@@ -551,6 +554,7 @@ namespace VulkanRhi {
         const Rhi::Caps& GetCaps() const override { return m_Caps; }
         const char* GetDescription() const override { return m_Vk.GetDeviceDescription().c_str(); }
         HRESULT GetDeviceRemovedReason() const override { return m_DeviceLost ? DXGI_ERROR_DEVICE_REMOVED : S_OK; }
+        UINT GetSupportedSampleCounts( DXGI_FORMAT format, bool depthStencil ) const override;
         bool GetHdrOutput( float& maxNits, float& minNits, float& maxFullFrameNits ) const override;
         Rhi::CommandQueue* GetDirectQueue() const override { return m_Queue.Get(); }
         Rhi::CommandQueue* GetCopyQueue() const override { return m_Queue.Get(); }

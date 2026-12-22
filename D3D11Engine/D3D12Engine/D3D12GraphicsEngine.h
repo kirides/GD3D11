@@ -399,6 +399,17 @@ private:
     static INT2 GetAoTargetResolution( INT2 renderSize );
     void ApplyPendingAoResolutionChange();   // picks up an ImGui/ini change to AoResolution, from OnBeginFrame
 
+    // --- MSAA of the opaque scene (RendererSettings.MSAASamples, D3D12Msaa.cpp) ------------------------------
+    UINT SupportedMsaaSamples( UINT wanted ) const;
+    void ApplyPendingMsaaChange();
+    bool CreateMsaaTargets( INT2 size, UINT samples );
+    void ReleaseMsaaTargets();
+    void InvalidateMsaaPipelines();
+    bool BeginMsaaPhase();
+    void EndMsaaPhase();
+    /** The pipelines of the opaque scene passes: the multisampled set between BeginMsaaPhase and EndMsaaPhase. */
+    D3D12PipelineState& ScenePipes() { return m_MsaaPhase ? *m_MsaaPipelines : m_Pipelines; }
+
     // --- Real HDR display output (ST.2084 scanout) ---------------------------------------------------------
     // Decided once at Init from RendererSettings.HDR_Monitor + what DXGI reports about the adapter's outputs;
     // fixed for the process lifetime, because the display-buffer format is baked into every display-space PSO.
@@ -524,7 +535,7 @@ private:
     // the fill cost is not. Beyond it grass is simply absent from the mask and reads the terrain's AO, which is
     // the pre-existing behaviour and barely noticeable at that distance.
     static constexpr float kVegetationPrepassRange = 7500.0f;
-    void DrawVegetationDepthPrepass();
+    void DrawVegetationDepthPrepass( bool beyondRange = false );   // true: depth only, the boxes past the range (EndMsaaPhase)
     // The per-frame GrassCB (b1). Built ONCE per frame and pushed identically by the prepass, the CSM caster
     // and the lit pass — every grass VS derives its swayed world position from these, so a pass that saw a
     // different G_Time would place the blade somewhere else and z-fight against the prepass' own depth.
@@ -871,6 +882,23 @@ private:
 
     // Owns per-pass root signatures + PSOs + shader blobs (creation extracted from this monolith).
     D3D12PipelineState m_Pipelines;
+
+    // MSAA (D3D12Msaa.cpp). m_MsaaPipelines is null while MSAA is off or its set is being built.
+    D3D12ShaderBackend m_MsaaShaderBackend;                     // compiles with GD_MSAA
+    std::unique_ptr<D3D12PipelineState> m_MsaaPipelines;
+    std::unique_ptr<D3D12PipelineState> m_MsaaPending;          // owned by m_MsaaBuildThread until m_MsaaBuildDone
+    std::thread m_MsaaBuildThread;
+    std::atomic<bool> m_MsaaBuildDone{ false };
+    bool m_MsaaBuildOk = false;
+    UINT m_MsaaBuildSamples = 0;                                // being built, 0 = none
+    UINT m_MsaaApplied = 1;                                     // the setting last acted on, 0 = rebuild
+    bool m_MsaaPhase = false;
+    bool m_MsaaReadable = false;                                // both targets rest shader-readable between EndMsaaPhase and the next frame
+    bool m_MsaaSceneReady = false;                              // this frame's opaque scene was drawn multisampled
+    float m_SceneFill[4] = {};                                  // PrepareSky's clear colour
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_MsaaColor, m_MsaaDepth;
+    D3D12_CPU_DESCRIPTOR_HANDLE m_MsaaRtv = {}, m_MsaaDsv = {};
+    UINT m_MsaaColorSrvSlot = UINT_MAX, m_MsaaDepthSrvSlot = UINT_MAX;
 
     // The 2D/UI root sig + shaders + blend/depth PSO cache now live in m_Pipelines.UI. The vertex ring stays here.
     Microsoft::WRL::ComPtr<Rhi::Resource> m_UIVertexBuffer[kBackBufferMax]; // persistently-mapped upload ring
@@ -1990,6 +2018,8 @@ private:
     // the tail of CreateSkeletal), so a partial success is genuinely reachable — hence one gate, tested by
     // BeginMotionGBuffer and by each of the three prepass draws.
     bool MotionGBufferActive() const;
+    /** The prepass being drawn has the motion/normal targets bound (the MSAA one is depth only). */
+    bool PrepassWritesGBuffer() const { return !m_MsaaPhase && MotionGBufferActive(); }
     /** Per-instance upload stride. The *GBuf PSOs are the only layouts declaring prevWorld, and CSCull has a
         VOB_NO_MOTION variant, so dropping the tail is safe whenever MotionGBufferActive() is false. */
     UINT VobInstanceStride() const {

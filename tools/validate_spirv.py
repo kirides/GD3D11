@@ -50,6 +50,11 @@ GLOBAL_MACRO_SETS = [
 TARGET_ALIASES = {"Shadermodel_VS": "vs_6_6", "Shadermodel_PS": "ps_6_6", "Shadermodel_CS": "cs_6_6",
                   "Shadermodel_HS": "hs_6_6", "Shadermodel_DS": "ds_6_6"}
 
+# --msaa: D3D12PipelineState::CreateMsaaSet's shaders (D3D12ShaderBackend::AddMsaaVariants keeps the same lists).
+MSAA_FILES = {"World.hlsl", "DepthPrepass.hlsl", "Vob.hlsl", "Skeletal.hlsl", "Vegetation.hlsl", "Sky.hlsl",
+              "HeightFog.hlsl", "FogZones.hlsl", "MsaaResolve.hlsl"}
+MSAA_SKIP = "GBuf|Rim|Transparent|Snow|Ghost|Blend"
+
 # Call name -> index of the defines argument.
 CALLS = {"CompileFromFile": 4, "makeComputePSO": 5, "CompileWorldPullVs": 2}
 
@@ -289,6 +294,7 @@ def main():
                     help="native VK_EXT_descriptor_heap lowering (-fspv-use-descriptor-heap) instead of the emulated heap")
     ap.add_argument("--heap-stride", type=int, default=64,
                     help="--descriptor-heap slot stride in bytes (VulkanDevice.cpp: HeapSlotStride, a power of two 8..256)")
+    ap.add_argument("--msaa", type=int, metavar="N", help="the opaque scene shaders as the MSAA set compiles them (GD_MSAA=N)")
     ap.add_argument("--no-16bit", action="store_true",
                     help="the path for GPUs without shaderFloat16 (Pascal): no -enable-16bit-types, USE_FP16_LIGHTING=0")
     opts = ap.parse_args()
@@ -306,6 +312,11 @@ def main():
         SPIRV_ARGS[i:i + 1] = ["-Zi", "-O1"]
 
     entries, unresolved = collect_entries()
+    if opts.msaa:
+        entries = [e for e in entries if e[0] in MSAA_FILES and not re.search(MSAA_SKIP, e[1])
+                   and not any(n == "VISBUFFER" for n, _ in e[3])]
+        for g in GLOBAL_MACRO_SETS:
+            g.append(("GD_MSAA", str(opts.msaa)))
     if opts.filter:
         entries = [e for e in entries if opts.filter in e[0] or opts.filter in e[1]]
     for u in unresolved:

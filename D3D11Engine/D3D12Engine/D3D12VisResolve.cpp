@@ -103,7 +103,7 @@ namespace {
 }
 
 bool D3D12VisResolve::Enabled() const {
-    return Engine::GAPI->GetRendererState().RendererSettings.VisBufferResolve && E.m_FrameOpen && E.VisBufferActive()
+    return Engine::GAPI->GetRendererState().RendererSettings.VisBufferResolve && !E.m_MsaaPhase && E.m_FrameOpen && E.VisBufferActive()
         && E.m_VisBufferReadable && E.m_VisBufferSrvSlot != UINT_MAX;
 }
 

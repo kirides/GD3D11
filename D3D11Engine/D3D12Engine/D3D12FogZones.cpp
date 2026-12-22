@@ -132,11 +132,14 @@ void D3D12GraphicsEngine::AddFogZoneCompositePass( D3D12RenderGraph& graph ) {
 
     // Idx3 = 1 when the mist layer was marched this frame
     const bool layer = m_FogZoneLayerSrvSlot != UINT_MAX && m_FogZoneDepthSrvSlot != UINT_MAX;
-    const std::array<UINT, 4> consts = { layer ? m_FogZoneLayerSrvSlot : 0u, layer ? m_FogZoneDepthSrvSlot : 0u, m_DepthSrvSlot, layer ? 1u : 0u };
+    // With MSAA the twin takes the mist of every sample of an edge pixel (D3D12Msaa.cpp)
+    const auto& zonePipes = m_MsaaSceneReady && m_MsaaPipelines->ZoneFog.CompositePSO ? m_MsaaPipelines->ZoneFog : m_Pipelines.ZoneFog;
+    const UINT msaaDepth = &zonePipes != &m_Pipelines.ZoneFog ? m_MsaaDepthSrvSlot << 1 : 0u;
+    const std::array<UINT, 4> consts = { layer ? m_FogZoneLayerSrvSlot : 0u, layer ? m_FogZoneDepthSrvSlot : 0u, m_DepthSrvSlot, ( layer ? 1u : 0u ) | msaaDepth };
     graph.AddPass( RG_PASS_NAME( "Fog Zone Composite" ), [&]( D3D12RGBuilder& builder, D3D12RenderPass& pass ) {
         builder.Write( ImportSceneColor( graph ), D3D12_RESOURCE_STATE_RENDER_TARGET );
         builder.Read( ImportSceneDepth( graph ), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
-        pass.m_executeCallback = [this, consts]( const D3D12RenderGraph&, D3D12CmdList& cmdList ) {
+        pass.m_executeCallback = [this, consts, &zonePipes]( const D3D12RenderGraph&, D3D12CmdList& cmdList ) {
             DX_ZONE( cmdList.Get(), "Fog zone composite" );
 
             const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( m_Resolution.x ), static_cast<float>( m_Resolution.y ), 0.0f, 1.0f };
@@ -147,8 +150,8 @@ void D3D12GraphicsEngine::AddFogZoneCompositePass( D3D12RenderGraph& graph ) {
             cmdList.IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
             cmdList.IASetVertexBuffers( 0, 0, nullptr );
 
-            cmdList.SetPipelineState( m_Pipelines.ZoneFog.CompositePSO.Get() );
-            cmdList.SetGraphicsRootSignature( m_Pipelines.ZoneFog.CompositeRootSig.Get() );
+            cmdList.SetPipelineState( zonePipes.CompositePSO.Get() );
+            cmdList.SetGraphicsRootSignature( zonePipes.CompositeRootSig.Get() );
             cmdList.SetGraphicsRoot32BitConstants( 0, 4, consts.data(), 0 );
             cmdList.SetGraphicsRootConstantBufferView( 1, m_FogZoneCBGpu[m_FrameIndex] );
             cmdList.SetGraphicsRootConstantBufferView( 2, m_FogZoneCBGpu[m_FrameIndex] + kFogZoneAtmosphereCbOffset );

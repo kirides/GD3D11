@@ -873,7 +873,41 @@ namespace {
 
 bool D3D12ShaderBackend::CompileFromFile( const std::string& fileName, const char* entryPoint,
     const char* target, ID3DBlob** ppCode, const D3D_SHADER_MACRO* defines ) {
-    return CompileImpl( fileName, entryPoint, target, ppCode, defines, nullptr );
+    if ( m_MsaaSamples.empty() ) return CompileImpl( fileName, entryPoint, target, ppCode, defines, nullptr );
+    std::vector<D3D_SHADER_MACRO> all;
+    for ( const D3D_SHADER_MACRO* m = defines; m && m->Name; ++m ) all.push_back( *m );
+    all.push_back( { "GD_MSAA", m_MsaaSamples.c_str() } );
+    all.push_back( { nullptr, nullptr } );
+    return CompileImpl( fileName, entryPoint, target, ppCode, all.data(), nullptr );
+}
+
+void D3D12ShaderBackend::SetMsaaSamples( uint32_t samples ) {
+    m_MsaaSamples = samples > 1 ? std::to_string( samples ) : std::string();
+}
+
+static uint32_t g_MsaaReplay = 1;
+void D3D12ShaderBackend::SetMsaaReplay( uint32_t samples ) { g_MsaaReplay = samples; }
+
+void D3D12ShaderBackend::AddMsaaVariants( uint32_t samples ) const {
+    static const std::unordered_set<std::string> kFiles = { "World.hlsl", "DepthPrepass.hlsl", "Vob.hlsl", "Skeletal.hlsl", "Vegetation.hlsl", "Sky.hlsl",
+        "HeightFog.hlsl", "FogZones.hlsl" };
+    EnsureManifestLoaded( m_IL );
+    std::lock_guard<std::mutex> lock( g_ManifestMutex );
+    std::vector<ShaderJob> twins;
+    for ( const ShaderJob& j : g_Manifest ) {
+        if ( !kFiles.count( j.File ) || j.Target[0] == 'c' ) continue;
+        bool wanted = true;   // the passes D3D12PipelineState::CreateMsaaSet leaves out
+        for ( const char* skip : { "GBuf", "Rim", "Transparent", "Snow", "Ghost", "Blend" } )
+            wanted = wanted && j.Entry.find( skip ) == std::string::npos;
+        for ( const ShaderDefine& d : j.Defines )
+            wanted = wanted && d.Name != "GD_MSAA" && d.Name != "VISBUFFER";
+        if ( !wanted ) continue;
+        twins.push_back( j );
+        twins.back().Defines.push_back( { "GD_MSAA", std::to_string( samples ), true } );
+    }
+    for ( const auto& [entry, target] : { std::pair( "VSFullscreen", "vs_6_6" ), std::pair( "PSResolve", "ps_6_6" ) } )
+        twins.push_back( { "MsaaResolve.hlsl", entry, target, { { "GD_MSAA", std::to_string( samples ), true } } } );
+    for ( ShaderJob& j : twins ) AddJobLocked( std::move( j ), true );
 }
 
 bool D3D12ShaderBackend::CompileImpl( const std::string& fileName, const char* entryPoint,
@@ -1194,6 +1228,9 @@ bool D3D12ShaderBackend::StartPrecompile( const char* reason, bool background, u
         std::lock_guard<std::mutex> lock( g_ManifestMutex );
         jobs = g_Manifest;
     }
+    std::erase_if( jobs, []( const ShaderJob& j ) {
+        return std::ranges::any_of( j.Defines, []( const ShaderDefine& d ) { return d.Name == "GD_MSAA" && d.Value != std::to_string( g_MsaaReplay ); } );
+    } );
     if ( jobs.empty() ) return false;
 
     // Read every source on this thread (see g_Overlay), dropping the jobs whose shader file no longer exists.

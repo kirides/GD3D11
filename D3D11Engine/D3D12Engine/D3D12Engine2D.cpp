@@ -309,12 +309,12 @@ XRESULT D3D12GraphicsEngine::SubmitUIDraw( const D3D12_VERTEX_BUFFER_VIEW& vbv, 
 	GothicDepthBufferStateInfo noDepth = rs.DepthState.Clone();
 	noDepth.DepthBufferEnabled = false;
 	noDepth.DepthWriteEnabled = false;
-	Rhi::PipelineState* pso = m_Pipelines.GetOrCreateUIPipeline( rs.BlendState, m_CmdList.HasDepthTarget() ? rs.DepthState : noDepth, cullMode,
+	Rhi::PipelineState* pso = ScenePipes().GetOrCreateUIPipeline( rs.BlendState, m_CmdList.HasDepthTarget() ? rs.DepthState : noDepth, cullMode,
 		m_ColorTargetIsHDR, isSkyPass, frontCCW, ffVbLayout );
 	if ( !pso ) return XR_SUCCESS;
 
 	m_CmdList->SetPipelineState( pso );
-	m_CmdList->SetGraphicsRootSignature( m_Pipelines.UI.RootSig.Get() );
+	m_CmdList->SetGraphicsRootSignature( ScenePipes().UI.RootSig.Get() );
 
 	// The 2D/UI path is inherently full-screen: D3D11 forces a full-backbuffer viewport in OnBeginFrame
 	// ("otherwise Gothic can't render its initial menu UI") and its BindViewportInformation reads that

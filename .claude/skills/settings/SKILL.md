@@ -106,7 +106,7 @@ applied at the next frame start (directly inside a frame callback), then go thro
 
 F11 = `UI_OpenSettings` (player window), Ctrl+F11 = `UI_ToggleAdvancedSettings` (advanced columns), both via
 `BaseGraphicsEngine::OnUIEvent`. `ImGuiSettings::FixupSettings( settings )` runs first in both and
-resolves illegal combinations (TAA+FSR, MSAA+temporal AA, MSAA outside Forward+). Put any new mutual
+resolves illegal combinations (TAA+FSR, MSAA+temporal AA, MSAA outside Forward+ on D3D11). Put any new mutual
 exclusion **there**, not in one window.
 
 ### Player-facing — [ImGuiSettingsWindow.cpp](../../../D3D11Engine/ImGuiSettingsWindow.cpp)

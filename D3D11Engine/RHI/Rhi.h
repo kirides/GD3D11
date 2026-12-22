@@ -363,6 +363,9 @@ namespace Rhi {
         virtual CommandQueue* GetDirectQueue() const = 0;
         virtual CommandQueue* GetCopyQueue() const = 0;
 
+        /** Bit n set: 2D attachments of `format` that shaders also sample support n samples (n = 1, 2, 4, 8). */
+        virtual UINT GetSupportedSampleCounts( DXGI_FORMAT format, bool depthStencil ) const = 0;
+
         // --- Resources ---
         virtual HRESULT CreateResource( D3D12_HEAP_TYPE heapType, const D3D12_RESOURCE_DESC* desc,
             D3D12_RESOURCE_STATES initialState, const D3D12_CLEAR_VALUE* clearValue, Resource** outResource,

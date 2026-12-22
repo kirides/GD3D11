@@ -434,7 +434,7 @@ bool D3D12PipelineState::CreateWorld() {
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
     pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-    pso.SampleDesc.Count = 1;
+    pso.SampleDesc.Count = SampleCount;
     pso.SampleMask = UINT_MAX;
 
     pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -457,7 +457,7 @@ bool D3D12PipelineState::CreateWorld() {
     // distant grass has no prepass depth and must keep writing its own or it stops occluding other grass.
     pso.DepthStencilState.DepthEnable = TRUE;
     pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+    pso.DepthStencilState.DepthFunc = LitDepthFunc();
     pso.DepthStencilState.StencilEnable = FALSE;
 
     if ( FAILED( device->CreateGraphicsPipelineState( &pso, World.PSO.ReleaseAndGetAddressOf() ) ) ) {
@@ -485,13 +485,13 @@ bool D3D12PipelineState::CreateWorld() {
     if ( World.PSO && CompileWorldStream( "VSMain", Shadermodel_VS, false, World.StreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, false, "World.hlsl" )
         && CompileWorldStream( "PSMain", Shadermodel_PS, false, World.StreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl" ) ) {
         Rhi::GraphicsPipelineStateDesc lit = pso;
-        lit.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+        lit.DepthStencilState.DepthFunc = LitDepthFunc();
         CreateWorldStreamTwin( lit, World.StreamLitVsBlob.Get(), World.StreamLitPsBlob.Get(), World.PSOStream.ReleaseAndGetAddressOf(), "world lit" );
         if ( World.OpaquePSO && CompileWorldStream( "PSMainOpaque", Shadermodel_PS, false, World.StreamLitOpaquePsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl" ) ) {
             lit.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
             CreateWorldStreamTwin( lit, World.StreamLitVsBlob.Get(), World.StreamLitOpaquePsBlob.Get(), World.OpaquePSOStream.ReleaseAndGetAddressOf(), "world opaque" );
         }
-        if ( CompileWorldStream( "PSAlphaRim", Shadermodel_PS, false, World.StreamRimPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl" ) ) {
+        if ( SampleCount == 1 && CompileWorldStream( "PSAlphaRim", Shadermodel_PS, false, World.StreamRimPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl" ) ) {
             SetAlphaRimState( lit );
             CreateWorldStreamTwin( lit, World.StreamLitVsBlob.Get(), World.StreamRimPsBlob.Get(), World.RimPSOStream.ReleaseAndGetAddressOf(), "world alpha rim" );
         }
@@ -514,7 +514,7 @@ bool D3D12PipelineState::CreateWorld() {
             { World.TessDsBlob.Get(), "World.hlsl:DSWorld",     D3D12_SHADER_VISIBILITY_DOMAIN },
         } );
         pso.PS = { World.PsBlob->GetBufferPointer(), World.PsBlob->GetBufferSize() };
-        pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+        pso.DepthStencilState.DepthFunc = LitDepthFunc();
         bool ok = CreateWorldTessPso( pso, World.TessDsBlob.Get(), World.TessPSO.ReleaseAndGetAddressOf(), "world lit" );
         pso.PS = { World.OpaquePsBlob->GetBufferPointer(), World.OpaquePsBlob->GetBufferSize() };
         pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
@@ -525,7 +525,7 @@ bool D3D12PipelineState::CreateWorld() {
             && CompileWorldStream( "HSWorldTess", Shadermodel_HS, false, World.StreamTessHsBlob, D3D12_SHADER_VISIBILITY_HULL, false, "World.hlsl" )
             && CompileWorldStream( "DSWorld", Shadermodel_DS, false, World.StreamTessDsBlob, D3D12_SHADER_VISIBILITY_DOMAIN, false, "World.hlsl" ) ) {
             pso.PS = { World.StreamLitPsBlob->GetBufferPointer(), World.StreamLitPsBlob->GetBufferSize() };
-            pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+            pso.DepthStencilState.DepthFunc = LitDepthFunc();
             CreateWorldTessStreamPso( pso, World.StreamTessDsBlob.Get(), World.TessPSOStream.ReleaseAndGetAddressOf(), "world lit" );
             if ( World.StreamLitOpaquePsBlob ) {
                 pso.PS = { World.StreamLitOpaquePsBlob->GetBufferPointer(), World.StreamLitOpaquePsBlob->GetBufferSize() };
@@ -1093,7 +1093,7 @@ bool D3D12PipelineState::CreateGrass() {
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
     pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-    pso.SampleDesc.Count = 1;
+    pso.SampleDesc.Count = SampleCount;
     pso.SampleMask = UINT_MAX;
 
     pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -1151,7 +1151,7 @@ bool D3D12PipelineState::CreateGrassDepthPrepass() {
     pso.pRootSignature = Grass.RootSig.Get();
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-    pso.SampleDesc.Count = 1;
+    pso.SampleDesc.Count = SampleCount;
     pso.SampleMask = UINT_MAX;
     pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
@@ -1172,6 +1172,8 @@ bool D3D12PipelineState::CreateGrassDepthPrepass() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (grass depth prepass)." );
         return false;
     }
+
+    if ( SampleCount > 1 ) return true;   // the MSAA prepass is depth only
 
     // G-buffer variant: the two real prepass targets instead.
     pso.VS = { Grass.DepthGBufVsBlob->GetBufferPointer(), Grass.DepthGBufVsBlob->GetBufferSize() };
@@ -1285,7 +1287,7 @@ bool D3D12PipelineState::CreateDepthPrepass() {
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
     pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-    pso.SampleDesc.Count = 1;
+    pso.SampleDesc.Count = SampleCount;
     pso.SampleMask = UINT_MAX;
 
     pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -1427,6 +1429,7 @@ bool D3D12PipelineState::CreateDepthPrepass() {
         }
     }
 
+    if ( SampleCount > 1 ) return true;   // the MSAA prepass is depth only
     if ( !CreateDepthPrepassGBuf() ) {
         // Non-fatal by design: the plain depth-only PSOs above are untouched and still drive a correct frame.
         // Losing this costs the motion-vector + normal G-buffer (so TAA/FSR3/XeGTAO downstream), not rendering.
@@ -1596,7 +1599,7 @@ bool D3D12PipelineState::CreateVob() {
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
     pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-    pso.SampleDesc.Count = 1;
+    pso.SampleDesc.Count = SampleCount;
     pso.SampleMask = UINT_MAX;
 
     pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -1608,7 +1611,7 @@ bool D3D12PipelineState::CreateVob() {
     // color PSO (CreateWorld). Inherited by VobAttachPSO/VobIndirectPSO below, which draw the same prepassed
     // geometry; the alpha-BLENDED VOB PSOs after them set the mask themselves.
     pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;  // reversed-Z
+    pso.DepthStencilState.DepthFunc = LitDepthFunc();  // reversed-Z
     pso.DepthStencilState.StencilEnable = FALSE;
 
     // Node-attachment color variant (VSMainAttach: Fatness/Scaling instead of wind — see Vob.hlsl).
@@ -1636,7 +1639,7 @@ bool D3D12PipelineState::CreateVob() {
     if ( CompileWorldStream( "PSMainBindless", Shadermodel_PS, false, World.VobStreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true ) ) {
         if ( CompileWorldStream( "VSMain", Shadermodel_VS, false, World.VobStreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) )
             CreateWorldStreamTwin( pso, World.VobStreamLitVsBlob.Get(), World.VobStreamLitPsBlob.Get(), World.VobIndirectPSOStream.ReleaseAndGetAddressOf(), "VOB lit", true );
-        if ( World.VobStreamLitVsBlob && CompileWorldStream( "PSAlphaRimBindless", Shadermodel_PS, false, World.VobStreamRimPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true ) ) {
+        if ( SampleCount == 1 && World.VobStreamLitVsBlob && CompileWorldStream( "PSAlphaRimBindless", Shadermodel_PS, false, World.VobStreamRimPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true ) ) {
             Rhi::GraphicsPipelineStateDesc rim = pso;
             SetAlphaRimState( rim );
             CreateWorldStreamTwin( rim, World.VobStreamLitVsBlob.Get(), World.VobStreamRimPsBlob.Get(), World.VobRimPSOStream.ReleaseAndGetAddressOf(), "VOB alpha rim", true );
@@ -1644,6 +1647,8 @@ bool D3D12PipelineState::CreateVob() {
         if ( CompileWorldStream( "VSMainAttach", Shadermodel_VS, false, World.VobStreamAttachLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) )
             CreateWorldStreamTwin( pso, World.VobStreamAttachLitVsBlob.Get(), World.VobStreamLitPsBlob.Get(), World.VobAttachPSOStream.ReleaseAndGetAddressOf(), "VOB attachment lit", true );
     }
+
+    if ( SampleCount > 1 ) return true;   // blended VOBs draw after the resolve
 
     // Unlit blended instanced VOBs (cobwebs, hanging cloth) — D3D11's DrawFrameAlphaMeshes. Same VSMain + wind
     // layout as the indirect color PSO above (so a peeled material sways exactly as it did in the opaque set),
@@ -1825,7 +1830,7 @@ Rhi::PipelineState* D3D12PipelineState::GetOrCreateUIPipeline(
     // Plain 2D UI draws straight to the swapchain (after the tonemap resolve); the sky pass (rtvIsHdr) runs
     // during OnStartWorldRendering with the R16F HDR scene-color target bound.
     pso.RTVFormats[0] = rtvIsHdr ? kSceneColorFormat : DisplayFormat;
-    pso.SampleDesc.Count = 1;
+    pso.SampleDesc.Count = rtvIsHdr ? SampleCount : 1;
     pso.SampleMask = UINT_MAX;
 
     pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -2182,7 +2187,7 @@ bool D3D12PipelineState::CreateSkeletal() {
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
     pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-    pso.SampleDesc.Count = 1;
+    pso.SampleDesc.Count = SampleCount;
     pso.SampleMask = UINT_MAX;
 
     pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -2193,7 +2198,7 @@ bool D3D12PipelineState::CreateSkeletal() {
     // Depth write OFF — DrawSkeletalDepthPrepass already wrote it. See the world color PSO (CreateWorld).
     // NOTE: the depth-prepass PSO built further down re-enables the write; it is the one that lays the depth.
     pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;  // reversed-Z
+    pso.DepthStencilState.DepthFunc = LitDepthFunc();  // reversed-Z
     pso.DepthStencilState.StencilEnable = FALSE;
 
     if ( FAILED( device->CreateGraphicsPipelineState( &pso, Skeletal.PSO.ReleaseAndGetAddressOf() ) ) ) {
@@ -2229,6 +2234,7 @@ bool D3D12PipelineState::CreateSkeletal() {
     // ...and depth write back ON: the color PSO above leaves it OFF, and inheriting that would make the
     // prepass write nothing. Every PSO built from `pso` from here down is a prepass/G-buffer variant.
     pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
     if ( FAILED( device->CreateGraphicsPipelineState( &pso, Skeletal.DepthPrepassPSO.ReleaseAndGetAddressOf() ) ) ) {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (skeletal depth prepass)." );
         return false;
@@ -2256,6 +2262,8 @@ bool D3D12PipelineState::CreateSkeletal() {
             CreateSkelStreamTwin( noAlpha, Skeletal.StreamDepthVsBlob.Get(), nullptr, Skeletal.DepthPrepassNoAlphaPSOStream.ReleaseAndGetAddressOf(), "skeletal depth prepass no-alpha" );
         }
     }
+
+    if ( SampleCount > 1 ) return true;   // the MSAA prepass is depth only
 
     // G-buffer prepass variant: motion vectors + normals for skinned meshes (the previous-frame position comes
     // posed from SkinVertices.hlsl, in the second stream). Optional —
@@ -4345,7 +4353,7 @@ bool D3D12PipelineState::CreateSky() {
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;   // the HDR scene target; the dome writes linear radiance
     pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-    pso.SampleDesc.Count = 1;
+    pso.SampleDesc.Count = SampleCount;
     pso.SampleMask = UINT_MAX;
     pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     // CM_CULL_BACK, exactly as D3D11's DrawSky sets it — the camera sits INSIDE the dome, so the front faces
@@ -5088,6 +5096,50 @@ bool D3D12PipelineState::CreateLines() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (screen-space lines)." );
         return false;
     }
+    return true;
+}
+
+bool D3D12PipelineState::CreateMsaaResolve() {
+    // Fullscreen resolve of the multisampled scene colour (Shaders/D3D12/MsaaResolve.hlsl).
+    D3D12RootLayout& rs = Layout( "MsaaResolve" );
+    rs.AddConstants( 0, 1, D3D12_SHADER_VISIBILITY_PIXEL );   // 0: b0 { the multisampled colour's heap index }
+    if ( !rs.Build( m_Device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) ) return false;
+    MsaaResolve.RootSig = rs.RootSig();
+    if ( !m_Shaders->CompileFromFile( "MsaaResolve.hlsl", "VSFullscreen", Shadermodel_VS, MsaaResolve.VsBlob.ReleaseAndGetAddressOf() )
+        || !m_Shaders->CompileFromFile( "MsaaResolve.hlsl", "PSResolve", Shadermodel_PS, MsaaResolve.PsBlob.ReleaseAndGetAddressOf() ) )
+        return false;
+    rs.ValidateShaders( {
+        { MsaaResolve.VsBlob.Get(), "MsaaResolve.hlsl:VSFullscreen", D3D12_SHADER_VISIBILITY_VERTEX },
+        { MsaaResolve.PsBlob.Get(), "MsaaResolve.hlsl:PSResolve",    D3D12_SHADER_VISIBILITY_PIXEL  },
+    } );
+    Rhi::GraphicsPipelineStateDesc pso = {};
+    pso.pRootSignature = MsaaResolve.RootSig.Get();
+    pso.VS = { MsaaResolve.VsBlob->GetBufferPointer(), MsaaResolve.VsBlob->GetBufferSize() };
+    pso.PS = { MsaaResolve.PsBlob->GetBufferPointer(), MsaaResolve.PsBlob->GetBufferSize() };
+    pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pso.NumRenderTargets = 1;
+    pso.RTVFormats[0] = kSceneColorFormat;
+    pso.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    pso.SampleDesc.Count = 1;
+    pso.SampleMask = UINT_MAX;
+    pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pso.RasterizerState.DepthClipEnable = TRUE;
+    pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    if ( FAILED( m_Device->CreateGraphicsPipelineState( &pso, MsaaResolve.PSO.ReleaseAndGetAddressOf() ) ) ) {
+        Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (MSAA resolve)." );
+        return false;
+    }
+    return true;
+}
+
+bool D3D12PipelineState::CreateMsaaSet() {
+    UI.Pipelines.clear();
+    if ( !CreateUI() || !CreateWorld() || !CreateDepthPrepass() || !CreateVob() || !CreateSkeletal() || !CreateGrass()
+        || !CreateSky() || !CreateMsaaResolve() ) return false;
+    // Fog of edge pixels; optional, the plain composites stay the fallback
+    if ( !CreateFog() ) Fog.CompositePSO.Reset(), Fog.UpsamplePSO.Reset();
+    if ( !CreateFogZones() ) ZoneFog.CompositePSO.Reset();
     return true;
 }
 

@@ -74,6 +74,7 @@ SamplerState smpAoClamp : register(s1);
 #define MOTIONCB_REGISTER b9
 #include "include/MotionVectors.hlsl"
 #include "include/SkinSnowMask.hlsl"
+#include "include/MsaaCoverage.hlsl"
 
 // Every pass but the ghost one draws vertices SkinVertices.hlsl already posed in world space: stream 0 holds what a
 // depth/shadow pass needs, stream 1 the normal and the previous-frame position.
@@ -91,7 +92,7 @@ struct VS_POSED_IN
 };
 // actor: the character's own snow/wetness (SkeletalInstance.ActorWeather), constant over the draw. snowMask: where snow
 // can sit, decided from the rest pose (include/SkinSnowMask.hlsl), so it sticks to the body and never to a swinging limb.
-struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; float3 wpos : TEXCOORD3; float3 wnrm : TEXCOORD4;
+struct VS_OUT { MSAA_PRECISE float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; float3 wpos : TEXCOORD3; float3 wnrm : TEXCOORD4;
                 nointerpolation uint actor : TEXCOORD5; float snowMask : TEXCOORD6; SKEL_CMD_LIT_VARYING };
 
 // Vertex pulling: the posed-stream VS entry points take only SV_VertexID and read the streams SkinVertices.hlsl wrote
@@ -151,7 +152,7 @@ float4 ShadeSkeletal( VS_OUT i, SurfGrad g )
     float4 t = SampleSkelDiffuse( i.uv, g );
 #endif
     MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );
-#ifndef SHADE_SKEL_NO_CLIP
+#if !defined( SHADE_SKEL_NO_CLIP ) && !defined( GD_MSAA )
     clip( t.a - 0.5 );
 #endif
     float3 N = normalize( i.wnrm );
@@ -229,7 +230,7 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
 // --- Depth-prepass variant (P2.9b-4b: adds skinned NPC/monster meshes to the Forward+ opaque depth prepass) ---
 // Also the CSM caster VS. Reads b0 (+ b6's diffuse index in the PS), NOT fog/light CBs — so it needs no
 // BindFrameLights (no light-loop hang).
-struct VS_DEPTH_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; SKEL_CMD_VARYING };
+struct VS_DEPTH_OUT { MSAA_PRECISE float4 clip : SV_POSITION; float2 uv : TEXCOORD0; SKEL_CMD_VARYING };
 VS_DEPTH_OUT VSDepth( VS_POSED_DEPTH_ENTRY_IN e )
 {
     const VS_POSED_DEPTH_IN i = FetchPosedDepth( e );
@@ -239,12 +240,12 @@ VS_DEPTH_OUT VSDepth( VS_POSED_DEPTH_ENTRY_IN e )
     o.uv = i.uv;
     return o;
 }
-float4 PSDepthClip( VS_DEPTH_OUT i ) : SV_TARGET
+float4 PSDepthClip( VS_DEPTH_OUT i MSAA_COVERAGE_OUT ) : SV_TARGET
 {
     SKEL_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     float4 t = SampleSkelDiffuse( i.uv );
-    clip( t.a - 0.5 );          // same cutout as PSMain so alpha edges don't lay down depth
+    ALPHA_TEST( t.a - 0.5 );    // same cutout as PSMain so alpha edges don't lay down depth
     return float4( 0, 0, 0, 1 );   // discarded: the PSO's color write mask is 0 (depth-only pass)
 }
 // Shadow caster (P2.9c-2): void PS so the depth-only shadow PSO binds NO render target without a validation

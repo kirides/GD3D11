@@ -849,7 +849,7 @@ namespace VulkanRhi {
         rs2.lineWidth = 1.0f;
 
         VkPipelineMultisampleStateCreateInfo ms = { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
-        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        ms.rasterizationSamples = SampleCountOf( desc->SampleDesc );
         ms.alphaToCoverageEnable = desc->BlendState.AlphaToCoverageEnable ? VK_TRUE : VK_FALSE;
 
         const D3D12_DEPTH_STENCIL_DESC& d = desc->DepthStencilState;
@@ -964,6 +964,7 @@ namespace VulkanRhi {
         add( divisors.size() );
         for ( const auto& dv : divisors ) add( dv );
         add( ia.topology );
+        add( ms.rasterizationSamples );
         add( rtCount );
         for ( UINT i = 0; i < rtCount; ++i ) add( colorFormats[i] );
         add( rendering.depthAttachmentFormat );

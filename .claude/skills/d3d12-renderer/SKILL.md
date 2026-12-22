@@ -79,6 +79,14 @@ the engine call into it.
 - Visibility buffer (`[Display] VisibilityBuffer`, restart): R32G32_UINT draw key (`kind<<28 | cmd index`) +
   primitive. The resolve (`VisBufferResolve`) is opt-in. Tessellated world, grass, decals, water and blended
   geometry stay forward. Editor picking reads the vis buffer back.
+- MSAA (`[Display] MSAASamples` 2/4/8, live, `D3D12Msaa.cpp`) wraps the lit block: the single-sample prepass and all its
+  readers stay, `BeginMsaaPhase` lays the same draws into a multisampled depth, sky + lit passes shade against it, and
+  `EndMsaaPhase` resolves into `m_SceneColor`. Everything later is single-sample. Draw code picks its PSO through
+  `ScenePipes()`; a PSO made for the lit scene needs its twin in `D3D12PipelineState::CreateMsaaSet`, its shader file in
+  `AddMsaaVariants`. Alpha-tested shaders write coverage (`include/MsaaCoverage.hlsl`), and the fog composites evaluate every
+  sample of an edge pixel (`include/MsaaEdge.hlsl`). In the MSAA phase the prepass writes no G-buffer
+  (`PrepassWritesGBuffer()`), but `MotionGBufferActive()` must stay true: the VOB instance stride follows it. Check
+  with `python tools/validate_spirv.py --msaa 4`.
 - Keep the per-visual `Instances` clear-after-draw contract (mirrors D3D11). A VOB snapshot for later passes must be
   taken right after the main command build, before the instance lists are cleared.
 

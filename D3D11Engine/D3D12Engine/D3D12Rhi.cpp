@@ -955,6 +955,15 @@ namespace {
         const Rhi::Caps& GetCaps() const override { return m_Caps; }
         const char* GetDescription() const override { return m_D3D.GetDeviceDescription().c_str(); }
         HRESULT GetDeviceRemovedReason() const override { return Native()->GetDeviceRemovedReason(); }
+        UINT GetSupportedSampleCounts( DXGI_FORMAT format, bool /*depthStencil*/ ) const override {
+            UINT mask = 1u << 1;
+            for ( const UINT count : { 2u, 4u, 8u } ) {
+                D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS levels = { format, count };
+                if ( SUCCEEDED( D3D12CheckFeature( Native(), D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, levels ) ) && levels.NumQualityLevels > 0 )
+                    mask |= 1u << count;
+            }
+            return mask;
+        }
         bool GetHdrOutput( float& maxNits, float& minNits, float& maxFullFrameNits ) const override {
             IDXGIAdapter1* adapter = m_D3D.GetAdapter();
             if ( !adapter ) return false;

@@ -71,6 +71,7 @@ SamplerState smpAoClamp : register(s1);
 #include "include/MetalReflection.hlsl"
 #include "include/MaterialLayer.hlsl"   // layered materials (Materials\<name>.json): blend layer by mask
 #include "include/AlphaRim.hlsl"
+#include "include/MsaaCoverage.hlsl"
 
 // Shared by VSMain and VSDepth so the depth prepass writes EXACTLY the bit-for-bit same swayed position as the
 // color pass — any divergence here would make the reversed-Z GREATER_EQUAL depth test discard swaying geometry
@@ -117,7 +118,7 @@ struct VS_IN
     uint     igpslot  : INSTANCE_GP_SLOT;
 };
 // light: the original renderer's ambient level for this vob (EngineLightScale); scales everything but point lights.
-struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; float3 wpos : TEXCOORD3; float3 wnrm : TEXCOORD4; nointerpolation uint gpSlot : TEXCOORD5; float light : TEXCOORD6; VOB_CMD_LIT_VARYING };
+struct VS_OUT { MSAA_PRECISE float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; float3 wpos : TEXCOORD3; float3 wnrm : TEXCOORD4; nointerpolation uint gpSlot : TEXCOORD5; float light : TEXCOORD6; VOB_CMD_LIT_VARYING };
 
 // GP_Slot bits 19..27 (kGpSlotEngineLightFlag in ConstantBufferStructs.h): the ambient of an indoor mover the DX7
 // renderer took from its own static-light sample, 0 where no static light reaches it (the Adanos temple trap plates).
@@ -216,7 +217,7 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
 struct VS_DEPTH_IN  { float3 pos : POSITION; float2 uv : TEXCOORD0;
     row_major float3x4 iworld : INSTANCE_WORLD_MATRIX;
     float2 iwind : INSTANCE_WINDFLUENCE; };
-struct VS_DEPTH_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; VOB_CMD_VARYING };
+struct VS_DEPTH_OUT { MSAA_PRECISE float4 clip : SV_POSITION; float2 uv : TEXCOORD0; VOB_CMD_VARYING };
 #ifdef VERTEX_PULL
 typedef VS_ENTRY_IN VS_DEPTH_ENTRY_IN;
 VS_DEPTH_IN FetchVobDepthVertex( VS_DEPTH_ENTRY_IN e )
@@ -473,12 +474,12 @@ float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
         GSA_ToSrgb( max( rgb, 0.0 ) ), rgb, a ), a );
 }
 
-float4 PSDepthClipBindless( VS_DEPTH_OUT i ) : SV_TARGET
+float4 PSDepthClipBindless( VS_DEPTH_OUT i MSAA_COVERAGE_OUT ) : SV_TARGET
 {
     VOB_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
-    clip( difTex.Sample( smp, i.uv ).a - 0.5 );
+    ALPHA_TEST( difTex.Sample( smp, i.uv ).a - 0.5 );
     return float4( 0, 0, 0, 1 );
 }
 

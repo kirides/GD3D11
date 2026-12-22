@@ -18,6 +18,8 @@ public:
     // The IL every CompileFromFile emits; set from the device caps before the first compile.
     void SetTarget( ShaderIL il ) { m_IL = il; }
     ShaderIL GetTarget() const { return m_IL; }
+    /** GD_MSAA=<samples> on every compile of this instance (0 = off): the MSAA phase's shader set. */
+    void SetMsaaSamples( uint32_t samples );
 
     // Compile one entrypoint from Shaders\D3D12\<fileName> to a DXIL (or SPIR-V) ID3DBlob.
     // Returns false (and logs) if the file cannot be found or fails to compile.
@@ -121,6 +123,10 @@ public:
     // Asks the running batch to stop after the shaders in progress, without waiting for it.
     static void StopPrecompile();
     static PrecompileStatus GetPrecompileStatus();
+    /** Adds the GD_MSAA=<samples> twin of every recorded opaque scene shader to the manifest, for the next StartPrecompile. */
+    void AddMsaaVariants( uint32_t samples ) const;
+    /** The GD_MSAA value a StartPrecompile replays; recorded shaders of other sample counts are left out. */
+    static void SetMsaaReplay( uint32_t samples );
     // Writes the manifest if it gained entries since it was last written (best effort).
     static void SaveManifest();
 
@@ -148,4 +154,5 @@ private:
     static void PrecompileWorker( ShaderIL il, bool background );
 
     ShaderIL m_IL = ShaderIL::DXIL;
+    std::string m_MsaaSamples;   // GD_MSAA's value, empty = not defined
 };

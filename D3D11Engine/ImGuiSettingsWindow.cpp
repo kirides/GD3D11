@@ -132,13 +132,13 @@ void ImGuiSettings::FixupSettings( GothicRendererSettings& s ) {
         s.AntiAliasingMode = GothicRendererSettings::AA_TAA;
     }
 
-    // MSAA (Forward+ only) and TAA/FSR are mutually exclusive: both do their own edge/temporal
+    // MSAA (Forward+, which D3D12/Vulkan always are) and TAA/FSR are mutually exclusive: both do their own edge/temporal
     // resolve and combining them adds no value while doubling the resolve complexity.
     if ( s.MSAASamples > 1 && ( s.AntiAliasingMode == GothicRendererSettings::E_AntiAliasingMode::AA_TAA
         || s.AntiAliasingMode == GothicRendererSettings::E_AntiAliasingMode::AA_FSR ) ) {
         s.AntiAliasingMode = GothicRendererSettings::E_AntiAliasingMode::AA_NONE;
     }
-    if ( s.RendererMode != GothicRendererSettings::E_RendererMode::RM_ForwardPlus ) {
+    if ( s.RendererMode != GothicRendererSettings::E_RendererMode::RM_ForwardPlus && !IsD3D12() ) {
         s.MSAASamples = 1;
     }
 }
@@ -294,11 +294,14 @@ void RenderDisplayTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
                 && !GothicRendererSettings::IsTemporalUpscaler( settings.Upscaler ) ) {
                 settings.Upscaler = GothicRendererSettings::E_Upscaler::UPSCALER_FSR_3;
             }
+            // Picking a temporal mode replaces MSAA; FixupSettings would undo the pick otherwise
+            if ( settings.AntiAliasingMode == GothicRendererSettings::E_AntiAliasingMode::AA_TAA
+                || settings.AntiAliasingMode == GothicRendererSettings::E_AntiAliasingMode::AA_FSR ) {
+                settings.MSAASamples = 1;
+            }
         } );
 
-    // D3D12 has no MSAA render target support at all (it is always Forward+, but that path never
-    // reads MSAASamples), so this row is D3D11-only regardless of RendererMode.
-    if ( settings.RendererMode == GothicRendererSettings::RM_ForwardPlus && !IsD3D12() ) {
+    if ( settings.RendererMode == GothicRendererSettings::RM_ForwardPlus || IsD3D12() ) {
         constexpr ListItem<int> msaaSamples[] = {
             { "Off", 1, nullptr, "MSAA_Off" },
             { "2x",  2, nullptr, "MSAA_2x" },
@@ -306,8 +309,9 @@ void RenderDisplayTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
             { "8x",  8, nullptr, "MSAA_8x" },
         };
         ComboRow( "MSAA", "##MSAA", msaaSamples, &settings.MSAASamples,
-            "Forward+ only: hardware multisample anti-aliasing for opaque geometry.\n"
-            "Mutually exclusive with TAA/FSR." );
+            "Hardware multisample anti-aliasing for solid geometry, foliage and grass.\n"
+            "Sharp and free of ghosting, but costs video memory and GPU time.\n"
+            "Needs the Forward+ renderer. Replaces TAA/FSR, and can be combined with SMAA." );
     }
 
     SliderFloatRow( "Brightness", "##Brightness", &settings.BrightnessValue, 0.10f, 3.0f );

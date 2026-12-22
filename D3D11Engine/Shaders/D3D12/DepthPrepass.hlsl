@@ -14,6 +14,7 @@ SamplerState smp : register(s0);
 WORLD_CBUFFER( MATERIAL, MaterialCB )   // { _matN, _matO, MatDiffuseIndex, _matStrength, MatDrawKey }
 #endif
 #include "include/MaterialFx.hlsl"
+#include "include/MsaaCoverage.hlsl"
 #include "include/MotionVectors.hlsl"
 #include "include/WorldTessCB.hlsl"
 #include "include/MaterialMaps.hlsl"
@@ -69,7 +70,7 @@ VS_OUT VSWorld( VS_ENTRY_IN e ) { return WorldDepthVS( e, true ); }
 // CSM/rain world casters: same clip, none of the POM loads (PSShadowClip doesn't read them)
 VS_OUT VSWorldCaster( VS_ENTRY_IN e ) { return WorldDepthVS( e, false ); }
 
-float4 PSClip( VS_OUT i ) : SV_TARGET
+float4 PSClip( VS_OUT i MSAA_COVERAGE_OUT ) : SV_TARGET
 {
     WORLD_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
@@ -77,7 +78,7 @@ float4 PSClip( VS_OUT i ) : SV_TARGET
     i.uv = PomResolve( MaterialHeightSlot( MatDiffuseIndex ), i.uv, g, i.wpos, i.wnrm, i.wtan, i.pom );   // same call as World.hlsl ShadeWorld
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );   // bindless diffuse (ExecuteIndirect, P2.11)
     float4 t = difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy );
-    clip( t.a - 0.5 );          // same cutout as the opaque world PS so gaps don't lay down depth
+    ALPHA_TEST( t.a - 0.5 );    // same cutout as the opaque world PS so gaps don't lay down depth
     return float4( 0, 0, 0, 1 );   // discarded: the PSO's color write mask is 0 (depth-only pass)
 }
 

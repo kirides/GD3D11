@@ -1348,7 +1348,7 @@ namespace VulkanRhi {
         ii.extent = { static_cast<uint32_t>( desc->Width ), desc->Height, is3D ? desc->DepthOrArraySize : 1u };
         ii.mipLevels = desc->MipLevels ? desc->MipLevels : FullMipCount( desc->Width, desc->Height, is3D ? desc->DepthOrArraySize : 1 );
         ii.arrayLayers = is3D ? 1u : std::max<uint32_t>( 1, desc->DepthOrArraySize );
-        ii.samples = VK_SAMPLE_COUNT_1_BIT;
+        ii.samples = SampleCountOf( desc->SampleDesc );
         ii.tiling = VK_IMAGE_TILING_OPTIMAL;
         ii.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         if ( !( desc->Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE ) ) ii.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -1588,6 +1588,17 @@ namespace VulkanRhi {
         r->m_Layouts.assign( r->SubresourceCount(), VK_IMAGE_LAYOUT_UNDEFINED );
         *outResource = r.Detach();
         return S_OK;
+    }
+
+    UINT DeviceImpl::GetSupportedSampleCounts( DXGI_FORMAT format, bool depthStencil ) const {
+        VkImageFormatProperties props = {};
+        const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+            | ( depthStencil ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT );
+        if ( vkGetPhysicalDeviceImageFormatProperties( m_Vk.GetPhysicalDevice(), ToVkImageFormat( format, depthStencil ), VK_IMAGE_TYPE_2D,
+            VK_IMAGE_TILING_OPTIMAL, usage, 0, &props ) != VK_SUCCESS ) return 1u << 1;
+        UINT mask = 1u << 1;
+        for ( const UINT count : { 2u, 4u, 8u } ) if ( props.sampleCounts & count ) mask |= 1u << count;   // VkSampleCountFlagBits = the count
+        return mask;
     }
 
     D3D12_RESOURCE_ALLOCATION_INFO DeviceImpl::GetResourceAllocationInfo( const D3D12_RESOURCE_DESC& desc ) const {
@@ -1959,6 +1970,9 @@ namespace VulkanRhi {
                     }
                 }
                 break;
+            case D3D12_SRV_DIMENSION_TEXTURE2DMS:
+                key.Type = VK_IMAGE_VIEW_TYPE_2D; key.LayerCount = 1; key.MipCount = 1;
+                break;
             case D3D12_SRV_DIMENSION_TEXTURE2DARRAY:
                 key.Type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
                 key.BaseLayer = desc->Texture2DArray.FirstArraySlice;
@@ -2196,7 +2210,7 @@ namespace VulkanRhi {
             outInfo->extent = r->m_Extent;
             outInfo->mipLevels = r->m_Mips;
             outInfo->arrayLayers = r->m_Layers;
-            outInfo->samples = VK_SAMPLE_COUNT_1_BIT;
+            outInfo->samples = SampleCountOf( r->m_Desc.SampleDesc );
             outInfo->tiling = VK_IMAGE_TILING_OPTIMAL;
             outInfo->usage = r->m_Usage;
         }

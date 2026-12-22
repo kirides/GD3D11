@@ -498,6 +498,13 @@ public:
         UINT PullRootParam = UINT_MAX;
     };
 
+    // The MSAA phase's resolve to the single-sample scene colour (Shaders/D3D12/MsaaResolve.hlsl).
+    struct MsaaResolvePipeline {
+        Microsoft::WRL::ComPtr<Rhi::RootSignature> RootSig;
+        Microsoft::WRL::ComPtr<ID3DBlob>            VsBlob, PsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> PSO;
+    };
+
     // SMAA anti-aliasing (runtime toggle, RendererSettings.AntiAliasingMode == AA_SMAA). One bindless root
     // sig (b0 root consts { RT_METRICS + 5 SRV heap indices }, static linear+point clamp samplers,
     // CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED) shared by all three fullscreen passes. Edge/Blend PSOs target an
@@ -920,6 +927,7 @@ public:
     TaaPipeline      Taa;
     DoFPipeline      DoF;            // depth of field (Shaders/D3D12/DoF.hlsl)
     SkyIblPipeline   SkyIbl;        // sky image-based lighting (Shaders/D3D12/SkyIbl.hlsl)
+    MsaaResolvePipeline MsaaResolve;   // only in the MSAA set
     SkyPipeline      Sky;           // procedural scattering sky dome (Shaders/D3D12/Sky.hlsl)
     FogPipeline      Fog;        // height fog + god rays (Shaders/D3D12/HeightFog.hlsl + GodRays.hlsl)
     LowCloudPipeline LowClouds;  // low clouds (Shaders/D3D12/LowClouds.hlsl)
@@ -940,6 +948,11 @@ public:
     WorldTransparencyPipeline WorldTransparency;  // alpha-blended world surfaces (Shaders/D3D12/World.hlsl VSTransparent/PSTransparent)
     // The G-buffer prepass PSOs write the visibility buffer as a third target (RendererSettings.VisibilityBuffer at init).
     bool VisBuffer = false;
+    // Samples of the scene targets this set draws to; CreateMsaaSet builds the opaque scene passes for more than one.
+    UINT SampleCount = 1;
+    /** The passes drawn between the MSAA phase's prepass and its resolve (D3D12Msaa.cpp), at SampleCount. */
+    bool CreateMsaaSet();
+    bool CreateMsaaResolve();
     // The normal target's format (RendererSettings.AccurateNormals at init): RG16F, or RG8 SNORM without it.
     DXGI_FORMAT NormalFormat = DXGI_FORMAT_R16G16_FLOAT;
     Rhi::PipelineState* WorldTransparencyDepthFill() const { return WorldTransparency.DepthFillPSO.Get(); }
@@ -953,6 +966,8 @@ public:
         draw), with `vs`, and `ps` in place of desc's pixel shader when it has one. Optional: a failure leaves `out` null. */
     void CreateSkelStreamTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* vs, ID3DBlob* ps, Rhi::PipelineState** out, const char* what );
 private:
+    /** Lit passes behind the prepass: with MSAA, EQUAL per sample instead of clipping again (the prepass wrote the coverage). */
+    D3D12_COMPARISON_FUNC LitDepthFunc() const { return SampleCount > 1 ? D3D12_COMPARISON_FUNC_EQUAL : D3D12_COMPARISON_FUNC_GREATER_EQUAL; }
     /** Compiles a Skeletal.hlsl entry with VERTEX_PULL + SKEL_CMD_STREAM (+ VISBUFFER when `vis`); false (blob reset) on failure. */
     bool CompileSkelStream( const char* entry, const char* model, bool vis, Microsoft::WRL::ComPtr<ID3DBlob>& out, D3D12_SHADER_VISIBILITY visibility );
     // Returns the retained root layout registered under `name`, cleared and ready to declare into.

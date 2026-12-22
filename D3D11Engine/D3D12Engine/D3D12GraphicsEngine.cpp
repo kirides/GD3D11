@@ -162,6 +162,7 @@ D3D12GraphicsEngine::~D3D12GraphicsEngine() {
     D3D12DirectStorage::Shutdown();   // waits for .ZTX loads in flight
     D3D12ShaderBackend::CancelPrecompile();   // join the shader workers before anything they could touch goes away
     if ( m_PipelineBuildThread.joinable() ) m_PipelineBuildThread.join();
+    if ( m_MsaaBuildThread.joinable() ) m_MsaaBuildThread.join();
     // Pooled/transient render targets queue their releases, and both containers outlive the cleanup queue.
     m_TexturePool.Clear();
     m_AliasArena.Clear();
@@ -326,6 +327,7 @@ XRESULT D3D12GraphicsEngine::Init() {
     // Compile everything a previous run used on all cores (a no-op until a run has recorded the manifest).
     // The workers run ahead of / next to the serial pipeline creation below: a shader that is still being compiled
     // is waited for, one nobody started yet is compiled by the pass that needs it.
+    D3D12ShaderBackend::SetMsaaReplay( static_cast<uint32_t>( Engine::GAPI->GetRendererState().RendererSettings.MSAASamples ) );
     m_ShaderBackend.StartPrecompile( "startup", false,
         D3D12ShaderBackend::SettingsKey( Engine::GAPI->GetRendererState().RendererSettings ) );
     LogAddressSpace( "init: after descriptor heaps, texture pool and transient arena", false );
@@ -1517,10 +1519,10 @@ bool D3D12GraphicsEngine::CreateDepthBuffer( INT2 size ) {
 
 	// DSV heap — created once, reused across resizes. Slot 0 = this scene depth buffer; slot 1 = the
 	// native-resolution preview depth (see GetPreviewDsv), only populated while the render scale is != 100%;
-	// slot 2 = the read-only view of the scene depth (see SceneDsv).
+	// slot 2 = the read-only view of the scene depth (see SceneDsv); slot 3 = the MSAA depth (D3D12Msaa.cpp).
 	if ( !m_DsvHeap ) {
 		D3D12_DESCRIPTOR_HEAP_DESC dsvHeapDesc = {};
-		dsvHeapDesc.NumDescriptors = 3;
+		dsvHeapDesc.NumDescriptors = 4;
 		dsvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
 		dsvHeapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
 		if ( FAILED( m_Rhi->CreateDescriptorHeap( &dsvHeapDesc, m_DsvHeap.ReleaseAndGetAddressOf() ) ) )
@@ -1713,6 +1715,11 @@ void D3D12GraphicsEngine::BindSceneColorTarget() {
 	// Make the HDR scene-color target the world pass's render target (+ keep the shared depth buffer), moving it
 	// back to RENDER_TARGET from wherever the last reader left it (last frame's resolve: PIXEL_SHADER_RESOURCE).
 	if ( !m_SceneColor || !m_CmdList ) return;
+	if ( m_MsaaPhase ) {
+		m_CmdList->OMSetRenderTargets( 1, &m_MsaaRtv, FALSE, &m_MsaaDsv );
+		m_ColorTargetIsHDR = true;
+		return;
+	}
 	TransitionSceneColor( m_CmdList, D3D12_RESOURCE_STATE_RENDER_TARGET );
 	// A narrower read state (a copy source, FSR3's exact compute read) can't back a DSV; widen it.
 	if ( m_DepthState != D3D12_RESOURCE_STATE_DEPTH_WRITE ) TransitionSceneDepth( m_CmdList, D3D12_RESOURCE_STATE_DEPTH_READ );
@@ -2263,6 +2270,7 @@ bool D3D12GraphicsEngine::CreateRenderResolutionTargets( INT2 renderSize ) {
     ReleaseFsr();
     if ( !CreateDepthBuffer( renderSize ) ) return false;
     if ( !CreateSceneColorTarget( renderSize ) ) return false;
+    if ( m_MsaaColor ) CreateMsaaTargets( renderSize, m_MsaaApplied );
     CreateBloomResources( renderSize );
     const INT2 aoSize = GetAoTargetResolution( renderSize );
     CreateAOResources( aoSize );
@@ -2428,7 +2436,7 @@ bool D3D12GraphicsEngine::CreateFrameResources() {
     // +3 HDR display, +4/+5 motion/normal G-buffer (D3D12Motion.cpp), +6/+7 LDR display-chain scratches (D3D12PostFX.cpp),
     // +8 FSR reactive mask, +9/+10 FSR 1 late render-res LDR pair (D3D12Fsr.cpp).
     D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc = {};
-    rtvHeapDesc.NumDescriptors = kBackBufferMax + 12;   // +11: the visibility buffer (CreateMotionResources)
+    rtvHeapDesc.NumDescriptors = kBackBufferMax + 13;   // +11: the visibility buffer (CreateMotionResources), +12: MSAA colour (D3D12Msaa.cpp)
     rtvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     rtvHeapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
     if ( FAILED( m_Rhi->CreateDescriptorHeap( &rtvHeapDesc, m_RtvHeap.ReleaseAndGetAddressOf() ) ) )
@@ -2522,6 +2530,7 @@ XRESULT D3D12GraphicsEngine::OnBeginFrame() {
     // whose allocator can't be reset while its list records.
     if ( m_FrameOpen ) return XR_SUCCESS;
     ExpireWorldImage();
+    m_MsaaSceneReady = false;
     m_VertexPullWorld = false;   // re-latched in OnStartWorldRendering; a frame without a world skips the world-family passes
     m_WorldTessActive = false;
 
@@ -2606,6 +2615,9 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
 
     // Same spot, same reasoning, for an AO-resolution change (ImGui combo / ini).
     ApplyPendingAoResolutionChange();
+
+    // Same spot, same reasoning, for a change of the MSAA sample count.
+    ApplyPendingMsaaChange();
 
     // Settings that select shader permutations (integrated-GPU tuning and the features it compiles out): when
     // they no longer match what was compiled, recompile. The static stops a failing compile from retrying
@@ -4227,7 +4239,7 @@ void D3D12GraphicsEngine::ApplyPendingShaderReload() {
         FinishPipelineSwap();
         return;
     }
-    if ( m_PendingShaderReload == ShaderCategory::None ) return;
+    if ( m_PendingShaderReload == ShaderCategory::None || m_MsaaBuildSamples ) return;   // the MSAA build holds the sources
 
     // Clear now: the pipeline set built below covers everything requested up to this point; a request that
     // arrives while it is being built starts the next reload once this one has swapped in.
@@ -4300,6 +4312,7 @@ void D3D12GraphicsEngine::FinishPipelineSwap() {
 /** After a successful ReloadAll: rebuilds what was created against the old root signatures outside
     m_Pipelines (shadow caster PSOs, indirect command signatures). The GPU is idle in both callers. */
 void D3D12GraphicsEngine::RebuildRootSignatureDependents() {
+    InvalidateMsaaPipelines();
     if ( !m_SceneEnabled ) return;
     if ( !m_ShadowMap.CreateCasterPipelines() ) {
         Logging::Wrn( "D3D12: rebuilding the shadow caster pipelines failed; sun shadows may be missing." );

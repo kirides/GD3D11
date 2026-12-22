@@ -58,7 +58,8 @@ cbuffer FogCompositeCB : register( b2 )
     uint HFC_HalfIndex;       // PSUpsample: the half-resolution fog (PSFogHalf output), heap index
     uint HFC_HalfDepthIndex;  // PSUpsample: PSFogHalf's log2 view distance per half-res pixel (R16F), heap index
     uint HFC_SkyVisIndex;     // with FOGFLAG_SKYVIS_TEX: PSViewerSkyVis's 1x1 result, heap index
-    uint2 HFC_Pad;
+    uint HFC_MsaaDepthIndex;  // GD_MSAA: the opaque scene's multisampled depth and (pre-fog) colour, heap indices
+    uint HFC_MsaaColorIndex;
 };
 
 #define FOGFLAG_HEIGHTFOG 1u
@@ -96,6 +97,17 @@ float3 VSPositionFromDepth( float depth, float2 vTexCoord )
 }
 
 float ComputeVolumetricFog( float3 cameraToWorldPos, float3 posOriginal );
+
+// The depth the fog is evaluated at: the pixel's own, or with MSAA the sample's the caller picked.
+#ifdef GD_MSAA
+#include "include/MsaaEdge.hlsl"
+static float g_FogDepth;
+#define FOG_PIXEL_DEPTH( uv ) { Texture2D fogDepthTex = GD_HEAP( HFC_DepthIndex ); g_FogDepth = fogDepthTex.SampleLevel( SS_PointClamp, uv, 0 ).r; }
+#define FOG_DEPTH( tex, uv ) g_FogDepth
+#else
+#define FOG_PIXEL_DEPTH( uv )
+#define FOG_DEPTH( tex, uv ) tex.SampleLevel( SS_PointClamp, uv, 0 ).r
+#endif
 
 // Fog coverage alone (the alpha ComputeHeightFog returns), without the colour terms.
 float FogAlphaAt( float depth, float2 texcoord )
@@ -198,7 +210,7 @@ float4 ComputeHeightFog( float2 texcoord, out float3 glaze )
 {
     Texture2D depthTex = GD_HEAP( HFC_DepthIndex );
 
-    float expDepth = depthTex.SampleLevel( SS_PointClamp, texcoord, 0 ).r;
+    float expDepth = FOG_DEPTH( depthTex, texcoord );
     float3 position = VSPositionFromDepth( expDepth, texcoord );
     position = mul( float4( position, 1 ), HF_InvView ).xyz;
     float3 posOriginal = position;
@@ -305,7 +317,7 @@ float4 FogTerms( float2 uv, out float3 ditherRef )
     [branch] if ( DdgiIrradianceIndex != 0u && GiFogGlow > 0.0 )
     {
         Texture2D depthTex = GD_HEAP( HFC_DepthIndex );
-        float3 vpos = VSPositionFromDepth( depthTex.SampleLevel( SS_PointClamp, uv, 0 ).r, uv );
+        float3 vpos = VSPositionFromDepth( FOG_DEPTH( depthTex, uv ), uv );
         float3 wpos = mul( float4( vpos, 1 ), HF_InvView ).xyz;
         float haze = max( fog.a, 0.06 );
         const float3 glow = DdgiFogLight( DdgiVolumeFromCB(), HF_CameraPosition, wpos, DdgiFlatAmbient(), SS_LinearClamp ) * ( DdgiIntensity * GiFogGlow * haze );
@@ -314,6 +326,42 @@ float4 FogTerms( float2 uv, out float3 ditherRef )
     }
     return float4( rgb, fog.a );
 }
+
+#ifdef GD_MSAA
+// A pixel whose samples lie on different surfaces: every sample is fogged at its own depth over its own colour, then
+// resolved to T. The blend target already holds the unfogged resolve C, so this returns the premultiplied pair with
+// C ( 1 - alpha ) + rgb = T. Alpha is raised until rgb >= 0: the unsigned R11G11B10 target clips a negative source.
+bool FogMsaaEdge( float2 uv, int2 px, out float4 fog, out float3 ditherRef )
+{
+    fog = 0.0;
+    ditherRef = 0.0;
+    float d[GD_MSAA];
+    if ( !MsaaEdgeDepths( HFC_MsaaDepthIndex, px, g_FogDepth, d ) ) return false;
+    Texture2DMS<float4> scene = GD_HEAP( HFC_MsaaColorIndex );
+    float3 plain = 0.0, fogged = 0.0;
+    float plainWeights = 0.0, foggedWeights = 0.0;
+    [loop] for ( uint s = 0; s < GD_MSAA; ++s )
+    {
+        const float3 c = scene.Load( px, s ).rgb;
+        g_FogDepth = d[s];
+        float3 ref;
+        const float4 f = FogTerms( uv, ref );
+        const float3 r = c * ( 1.0 - f.a ) + f.rgb;
+        const float wc = MsaaResolveWeight( c ), wr = MsaaResolveWeight( r );
+        plain += c * wc;
+        plainWeights += wc;
+        fogged += r * wr;
+        foggedWeights += wr;
+    }
+    plain /= plainWeights;
+    fogged /= foggedWeights;
+    const float3 keep = fogged / max( plain, 1e-6 );
+    const float k = saturate( min( keep.r, min( keep.g, keep.b ) ) );
+    fog = float4( max( fogged - plain * k, 0.0 ), 1.0 - k );
+    ditherRef = fogged;
+    return true;
+}
+#endif
 
 float3 GodRaysAt( float2 uv )
 {
@@ -331,7 +379,13 @@ float4 PSComposite( VS_OUT i ) : SV_TARGET
     // across the draw, so these branches cost nothing.
     if ( HFC_Flags & FOGFLAG_HEIGHTFOG )
     {
+        FOG_PIXEL_DEPTH( i.uv );
+#ifdef GD_MSAA
+        float4 fog;
+        [branch] if ( !FogMsaaEdge( i.uv, int2( i.pos.xy ), fog, ditherRef ) ) fog = FogTerms( i.uv, ditherRef );
+#else
         const float4 fog = FogTerms( i.uv, ditherRef );
+#endif
         rgb = fog.rgb;
         alpha = fog.a;
     }
@@ -370,6 +424,7 @@ FogHalfOut PSFogHalf( VS_OUT i )
     const float2 src = min( floor( i.pos.xy ) * 2.0, fullSize - 1.0 );
     float3 ditherRef;
     FogHalfOut o;
+    FOG_PIXEL_DEPTH( ( src + 0.5 ) / fullSize );
     o.fog = FogTerms( ( src + 0.5 ) / fullSize, ditherRef );
     o.depth = log2( FogLinearDepth( depthTex.Load( int3( src, 0 ) ).r ) );
     return o;
@@ -420,6 +475,11 @@ float4 PSUpsample( VS_OUT i ) : SV_TARGET
 
     float4 fog;
     float3 ditherRef;
+    FOG_PIXEL_DEPTH( i.uv );
+#ifdef GD_MSAA
+    [branch] if ( FogMsaaEdge( i.uv, px, fog, ditherRef ) ) {}
+    else
+#endif
     [branch] if ( wsum > 0.05 )
     {
         fog = sum / wsum;

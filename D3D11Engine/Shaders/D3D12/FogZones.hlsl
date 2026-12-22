@@ -5,6 +5,7 @@
 
 // Generate: Idx0 = scene depth SRV, Idx1 = layer UAV, Idx2 = footprint depth UAV
 // Composite: Idx0 = layer SRV, Idx1 = footprint depth SRV, Idx2 = scene depth SRV, Idx3 = 1 when the layer was marched
+// (GD_MSAA: | multisampled scene depth SRV << 1)
 cbuffer FogZonePassCB : register( b0 ) { uint Idx0; uint Idx1; uint Idx2; uint Idx3; };
 
 float3 FogZoneScatterGround( float3 worldPos, float3 color ) { return ApplyAtmosphericScatteringGround( GetAtmosphere(), worldPos, color, true ); }
@@ -60,12 +61,33 @@ VS_OUT VSFullscreen( uint vid : SV_VertexID )
     return o;
 }
 
+#ifdef GD_MSAA
+#include "include/MsaaEdge.hlsl"
+#endif
+
 // The mist, and inside a _SUB zone the dimmed view
 float4 PSComposite( VS_OUT i ) : SV_TARGET
 {
     Texture2D<float> sceneDepth = GD_HEAP( Idx2 );
     float targetDepth = sceneDepth.Load( int3( int2( i.pos.xy ), 0 ) );
     float4 fog = 0.0f;
+#ifdef GD_MSAA
+    // A pixel over several surfaces takes the mean of its samples' mist
+    float d[GD_MSAA];
+    [branch] if ( MsaaEdgeDepths( Idx3 >> 1, int2( i.pos.xy ), targetDepth, d ) )
+    {
+        float4 sum = 0.0;
+        [loop] for ( uint s = 0; s < GD_MSAA; ++s )
+        {
+            float4 f = 0.0;
+            [branch] if ( Idx3 & 1u ) f = CompositeFogZones( i.uv, d[s], i.pos.xy );
+            sum += ApplyFogZoneSubView( f, i.uv, d[s] );
+        }
+        return sum / GD_MSAA;
+    }
+    [branch] if ( Idx3 & 1u ) fog = CompositeFogZones( i.uv, targetDepth, i.pos.xy );
+#else
     [branch] if ( Idx3 != 0u ) fog = CompositeFogZones( i.uv, targetDepth, i.pos.xy );
+#endif
     return ApplyFogZoneSubView( fog, i.uv, targetDepth );
 }

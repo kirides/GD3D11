@@ -88,12 +88,14 @@ bool D3D12SnowShell::Wanted() const {
 
 bool D3D12SnowShell::EnsurePipelines() {
     Rhi::RootSignature* worldRs = E.m_Pipelines.World.RootSig.Get();
-    if ( m_DrawPso && m_BuiltFor == worldRs ) return true;
+    const UINT msaa = E.m_MsaaPipelines ? E.m_MsaaPipelines->SampleCount : 0u;
+    if ( m_DrawPso && m_BuiltFor == worldRs && m_MsaaSamples == msaa ) return true;
     // Rebuilt with the world root signature, which shader reloads and sampler changes recreate
-    if ( m_BuiltFor != worldRs ) { m_PipelinesFailed = false; m_DrawPso.Reset(); }
+    if ( m_BuiltFor != worldRs || m_MsaaSamples != msaa ) { m_PipelinesFailed = false; m_DrawPso.Reset(); }
     if ( m_PipelinesFailed || !worldRs || E.m_Pipelines.World.PullRootParam == UINT_MAX ) return false;
     m_PipelinesFailed = true;   // until everything below succeeded
     m_BuiltFor = worldRs;
+    m_MsaaSamples = msaa;
     Rhi::Device* device = E.GetRhi();
 
     D3D12RootLayout rs;
@@ -183,6 +185,10 @@ bool D3D12SnowShell::EnsurePipelines() {
     lit.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
     lit.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
     ok = ok && SUCCEEDED( device->CreateGraphicsPipelineState( &lit, m_DrawPso.ReleaseAndGetAddressOf() ) );
+    if ( msaa ) {
+        lit.SampleDesc.Count = msaa;
+        ok = ok && SUCCEEDED( device->CreateGraphicsPipelineState( &lit, m_MsaaDrawPso.ReleaseAndGetAddressOf() ) );
+    }
 
     // Prepass as the world's (reversed-Z, depth write, no PS); the GBuf variant writes only the normal (velocity masked:
     // the camera fill covers a static grid; nothing when the visibility buffer owns that target)
@@ -193,6 +199,11 @@ bool D3D12SnowShell::EnsurePipelines() {
     depth.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
     depth.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
     ok = ok && SUCCEEDED( device->CreateGraphicsPipelineState( &depth, m_DepthPso.ReleaseAndGetAddressOf() ) );
+    if ( msaa ) {
+        Rhi::GraphicsPipelineStateDesc depthMsaa = depth;
+        depthMsaa.SampleDesc.Count = msaa;
+        ok = ok && SUCCEEDED( device->CreateGraphicsPipelineState( &depthMsaa, m_MsaaDepthPso.ReleaseAndGetAddressOf() ) );
+    }
     Rhi::GraphicsPipelineStateDesc gbuf = depth;
     const bool vis = E.m_Pipelines.VisBuffer;
     gbuf.NumRenderTargets = 2;
@@ -657,8 +668,8 @@ void D3D12SnowShell::DrawDepth( const DirectX::XMFLOAT4X4& viewProj, bool gbuf )
     if ( !m_Active ) return;
     D3D12CmdList& cmd = E.m_CmdList;
     DX_ZONE( cmd.Get(), "Snow geometry prepass" );
-    cmd->SetPipelineState( gbuf ? m_GBufPso.Get() : m_DepthPso.Get() );
-    m_VisWritten = gbuf && m_GBufVis;
+    cmd->SetPipelineState( gbuf ? m_GBufPso.Get() : E.m_MsaaPhase ? m_MsaaDepthPso.Get() : m_DepthPso.Get() );
+    if ( !E.m_MsaaPhase ) m_VisWritten = gbuf && m_GBufVis;
     BindGridState( cmd, &viewProj );
     cmd->DrawInstanced( kGridVertices, 1, 0, 0 );
 }
@@ -676,7 +687,7 @@ void D3D12SnowShell::Draw( const DirectX::XMFLOAT4X4& viewProj ) {
     D3D12CmdList& cmd = E.m_CmdList;
     DX_ZONE( cmd.Get(), "Draw snow geometry" );
     const D3D12GpuTimerScope timer( E.m_GpuTimers.get(), cmd, "snow draw" );
-    cmd->SetPipelineState( m_DrawPso.Get() );
+    cmd->SetPipelineState( E.m_MsaaPhase ? m_MsaaDrawPso.Get() : m_DrawPso.Get() );
     E.BindWorldFrameRootState( viewProj );
     BindGridState( cmd, nullptr );
     const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( E.m_Resolution.x ), static_cast<float>( E.m_Resolution.y ), 0.0f, 1.0f };

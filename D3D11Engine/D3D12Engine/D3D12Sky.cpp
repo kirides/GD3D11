@@ -117,6 +117,7 @@ bool D3D12GraphicsEngine::CreateSkyConstantBuffers() {
 
 
 bool D3D12GraphicsEngine::DrawAtmosphereSkyDome() {
+    D3D12PipelineState& pipes = ScenePipes();
     GSky* sky = Engine::GAPI->GetSky();
     if ( !sky ) return false;
 
@@ -125,7 +126,7 @@ bool D3D12GraphicsEngine::DrawAtmosphereSkyDome() {
     GMesh* dome = sky->GetSkyDome();
     if ( !dome || dome->GetMeshes().empty() ) return false;
 
-    if ( !m_Pipelines.Sky.RootSig || !m_Pipelines.Sky.PSO || !m_Pipelines.Sky.OuterPSO ) return false;
+    if ( !pipes.Sky.RootSig || !pipes.Sky.PSO || !pipes.Sky.OuterPSO ) return false;
     if ( !m_SkyCBMapped[m_FrameIndex] ) return false;
 
     // Own marker inside DrawSky's — this is the pass whose cost is being compared against the
@@ -167,8 +168,8 @@ bool D3D12GraphicsEngine::DrawAtmosphereSkyDome() {
     // Which side of the atmosphere shell the camera is on picks the pixel shader, exactly as D3D11 chooses
     // between PS_Atmosphere and PS_AtmosphereOuter. In normal play this is always the inner one.
     const bool outside = atmo.AC_CameraHeight > atmo.AC_OuterRadius;
-    m_CmdList->SetGraphicsRootSignature( m_Pipelines.Sky.RootSig.Get() );
-    m_CmdList->SetPipelineState( outside ? m_Pipelines.Sky.OuterPSO.Get() : m_Pipelines.Sky.PSO.Get() );
+    m_CmdList->SetGraphicsRootSignature( pipes.Sky.RootSig.Get() );
+    m_CmdList->SetPipelineState( outside ? pipes.Sky.OuterPSO.Get() : pipes.Sky.PSO.Get() );
 
     m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );                  // b0 ViewProj
     m_CmdList->SetGraphicsRootConstantBufferView( 1, m_SkyCBGpu[m_FrameIndex] );      // b1 Atmosphere
@@ -220,7 +221,7 @@ bool D3D12GraphicsEngine::DrawAtmosphereSkyDome() {
         if ( !vb->GetResource() || !ib->GetResource() ) continue;
 
         const D3D12_INDEX_BUFFER_VIEW  ibv = { ib->GetGpuVirtualAddress(), ib->GetSizeInBytes(), DXGI_FORMAT_R16_UINT };
-        m_CmdList->SetGraphicsRootShaderResourceView( m_Pipelines.Sky.PullRootParam, vb->GetGpuVirtualAddress() );   // t0: the VS pulls the dome vertices
+        m_CmdList->SetGraphicsRootShaderResourceView( pipes.Sky.PullRootParam, vb->GetGpuVirtualAddress() );   // t0: the VS pulls the dome vertices
         m_CmdList->IASetIndexBuffer( &ibv );
 
         const UINT numIndices = static_cast<UINT>( mesh->Indices.size() );

@@ -1163,7 +1163,7 @@ void ImGuiShim::RenderSettingsWindow()
                 ImGui::PopID();
             }
 
-            if ( settings.RendererMode == GothicRendererSettings::RM_ForwardPlus ) {
+            if ( settings.RendererMode == GothicRendererSettings::RM_ForwardPlus || Engine::IsModernBackend() ) {
                 static const std::vector<ListItem<int>> msaaSamples = {
                     { "Off", 1 },
                     { "2x",  2 },
@@ -2687,7 +2687,7 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
                     }
                     ImGui::SetItemTooltip( "Deferred: GBuffer + tiled deferred lighting.  Forward+: depth prepass + per-pixel lit geometry pass." );
                 }
-                if ( settings.RendererMode == GothicRendererSettings::RM_ForwardPlus ) {
+                if ( settings.RendererMode == GothicRendererSettings::RM_ForwardPlus || Engine::IsModernBackend() ) {
                     static const std::vector<ListItem<int>> msaaSamples = {
                         { "Off", 1 },
                         { "2x",  2 },
@@ -3104,7 +3104,7 @@ void RenderAdvancedColumn4( GothicRendererSettings& settings, GothicAPI* gapi ) 
             ImGui::PopID();
         }
 
-        if ( settings.RendererMode == GothicRendererSettings::RM_ForwardPlus ) {
+        if ( settings.RendererMode == GothicRendererSettings::RM_ForwardPlus || Engine::IsModernBackend() ) {
             static const std::vector<ListItem<int>> msaaSamples = {
                 { "Off", 1 },
                 { "2x",  2 },

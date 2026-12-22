@@ -12,8 +12,10 @@ static float g_CutoutAlpha = 1.0;    // the alpha CutoutClip saw
 void CutoutClip( float a )
 {
     g_CutoutAlpha = a;
+#ifndef GD_MSAA   // MSAA: the prepass wrote the coverage, see include/MsaaCoverage.hlsl
     if ( g_AlphaRim ) clip( a < kAlphaCutoff ? a - kAlphaRimMin : -1.0 );
     else clip( a - kAlphaCutoff );
+#endif
 }
 
 // Reaches 1 at the cutoff, where the solid part starts; squared so the leaf does not grow visibly.

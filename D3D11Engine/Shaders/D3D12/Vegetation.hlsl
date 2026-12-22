@@ -90,6 +90,8 @@ VS_IN FetchGrass( VS_ENTRY_IN e )
 }
 uint GrassInstanceId( VS_ENTRY_IN e ) { return e.iid; }
 #define GRASS_ENTRY_ARGS VS_ENTRY_IN e
+#include "include/MsaaCoverage.hlsl"
+
 // `clip` is `precise`: VSMain/VSDepth/VSDepthGBuf independently compute the same `mul(GrassWorldPos(...),
 // ViewProj)`, but nothing guarantees bit-identical FP rounding across separately-compiled entry points -
 // without `precise`, wind-swayed grass could fail the lit pass's GREATER_EQUAL depth test and get clipped.
@@ -131,13 +133,13 @@ VS_OUT VSMain( VS_ENTRY_IN e )
     return o;
 }
 
-float4 PSMain( VS_OUT i ) : SV_TARGET
+float4 PSMain( VS_OUT i MSAA_COVERAGE_OUT ) : SV_TARGET
 {
     float4 color = tx.Sample( smp, i.uv );
 
     // Matches D3D11 PS_Grass's desaturate-toward-luma blend (helps grass2 read less like a flat cutout sprite).
     color.rgb = lerp( saturate( dot( float3( 0.333f, 0.333f, 0.333f ), color.rgb ) * 2.0f ), color.rgb, 0.5f );
-    clip( color.a * 0.7f - 0.5f );   // hard alpha-cutout — no MSAA scene color on this backend, so no alpha-to-coverage path
+    ALPHA_TEST( color.a * 0.7f - 0.5f );
 
     // Ground tint: darken/color the blade toward the texture of the world material underneath it.
     color.rgb *= txGround.SampleLevel( smp, frac( i.wpos.xz / 1000 ), 5 ).rgb * 1.1f;
@@ -199,10 +201,10 @@ VS_DEPTH_OUT VSDepth( VS_ENTRY_IN e )
     return o;
 }
 
-void PSShadowClip( VS_DEPTH_OUT i )
+void PSShadowClip( VS_DEPTH_OUT i MSAA_COVERAGE_OUT )
 {
     // Matches PSMain's cutout threshold (0.7 blade-alpha scale before the 0.5 clip).
-    clip( tx.Sample( smp, i.uv ).a * 0.7f - 0.5f );
+    ALPHA_TEST( tx.Sample( smp, i.uv ).a * 0.7f - 0.5f );
 }
 
 // --- Forward+ DEPTH PREPASS variants (D3D12GraphicsEngine::DrawVegetationDepthPrepass) ------------------------

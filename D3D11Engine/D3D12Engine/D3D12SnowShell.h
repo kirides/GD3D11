@@ -51,6 +51,8 @@ private:
         m_ResetStatsPso, m_GridPso, m_CoarsePso;
     // World.RootSig: height map, lit grid, prepass depth-only, prepass motion G-buffer, sun caster
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_HeightPso, m_DrawPso, m_DepthPso, m_GBufPso, m_CasterPso;
+    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_MsaaDrawPso, m_MsaaDepthPso;   // for the MSAA phase, at m_MsaaSamples
+    UINT m_MsaaSamples = 0;
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_DrawSig;
     Rhi::RootSignature* m_BuiltFor = nullptr;   // World.RootSig the draw PSOs were made for (rebuilt with it)
     bool m_PipelinesFailed = false;
