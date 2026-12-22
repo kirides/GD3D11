@@ -32,6 +32,8 @@ The hero is immortal while -GAUTOMATION runs; a beam parks him (asleep: no AI or
     console: (without TEXT: writes all its commands to console.txt)  console:close (closes an "edit ..." console)
   npcfocus[:NAME] (show the hero's focused NPC, or focus NAME)  takeover[:NAME] (marvin's O key: the focused NPC, or the
     nearest one called NAME, instance or display name, becomes the hero; takeover:PC_HERO goes back)
+  inventory:open|close|state|select N [CATEGORY] (the hero's inventory; works in the background, unlike key:tab)
+    select marks item N (from 0) and scrolls its row to the top, the same every time; CATEGORY (0..8) is Gothic 1 only
   pick:N (dialog: choose option N, 1-based)  dlgkey:NAME[+NAME] (keys straight into the dialog option list, which ignores key:)
 Waiting on game state instead of sleeping: waitfor:COND[,SEC] (default 120 s), COND = ingame | dialog | nodialog |
   choices (dialog waiting for a pick) | changed (the dialog state differs from when the wait began: opened/closed, next
@@ -684,6 +686,7 @@ class Game:
             elif cmd == 'state': print('  ' + self.cmd('state'))
             elif cmd == 'cmd': print('  ' + self.cmd(arg))
             elif cmd == 'console': self.console(arg)
+            elif cmd == 'inventory': print('  ' + self.cmd('inventory ' + (arg or 'open')))
             elif cmd in ('npcfocus', 'takeover'): print('  ' + self.cmd(f'{cmd} {arg}'.strip()))
             elif cmd == 'pick': print('  ' + self.cmd('dlgpick ' + arg))
             elif cmd == 'dlgkey': print('  ' + self.cmd('dlgkey ' + ' '.join(str(SC[n] | (0x80 if n in EXT else 0)) for n in arg.lower().split('+'))))

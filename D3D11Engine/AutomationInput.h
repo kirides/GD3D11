@@ -34,7 +34,7 @@ namespace AutomationInput {
     void BeforeEndFrame();
 
     /** Main thread, from Gothic's main loop between two frames, before it pumps messages: serves a queued "openmenu",
-        and "console", "npcfocus" and "takeover". */
+        and "console", "npcfocus", "takeover" and "inventory". */
     void BetweenFrames();
 
     /** Marks zCWorld::Render (main world and inventory) on the stack, so work that must run between frames - the

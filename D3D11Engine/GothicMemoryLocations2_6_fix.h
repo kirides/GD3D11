@@ -223,6 +223,15 @@ struct GothicMemoryLocations {
     };
 
     struct oCNPC {
+        static const unsigned int OpenInventory = 0x00762250; // void __thiscall (int mode), 0 = the player's own inventory
+        static const unsigned int CloseInventory = 0x00762410;
+        static const unsigned int InventoryIsOpen = 0x00709200; // int __thiscall oCItemContainer::IsOpen()
+        static const unsigned int Offset_inventory = 0x668;  // oCNpcInventory inventory2; the Offset_Inv* are inside it
+        static const unsigned int Offset_InvContents = 0x04;  // zCListSort<oCItem>*: {compare, data, next}, the head holds no item
+        static const unsigned int Offset_InvSelected = 0x24;
+        static const unsigned int Offset_InvTop = 0x28;       // index of the item in the first slot
+        static const unsigned int Offset_InvColumns = 0x2C;
+        static const unsigned int Offset_InvPageSize = 0x3C;
         static const unsigned int SetAsPlayer = 0x007426A0;  // void __thiscall (), what marvin mode's O key calls
         static const unsigned int SetFocusVob = 0x00732B60;  // void __thiscall (zCVob*)
         static const unsigned int Offset_focus_vob = 0x9ac;

@@ -658,18 +658,85 @@ namespace AutomationInput {
             return "OK " + DescribeNpc( npc );
         }
 
+        /** "inventory open|close|state|select N [CATEGORY]": the hero's inventory, without the key Gothic only reads in an
+            active window. select marks item N (from 0) and scrolls its row to the top; CATEGORY is Gothic 1 only. */
+        std::string ExecuteInventory( const std::string& arg ) {
+            using Loc = GothicMemoryLocations::oCNPC;
+            oCNPC* player = oCGame::GetPlayer();
+            auto isOpen = [&] {
+                return reinterpret_cast<int( __fastcall* )( void*, void* )>(Loc::InventoryIsOpen)( reinterpret_cast<BYTE*>(player) + Loc::Offset_inventory, nullptr ) != 0;
+            };
+            BYTE* inv = reinterpret_cast<BYTE*>(player) + Loc::Offset_inventory;
+            auto field = [inv]( unsigned int offset ) -> int& { return *reinterpret_cast<int*>(inv + offset); };
+            auto count = [inv] {
+                struct Node { void* compare; void* item; Node* next; };
+                int n = 0;
+                const Node* head = *reinterpret_cast<Node**>(inv + Loc::Offset_InvContents);
+                for ( const Node* i = head ? head->next : nullptr; i; i = i->next ) n++;
+                return n;
+            };
+            auto describe = [&] {
+                std::string s = std::format( "OK open item={} count={} top={} page={}", field( Loc::Offset_InvSelected ), count(),
+                    field( Loc::Offset_InvTop ), field( Loc::Offset_InvPageSize ) );
+#ifndef BUILD_GOTHIC_2_6_fix
+                s += std::format( " category={}", field( Loc::Offset_InvCategory ) );
+#endif
+                return s;
+            };
+            if ( arg == "open" ) {
+                if ( g_FreeCam ) return "ERR the free camera is on (freecam off)";
+                SetParked( player, false );
+#ifdef BUILD_GOTHIC_2_6_fix
+                reinterpret_cast<void( __fastcall* )( oCNPC*, void*, int )>(Loc::OpenInventory)( player, nullptr, 0 );
+#else
+                reinterpret_cast<void( __fastcall* )( oCNPC*, void* )>(Loc::OpenInventory)( player, nullptr );
+#endif
+                return isOpen() ? describe() : "ERR Gothic didn't open it (paused, busy animation, or the hero is a monster)";
+            }
+            if ( arg == "close" ) {
+                if ( isOpen() ) reinterpret_cast<void( __fastcall* )( oCNPC*, void* )>(Loc::CloseInventory)( player, nullptr );
+                return isOpen() ? "ERR still open" : "OK";
+            }
+            if ( arg == "state" ) return isOpen() ? describe() : "OK closed";
+            int item = -1, category = -1;
+            if ( sscanf_s( arg.c_str(), "select %d %d", &item, &category ) >= 1 ) {
+                if ( !isOpen() ) return "ERR the inventory is closed";
+#ifdef BUILD_GOTHIC_2_6_fix
+                const int columns = std::max( 1, field( Loc::Offset_InvColumns ) );
+#else
+                const int columns = 1;
+                if ( category > 8 ) return "ERR categories are 0..8";
+                if ( category >= 0 ) reinterpret_cast<int( __fastcall* )( void*, void*, int )>(Loc::InventorySwitchToCategory)( inv, nullptr, category );
+#endif
+                if ( item < 0 || item >= count() ) return std::format( "ERR the list has {} items (0 = first)", count() );
+                field( Loc::Offset_InvSelected ) = item;
+                field( Loc::Offset_InvTop ) = item / columns * columns;
+                return describe();
+            }
+            return "ERR usage: inventory open|close|state|select N [CATEGORY]";
+        }
+
         // These change the world or load games, so they wait for BetweenFrames, which also writes their answer.
-        bool IsBetweenFramesCommand( const std::string& cmd ) { return cmd == "console" || cmd == "npcfocus" || cmd == "takeover"; }
+        bool IsBetweenFramesCommand( const std::string& cmd ) { return cmd == "console" || cmd == "npcfocus" || cmd == "takeover" || cmd == "inventory"; }
         struct { std::string id, line, cmd, arg; } g_PendingGameCommand;   // no id = none
 
+        int g_InventoryLayoutFrames = 0;   // > 0: "inventory open" answers once Gothic has drawn (and laid out) the slots
+
         void RunPendingGameCommand() {
+            if ( g_InventoryLayoutFrames > 0 && --g_InventoryLayoutFrames > 0 ) return;
             if ( g_PendingGameCommand.id.empty() || g_InSaveLoad || Engine::GAPI->IsInSavingLoadingState() ) return;
-            const auto pending = std::exchange( g_PendingGameCommand, {} );
+            auto pending = std::exchange( g_PendingGameCommand, {} );
             std::string result = "ERR no player (world not loaded)";
             if ( oCGame::GetGame() && oCGame::GetPlayer() ) {
                 g_InSaveLoad = true;   // "load game" and "save game" pump messages
-                result = pending.cmd == "console" ? ExecuteConsole( pending.arg ) : ExecuteNpc( pending.cmd, pending.arg );
+                result = pending.cmd == "console" ? ExecuteConsole( pending.arg ) : pending.cmd == "inventory" ? ExecuteInventory( pending.arg ) : ExecuteNpc( pending.cmd, pending.arg );
                 g_InSaveLoad = false;
+                if ( pending.cmd == "inventory" && pending.arg == "open" && result.starts_with( "OK" ) ) {
+                    g_InventoryLayoutFrames = 3;
+                    pending.arg = "state";
+                    g_PendingGameCommand = std::move( pending );
+                    return;
+                }
             }
             Logging::Inf( "Automation: '{}' -> {}", pending.line, result );
             WriteResult( pending.id, result );

@@ -57,6 +57,7 @@ python tools/gothic_auto.py sweep --api D3D12 --set-each "Shadows.EnableShadows=
 | `state`, `pick:N`, `dlgkey:NAME` | game state line; choose dialog option N; keys into the dialog list |
 | `console:TEXT` | a line for Gothic's marvin console (F2), e.g. `console:insert PC_Itemfeller`, `console:set time 12 0`; prints the console's answer. Without TEXT it writes all commands to `console.txt` |
 | `npcfocus[:NAME]`, `takeover[:NAME]` | show or set the hero's focused NPC; marvin's O key: the focused NPC (or the nearest one called NAME) becomes the hero, `takeover:PC_HERO` goes back |
+| `inventory:open|close|state|select N [CATEGORY]` | the hero's inventory, also in the background; unparks him. `select` marks item N (from 0) and scrolls its row to the top, for the same page in two builds; CATEGORY (0..8) in Gothic 1 only. Answers `item= count= top= page=` |
 | `quit` | end the run |
 
 - `set:` writes a separate `GD3D11\auto_settings.ini` that the DLL loads over the live settings; the real ini is never
@@ -65,6 +66,7 @@ python tools/gothic_auto.py sweep --api D3D12 --set-each "Shadows.EnableShadows=
 - `console:` needs no marvin mode and answers `ERR` only for a command Gothic doesn't know; read the text for the rest
   (`'X' not found.`). `edit focus|abilities|species|combat|ai` open a second console that takes the next lines
   (`console:VAR = VALUE`) until `console:close`. `save game`/`load game` use slot 0: test copies only.
+  Run `set time` before `insert`: in the test an inserted PC_Itemfeller was gone from the spot after it.
 - After a teleport the tool waits 2.5 s for streaming. With `freecam_lookat` + `dist` the camera flies along its line of
   sight and can end up inside a wall; pick another approach with `freecam_pos`. `tp:` the hero near the target first
   so the area is simulated and streamed in.
@@ -107,7 +109,7 @@ G1 1.08k (not 1.12f, not Spacer).
   another instance has them loaded, so a copy whose `Data` is a junction to the original fails too. Gothic's own
   `Lock_Gothic II` single-instance check (exit code 1) is renamed per process by the DLL under `-GAUTOMATION`.
 - Runs sharing one folder overwrite `ddraw.dll`, ini files and the command files: one run per folder.
-- Under `-GAUTOMATION` Tab/Esc open no in-game menus (the window is never active); use `openmenu`. With `-nomenu`, Esc **quits** Gothic.
+- Under `-GAUTOMATION` Tab/Esc open no in-game menus (the window is never active); use `openmenu` and `inventory:open`. With `-nomenu`, Esc **quits** Gothic.
 - The tool ends a run by terminating the process. A normal G2 2.6 exit (to test shutdown code) needs `exitGame` set:
   write 1 to `[*(0x8C2958)+0x14]` with WriteProcessMemory; WM_CLOSE and `script` on the `ExitGame` external don't work.
 - `Log.txt` is in `System\` (not `GD3D11\`), flushed lazily, and truncated on launch; a killed game loses the tail.
