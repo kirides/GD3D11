@@ -160,10 +160,8 @@ WorldTessCP VSWorldTess( VS_ENTRY_IN e )
     o.texelDensity = 0.0;   // per position like canonSlot/uvDensity, so the HS edge factors agree
     [branch] if ( o.disp > 0.0 )
     {
-        const Texture2D<float4> ht = GD_HEAP_NONUNIFORM( o.canonSlot );   // per vertex: boundary corners use the canonical mesh's map
-        uint tw, th;
-        ht.GetDimensions( tw, th );
-        o.texelDensity = o.uvDensity * max( tw, th );
+        const uint2 size = TextureSize( o.canonSlot );   // per vertex: boundary corners use the canonical mesh's map
+        o.texelDensity = o.uvDensity * max( size.x, size.y );
     }
     o.nrm = DecodeOctNormal( v.nrm );
     o.tan = DecodeTangent( v.tan );

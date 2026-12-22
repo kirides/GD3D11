@@ -286,6 +286,7 @@ void D3D12Texture::CreateSRV() {
     srvd.Texture2D.MipLevels = m_MipMapCount;
     srvd.Texture2D.ResourceMinLODClamp = static_cast<float>( m_MinLod );
     device->CreateShaderResourceView( m_Texture.Get(), &srvd, engine->GetSrvCpuHandle( m_SrvSlot ) );
+    engine->SetTextureSize( m_SrvSlot, static_cast<uint32_t>( m_Size.x ), static_cast<uint32_t>( m_Size.y ) );
     m_SrvGpu = engine->GetSrvGpuHandle( m_SrvSlot );
     m_HasSrv = true;
 }

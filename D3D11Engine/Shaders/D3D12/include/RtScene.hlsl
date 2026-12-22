@@ -5,6 +5,7 @@
 #define D3D12_RTSCENE_HLSL
 
 #include "VertexFetch.hlsl"
+#include "TextureSize.hlsl"
 
 // One record per BLAS geometry of every non-world instance, at InstanceID() + GeometryIndex().
 struct RtGeom
@@ -130,12 +131,11 @@ Tri FetchTri( uint instanceId, uint instanceIndex, uint geometry, uint primitive
 float2 InterpUV( Tri t, float2 bary ) { return t.uv[0] + bary.x * ( t.uv[1] - t.uv[0] ) + bary.y * ( t.uv[2] - t.uv[0] ); }
 
 // Ray-cone mip selection (Akenine-Moeller et al.): texel-to-surface area ratio of the triangle plus the cone width.
-float TextureLod( Tri t, Texture2D tex, float coneWidth, float cosine )
+float TextureLod( Tri t, float coneWidth, float cosine )
 {
-    float w, h;
-    tex.GetDimensions( w, h );
+    const float2 size = float2( TextureSize( t.material & kMatSlotMask ) );
     float2 duv1 = t.uv[1] - t.uv[0], duv2 = t.uv[2] - t.uv[0];
-    float ta = abs( duv1.x * duv2.y - duv2.x * duv1.y ) * w * h;
+    float ta = abs( duv1.x * duv2.y - duv2.x * duv1.y ) * size.x * size.y;
     float pa = length( cross( t.p[1] - t.p[0], t.p[2] - t.p[0] ) );
     float base = 0.5 * log2( max( ta, 1e-12 ) / max( pa, 1e-12 ) );
     return base + log2( max( coneWidth, 1e-4 ) / max( cosine, 0.1 ) );
@@ -146,7 +146,7 @@ bool PassesAlphaThreshold( Tri t, float2 bary, float coneWidth, float lodBias, f
 {
     if ( ( t.material & kMatAlphaTest ) == 0u || ( t.material & kMatNoTexture ) != 0u ) return true;
     Texture2D tex = GD_HEAP_NONUNIFORM( t.material & kMatSlotMask );   // per-hit material: divergent across the wave
-    float lod = max( TextureLod( t, tex, coneWidth, 1.0 ) + lodBias, 0.0 );
+    float lod = max( TextureLod( t, coneWidth, 1.0 ) + lodBias, 0.0 );
     return tex.SampleLevel( smpWrap, InterpUV( t, bary ), lod ).a >= threshold;
 }
 
@@ -155,7 +155,7 @@ bool PassesAlpha( Tri t, float2 bary, float coneWidth, float lodBias )
 {
     if ( ( t.material & kMatAlphaTest ) == 0u || ( t.material & kMatNoTexture ) != 0u ) return true;
     Texture2D tex = GD_HEAP_NONUNIFORM( t.material & kMatSlotMask );   // per-hit material: divergent across the wave
-    float lod = max( TextureLod( t, tex, coneWidth, 1.0 ) + lodBias, 0.0 );
+    float lod = max( TextureLod( t, coneWidth, 1.0 ) + lodBias, 0.0 );
     return tex.SampleLevel( smpWrap, InterpUV( t, bary ), lod ).a >= 0.5;
 }
 

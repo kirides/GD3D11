@@ -64,6 +64,7 @@ using Microsoft::WRL::ComPtr;
 #include "../WaterWakes.h"
 #include "../SnowTracks.h"
 #include "D3D12DirectStorage.h"
+#include "../Shaders/include/PackedSize.h"
 
 namespace {
     static constexpr UINT64 kCopyBatchFlushThresholdBytes = 32ull * 1024 * 1024;
@@ -1190,13 +1191,87 @@ bool D3D12GraphicsEngine::CreateSrvHeap() {
 	static_assert( kMaterialFxTableSlot == kSrvHeapCapacity - 1, "the MaterialFx table owns the heap's last slot" );
 	static_assert( kSrvHeapCapacity - 1 <= MaterialFx::kDiffuseSlotMask, "packed diffuse indices hold 16-bit slots" );
 	static_assert( D3D12HeapCheck::kReportSlot == kSrvHeapCapacity - 3 && D3D12HeapCheck::kLiveSlot == kSrvHeapCapacity - 2
-		&& kWorldWaveSourceSlot == kSrvHeapCapacity - kReservedTopSlots && kMipFeedbackSlot == kWorldWaveSourceSlot + 1
+		&& kTextureSizeSlot == kSrvHeapCapacity - kReservedTopSlots && kWorldWaveSourceSlot == kTextureSizeSlot + 1 && kMipFeedbackSlot == kWorldWaveSourceSlot + 1
 		&& kMaterialMapsSlot == kMipFeedbackSlot + 1 && kFarFieldVertexSlot == kMaterialMapsSlot + 1
-		&& D3D12MipFeedback::kSlot == kMipFeedbackSlot && D3D12HeapCheck::kFirstReservedSlot == kWorldWaveSourceSlot
+		&& D3D12MipFeedback::kSlot == kMipFeedbackSlot && D3D12HeapCheck::kFirstReservedSlot == kTextureSizeSlot
 		&& D3D12HeapCheck::kHeapSize == kSrvHeapCapacity, "heap-check slots sit just below the MaterialFx table" );
 	m_SrvHeapCapacity = kSrvHeapCapacity - kReservedTopSlots;
 	m_SrvAllocated = 0;
-	return CreateMaterialFxTable();
+	return CreateMaterialFxTable() && CreateTextureSizeTable();
+}
+
+
+bool D3D12GraphicsEngine::CreateTextureSizeTable() {
+	constexpr UINT64 kTableBytes = static_cast<UINT64>( kSrvHeapCapacity ) * sizeof( uint32_t );
+	D3D12_RESOURCE_DESC desc = {};
+	desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	desc.Width = kTableBytes;
+	desc.Height = 1;
+	desc.DepthOrArraySize = 1;
+	desc.MipLevels = 1;
+	desc.SampleDesc.Count = 1;
+	desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+	D3D12_RESOURCE_DESC uploadDesc = desc;
+	uploadDesc.Width = kTableBytes * kBackBufferMax;
+	D3D12_RANGE noRead = { 0, 0 };
+	void* mapped = nullptr;
+	if ( FAILED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+			m_TextureSizes.ReleaseAndGetAddressOf() ) )
+		|| FAILED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_UPLOAD, &uploadDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+			m_TextureSizesUpload.ReleaseAndGetAddressOf() ) )
+		|| FAILED( m_TextureSizesUpload->Map( 0, &noRead, &mapped ) ) ) {
+		Logging::Err( "D3D12: failed to create the texture-size table." );
+		return false;
+	}
+	m_TextureSizes->SetName( L"TextureSizes" );
+	m_TextureSizesUpload->SetName( L"TextureSizesUpload" );
+	m_TextureSizesUploadPtr = static_cast<uint32_t*>( mapped );
+	m_TextureSizesWritten = false;
+	{
+		std::lock_guard<std::mutex> lock( m_SrvHeapMutex );
+		m_TextureSizeMirror.assign( kSrvHeapCapacity, 0u );
+		m_TextureSizeDirtyBegin = 0;
+		m_TextureSizeDirtyEnd = kSrvHeapCapacity;   // the first upload writes the whole table
+	}
+	D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+	srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	srv.Buffer.NumElements = kSrvHeapCapacity;
+	srv.Buffer.StructureByteStride = sizeof( uint32_t );
+	m_Rhi->CreateShaderResourceView( m_TextureSizes.Get(), &srv, GetSrvCpuHandle( kTextureSizeSlot ) );
+	return true;
+}
+
+
+void D3D12GraphicsEngine::SetTextureSize( UINT slot, uint32_t width, uint32_t height ) {
+	const uint32_t packed = PackSize( width, height );
+	std::lock_guard<std::mutex> lock( m_SrvHeapMutex );
+	if ( slot >= m_TextureSizeMirror.size() || m_TextureSizeMirror[slot] == packed ) return;
+	m_TextureSizeMirror[slot] = packed;
+	const bool clean = m_TextureSizeDirtyBegin == m_TextureSizeDirtyEnd;
+	m_TextureSizeDirtyBegin = clean ? slot : std::min( m_TextureSizeDirtyBegin, slot );
+	m_TextureSizeDirtyEnd = clean ? slot + 1 : std::max( m_TextureSizeDirtyEnd, slot + 1 );
+}
+
+
+void D3D12GraphicsEngine::UploadTextureSizes() {
+	const UINT frameBase = m_FrameIndex * kSrvHeapCapacity;
+	UINT begin, count;
+	{
+		std::lock_guard<std::mutex> lock( m_SrvHeapMutex );
+		begin = m_TextureSizeDirtyBegin;
+		count = m_TextureSizeDirtyEnd - begin;
+		if ( count == 0 ) return;
+		memcpy( m_TextureSizesUploadPtr + frameBase + begin, m_TextureSizeMirror.data() + begin, count * sizeof( uint32_t ) );
+		m_TextureSizeDirtyBegin = m_TextureSizeDirtyEnd = 0;
+	}
+	constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	if ( m_TextureSizesWritten )
+		m_CmdList->TransitionBarrier( m_TextureSizes.Get(), kRead, D3D12_RESOURCE_STATE_COPY_DEST );
+	m_CmdList->CopyBufferRegion( m_TextureSizes.Get(), begin * sizeof( uint32_t ), m_TextureSizesUpload.Get(),
+		static_cast<UINT64>( frameBase + begin ) * sizeof( uint32_t ), count * sizeof( uint32_t ) );
+	m_CmdList->TransitionBarrier( m_TextureSizes.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead );
+	m_TextureSizesWritten = true;
 }
 
 
@@ -2695,6 +2770,7 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
 
     m_CmdList->TransitionBarrier( m_BackBuffers[m_BackBufferIndex].Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET );
     UploadMaterialFxTable();
+    UploadTextureSizes();
 
     // The swapchain stays transitioned to RENDER_TARGET even in HDR mode — EncodeHdrDisplayToBackBuffer
     // writes it at the end of Present — but everything the frame draws goes to the display target.

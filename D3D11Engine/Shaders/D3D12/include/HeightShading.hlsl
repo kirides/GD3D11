@@ -1,6 +1,7 @@
 #ifndef D3D12_HEIGHTSHADING_HLSL
 #define D3D12_HEIGHTSHADING_HLSL
 #include "SurfaceGrad.hlsl"
+#include "TextureSize.hlsl"
 // Height-map shading for the world PSs: silhouette POM (PomResolve, prepass + lit), normal from height (no normal map), cavity AO, sun micro shadows.
 // Needs WorldTessCB, `smp` and GD_HEAP. Height is the R channel in [0,1], depth = HeightDepth world units, 0.5 = the rest surface.
 // The surface frame is the interpolated MikkTSpace tangent + the mesh's uvDensity; screen derivatives (Mikkelsen surface gradient) are the fallback.
@@ -68,9 +69,7 @@ HeightCtx HeightBegin( uint slot, float2 uv, SurfGrad g, float3 N, float4 wtan, 
         const HeightFrame f = HeightMakeFrame( g.posDx, g.posDy, N, wtan, density, gx, gy );
         c.gU = f.gU; c.gV = f.gV;
         c.N = N;
-        uint tw, th;
-        tex.GetDimensions( tw, th );
-        c.invDims = 1.0 / float2( max( tw, 1u ), max( th, 1u ) );
+        c.invDims = 1.0 / float2( TextureSize( slot ) );
         const float2 ta = gx / c.invDims, tb = gy / c.invDims;   // gradients in texels
         c.lod = max( 0.5 * log2( max( max( dot( ta, ta ), dot( tb, tb ) ), 1e-8 ) ), 0.0 );
         c.fade = saturate( ( kHeightFadeEnd - dist ) / ( kHeightFadeEnd - kHeightFadeStart ) );

@@ -109,7 +109,7 @@ float3 TraceMetalReflection( float3 wpos, float3 geomN, float3 dir )
     [branch] if ( ( tri.material & kMatNoTexture ) == 0u )
     {
         Texture2D tex = GD_HEAP_NONUNIFORM( tri.material & kMatSlotMask );
-        const float lod = max( TextureLod( tri, tex, METAL_RT_CONE * ( viewDistance + dist ), abs( dot( N, dir ) ) ), 0.0 );
+        const float lod = max( TextureLod( tri, METAL_RT_CONE * ( viewDistance + dist ), abs( dot( N, dir ) ) ), 0.0 );
         albedo = DelightDiffuse( SrgbToLinear( tex.SampleLevel( smp, InterpUV( tri, bary ), lod ).rgb ) );
     }
     const float fade = smoothstep( METAL_RT_DISTANCE * 0.8, METAL_RT_DISTANCE, dist );

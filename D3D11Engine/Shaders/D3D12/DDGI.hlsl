@@ -163,7 +163,7 @@ float4 TraceProbeRay( float3 origin, float3 dir, float coneSpread )
     [branch] if ( ( t.material & kMatNoTexture ) == 0u )
     {
         Texture2D tex = GD_HEAP_NONUNIFORM( t.material & kMatSlotMask );
-        float lod = max( TextureLod( t, tex, coneSpread * hitT, abs( dot( N, dir ) ) ), 0.0 );
+        float lod = max( TextureLod( t, coneSpread * hitT, abs( dot( N, dir ) ) ), 0.0 );
         albedo = DelightDiffuse( SrgbToLinear( tex.SampleLevel( smpRtWrap, InterpUV( t, bary ), lod ).rgb ) );
     }
 

@@ -253,7 +253,7 @@ float3 TReflShadeRtHit( TransparentReflectionFrame f, uint sceneIndex, float3 or
     [branch] if ( ( tri.material & kMatNoTexture ) == 0u )
     {
         Texture2D tex = GD_HEAP_NONUNIFORM( tri.material & kMatSlotMask );
-        const float lod = max( TextureLod( tri, tex, TREFL_RT_CONE * ( viewDistance + t ), abs( dot( N, dir ) ) ), 0.0 );
+        const float lod = max( TextureLod( tri, TREFL_RT_CONE * ( viewDistance + t ), abs( dot( N, dir ) ) ), 0.0 );
         albedo = SrgbToLinear( tex.SampleLevel( smp, InterpUV( tri, bary ), lod ).rgb );
         const float lum = dot( albedo, float3( 0.2126, 0.7152, 0.0722 ) );
         albedo = saturate( albedo * lerp( 1.0, 1.0 / max( sqrt( lum + 1e-4 ), 0.2 ), 0.5 ) );   // the lit passes' de-lighting

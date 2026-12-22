@@ -306,6 +306,8 @@ public:
     /** Allocates a persistent slot in the shader-visible SRV heap. Returns UINT_MAX if exhausted.
         Used by D3D12Texture to create its SRV once at load time. */
     UINT AllocateSrvSlot();
+    /** The mip 0 size of the texture whose SRV is in `slot`; shaders see it from the next frame start on. Any thread. */
+    void SetTextureSize( UINT slot, uint32_t width, uint32_t height );
     /** `count` adjacent slots for shaders that index from a base; never freed. UINT_MAX if exhausted. */
     UINT AllocateSrvRange( UINT count );
     void FreeSrvSlot( UINT slot );
@@ -359,6 +361,8 @@ private:
     bool CreateFrameResources();      // RTV heap + allocators + command list + fence + event
     bool CreateSrvHeap();             // shader-visible CBV_SRV_UAV heap for texture SRVs
     bool CreateMaterialFxTable();     // MaterialFx.h entries behind the fixed SRV slot kMaterialFxTableSlot
+    bool CreateTextureSizeTable();    // PackSize per SRV slot behind the fixed slot kTextureSizeSlot
+    void UploadTextureSizes();        // the slots changed since the last frame; frame start only
     void UploadMaterialFxTable();     // this frame's entries, copied before any draw when they changed; frame start only
     // UI/Particle/Decal pipeline creation now lives in m_Pipelines (CreateUI/CreateParticle/CreateDecal); the
     // GetOrCreate* blend-key PSO caches moved there too. GPU ring buffers + the decal quad VB stay in the engine.
@@ -850,12 +854,21 @@ private:
     static constexpr UINT kMipFeedbackSlot = 65530;
     // Below that, the world vertices' wave sources (MaterialFx::GetWorldWaveSources, Shaders/D3D12/include/MaterialFx.hlsl).
     static constexpr UINT kWorldWaveSourceSlot = 65529;
-    static constexpr UINT kReservedTopSlots = 7;
+    // Below that, every texture's mip 0 size by SRV slot (SetTextureSize, Shaders/D3D12/include/TextureSize.hlsl).
+    static constexpr UINT kTextureSizeSlot = 65528;
+    static constexpr UINT kReservedTopSlots = 8;
     static constexpr UINT kMaterialMapsNone = 0xFFFFFFFFu;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_MaterialFxTable;    // DEFAULT, MaterialFx::Entry[kMaxSlots]
     Microsoft::WRL::ComPtr<Rhi::Resource> m_MaterialFxUpload;   // UPLOAD, one table per frame in flight
     uint8_t* m_MaterialFxUploadPtr = nullptr;
     bool m_MaterialFxTableWritten = false;   // false until the first copy replaced the undefined initial contents
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_TextureSizes;         // DEFAULT, one PackSize per heap slot
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_TextureSizesUpload;   // UPLOAD, one table per frame in flight
+    uint32_t* m_TextureSizesUploadPtr = nullptr;
+    bool m_TextureSizesWritten = false;
+    // Guarded by m_SrvHeapMutex: textures are created off the main thread
+    std::vector<uint32_t> m_TextureSizeMirror;
+    UINT m_TextureSizeDirtyBegin = 0, m_TextureSizeDirtyEnd = 0;   // slots changed since the last upload
 
     // Guards m_SrvAllocated + m_FreeSrvSlots. AllocateSrvSlot() is called from D3D12Texture::CreateSRV,
     // which (once MT texture loading is re-enabled) can run on a Gothic resource-manager worker thread

@@ -6,6 +6,7 @@
 
 #include "WorldTessCB.hlsl"
 #include "WorldTessStream.hlsl"
+#include "TextureSize.hlsl"
 #include "../../include/SnowPrints.hlsl"
 #include "../../include/SnowNoise.hlsl"
 
@@ -147,9 +148,8 @@ float3 WorldTessHeightOffset( uint slot, float3 rest, float2 uv, float3 n, float
 {
     if ( d <= 0.0 || slot == 0xFFFFFFFFu ) return 0.0;
     const Texture2D<float4> tex = GD_HEAP_NONUNIFORM( slot );
-    uint tw, th;
-    tex.GetDimensions( tw, th );
-    const float texelsPerUnit = uvDensity * max( tw, th );
+    const uint2 size = TextureSize( slot );
+    const float texelsPerUnit = uvDensity * max( size.x, size.y );
     const float spacing = WorldTessDispSpacing( length( rest - TessCamPos ), texelsPerUnit ) / max( fs, 0.125 );
     const float lod = log2( max( spacing * texelsPerUnit, 1.0 ) );
     return normalize( n ) * ( ( tex.SampleLevel( TessHeightSmp, uv, lod ).r - 0.5 ) * TessDispScale * d );
