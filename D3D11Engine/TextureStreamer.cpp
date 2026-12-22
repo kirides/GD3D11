@@ -26,6 +26,8 @@ namespace {
     constexpr uint32_t kKeepFrames = 120;          // a full chain used this recently is never evicted
     constexpr uint32_t kGraveyardFrames = 4;       // frames a replaced texture outlives readers on pool threads
     constexpr uint32_t kFeedbackWaitFrames = 6;    // a first full load waits this long for mip feedback
+    constexpr uint32_t kRegrowFrames = 600;        // a grow this soon after a trim means the size keeps changing, ...
+    constexpr uint32_t kRegrowKeepFrames = 1800;   // ... so the texture is left alone for this long
     constexpr uint32_t kNeedHoldFrames = 90;       // a feedback value counts this long without being renewed
     constexpr uint32_t kMinFullDim = 2 * kLowMaxDim;
     constexpr uint32_t kTiledMinDim = 1024;        // full chains this large are tiled: mips come and go one by one
@@ -74,6 +76,8 @@ namespace {
         uint32_t PlainFrame = 0;    // last request from a pass without mip feedback (0 = never)
         uint32_t TrimFrom = 0;      // FullDim and target of the last trim: if FullDim stayed, the file has no such mip
         uint32_t TrimTarget = 0;
+        uint32_t TrimFrame = 0;     // last trim (0 = none since the last grow)
+        uint32_t KeepUntil = 0;     // grew soon after a trim: no trim before this frame
         // Tiled full chain: the texture spans every mip up to the quality cap, the resident ones are mapped.
         uint32_t TileBase = 0;      // file mip of the texture's mip 0
         uint32_t ResDim = 0;        // larger side of the texture's mip 0
@@ -189,6 +193,7 @@ namespace {
     uint64_t s_FullBytes = 0;
     bool s_ShutDown = false;
 
+    uint64_t s_Regrown = 0;   // grown soon after a trim
     std::atomic<uint64_t> s_LoadedLow{ 0 }, s_LoadedFull{ 0 }, s_Evicted{ 0 }, s_Trimmed{ 0 }, s_Grown{ 0 };
     uint32_t s_FeedbackFrame = 0;   // last frame mip feedback arrived; 0 = never
     std::atomic<uint64_t> s_FullLoadMicros{ 0 };
@@ -738,6 +743,11 @@ Result Request( zCTexture* tex, Resident& out ) {
                     && ( e->ResDim ? std::min( TargetDim( *e ), e->ResDim ) : TargetDim( *e ) ) > e->FullDim ) {
             e->FullQueued = true;   // drawn larger than loaded: grow
             e->TrimFrom = 0;
+            if ( e->TrimFrame && s_Frame - e->TrimFrame <= kRegrowFrames ) {
+                e->KeepUntil = s_Frame + kRegrowKeepFrames;
+                ++s_Regrown;
+            }
+            e->TrimFrame = 0;
             Enqueue( e, JobKind::Full, TargetDim( *e ) );
         }
     }
@@ -947,9 +957,9 @@ void OnBeginFrame() {
         s_LastLoggedLoads = s_LoadedLow + s_LoadedFull;
         const Stats st = GetStats();
         const AdditionalTextures::Stats ms = AdditionalTextures::GetStats();
-        Logging::Inf( "TextureStreamer: {} textures, {} full ({} tiled, {:.0f} MB), maps {} ({} smaller, {:.0f} MB), {} not ours, queued {}/{}, loaded {}/{} (avg full {:.2f} ms), grown {}, evicted {}, trimmed {}, feedback {} ({} textures; now {} of {} used)",
+        Logging::Inf( "TextureStreamer: {} textures, {} full ({} tiled, {:.0f} MB), maps {} ({} smaller, {:.0f} MB), {} not ours, queued {}/{}, loaded {}/{} (avg full {:.2f} ms), grown {}, evicted {}, trimmed {}, regrown {}, feedback {} ({} textures; now {} of {} used)",
             st.Entries, st.FullResident, st.Tiled, st.FullBytes / 1048576.0, ms.Count, ms.Reduced, ms.Bytes / 1048576.0, st.Unsupported, st.QueuedLow, st.QueuedFull,
-            st.LoadedLowTotal, st.LoadedFullTotal, st.AvgFullLoadMs, st.GrownTotal, st.EvictedTotal, st.TrimmedTotal,
+            st.LoadedLowTotal, st.LoadedFullTotal, st.AvgFullLoadMs, st.GrownTotal, st.EvictedTotal, st.TrimmedTotal, s_Regrown,
             st.FeedbackActive ? "on" : "off", st.WithFeedback, st.FeedbackNow, st.UsedNow );
     }
 
@@ -961,7 +971,7 @@ void OnBeginFrame() {
         struct Trim { EntryPtr E; uint64_t Savings; };
         std::vector<Trim> trims;
         for ( auto& [name, e] : s_Entries ) {
-            if ( !e->Full || e->FullQueued || e->LowQueued ) continue;
+            if ( !e->Full || e->FullQueued || e->LowQueued || s_Frame < e->KeepUntil ) continue;
             if ( e->Low && s_Frame - e->LastUsedFrame > kKeepFrames ) continue;   // not even requested: evicted below
             const uint32_t target = TargetDim( *e );
             if ( target * 2 > e->FullDim || ( e->TrimFrom == e->FullDim && target >= e->TrimTarget ) ) continue;
@@ -973,6 +983,7 @@ void OnBeginFrame() {
             if ( s_FullBytes - pendingSavings <= budget ) break;
             s_Trimmed.fetch_add( 1, std::memory_order_relaxed );
             t.E->TrimFrom = t.E->FullDim;
+            t.E->TrimFrame = s_Frame;
             t.E->TrimTarget = TargetDim( *t.E );
             if ( t.E->Full->IsTiled() ) {
                 SetTiledMip( *t.E, TiledMipFor( *t.E, TargetDim( *t.E ) ) );
