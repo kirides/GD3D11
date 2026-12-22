@@ -160,11 +160,12 @@ float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPo
     float3 t  = normalize( cross( up, L ) );
     float3 bt = cross( L, t );
     float  r  = ( 0.006 + 0.010 * saturate( zView / f ) ) * coarse;
-    static const float2 kDisk[4] = { float2( 0.7, 0.7 ), float2( -0.7, 0.7 ), float2( 0.7, -0.7 ), float2( -0.7, -0.7 ) };
+    // The disk's two diagonals; the four taps are +a, -b, +b, -a
+    const float3 diagA = ( t + bt ) * ( 0.7 * r ), diagB = ( t - bt ) * ( 0.7 * r );
 
     const bool hasDyn = dynSlot >= 0;
     float sh = 0.0;
-    // POINT_SHADOW_LITE (iGPU, or low PointlightShadowQuality): the two opposite disk taps only. Each comparison tap
+    // POINT_SHADOW_LITE (iGPU, or low PointlightShadowQuality): the two ends of one diagonal only. Each comparison tap
     // already filters 2x2 texels, so the penumbra stays soft; these lookups dominate the lit resolves indoors.
 #if GPU_EXP_POINT_SHADOW == 3
     const int kTaps = 2;
@@ -179,9 +180,10 @@ float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPo
     [loop]
     for ( int k = 0; k < kTaps; ++k )
     {
-        const int s = lite ? k * 3 : k;   // lite: kDisk[0] and kDisk[3]
-        float3 off = kDisk[s].x * t + kDisk[s].y * bt;
-        float3 o = normalize( L + off * r );
+        const int s = lite ? k * 3 : k;
+        float3 off = ( s == 0 || s == 3 ) ? diagA : diagB;
+        if ( s & 1 ) off = -off;
+        const float3 o = L + off;   // not normalized: the atlas lookup only takes ratios
         float v = PointShadowCubes.SampleCmpLevelZero( shadowCmp, PointShadowAtlasUv( o, (uint)staticSlot, kPointShadowStaticFace ), compareDepth );
         [branch]
         // Not `&& v > 0.0`: skipping the overlay under an occluded static tap is exact, but the divergent branch cost
@@ -190,7 +192,7 @@ float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPo
         {
             // The overlay's texels are finer, so it takes the un-scaled bias and a proportionally tighter disk.
             Texture2DArray dynCubes = GD_HEAP( PointShadowDynIndex );
-            float3 od = normalize( L + off * ( r / coarse ) );
+            const float3 od = L + off * ( 1.0 / coarse );
             v = min( v, dynCubes.SampleCmpLevelZero( shadowCmp, PointShadowAtlasUv( od, (uint)dynSlot, kPointShadowDynFace ), compareDepthDyn ) );
         }
         sh += v;
@@ -899,75 +901,87 @@ float WetBaseSpecularScale( WetSurface wet )
 // already in Gothic's baked lighting, so screen-space GI must not bounce it again: the opaque passes write
 // GiBounceWeight into the scene colour's alpha, and SSGI.hlsl scales each hit's radiance by it. The passes that
 // draw the far field (a bake of the same static lights) add it here too. Alpha left at 1.0 bounces everything.
-static float3 g_BakedPointLight = 0.0;
+static float g_BakedPointLight = 0.0;   // luminance: all GiBounceWeight needs, and one register across the light loop
+
+static const float3 kGiLuma = float3( 0.2126, 0.7152, 0.0722 );
 
 // Share of the final (fogged) colour SSGI may bounce: 1 minus what the static lights put there.
 float GiBounceWeight( float3 finalRgb, float fogFactor )
 {
-    const float3 kLuma = float3( 0.2126, 0.7152, 0.0722 );
-    const float baked = dot( g_BakedPointLight, kLuma ) * ( 1.0 - fogFactor );
-    return saturate( 1.0 - baked / max( dot( finalRgb, kLuma ), 1e-4 ) );
+    const float baked = g_BakedPointLight * ( 1.0 - fogFactor );
+    return saturate( 1.0 - baked / max( dot( finalRgb, kGiLuma ), 1e-4 ) );
 }
 
-// Applies one light's contribution (direct BRDF + its shadow, if any) and folds it into `total`/`maxLit`.
+// Applies one light's contribution (direct BRDF + its shadow, if any) and folds it into `total` (the sum, or with
+// LimitLightIntensity the maximum) and the baked lights' share of it.
 // rtVisibility >= 0 is the light's ray-traced visibility and replaces the cube lookup; rangeScale shrinks a
 // ray-traced light that has none, as the CPU clamps an unshadowed one. farFieldWeight fades a baked light out.
 void ApplyTiledLight( uint lightIndex, float3 wpos, float3 N, float3 V, float3 albedo, float roughness,
                        float metallic, WetSurface wet, float rtVisibility, float rangeScale, float farFieldWeight,
-                       inout float3 total, inout float3 maxLit, inout float3 bakedTotal )
+                       inout float3 total, inout float bakedLum, inout uint bakedWinner )
 {
-    GPULight L = Lights[lightIndex];
-    const float realShare = L.FarFieldFade != 0 ? 1.0 - farFieldWeight : 1.0;
+    // Fields are read where they are used: loading the whole light up front kept ~10 registers of colour and shadow
+    // data alive through the BRDF, for lights that mostly end at the range test.
+    const float realShare = Lights[lightIndex].FarFieldFade != 0 ? 1.0 - farFieldWeight : 1.0;
     if ( realShare <= 0.0 ) return;
-    float3 dir = L.PositionWorld - wpos;
+    float3 dir = Lights[lightIndex].PositionWorld - wpos;
     float dist = length( dir );
-    float range = L.Range * rangeScale;
+    float range = Lights[lightIndex].Range * rangeScale;
     if ( dist >= range ) return;
     dir /= max( dist, 1e-4 );   // a light sitting exactly on the surface would divide by zero (NaN)
     float nd  = saturate( 1.0 - dist / range );
     float falloff = nd * ( nd * 0.2 + 0.8 );   // PLS_ComputeRangeFalloff
     // Color.w = PointLightSpecularScale: static "atmospheric" fill lights get no material highlight (phantom lamps).
-    float3 lit = PBR_DirectLighting( albedo, L.Color.rgb, N, V, dir, roughness, metallic, falloff, L.Color.w * WetBaseSpecularScale( wet ) );
+    const float4 color = Lights[lightIndex].Color;
+    float3 lit = PBR_DirectLighting( albedo, color.rgb, N, V, dir, roughness, metallic, falloff, color.w * WetBaseSpecularScale( wet ) );
     // Water-film reflection has its own gate, so real light sources still reflect in rain with highlights off.
     [branch]
-    if ( wet.wetness > 0.0 && WetLightReflections > 0.0 && L.WetCoatScale > 0.0 )
-        lit += L.Color.rgb * WetCoatRolloff( WetCoatSpecular( wet.coatN, V, dir, dist, wet.roughness )
-            * falloff * wet.wetness * L.WetCoatScale * WetLightReflections );
+    if ( wet.wetness > 0.0 && WetLightReflections > 0.0 && Lights[lightIndex].WetCoatScale > 0.0 )
+        lit += color.rgb * WetCoatRolloff( WetCoatSpecular( wet.coatN, V, dir, dist, wet.roughness )
+            * falloff * wet.wetness * Lights[lightIndex].WetCoatScale * WetLightReflections );
     // Back-facing or out of the lobe: nothing to shadow, so skip the visibility (up to 8 cube taps) altogether.
-    // Exact - the shadow only scales `lit`, and an all-zero `lit` adds nothing to `total` or `maxLit`.
+    // Exact - the shadow only scales `lit`, and an all-zero `lit` adds nothing to `total`.
     [branch]
     if ( !any( lit > 0.0 ) ) return;
     // LimitLightIntensity keeps the maximum: a light that cannot raise it even unshadowed needs no visibility either.
     [branch]
-    if ( LimitLightIntensity != 0 && all( lit * realShare <= maxLit ) ) return;
+    if ( LimitLightIntensity != 0 && all( lit * realShare <= total ) ) return;
     [branch]
     if ( rtVisibility >= 0.0 )
     {
-        float fade = saturate( ( length( L.PositionView ) - L.Range * 6.0 ) / ( L.Range * 3.0 ) );   // as the cube's
+        float fade = saturate( ( length( Lights[lightIndex].PositionView ) - Lights[lightIndex].Range * 6.0 ) / ( Lights[lightIndex].Range * 3.0 ) );   // as the cube's
         lit *= lerp( rtVisibility, 1.0, fade );
     }
     // [branch]: guards a real cube-shadow sample, so force a branch instead of flattening.
     else [branch]
-    if ( L.ShadowCubeIndex != 0 )
+    if ( Lights[lightIndex].ShadowCubeIndex != 0 )
     {
         // ShadowOrigin/ShadowRange, not PositionWorld/Range: a clustered static light samples a cube
         // centred on its cluster, while its own position/range still drive the shading above.
-        float camDist = length( L.PositionView );
-        float fade    = saturate( ( camDist - L.Range * 6.0 ) / ( L.Range * 3.0 ) );
+        float camDist = length( Lights[lightIndex].PositionView );
+        float fade    = saturate( ( camDist - Lights[lightIndex].Range * 6.0 ) / ( Lights[lightIndex].Range * 3.0 ) );
         // Faded out entirely with camera distance: the lookup would be multiplied away.
         [branch]
         if ( fade < 1.0 )
         {
-            float sh = SamplePointShadow( L.ShadowCubeIndex, wpos, N, L.ShadowOrigin, L.ShadowRange );
+            float sh = SamplePointShadow( Lights[lightIndex].ShadowCubeIndex, wpos, N, Lights[lightIndex].ShadowOrigin, Lights[lightIndex].ShadowRange );
             lit *= lerp( sh, 1.0, fade );
         }
     }
     lit *= realShare;
-    total += lit;
-    // Limited, the baked share is whatever a baked light won: skipped lights cannot win, so it does not depend on the order
-    const float3 baked = L.BakedLight != 0 ? lit : 0.0;
-    bakedTotal = LimitLightIntensity != 0 ? select( lit > maxLit, baked, bakedTotal ) : bakedTotal + baked;
-    maxLit = max( maxLit, lit );
+    if ( LimitLightIntensity != 0 )
+    {
+        // Limited, the baked share is whatever a baked light won: skipped lights cannot win, so it does not depend on the order
+        const uint3 won = select( lit > total, uint3( 1, 2, 4 ), 0u );
+        const uint wonBits = won.x | won.y | won.z;
+        bakedWinner = Lights[lightIndex].BakedLight != 0 ? bakedWinner | wonBits : bakedWinner & ~wonBits;
+        total = max( total, lit );
+    }
+    else
+    {
+        total += lit;
+        if ( Lights[lightIndex].BakedLight != 0 ) bakedLum += dot( lit, kGiLuma );
+    }
 }
 
 // Accumulate dynamic point lights at a world-space surface point using the CLUSTERED Forward+ grid: derive the
@@ -988,8 +1002,8 @@ float3 AccumTiledPointLights( float3 svpos, float3 wpos, float3 N, float3 albedo
     const uint cluster = ( tileIndex * NUM_Z_SLICES + slice ) * LightGridStride;
     float3 V = normalize( CamPosWS - wpos );
     float3 total = 0;
-    float3 maxLit = 0;
-    float3 bakedTotal = 0;
+    float bakedLum = 0;
+    uint bakedWinner = 0;   // per channel: the maximum in `total` is a baked light's
     // Ray-traced lights find their slot by this walk's order (RtShadowMask.hlsl); another slice is another walk
     const bool rtPoints = ( rtMask.x & kRtMaskTraced ) != 0u && RtMaskSlice( rtMask ) == slice;
     int rtGroup = -1;
@@ -1023,7 +1037,7 @@ float3 AccumTiledPointLights( float3 svpos, float3 wpos, float3 N, float3 albedo
                 if ( rtPoints && rtGroup < (int)kRtMaxPointLights ) rtVisibility = RtMaskPointVisibility( rtMask, (uint)rtGroup );
                 else rangeScale = Lights[lightIndex].RtFallbackRange;   // no mask or past the cap: keep it out of the next room
             }
-            ApplyTiledLight( lightIndex, wpos, N, V, albedo, roughness, metallic, wet, rtVisibility, rangeScale, farFieldWeight, total, maxLit, bakedTotal );
+            ApplyTiledLight( lightIndex, wpos, N, V, albedo, roughness, metallic, wet, rtVisibility, rangeScale, farFieldWeight, total, bakedLum, bakedWinner );
         }
     }
     // LimitLightIntensity: swap "sum of every light" for "brightest single light" (mirrors D3D11's
@@ -1031,10 +1045,10 @@ float3 AccumTiledPointLights( float3 svpos, float3 wpos, float3 N, float3 albedo
     // point lights overlap.
     if ( LimitLightIntensity != 0 )
     {
-        g_BakedPointLight = bakedTotal;
-        return maxLit;
+        g_BakedPointLight = dot( select( ( bakedWinner & uint3( 1, 2, 4 ) ) != 0u, total, 0.0 ), kGiLuma );
+        return total;
     }
-    g_BakedPointLight = bakedTotal;
+    g_BakedPointLight = bakedLum;
     return total;
 }
 

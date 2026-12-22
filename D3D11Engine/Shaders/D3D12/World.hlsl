@@ -247,6 +247,10 @@ VS_OUT_QUADMARK VSQuadMark( VS_IN_QUADMARK i )
 // ShadeWorld's GiBounceWeight, for the opaque callers' alpha (ShadeWorld's own .a is the texture's)
 static float g_WorldGiBounceWeight = 1.0;
 
+#ifndef WORLD_FAR_FIELD
+#define WORLD_FAR_FIELD( i ) ( i ).farField   // the resolve fetches it late (VisResolve.hlsl)
+#endif
+
 // Lit color in .rgb, the diffuse texture's alpha in .a. i.uv comes in before the material scroll; g holds the screen
 // gradients of the scrolled uv and of i.wpos (the scroll is a constant offset, so the uv gradients are the same).
 // No implicit derivatives in here: the visibility-buffer resolve calls it with analytic gradients.
@@ -257,6 +261,12 @@ float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest, bool feedback = true )
     float3 N = normalize( i.wnrm );
     float3 geomN = N;
     if ( alphaTest ) i.uv = PomResolve( heightSlot, i.uv, g, i.wpos, geomN, i.wtan, i.pom );   // same call as the prepass PSClip; height materials run here
+    // The cascade lookup comes first (after the clip where there is one): the texels, height field and layer it does not
+    // need would otherwise sit in registers across its taps.
+    const float vertLighting = i.col.g;       // Gothic baked vertex lighting (green channel) as the AO modulator
+    const uint2 rtMask = LoadRtShadowMask( i.clip.xy );
+    float shadow = 1.0;
+    if ( !alphaTest ) shadow = ComputeSunShadow( rtMask, i.wpos, geomN, vertLighting );
     // Every fetch uses the gradients of the original uv: POM shifts it per pixel.
 #if VIS_MATERIAL_LOOP
     const MaterialTexels mt = FetchMaterialTexels( i.uv, g, false );
@@ -267,6 +277,7 @@ float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest, bool feedback = true )
 #endif
     if ( feedback ) MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );
     if ( alphaTest ) CutoutClip( t.a );       // fixed alpha-test cutout (opaque textures have a==1 -> kept)
+    if ( alphaTest ) shadow = ComputeSunShadow( rtMask, i.wpos, geomN, vertLighting );
     const HeightCtx hc = HeightBegin( heightSlot, i.uv, g, geomN, i.wtan, i.pom.x, i.fogDist );
     if ( MatNormalIndex != 0xffffffff )       // bindless normal map (BC5/BC1, Z reconstructed) if this material has one
     {
@@ -286,14 +297,14 @@ float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest, bool feedback = true )
     N = BendFoliageNormal( N, BacklitClassOf( MatOrmIndex ), difTex, smp );
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );   // AO/Roughness/Metallic, decoded per the material's FxMap layout
 #endif
-    if ( hc.fade > 0.0 ) orm.r *= HeightCavity( hc, i.uv );
+    if ( hc.fade > 0.0 )
+    {
+        orm.r *= HeightCavity( hc, i.uv );
+        if ( shadow > 0.0 ) shadow *= HeightMicroShadow( hc, i.uv, SunDirWS );
+    }
     ApplyMaterialLayer( LoadMaterialFx( MatDiffuseIndex ), i.uv, g, geomN, i.wtan, t.rgb, N, orm, feedback );
     float3 albedo = SrgbToLinear( t.rgb );    // linearize for PBR (all HDR-buffer values are linear now)
     albedo = DelightDiffuse( albedo );
-    float vertLighting = i.col.g;             // Gothic baked vertex lighting (green channel) as the AO modulator
-    uint2 rtMask = LoadRtShadowMask( i.clip.xy );
-    float shadow = ComputeSunShadow( rtMask, i.wpos, geomN, vertLighting );
-    if ( hc.fade > 0.0 && shadow > 0.0 ) shadow *= HeightMicroShadow( hc, i.uv, SunDirWS );
     // Scene wetness (rain) and ground snow, after the cascade lookup like D3D11. Perturbs N/albedo/orm in place.
     float3 V = normalize( CamPosWS - i.wpos );
     WetSurface wet = ApplySceneWeather( i.wpos, geomN, N, albedo, orm, SNOW_SURFACE_GROUND );
@@ -310,11 +321,14 @@ float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest, bool feedback = true )
         rgb *= mad(wet.wetness, 0.8 - 1.0, 1.0);   // D3D11 dims the SUN light color 20% where the surface is wet
         rgb = ApplyWetCoat( rgb, wet, i.wpos, shadow, vertLighting, orm.r, ssao );
     }
-    const float farFieldWeight = FarFieldWeight( i.wpos, i.farField.w );
-    rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask, farFieldWeight );
-    const float3 farFieldLit = FarFieldDiffuse( albedo, orm.b, i.farField.rgb ) * farFieldWeight;
+    const float4 farField = WORLD_FAR_FIELD( i );
+    const float farFieldWeight = FarFieldWeight( i.wpos, farField.w );
+    // The far field is a bake of the static lights. Added first, so only its luminance crosses the light loop
+    const float3 farFieldLit = FarFieldDiffuse( albedo, orm.b, farField.rgb ) * farFieldWeight;
+    const float farFieldLum = dot( farFieldLit, kGiLuma );
     rgb += farFieldLit;
-    g_BakedPointLight += farFieldLit;   // the far field is a bake of the static lights
+    rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask, farFieldWeight );
+    g_BakedPointLight += farFieldLum;
     // Opaque-surface SSR (temporal, D3D12 only) — additive, physically-weighted reflection sheen; 0
     // confidence on any miss reproduces today's output exactly. The weight MUST be PBR_FresnelSchlick, not
     // an ad hoc curve — see PBRLighting.hlsl's EvaluateOpaqueSSR header comment for why (a stronger weight

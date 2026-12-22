@@ -119,8 +119,8 @@ float3 TraceMetalReflection( float3 wpos, float3 geomN, float3 dir )
 
 // `strength` = the material's env strength. Where nothing is known of the reflected direction (blocked sky, no hit) the
 // surface keeps its own shading.
-float3 ApplyMetalReflection( float3 rgb, float3 wpos, float3 N, float3 geomN, float3 V, float3 albedo, float strength,
-                             float objectLight, float ao )
+SurfaceOverlay SampleMetalReflection( float3 wpos, float3 N, float3 geomN, float3 V, float3 albedo, float strength,
+                                      float objectLight, float ao )
 {
     float3 R = reflect( -V, N );
     R = normalize( R + geomN * max( 0.05 - dot( R, geomN ), 0.0 ) );   // normal maps must not aim it into the surface
@@ -157,7 +157,11 @@ float3 ApplyMetalReflection( float3 rgb, float3 wpos, float3 N, float3 geomN, fl
     const float grazing = pow( 1.0 - saturate( dot( N, V ) ), 5.0 );
     const float base = saturate( strength * MetalStrength );
     const float weight = lerp( base, 1.0, grazing * METAL_GRAZING ) * saturate( base * 4.0 ) * ao;
-    return rgb * ( 1.0 - weight * known ) + reflected * lerp( 1.0, tint, METAL_TINT ) * weight;
+    SurfaceOverlay o;
+    o.add = reflected * lerp( 1.0, tint, METAL_TINT ) * weight;
+    o.keep = 1.0 - weight * known;
+    o.gammaSpace = false;
+    return o;
 }
 
 #endif // D3D12_METALREFLECTION_HLSL

@@ -195,13 +195,38 @@ float3 ApplyDetailTexture( float3 albedoGamma, float2 uv, SurfGrad g, MaterialFx
     return albedoGamma;
 }
 
+/** A reflection blended over the lit color: rgb * keep + add. Sampled before the lighting, so the light loop carries
+    four values instead of the frames, gradients and material fields the lookup needs. */
+struct SurfaceOverlay
+{
+    float3 add;
+    float  keep;
+    bool   gammaSpace;   // blend the gamma-encoded color, as the original frame buffer did
+};
+
+float3 ApplyOverlay( float3 rgb, SurfaceOverlay o )
+{
+    [branch]
+    if ( o.gammaSpace )
+    {
+        const float3 base = max( rgb, 0.0 );
+        const float3 c = select( base <= 0.0031308, base * 12.92, 1.055 * pow( base, 1.0 / 2.4 ) - 0.055 ) * o.keep + o.add;
+        return select( c <= 0.04045, c / 12.92, pow( ( c + 0.055 ) / 1.055, 2.4 ) );
+    }
+    return rgb * o.keep + o.add;
+}
+
 /** ZenGin's env overlay stage on the lit linear color: blended (additive for water) with alpha strength * sky-fog
     luma * the object's light, like zCProgMeshProto. Samples the reflection cube by the world reflection vector
     R = reflect( -V, N ), whose screen gradients come in as rDx/rDy. With ZenGin's own env texture (entry 0) R is taken
     off the vertex normal `geomN` and the blend runs in gamma space, as in the original frame buffer. */
-float3 ApplyEnvMap( float3 rgb, float3 N, float3 geomN, float3 V, float3 rDx, float3 rDy, float3 viewX, float3 viewY,
-                    MaterialFxEntry fx, float objectLight, SamplerState s )
+SurfaceOverlay SampleEnvMap( float3 N, float3 geomN, float3 V, float3 rDx, float3 rDy, float3 viewX, float3 viewY,
+                             MaterialFxEntry fx, float objectLight, SamplerState s )
 {
+    SurfaceOverlay o;
+    o.add = 0.0;
+    o.keep = 1.0;
+    o.gammaSpace = false;
     [branch]
     if ( fx.EnvStrength != 0.0 )
     {
@@ -219,10 +244,9 @@ float3 ApplyEnvMap( float3 rgb, float3 N, float3 geomN, float3 V, float3 rDx, fl
             if ( water ) env = envTex.SampleGrad( s, ZenGinWaterEnvUv( R ), ZenGinWaterEnvUv( rDx ), ZenGinWaterEnvUv( rDy ) );
             else env = envTex.SampleGrad( s, ZenGinEnvUv( mul( toView, R ) ), ZenGinEnvUv( mul( toView, rDx ) ), ZenGinEnvUv( mul( toView, rDy ) ) );
             const float alpha = saturate( abs( fx.EnvStrength ) * frame.EnvGlobal * objectLight ) * env.a;
-            const float3 base = max( rgb, 0.0 );
-            const float3 gamma = select( base <= 0.0031308, base * 12.92, 1.055 * pow( base, 1.0 / 2.4 ) - 0.055 );
-            const float3 c = water ? gamma + env.rgb * alpha : lerp( gamma, env.rgb, alpha );
-            rgb = select( c <= 0.04045, c / 12.92, pow( ( c + 0.055 ) / 1.055, 2.4 ) );
+            o.add = env.rgb * alpha;
+            o.keep = water ? 1.0 : 1.0 - alpha;
+            o.gammaSpace = true;
         }
         else if ( frame.EnvCubeSlot != 0xFFFFFFFFu )
         {
@@ -230,10 +254,11 @@ float3 ApplyEnvMap( float3 rgb, float3 N, float3 geomN, float3 V, float3 rDx, fl
             const float3 c = cube.SampleGrad( s, reflect( -V, N ), rDx, rDy ).rgb;
             const float3 env = select( c <= 0.04045, c / 12.92, pow( ( c + 0.055 ) / 1.055, 2.4 ) );
             const float alpha = saturate( abs( fx.EnvStrength ) * frame.EnvGlobal * objectLight );
-            rgb = fx.EnvStrength < 0.0 ? rgb + env * alpha : lerp( rgb, env, alpha );
+            o.add = env * alpha;
+            o.keep = water ? 1.0 : 1.0 - alpha;
         }
     }
-    return rgb;
+    return o;
 }
 
 /** Metal and glass items (GP_Slot bits 16..18, VobInfo::ItemEnv) shine whatever their material says (oCItem::Render). */

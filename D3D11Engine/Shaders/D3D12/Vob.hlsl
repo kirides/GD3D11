@@ -363,6 +363,15 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     float3 V = normalize( CamPosWS - i.wpos );
     WetSurface wet = ApplySceneWeather( i.wpos, geomN, N, albedo, orm, SNOW_SURFACE_GROUND );
     float ssao = SampleScreenSpaceAO( i.clip.xy );
+    // Reflection overlay, applied after the lighting: see SurfaceOverlay
+    float3 rDx, rDy;
+    ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
+    SurfaceOverlay overlay;
+    [branch]
+    if ( MetalStrength > 0.0 && fx.EnvStrength > 0.0 )
+        overlay = SampleMetalReflection( i.wpos, N, geomN, V, albedo, fx.EnvStrength, i.col.g, orm.r * ssao );
+    else
+        overlay = SampleEnvMap( N, geomN, V, rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, envLight, smp );
     float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, vertLighting, shadow, orm.g, orm.b, orm.r, ssao, WetBaseSpecularScale( wet ),
                                         BacklitClassOf( MatOrmIndex ) );
     rgb += albedo * ( ( 1.0 - orm.b ) * orm.r * ssao ) * SampleScreenSpaceGI( i.clip.xyz );   // screen-space GI bounce
@@ -372,10 +381,12 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     const float4 farField = DecodeVobFarField( i.col );
     const float farFieldWeight = FarFieldWeight( i.wpos, farField.w );
     rgb *= i.light;   // the original renderer's ambient level (EngineLightScale); point lights below stay per pixel
-    rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask, farFieldWeight );
+    // The far field is a bake of the static lights. Added first, so only its luminance crosses the light loop
     const float3 farFieldLit = FarFieldDiffuse( albedo, orm.b, farField.rgb ) * farFieldWeight;
+    const float farFieldLum = dot( farFieldLit, kGiLuma );
     rgb += farFieldLit;
-    g_BakedPointLight += farFieldLit;   // the far field is a bake of the static lights
+    rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask, farFieldWeight );
+    g_BakedPointLight += farFieldLum;
     // Opaque-surface SSR (temporal, D3D12 only) — see World.hlsl's PSMain for the full explanation. The
     // weight MUST be PBR_FresnelSchlick, not an ad hoc curve (see EvaluateOpaqueSSR's header comment).
     {
@@ -385,13 +396,7 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
         float3 ssrFresnel = PBR_FresnelSchlick( saturate( dot( N, V ) ), ssrF0 );
         rgb += ssrColor * ssrConfidence * ssrFresnel * i.light;
     }
-    float3 rDx, rDy;
-    ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
-    [branch]
-    if ( MetalStrength > 0.0 && fx.EnvStrength > 0.0 )
-        rgb = ApplyMetalReflection( rgb, i.wpos, N, geomN, V, albedo, fx.EnvStrength, i.col.g, orm.r * ssao );
-    else
-        rgb = ApplyEnvMap( rgb, N, geomN, V, rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, envLight, smp );
+    rgb = ApplyOverlay( rgb, overlay );
     rgb *= ( i.gpSlot >> 31u ) ? 2.0f : 1.0f;   // focus highlight
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );
     rgb = lerp( rgb, SrgbToLinear( FogColor ) + FogProbeLight( i.wpos, CamPosWS, f ), f );
@@ -460,12 +465,13 @@ float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
     albedo = DelightDiffuse( albedo );
     float shadow = ComputeSunShadowTraced( i.wpos, geomN, i.col.g );
     float ssao = SampleScreenSpaceAO( i.clip.xy );
+    float3 rDx, rDy;
+    ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
+    const SurfaceOverlay overlay = SampleEnvMap( N, geomN, normalize( CamPosWS - i.wpos ), rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, envLight, smp );
     float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, i.col.g, shadow, orm.g, orm.b, orm.r, ssao );
     rgb *= i.light;   // the original renderer's ambient level (EngineLightScale); point lights below stay per pixel
     rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b );
-    float3 rDx, rDy;
-    ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
-    rgb = ApplyEnvMap( rgb, N, geomN, normalize( CamPosWS - i.wpos ), rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, envLight, smp );
+    rgb = ApplyOverlay( rgb, overlay );
     // ZenGin blend alpha = material color alpha x texture alpha; i.col is ground light, not an alpha.
     float a = t.a * MatAlpha;
     const uint frameIndex = ( TransparencyFrameAdd & 0x7FFFFFFFu ) - 1u;   // 0 wraps to 0xFFFFFFFF = none

@@ -53,7 +53,6 @@ float4 PSResolveSkel( VS_RESOLVE_OUT input MSAA_COVERAGE_OUT ) : SV_Target
     float snowMask[3];
     float2 uv[3];
     float3 hc[3];   // clip x, y, w
-    float clipZ[3];
     [unroll] for ( uint k = 0; k < 3; ++k )
     {
         LoadPosUv( posUv, VF_POSED, tri[k], wpos[k], uv[k] );
@@ -62,7 +61,6 @@ float4 PSResolveSkel( VS_RESOLVE_OUT input MSAA_COVERAGE_OUT ) : SV_Target
         snowMask[k] = SkinSnowMaskDecode( oct );
         const float4 clip = mul( float4( wpos[k], 1.0 ), ViewProj );
         hc[k] = clip.xyw;
-        clipZ[k] = clip.z;
     }
 
     float3 b, bdx, bdy;
@@ -70,15 +68,16 @@ float4 PSResolveSkel( VS_RESOLVE_OUT input MSAA_COVERAGE_OUT ) : SV_Target
 
     VS_OUT i;
     const float clipW = dot( b, float3( hc[0].z, hc[1].z, hc[2].z ) );
-    i.clip = float4( input.pos.xy, dot( b, float3( clipZ[0], clipZ[1], clipZ[2] ) ) / clipW, clipW );
     i.uv = VisBary3( b, float3( uv[0], 0 ), float3( uv[1], 0 ), float3( uv[2], 0 ) ).xy;
     const SkeletalInstance inst = LoadSkelInstanceAt( row );
     i.col = inst.ModelColor;   // per-vob ground light + focus sentinel
     i.actor = inst.ActorWeather;
     i.wpos = VisBary3( b, wpos[0], wpos[1], wpos[2] );
+    // z from the position: interpolating three clip z kept all three vertices in registers down to the light loop
+    i.clip = float4( input.pos.xy, mul( float4( i.wpos, 1.0 ), ViewProj ).z / clipW, clipW );
     i.wnrm = VisBary3( b, wnrm[0], wnrm[1], wnrm[2] );
     i.snowMask = dot( b, float3( snowMask[0], snowMask[1], snowMask[2] ) );
-    i.fogDist = dot( b, float3( distance( wpos[0], CamPosWS ), distance( wpos[1], CamPosWS ), distance( wpos[2], CamPosWS ) ) );
+    i.fogDist = distance( i.wpos, CamPosWS );   // per pixel; the vertex shader's is interpolated, which fog can't tell apart
 
     // The scroll ShadeSkeletal adds is a constant: the gradients of the raw uv are those of the scrolled one.
     SurfGrad g;

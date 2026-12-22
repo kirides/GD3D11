@@ -23,6 +23,9 @@
 #define VIS_REG_EARLY_IB   t10
 #define VIS_REG_LATE_IB    t11
 #define GD_PUSH_LAYOUT_OFF 1   // its own root signature, not World's push layout
+// Three vertices' far field would sit in registers from the triangle setup to the light loop: fetched there instead
+float4 ResolveFarField();
+#define WORLD_FAR_FIELD( i ) ResolveFarField()
 #include "World.hlsl"
 #include "include/VisTriangle.hlsl"
 
@@ -37,6 +40,13 @@ cbuffer VisResolveCB : register( b6 )
 };
 
 #include "include/VisResolveTile.hlsl"
+
+static uint3 g_ResolveTri = 0u;      // the pixel's world vertices and their weights
+static float3 g_ResolveBary = 0.0;
+float4 ResolveFarField()
+{
+    return VisBary4( g_ResolveBary, LoadWorldFarField( g_ResolveTri.x ), LoadWorldFarField( g_ResolveTri.y ), LoadWorldFarField( g_ResolveTri.z ) );
+}
 
 struct WorldCommand
 {
@@ -80,14 +90,12 @@ float4 PSResolveWorld( VS_RESOLVE_OUT input MSAA_COVERAGE_OUT ) : SV_Target
     WorldRawVertex raw[3];
     float3 wpos[3];
     float3 hc[3];   // clip x, y, w
-    float clipZ[3];
     [unroll] for ( uint k = 0; k < 3; ++k )
     {
         raw[k] = LoadWorldRaw( c.tri[k] );
         wpos[k] = raw[k].pos + WorldWaveOffset( raw[k].pos, c.tri[k], MatDiffuseIndex, false );
         const float4 clip = mul( float4( wpos[k], 1.0 ), ViewProj );
         hc[k] = clip.xyw;
-        clipZ[k] = clip.z;
     }
 
     float3 b, bdx, bdy;
@@ -95,14 +103,17 @@ float4 PSResolveWorld( VS_RESOLVE_OUT input MSAA_COVERAGE_OUT ) : SV_Target
 
     VS_OUT i;
     const float w = b.x * hc[0].z + b.y * hc[1].z + b.z * hc[2].z;
-    i.clip = float4( input.pos.xy, ( b.x * clipZ[0] + b.y * clipZ[1] + b.z * clipZ[2] ) / w, w );
     i.uv = VisBary3( b, float3( raw[0].uv, 0 ), float3( raw[1].uv, 0 ), float3( raw[2].uv, 0 ) ).xy;
     i.col = VisBary4( b, raw[0].col, raw[1].col, raw[2].col );
     i.wpos = VisBary3( b, wpos[0], wpos[1], wpos[2] );
+    // z from the position: interpolating three clip z kept all three vertices in registers down to the light loop
+    i.clip = float4( input.pos.xy, mul( float4( i.wpos, 1.0 ), ViewProj ).z / w, w );
     i.wnrm = VisBary3( b, DecodeOctNormal( raw[0].nrm ), DecodeOctNormal( raw[1].nrm ), DecodeOctNormal( raw[2].nrm ) );
     i.wtan = VisBary4( b, DecodeTangent( raw[0].tan ), DecodeTangent( raw[1].tan ), DecodeTangent( raw[2].tan ) );
-    i.fogDist = dot( b, float3( distance( wpos[0], CamPosWS ), distance( wpos[1], CamPosWS ), distance( wpos[2], CamPosWS ) ) );
-    i.farField = VisBary4( b, LoadWorldFarField( c.tri[0] ), LoadWorldFarField( c.tri[1] ), LoadWorldFarField( c.tri[2] ) );
+    i.fogDist = distance( i.wpos, CamPosWS );   // per pixel; the vertex shader's is interpolated, which fog can't tell apart
+    g_ResolveTri = c.tri;
+    g_ResolveBary = b;
+    i.farField = 0.0;   // ResolveFarField
     i.pom = VisBary4( b, LoadWorldPom( c.tri[0] ), LoadWorldPom( c.tri[1] ), LoadWorldPom( c.tri[2] ) );
 
     SurfGrad g;
@@ -129,24 +140,24 @@ float4 PSResolveSnow( VS_RESOLVE_OUT input MSAA_COVERAGE_OUT ) : SV_Target
     MatNormalIndex = WorldOpaqueCount;   // SnowGridLoad4 reads the records through it
 
     float3 wpos[3], wnrm[3], hc[3];
-    float depth[3], light[3], clipZ[3];
+    float depth[3], light[3];
     [unroll] for ( uint k = 0; k < 3; ++k )
     {
         SnowGridVertex( v.y * 3u + k, wpos[k], wnrm[k], depth[k], light[k] );
         const float4 clip = mul( float4( wpos[k], 1.0 ), ViewProj );
         hc[k] = clip.xyw;
-        clipZ[k] = clip.z;
     }
     float3 b, bdx, bdy;
     VisBarycentrics( input.pos.xy, hc[0], hc[1], hc[2], b, bdx, bdy );
 
     VS_SNOW i;
     const float w = b.x * hc[0].z + b.y * hc[1].z + b.z * hc[2].z;
-    i.clip = float4( input.pos.xy, ( b.x * clipZ[0] + b.y * clipZ[1] + b.z * clipZ[2] ) / w, w );
     i.wpos = VisBary3( b, wpos[0], wpos[1], wpos[2] );
+    // z from the position: interpolating three clip z kept all three vertices in registers down to the light loop
+    i.clip = float4( input.pos.xy, mul( float4( i.wpos, 1.0 ), ViewProj ).z / w, w );
     i.wnrm = VisBary3( b, wnrm[0], wnrm[1], wnrm[2] );
     i.depth = dot( b, float3( depth[0], depth[1], depth[2] ) );
     i.light = dot( b, float3( light[0], light[1], light[2] ) );
-    i.fogDist = dot( b, float3( distance( wpos[0], CamPosWS ), distance( wpos[1], CamPosWS ), distance( wpos[2], CamPosWS ) ) );
+    i.fogDist = distance( i.wpos, CamPosWS );   // per pixel; the vertex shader's is interpolated, which fog can't tell apart
     return ShadeSnowField( i );
 }
