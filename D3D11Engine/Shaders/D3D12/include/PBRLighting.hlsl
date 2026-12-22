@@ -160,8 +160,8 @@ float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPo
 
     const bool hasDyn = dynSlot >= 0;
     float sh = 0.0;
-    // POINT_SHADOW_LITE (iGPU): the two opposite disk taps only. Each comparison tap already filters 2x2 texels,
-    // so the penumbra stays soft; point-shadow lookups are the largest share of the lit resolves indoors.
+    // POINT_SHADOW_LITE (iGPU, or low PointlightShadowQuality): the two opposite disk taps only. Each comparison tap
+    // already filters 2x2 texels, so the penumbra stays soft; these lookups dominate the lit resolves indoors.
 #if GPU_EXP_POINT_SHADOW == 3
     const int kTaps = 2;
     const bool lite = true;

@@ -30,6 +30,25 @@ static const float PLS_SHADOW_SOFTNESS_FAR = 0.03f;
 // normal-mapped normal can cause by tilting that plane.
 static const float PLS_RECEIVER_PLANE_MIN_SCALE = 0.5f;
 
+// 0 = low, 1 = medium, 2 = high (GothicRendererSettings::E_PointlightShadowQuality). Fewer taps take a tighter
+// disk, or the gaps between them show as stepped edges.
+#ifndef PLS_QUALITY
+#define PLS_QUALITY 2
+#endif
+#if PLS_QUALITY == 0
+static const int PLS_ARRAY_TAPS = 5;
+static const int PLS_CUBE_TAPS = 5;
+static const float PLS_ARRAY_DISK_SCALE = 0.6f;
+#elif PLS_QUALITY == 1
+static const int PLS_ARRAY_TAPS = 8;
+static const int PLS_CUBE_TAPS = 8;
+static const float PLS_ARRAY_DISK_SCALE = 0.8f;
+#else
+static const int PLS_ARRAY_TAPS = 16;
+static const int PLS_CUBE_TAPS = 8;
+static const float PLS_ARRAY_DISK_SCALE = 1.0f;
+#endif
+
 static const int PLS_SHADOW_BLUR_COUNT = 8;
 static const float2 PLS_SHADOW_BLUR_OFFSETS[PLS_SHADOW_BLUR_COUNT] = {
     float2( 0.076849f, -0.078216f),
@@ -43,7 +62,7 @@ static const float2 PLS_SHADOW_BLUR_OFFSETS[PLS_SHADOW_BLUR_COUNT] = {
 };
 
 // Denser disk for the tiled path, whose static tier covers more world space per texel (PLS_STATIC_TIER_COARSE).
-// The first PLS_SHADOW_PROBE_COUNT taps are the centre and one per quadrant; keep them first.
+// Ordered so that the first 5 (the probes, and all of low) and the first 8 (medium) each cover the disk.
 static const int PLS_SHADOW_PROBE_COUNT = 5;
 static const int PLS_SHADOW_BLUR_TIER_LOW_COUNT = 16;
 static const float2 PLS_SHADOW_BLUR_OFFSETS_TIER_LOW[PLS_SHADOW_BLUR_TIER_LOW_COUNT] = {
@@ -52,6 +71,9 @@ static const float2 PLS_SHADOW_BLUR_OFFSETS_TIER_LOW[PLS_SHADOW_BLUR_TIER_LOW_CO
     float2(-0.701456f, -0.712698f),
     float2(-0.398287f,  0.573813f),
     float2( 0.573813f,  0.398287f),
+    float2( 0.184238f,  0.982878f),
+    float2(-0.982878f, -0.184238f),
+    float2( 0.994522f,  0.104528f),
     float2(-0.165415f,  0.370808f),
     float2(-0.551062f, -0.407284f),
     float2( 0.449733f, -0.518174f),
@@ -59,9 +81,6 @@ static const float2 PLS_SHADOW_BLUR_OFFSETS_TIER_LOW[PLS_SHADOW_BLUR_TIER_LOW_CO
     float2(-0.840654f,  0.134261f),
     float2( 0.896791f,  0.038446f),
     float2(-0.258169f, -0.912648f),
-    float2( 0.184238f,  0.982878f),
-    float2(-0.982878f, -0.184238f),
-    float2( 0.994522f,  0.104528f),
     float2(-0.104528f,  0.994522f)
 };
 
@@ -225,7 +244,7 @@ float PLS_SampleShadowCube(
         right, up, sinA, cosA );
 
     float shd = 0;
-    [unroll] for ( int i = 0; i < PLS_SHADOW_BLUR_COUNT; i++ )
+    [unroll] for ( int i = 0; i < PLS_CUBE_TAPS; i++ )
     {
         float2 kernel = PLS_SHADOW_BLUR_OFFSETS[i];
         float2 rotatedKernel = float2( kernel.x * cosA - kernel.y * sinA, kernel.x * sinA + kernel.y * cosA );
@@ -235,7 +254,7 @@ float PLS_SampleShadowCube(
         shd += shadowCube.SampleCmpLevelZero( samplerState, perturbedDir, compareDepth - fixedBias );
     }
 
-    float finalShadow = shd / PLS_SHADOW_BLUR_COUNT;
+    float finalShadow = shd / PLS_CUBE_TAPS;
 
     // Shadow Distance Fading
     // Calculate how far we are through the light's actual range (0.0 to 1.0)
@@ -280,6 +299,7 @@ float PLS_SampleShadowCubeArray(
         toPixel, planeNd, dir, fixedBias, fixedBlurScale,
         right, up, sinA, cosA );
 
+    fixedBlurScale *= PLS_ARRAY_DISK_SCALE;
     const float dynBias = fixedBias / PLS_STATIC_TIER_COARSE;
     const float dynBlur = fixedBlurScale / PLS_STATIC_TIER_COARSE;
     const bool hasDyn = dynSlot >= 0;
@@ -308,14 +328,16 @@ float PLS_SampleShadowCubeArray(
 
     float finalShadow = shd / (float)PLS_SHADOW_PROBE_COUNT;
 
+#if PLS_QUALITY > 0
     // Probes that all agree are fully lit or fully occluded; only penumbra pixels pay for the whole disk.
     [branch]
     if ( finalShadow > 0.001f && finalShadow < 0.999f )
     {
-        [unroll] for ( int i = PLS_SHADOW_PROBE_COUNT; i < PLS_SHADOW_BLUR_TIER_LOW_COUNT; i++ )
+        [unroll] for ( int i = PLS_SHADOW_PROBE_COUNT; i < PLS_ARRAY_TAPS; i++ )
             PLS_ARRAY_TAP( i )
-        finalShadow = shd / (float)PLS_SHADOW_BLUR_TIER_LOW_COUNT;
+        finalShadow = shd / (float)PLS_ARRAY_TAPS;
     }
+#endif
 #undef PLS_ARRAY_TAP
 
     // Shadow Distance Fading

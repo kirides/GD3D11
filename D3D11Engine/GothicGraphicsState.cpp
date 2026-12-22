@@ -86,6 +86,7 @@ static void ApplyGraphicsPresets( GothicRendererSettings& s ) {
 
         s.EnableDynamicLighting = false;
         s.EnablePointlightShadows = GothicRendererSettings::EPointLightShadowMode::PLS_DISABLED;
+        s.PointlightShadowQuality = GothicRendererSettings::E_PointlightShadowQuality::PLSQ_LOW;
 
         s.AoMode = AOMode::AO_NONE;
 
@@ -114,6 +115,7 @@ static void ApplyGraphicsPresets( GothicRendererSettings& s ) {
 
         s.EnableDynamicLighting = true;
         s.EnablePointlightShadows = GothicRendererSettings::EPointLightShadowMode::PLS_STATIC_ONLY;
+        s.PointlightShadowQuality = GothicRendererSettings::E_PointlightShadowQuality::PLSQ_MEDIUM;
 
         s.AoMode = AOMode::AO_ASSAO;
         s.ApplyAssaoPreset( 0 );
@@ -143,6 +145,7 @@ static void ApplyGraphicsPresets( GothicRendererSettings& s ) {
 
         s.EnableDynamicLighting = true;
         s.EnablePointlightShadows = GothicRendererSettings::EPointLightShadowMode::PLS_UPDATE_DYNAMIC;
+        s.PointlightShadowQuality = GothicRendererSettings::E_PointlightShadowQuality::PLSQ_HIGH;
 
         s.AoMode = AOMode::AO_ASSAO;
         s.ApplyAssaoPreset( 1 );
@@ -172,6 +175,7 @@ static void ApplyGraphicsPresets( GothicRendererSettings& s ) {
 
         s.EnableDynamicLighting = true;
         s.EnablePointlightShadows = GothicRendererSettings::EPointLightShadowMode::PLS_UPDATE_DYNAMIC;
+        s.PointlightShadowQuality = GothicRendererSettings::E_PointlightShadowQuality::PLSQ_HIGH;
 
         s.AoMode = AOMode::AO_ASSAO;
         s.ApplyAssaoPreset( 1 );

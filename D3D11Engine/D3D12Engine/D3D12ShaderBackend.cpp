@@ -564,6 +564,7 @@ namespace {
     constexpr uint32_t kKeyTuning = 1u << 0, kKeyRtShadows = 1u << 1, kKeyOpaqueSsr = 1u << 2, kKeyWetness = 1u << 3;
     constexpr uint32_t kKeySnow = 1u << 4;
     constexpr uint32_t kKeyMetalRt = 1u << 5;   // ray-traced metal reflections; not tied to the tuning
+    constexpr uint32_t kKeyPointShadowLite = 1u << 6;   // PointlightShadowQuality low; not tied to the tuning
     // Bits 8..9: the SMAA preset (SmaaQuality 0..3), stored inverted so the default (ULTRA = 3) is 0 and the key of
     // the default settings stays what it was before the preset became a setting.
     constexpr uint32_t kKeySmaaShift = 8, kKeySmaaMask = 3u << kKeySmaaShift;
@@ -625,6 +626,7 @@ uint32_t D3D12ShaderBackend::SettingsKey( const GothicRendererSettings& s ) {
     const uint32_t smaa = 3u - static_cast<uint32_t>( std::clamp<int>( static_cast<int>( s.SmaaQuality ), 0, 3 ) );
     uint32_t key = smaa << kKeySmaaShift;
     if ( g_RayQuery && s.EnvMapping && s.MetalReflections == GothicRendererSettings::METAL_REFLECTIONS_RAY_TRACED ) key |= kKeyMetalRt;
+    if ( s.PointlightShadowQuality == GothicRendererSettings::PLSQ_LOW ) key |= kKeyPointShadowLite;
     // Feature bits only matter while the tuning is on: the desktop permutation never reads them.
     if ( !s.DebugSettings.FeatureSet.IntegratedGpuTuning ) return key;
     key |= kKeyTuning;
@@ -663,6 +665,7 @@ void D3D12ShaderBackend::AppendGlobalMacros( std::vector<D3D_SHADER_MACRO>& list
     const uint32_t key = t_Precompiling ? t_PrecompileKey : SettingsKey( s );
     if ( !t_Precompiling ) g_CompiledSettingsKey = key;
     list.push_back( { "IGPU_TUNING", ( key & kKeyTuning ) ? "1" : "0" } );
+    if ( key & kKeyPointShadowLite ) list.push_back( { "POINT_SHADOW_LITE", "1" } );
     // A ray query costs every pixel of the object shaders registers, so it is only compiled in while used
     if ( ( key & kKeyMetalRt ) && IsObjectShaderFile( fileName ) ) list.push_back( { "METAL_REFLECT_RT", "1" } );
     static const char* const sExp[] = { "0", "1", "2", "3", "4" };

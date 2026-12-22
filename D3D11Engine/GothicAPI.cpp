@@ -7083,6 +7083,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Shadows", "ShadowCascadePCFLimit", to_string_locale_independent( s.ShadowCascadePCFLimit ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Shadows", "ShadowFrustumCullingMode", to_string_locale_independent( static_cast<int>(s.ShadowFrustumCullingMode) ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Shadows", "PointlightShadows", to_string_locale_independent( s.EnablePointlightShadows ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Shadows", "PointlightShadowQuality", to_string_locale_independent( static_cast<int>( s.PointlightShadowQuality ) ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Shadows", "RayTracedSunShadows", to_string_locale_independent( (int)s.RayTracedSunShadows ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Shadows", "RayTracedSunShadowDistance", float_to_string( s.RayTracedSunShadowDistance, 0 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Shadows", "RayTracedPointShadows", to_string_locale_independent( (int)s.RayTracedPointShadows ).c_str(), ini.c_str() );
@@ -7330,6 +7331,9 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
                 static_cast<int>(ds.ShadowFilterMode), ini.c_str() ));
         s.ShadowMapSize = GetPrivateProfileIntA( "Shadows", "ShadowMapSize", ds.ShadowMapSize, ini.c_str() );
         s.EnablePointlightShadows = GothicRendererSettings::EPointLightShadowMode( GetPrivateProfileIntA( "Shadows", "PointlightShadows", GothicRendererSettings::EPointLightShadowMode::PLS_STATIC_ONLY, ini.c_str() ) );
+        s.PointlightShadowQuality = static_cast<GothicRendererSettings::E_PointlightShadowQuality>( std::clamp(
+            GetPrivateProfileSignedIntA( "Shadows", "PointlightShadowQuality", static_cast<int>( ds.PointlightShadowQuality ), ini ),
+            static_cast<int>( GothicRendererSettings::PLSQ_LOW ), static_cast<int>( GothicRendererSettings::PLSQ_HIGH ) ) );
         s.WorldShadowRangeScale = GetPrivateProfileFloatA( "Shadows", "WorldShadowRangeScale", ds.WorldShadowRangeScale, ini );
         auto rtShadows = []( int v ) {
             return static_cast<GothicRendererSettings::E_RayTracedShadows>( std::clamp( v, 0, 4 ) );

@@ -241,6 +241,7 @@ void Registry::RegisterAll( Registry& r ) {
 
     // Lights and shadows
     GDX_ENUM( EnablePointlightShadows, RS::PLS_DISABLED, RS::PLS_FULL );
+    GDX_ENUM( PointlightShadowQuality, RS::PLSQ_LOW, RS::PLSQ_HIGH ).ReloadD3D11( LS );   // D3D12 reloads by its settings key
     GDX_ENUM( RayTracedSunShadows, RS::RT_SHADOWS_OFF, RS::RT_SHADOWS_ULTRA );
     GDX_FLOAT( RayTracedSunShadowDistance ).Range( 0.0f, 1000000.0f );
     GDX_ENUM( RayTracedPointShadows, RS::RT_SHADOWS_OFF, RS::RT_SHADOWS_ULTRA );

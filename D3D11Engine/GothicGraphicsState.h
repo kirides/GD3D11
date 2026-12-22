@@ -615,6 +615,12 @@ struct GothicRendererSettings {
         PLS_FULL = 3,
         _PLS_NUM_SETTINGS
     };
+    /** Filter taps per point-light shadow lookup. D3D11: 5 / 8 / 16; D3D12/Vulkan: 2 on LOW, else 4. */
+    enum E_PointlightShadowQuality {
+        PLSQ_LOW = 0,
+        PLSQ_MEDIUM = 1,
+        PLSQ_HIGH = 2,
+    };
     /** D3D12 inline ray-traced shadows; the value is the rays per light per pixel, except SMOOTH. */
     enum E_RayTracedShadows {
         RT_SHADOWS_OFF    = 0,
@@ -1007,6 +1013,7 @@ struct GothicRendererSettings {
         HeroAffectsObjects = true;
         BacklitVegetation = true;
         EnablePointlightShadows = PLS_UPDATE_DYNAMIC;
+        PointlightShadowQuality = PLSQ_HIGH;
         RayTracedSunShadows = RT_SHADOWS_OFF;
         RayTracedSunShadowDistance = 8000.0f;
         RayTracedPointShadows = RT_SHADOWS_OFF;
@@ -1491,6 +1498,7 @@ struct GothicRendererSettings {
         before skips welding, tangents, optimizing and clustering. */
     bool WorldMeshCache;
     EPointLightShadowMode EnablePointlightShadows;
+    E_PointlightShadowQuality PointlightShadowQuality;
     E_RayTracedShadows RayTracedSunShadows;     // D3D12 with ray queries only; the CSM takes over past the distance
     float RayTracedSunShadowDistance;           // world units
     E_RayTracedShadows RayTracedPointShadows;   // D3D12 with ray queries only; replaces the shadow cubes

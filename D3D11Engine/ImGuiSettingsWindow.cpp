@@ -497,6 +497,19 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
         ComboRow( "Point Light Shadows", "##PointLightShadows", pointLightShadows,
             &settings.EnablePointlightShadows );
 
+        constexpr ListItem<GothicRendererSettings::E_PointlightShadowQuality> pointShadowQualities[] = {
+            { "Low", GothicRendererSettings::PLSQ_LOW, "Fastest. Shadow edges are harder and can look stepped." },
+            { "Medium", GothicRendererSettings::PLSQ_MEDIUM },
+            { "High", GothicRendererSettings::PLSQ_HIGH, "Softest shadow edges." },
+        };
+        ImGui::BeginDisabled( settings.EnablePointlightShadows == GothicRendererSettings::PLS_DISABLED );
+        ComboRow( "Point Light Shadow Quality", "##PointLightShadowQuality", pointShadowQualities, &settings.PointlightShadowQuality,
+            "How finely the edges of torch and lamp shadows are filtered. Lower it if rooms with many\n"
+            "lights are slow. On D3D12 and Vulkan, Medium and High are the same.\n"
+            "Changing this reloads shaders.",
+            [] { ReloadD3D11Shaders( ShaderCategory::LightsAndShadows ); } );
+        ImGui::EndDisabled();
+
         if ( Engine::GraphicsEngine->GetDeviceCapabilities().RayQuery ) {
             constexpr ListItem<GothicRendererSettings::E_RayTracedShadows> rtPoint[] = {
                 { "Off", GothicRendererSettings::RT_SHADOWS_OFF, "Shadow cubes." },

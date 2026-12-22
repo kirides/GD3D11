@@ -282,11 +282,17 @@ void ShaderRegistry::Build() {
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_DS_PointLight>( "PS_DS_PointLight.hlsl" )
         .with_category( ShaderCategory::LightsAndShadows ) );
 
+    ShaderInfo::MacroBuilder pointShadowMacroBuilder = [](std::vector<D3D_SHADER_MACRO>& list) {
+        const auto& s = Engine::GAPI->GetRendererState().RendererSettings;
+        list.push_back( {"PLS_QUALITY", sNums[std::clamp<size_t>(s.PointlightShadowQuality, 0, 2)]} );
+    };
+
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_DS_PointLightDynShadow>( "PS_DS_PointLightDynShadow.hlsl" )
+        .with_macros( pointShadowMacroBuilder )
         .with_category( ShaderCategory::LightsAndShadows ) );
 
     // Shadow macro builder shared by both atmospheric scattering shader variants
-    ShaderInfo::MacroBuilder shadowMacroBuilder = [](std::vector<D3D_SHADER_MACRO>& list) {
+    ShaderInfo::MacroBuilder shadowMacroBuilder = [pointShadowMacroBuilder](std::vector<D3D_SHADER_MACRO>& list) {
         const auto& s = Engine::GAPI->GetRendererState().RendererSettings;
         const bool isTaaEnabled = s.GetIsTAAEnabled();
 
@@ -311,6 +317,7 @@ void ShaderRegistry::Build() {
         list.push_back( {"PCSS_FILTER_TAPS_FAR",  isTaaEnabled ? "4" : "16"} );
         list.push_back( {"PCF_FILTER_TAPS_NEAR",  isTaaEnabled ? "8" : "16"} );
         list.push_back( {"PCF_FILTER_TAPS_FAR",   isTaaEnabled ? "4" : "8"} );
+        pointShadowMacroBuilder( list );
     };
 
     ShaderInfo::MacroBuilder normalmappingConfigurationBuilder = [](std::vector<D3D_SHADER_MACRO>& list) {
@@ -499,7 +506,9 @@ void ShaderRegistry::Build() {
         // CLUSTER_* constants, so there is nothing left to inject here.
         Shaders.push_back( ShaderInfo::make<CShaderID::CS_LightCulling>( "CS_LightCulling.hlsl" ));
 
-        Shaders.push_back( ShaderInfo::make<CShaderID::CS_TiledShading>( "CS_TiledShading.hlsl" ));
+        Shaders.push_back( ShaderInfo::make<CShaderID::CS_TiledShading>( "CS_TiledShading.hlsl" )
+            .with_macros( pointShadowMacroBuilder )
+            .with_category( ShaderCategory::LightsAndShadows ) );
 
         Shaders.push_back( ShaderInfo::make<CShaderID::CS_PFX_GodRayMask>( "CS_PFX_GodRayMask.hlsl" ));
 
