@@ -207,9 +207,11 @@ static void ApplyGraphicsPresets( GothicRendererSettings& s ) {
     if ( FeatureLevel10Compatibility ) {
         s.ApplyFeatureLevel10Downgrades();
     }
-    if ( Engine::GAPI ) Engine::GAPI->UpdateTextureMaxSize();
+    // SetDefault() also runs on temporary objects that only supply default values; those must not reload anything.
+    if ( !Engine::GAPI || &s != &Engine::GAPI->GetRendererState().RendererSettings ) return;
+    Engine::GAPI->UpdateTextureMaxSize();
     if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->ReloadShaders();
-    if ( Engine::GAPI ) Engine::GAPI->UpdateCompressBackBuffer();
+    Engine::GAPI->UpdateCompressBackBuffer();
 }
 
 void GothicRendererSettings::ApplyDeviceCapabilities( const GraphicsDeviceCapabilities& caps )

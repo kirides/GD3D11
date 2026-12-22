@@ -313,6 +313,11 @@ extern "C" void WINAPI SetCustomSkyWavelengths( float X, float Y, float Z ) {
 
 extern "C" void WINAPI LoadMenuSettings(char* menuSettingsFile) {
     Engine::GAPI->LoadMenuSettings( !menuSettingsFile ? MENU_SETTINGS_FILE : menuSettingsFile );
+    // The caller (Spacer) can't know what changed, so everything that depends on the settings is rebuilt.
+    if ( !Engine::GraphicsEngine ) return;
+    Engine::GAPI->UpdateTextureMaxSize();
+    Engine::GraphicsEngine->ReloadShaders();
+    Engine::GAPI->UpdateCompressBackBuffer();
 }
 
 extern "C" void WINAPI LoadCustomZENResources() {

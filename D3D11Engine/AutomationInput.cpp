@@ -522,6 +522,8 @@ namespace AutomationInput {
         std::string ApplyRuntimeSettings( bool reloadShaders ) {
             if ( !Toolbox::FileExists( kRuntimeSettingsIni ) ) return std::string( "ERR " ) + kRuntimeSettingsIni + " missing";
             auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+            const auto textureKeys = [&settings] { return std::pair( settings.textureMaxSize, settings.AllowNormalmaps ); };
+            const auto texturesBefore = textureKeys();
             Engine::GAPI->LoadMenuSettings( kRuntimeSettingsIni );
             Engine::GAPI->LoadRendererWorldSettings( settings, kRuntimeSettingsIni );
             ImGuiSettings::FixupSettings( settings );
@@ -529,7 +531,8 @@ namespace AutomationInput {
                 settings.ApplyDeviceCapabilities( Engine::GraphicsEngine->GetDeviceCapabilities() );
                 if ( reloadShaders ) Engine::GraphicsEngine->ReloadShaders();
             }
-            Engine::GAPI->UpdateTextureMaxSize();
+            // Reloads every texture, so only for the settings that need it, as in the menus.
+            if ( textureKeys() != texturesBefore ) Engine::GAPI->UpdateTextureMaxSize();
             return "OK";
         }
 
