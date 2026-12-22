@@ -42,7 +42,7 @@ VS_IN FetchWorldVertex( VS_ENTRY_IN e )
     return i;
 }
 // precise: see World.hlsl VS_OUT. wpos/wnrm/wtan/pom feed PomResolve (PSClip) and match World.hlsl's VS_OUT; PSShadowClip ignores them.
-struct VS_OUT { precise float4 clip : SV_POSITION; precise float2 uv : TEXCOORD0; precise float3 wpos : TEXCOORD1; precise float3 wnrm : TEXCOORD2; precise float4 wtan : TEXCOORD3; precise float4 pom : TEXCOORD4; WORLD_CMD_VARYING };
+struct VS_OUT { GD_INVARIANT precise float4 clip : SV_POSITION; precise float2 uv : TEXCOORD0; precise float3 wpos : TEXCOORD1; precise float3 wnrm : TEXCOORD2; precise float4 wtan : TEXCOORD3; precise float4 pom : TEXCOORD4; WORLD_CMD_VARYING };
 
 VS_OUT WorldDepthVS( VS_ENTRY_IN e, bool pom )
 {
@@ -105,7 +105,7 @@ void PSShadowClip( VS_OUT i )
 struct VS_GBUF_IN  { float3 pos : POSITION; float2 nrm : NORMAL; float2 uv : TEXCOORD0; uint vid : SV_VertexID; };
 struct VS_GBUF_OUT
 {
-    precise float4 clip : SV_POSITION;   // see World.hlsl VS_OUT
+    GD_INVARIANT precise float4 clip : SV_POSITION;   // see World.hlsl VS_OUT
     precise float2 uv       : TEXCOORD0;
     precise float3 wnrm     : TEXCOORD1;   // decoded world-space normal, interpolated as a plain vector
     float4 currClip : TEXCOORD2;

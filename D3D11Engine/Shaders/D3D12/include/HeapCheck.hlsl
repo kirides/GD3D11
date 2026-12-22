@@ -88,4 +88,12 @@ GdHeapBabNonUniform GdHeapBabNonUniformAt( uint i ) { GdHeapBabNonUniform r; r.S
 #define GD_HEAP_BAB_NONUNIFORM_T ByteAddressBuffer
 
 #endif
+// For a `precise` SV_POSITION that another pass must reproduce bit for bit (depth EQUAL). DXC's SPIR-V output does not
+// carry `precise` into called functions (DXC #8423), so Vulkan needs the Invariant decoration (18) as well.
+#if defined( __spirv__ ) && __SHADER_TARGET_STAGE != __SHADER_STAGE_PIXEL
+#define GD_INVARIANT [[vk::ext_decorate( 18 )]]
+#else
+#define GD_INVARIANT
+#endif
+
 #endif

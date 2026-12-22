@@ -107,7 +107,7 @@ VS_IN FetchWorldVertex( VS_ENTRY_IN e )
     return i;
 }
 // `precise` (here and in DepthPrepass.hlsl) keeps clip bit-identical to the prepass, which PSMainOpaque's EQUAL test needs.
-struct VS_OUT { precise float4 clip : SV_POSITION; precise float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; precise float3 wpos : TEXCOORD3; precise float3 wnrm : TEXCOORD4; precise float4 wtan : TEXCOORD5;
+struct VS_OUT { GD_INVARIANT precise float4 clip : SV_POSITION; precise float2 uv : TEXCOORD0; float4 col : TEXCOORD1; float fogDist : TEXCOORD2; precise float3 wpos : TEXCOORD3; precise float3 wnrm : TEXCOORD4; precise float4 wtan : TEXCOORD5;
                 float4 farField : TEXCOORD7;      // baked static-light irradiance, w = 1 when present
                 precise float4 pom : TEXCOORD8;           // x uvDensity, y borderFade (1 interior, 0 boundary), zw curvature kT, kB; zeros = no POM
                 WORLD_CMD_VARYING };      // WORLD_CMD_STREAM: the material, flat
@@ -402,7 +402,7 @@ float PSSnowHeight( VS_SNOW_HEIGHT i ) : SV_Target
     return i.light;
 }
 
-struct VS_SNOW { precise float4 clip : SV_POSITION; float3 wpos : TEXCOORD0; float3 wnrm : TEXCOORD1; float depth : TEXCOORD2;
+struct VS_SNOW { GD_INVARIANT precise float4 clip : SV_POSITION; float3 wpos : TEXCOORD0; float3 wnrm : TEXCOORD1; float depth : TEXCOORD2;
                  float light : TEXCOORD3; float fogDist : TEXCOORD4; };
 
 VS_SNOW VSSnowField( uint vid : SV_VertexID )

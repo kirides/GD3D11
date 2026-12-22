@@ -93,7 +93,7 @@ uint GrassInstanceId( VS_ENTRY_IN e ) { return e.iid; }
 // `clip` is `precise`: VSMain/VSDepth/VSDepthGBuf independently compute the same `mul(GrassWorldPos(...),
 // ViewProj)`, but nothing guarantees bit-identical FP rounding across separately-compiled entry points -
 // without `precise`, wind-swayed grass could fail the lit pass's GREATER_EQUAL depth test and get clipped.
-struct VS_OUT { precise float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float3 wpos : TEXCOORD1; float fogDist : TEXCOORD2; };
+struct VS_OUT { GD_INVARIANT precise float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float3 wpos : TEXCOORD1; float fogDist : TEXCOORD2; };
 
 // The instanced blade's swayed world position. Shared by every grass VS — the lit pass, the depth prepass and
 // the CSM caster — because a blade that lands at a different position in the prepass than in the color pass
@@ -188,7 +188,7 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
 // Same wind sway as VSMain (see the header comment there) so the shadow silhouette doesn't lag the swaying
 // blades — mirrors D3D11's VS_GrassInstancedShadow.hlsl. Reuses VS_IN/Grass.RootSig (b0 = the cascade's
 // view-proj instead of the camera's, b1 = the same GrassCB).
-struct VS_DEPTH_OUT { precise float4 clip : SV_POSITION; float2 uv : TEXCOORD0; };
+struct VS_DEPTH_OUT { GD_INVARIANT precise float4 clip : SV_POSITION; float2 uv : TEXCOORD0; };
 
 VS_DEPTH_OUT VSDepth( VS_ENTRY_IN e )
 {
@@ -219,7 +219,7 @@ void PSShadowClip( VS_DEPTH_OUT i )
 
 struct VS_DEPTH_GBUF_OUT
 {
-    precise float4 clip : SV_POSITION;   // see VS_OUT's `clip` for why this must be precise
+    GD_INVARIANT precise float4 clip : SV_POSITION;   // see VS_OUT's `clip` for why this must be precise
     float2 uv       : TEXCOORD0;
     float3 wpos     : TEXCOORD1;
     float4 currClip : TEXCOORD2;
