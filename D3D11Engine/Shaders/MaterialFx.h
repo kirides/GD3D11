@@ -42,25 +42,35 @@ struct MaterialFxTableEntry
 StructuredBuffer<uint> WorldWaveSources : register( t22 );
 StructuredBuffer<MaterialFxTableEntry> MaterialFxTable : register( t23 );
 
-float3 WorldWaveOffset( float3 positionWorld, uint vertexId, bool previous )
+/** The wave that moves a world vertex (MaterialWave's layout), 0 = none. */
+float4 WorldVertexWave( uint vertexId )
 {
-	float3 offset = float3( 0.0f, 0.0f, 0.0f );
+	float4 wave = MaterialWave;
 	[branch] if ( MaterialWave.x < 0.0f )
 	{
 		uint count, stride;
 		WorldWaveSources.GetDimensions( count, stride );
 		const uint i = vertexId >> 1;
 		const uint src = i < count ? ( WorldWaveSources[i] >> ( ( vertexId & 1u ) * 16u ) ) & 0xFFFFu : 0u;
-		[branch] if ( src != 0 )
+		wave = src != 0 ? MaterialFxTable[src].Wave : float4( 0.0f, 0.0f, 0.0f, 0.0f );
+	}
+	return wave;
+}
+
+/** This and last frame's world-space offset of a world vertex. The wave is a 32-term inverse FFT that the compiler
+    inlines at every call: one call in a loop keeps the shader small. Four copies are the suspected
+    cause of garbage in vFarField on Intel GPUs under Mesa ANV + DXVK. */
+void WorldWaveOffsets( float3 positionWorld, uint vertexId, out float3 current, out float3 previous )
+{
+	current = previous = float3( 0.0f, 0.0f, 0.0f );
+	const float4 wave = WorldVertexWave( vertexId );
+	[branch] if ( wave.x > 0.0f )
+	{
+		[loop] for ( uint frame = 0; frame < 2; frame++ )
 		{
-			const float4 wave = MaterialFxTable[src].Wave;
-			[branch] if ( wave.x > 0.0f )
-				offset = ZenGinMaterialWaveOffset( positionWorld, wave, previous ? MaterialWavePrevTimeMs : MaterialWaveTimeMs );
+			const float3 offset = ZenGinMaterialWaveOffset( positionWorld, wave, frame == 0 ? MaterialWaveTimeMs : MaterialWavePrevTimeMs );
+			if ( frame == 0 ) current = offset;
+			else previous = offset;
 		}
 	}
-	else
-	{
-		offset = MaterialWaveOffset( positionWorld, previous );
-	}
-	return offset;
 }

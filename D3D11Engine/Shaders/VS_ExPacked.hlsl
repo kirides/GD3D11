@@ -66,7 +66,9 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 
 	float3 positionWorld = mul(float4(Input.vPosition,1), cbInstance.M_World).xyz;
 	const float3 positionRest = positionWorld;
-	positionWorld += WorldWaveOffset(positionRest, Input.vertexId, false);
+	float3 waveOffset, wavePrevOffset;
+	WorldWaveOffsets(positionRest, Input.vertexId, waveOffset, wavePrevOffset);
+	positionWorld += waveOffset;
 
 	Output.vPosition = mul( float4(positionWorld,1), frame.M_ViewProj);
 	Output.vTexcoord2 = Input.vTex2;
@@ -82,10 +84,9 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	// Motion Vectors - use UNJITTERED matrices for correct velocity
 	Output.vCurrClipPos = mul(float4(positionWorld, 1.0), frame.M_UnjitteredViewProj);
 	// Static geometry: only the material waves move it
-	Output.vPrevClipPos = mul(float4(positionRest + WorldWaveOffset(positionRest, Input.vertexId, true), 1.0), frame.M_PrevViewProj);
+	Output.vPrevClipPos = mul(float4(positionRest + wavePrevOffset, 1.0), frame.M_PrevViewProj);
 
-	uint ffCount, ffStride;
-	FF_VertexIrradiance.GetDimensions( ffCount, ffStride );
-	Output.vFarField = ( ffCount > 1 && Input.vertexId < ffCount ) ? float4( FF_DecodeRGB9E5( FF_VertexIrradiance[Input.vertexId] ), 1.0f ) : 0.0f;
+	// Reads 0 while the bake is off (nothing bound); the lighting passes ignore it then
+	Output.vFarField = float4( FF_DecodeRGB9E5( FF_VertexIrradiance[Input.vertexId] ), 1.0f );
 	return Output;
 }
