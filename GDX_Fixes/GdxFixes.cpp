@@ -44,6 +44,10 @@ namespace {
     std::once_flag g_initOnce;
     std::atomic<int> g_activeCount{ 0 };
 
+    std::string IniComment( const FixDef& fix ) {
+        return std::string( "; " ) + fix.Description + ( fix.HasFast ? " (0, 1, 2/fast)\r\n" : " (0, 1)\r\n" );
+    }
+
     /** Writes [Fixes] with every fix's default and a comment line per fix when the ini is missing. */
     void WriteDefaultIni( const std::string& path ) {
         FILE* f = nullptr;
@@ -52,9 +56,29 @@ namespace {
                "after a change.\r\n[Fixes]\r\n", f );
         for ( const FixDef* fix : kFixes ) {
             if ( !fix ) continue;
-            fprintf( f, "; %s (%s)\r\n%s=%d\r\n", fix->Description, fix->HasFast ? "0, 1, 2/fast" : "0, 1",
-                fix->Id, fix->DefaultOn ? 1 : 0 );
+            fprintf( f, "%s%s=%d\r\n", IniComment( *fix ).c_str(), fix->Id, fix->DefaultOn ? 1 : 0 );
         }
+        fclose( f );
+    }
+
+    /** Adds a fix that is newer than the ini, with its default and the same comment line a new ini gets. */
+    void AddToIni( const std::string& path, const FixDef& fix ) {
+        const std::string entry = std::string( fix.Id ) + ( fix.DefaultOn ? "=1" : "=0" );
+        if ( !WritePrivateProfileStringA( "Fixes", fix.Id, fix.DefaultOn ? "1" : "0", path.c_str() ) ) return;
+
+        // The profile API can't write comments, so put it in front of the line it just wrote.
+        FILE* f = nullptr;
+        if ( fopen_s( &f, path.c_str(), "rb" ) != 0 || !f ) return;
+        std::string text;
+        char chunk[4096];
+        while ( const size_t n = fread( chunk, 1, sizeof( chunk ), f ) ) text.append( chunk, n );
+        const bool readAll = !ferror( f );
+        fclose( f );
+        const size_t line = text.find( "\n" + entry );
+        if ( !readAll || line == std::string::npos ) return;
+        text.insert( line + 1, IniComment( fix ) );
+        if ( fopen_s( &f, path.c_str(), "wb" ) != 0 || !f ) return;
+        fwrite( text.data(), 1, text.size(), f );
         fclose( f );
     }
 
@@ -119,9 +143,9 @@ namespace {
             const FixDef& fix = *kFixes[i];
             if ( !( fix.Games & game ) ) continue;   // nothing to do on this game: not listed
             int enabled = ReadIni( ini, fix.Id );
-            if ( enabled < 0 ) {   // a fix newer than the ini: add its default
+            if ( enabled == -1 ) {   // a fix newer than the ini: add its default
                 enabled = fix.DefaultOn ? 1 : 0;
-                WritePrivateProfileStringA( "Fixes", fix.Id, enabled ? "1" : "0", ini.c_str() );
+                AddToIni( ini, fix );
             }
             if ( enabled == -2 ) {
                 enabled = fix.DefaultOn ? 1 : 0;
