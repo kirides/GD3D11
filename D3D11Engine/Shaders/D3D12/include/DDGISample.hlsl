@@ -37,6 +37,12 @@ float3 DdgiOctDecode( float2 uv )
 }
 
 int3 DdgiStorage( int3 g, int3 counts ) { return ( g % counts + counts ) % counts; }
+// The same for box probe `local` in [0, counts): only `originStorage` = DdgiStorage( origin, counts ) divides, once and scalar
+int3 DdgiStorageLocal( int3 originStorage, int3 local, int3 counts )
+{
+    const int3 s = originStorage + local;
+    return select( s >= counts, s - counts, s );
+}
 
 // Atlas texel position of direction `oct` in stored probe s's tile
 float2 DdgiTileTexel( int3 s, int3 counts, float2 oct, uint interior, uint tile )
@@ -69,14 +75,15 @@ float3 DdgiSample( DdgiVolume vol, float3 wpos, float3 N, float3 V, float3 R, bo
     float4 sumR = 0.0;
     float3 sum = 0.0;
     float weightSum = 0.0;
+    const int3 originStorage = DdgiStorage( vol.origin, vol.counts );
 
-    [unroll]
+    // Rolled: unrolled, the 8 probes' overlapping fetches set the register peak of every lit shader.
+    [loop]
     for ( uint i = 0; i < 8u; ++i )
     {
         int3 offset = int3( i & 1u, ( i >> 1 ) & 1u, i >> 2 );
-        int3 g = vol.origin + base + offset;
-        int3 s = DdgiStorage( g, vol.counts );
-        float3 probePos = float3( g ) * vol.spacing;
+        int3 s = DdgiStorageLocal( originStorage, base + offset, vol.counts );
+        float3 probePos = float3( vol.origin + base + offset ) * vol.spacing;
 
         // Probes behind the surface count less; wrapped so a thin wall still gets some light
         float3 toProbe = probePos - wpos;
@@ -145,13 +152,13 @@ float4 DdgiFogSample( DdgiVolume vol, Texture2D<float4> irrTex, Texture2D<float2
     float3 alpha = saturate( rel - float3( base ) );
     float4 sum = 0.0;
     float weightSum = 0.0;
+    const int3 originStorage = DdgiStorage( vol.origin, vol.counts );
     FOG_PROBE_LOOP
     for ( uint i = 0; i < 8u; ++i )
     {
         int3 offset = int3( i & 1u, ( i >> 1 ) & 1u, i >> 2 );
-        int3 g = vol.origin + base + offset;
-        int3 s = DdgiStorage( g, vol.counts );
-        float3 probePos = float3( g ) * vol.spacing;
+        int3 s = DdgiStorageLocal( originStorage, base + offset, vol.counts );
+        float3 probePos = float3( vol.origin + base + offset ) * vol.spacing;
 
         float3 toProbe = probePos - wpos;
         float wrap = ( dot( toProbe * rsqrt( max( dot( toProbe, toProbe ), 1e-4 ) ), n ) + 1.0 ) * 0.5;
