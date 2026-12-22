@@ -72,6 +72,8 @@ namespace {
         float NeedKey = 0.0f;       // SeenKey when NeedLog2 was measured
         float SeenKey = -1.0f;      // squared distance of the latest request that knew it (-1 = none)
         uint32_t PlainFrame = 0;    // last request from a pass without mip feedback (0 = never)
+        uint32_t TrimFrom = 0;      // FullDim and target of the last trim: if FullDim stayed, the file has no such mip
+        uint32_t TrimTarget = 0;
         // Tiled full chain: the texture spans every mip up to the quality cap, the resident ones are mapped.
         uint32_t TileBase = 0;      // file mip of the texture's mip 0
         uint32_t ResDim = 0;        // larger side of the texture's mip 0
@@ -735,6 +737,7 @@ Result Request( zCTexture* tex, Resident& out ) {
         } else if ( e->Full && !e->FullQueued && !e->LowQueued
                     && ( e->ResDim ? std::min( TargetDim( *e ), e->ResDim ) : TargetDim( *e ) ) > e->FullDim ) {
             e->FullQueued = true;   // drawn larger than loaded: grow
+            e->TrimFrom = 0;
             Enqueue( e, JobKind::Full, TargetDim( *e ) );
         }
     }
@@ -950,7 +953,7 @@ void OnBeginFrame() {
             st.FeedbackActive ? "on" : "off", st.WithFeedback, st.FeedbackNow, st.UsedNow );
     }
 
-    // Over budget: first reload smaller the chains that are larger than they are drawn (a mip level or more), then
+    // Over budget: first reload smaller the chains that are larger than they are drawn or, hidden, would be, then
     // drop the least recently used full chains; their small mips stay.
     const uint64_t budget = static_cast<uint64_t>( std::max( 64, Settings().TextureStreamingBudgetMB ) ) * 1024 * 1024;
     uint64_t pendingSavings = 0;
@@ -958,9 +961,10 @@ void OnBeginFrame() {
         struct Trim { EntryPtr E; uint64_t Savings; };
         std::vector<Trim> trims;
         for ( auto& [name, e] : s_Entries ) {
-            if ( !e->Full || e->FullQueued || e->LowQueued || !HasRecentNeed( *e ) ) continue;
+            if ( !e->Full || e->FullQueued || e->LowQueued ) continue;
+            if ( e->Low && s_Frame - e->LastUsedFrame > kKeepFrames ) continue;   // not even requested: evicted below
             const uint32_t target = TargetDim( *e );
-            if ( target * 2 > e->FullDim ) continue;
+            if ( target * 2 > e->FullDim || ( e->TrimFrom == e->FullDim && target >= e->TrimTarget ) ) continue;
             const double ratio = static_cast<double>( target ) / e->FullDim;
             trims.push_back( { e, static_cast<uint64_t>( ( e->FullBytes + e->MapBytes ) * ( 1.0 - ratio * ratio ) ) } );
         }
@@ -968,6 +972,8 @@ void OnBeginFrame() {
         for ( const Trim& t : trims ) {
             if ( s_FullBytes - pendingSavings <= budget ) break;
             s_Trimmed.fetch_add( 1, std::memory_order_relaxed );
+            t.E->TrimFrom = t.E->FullDim;
+            t.E->TrimTarget = TargetDim( *t.E );
             if ( t.E->Full->IsTiled() ) {
                 SetTiledMip( *t.E, TiledMipFor( *t.E, TargetDim( *t.E ) ) );
                 if ( !t.E->Maps.Empty() ) {   // the mips are released already; a job shrinks the maps to match
