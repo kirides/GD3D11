@@ -180,8 +180,10 @@ void CSMain( uint3 groupID : SV_GroupID, uint3 threadID : SV_GroupThreadID, uint
 
             // Apply shadow if this light has a shadow cubemap and contribution is non-negligible.
             // [branch]: guards a real cube-shadow sample, so force a branch instead of flattening.
+            // In max mode a light that can't raise the running maximum even unshadowed needs no lookup.
+            const bool canContribute = !LimitLightIntensity || any( lighting * realShare > maxLighting );
             [branch]
-            if ( light.ShadowCubeIndex != 0 && any( lighting > 0.001f ) ) {
+            if ( light.ShadowCubeIndex != 0 && canContribute && any( lighting > 0.001f ) ) {
                 bool taaActive = JitterOffset.x != 0.0f || JitterOffset.y != 0.0f;
                 float shadow = PLS_SampleShadowCubeArray( TX_ShadowStaticCubeArray, TX_ShadowDynCubeArray, SS_Comp, wsPosition, wsNormal, light.PositionWorld, light.ShadowRange, light.ShadowCubeIndex, taaActive );
                 lighting *= shadow;

@@ -42,11 +42,16 @@ static const float2 PLS_SHADOW_BLUR_OFFSETS[PLS_SHADOW_BLUR_COUNT] = {
     float2(-0.258169f, -0.912648f)
 };
 
-// Denser ring for the static tier, whose texels cover more world space per tap - see PLS_STATIC_TIER_COARSE.
-// Same disk radius as the 8-tap ring above, just more taps across the tier's larger texels.
+// Denser disk for the tiled path, whose static tier covers more world space per texel (PLS_STATIC_TIER_COARSE).
+// The first PLS_SHADOW_PROBE_COUNT taps are the centre and one per quadrant; keep them first.
+static const int PLS_SHADOW_PROBE_COUNT = 5;
 static const int PLS_SHADOW_BLUR_TIER_LOW_COUNT = 16;
 static const float2 PLS_SHADOW_BLUR_OFFSETS_TIER_LOW[PLS_SHADOW_BLUR_TIER_LOW_COUNT] = {
     float2( 0.076849f, -0.078216f),
+    float2( 0.712698f, -0.701456f),
+    float2(-0.701456f, -0.712698f),
+    float2(-0.398287f,  0.573813f),
+    float2( 0.573813f,  0.398287f),
     float2(-0.165415f,  0.370808f),
     float2(-0.551062f, -0.407284f),
     float2( 0.449733f, -0.518174f),
@@ -54,12 +59,8 @@ static const float2 PLS_SHADOW_BLUR_OFFSETS_TIER_LOW[PLS_SHADOW_BLUR_TIER_LOW_CO
     float2(-0.840654f,  0.134261f),
     float2( 0.896791f,  0.038446f),
     float2(-0.258169f, -0.912648f),
-    float2( 0.573813f,  0.398287f),
-    float2(-0.398287f,  0.573813f),
     float2( 0.184238f,  0.982878f),
     float2(-0.982878f, -0.184238f),
-    float2( 0.712698f, -0.701456f),
-    float2(-0.701456f, -0.712698f),
     float2( 0.994522f,  0.104528f),
     float2(-0.104528f,  0.994522f)
 };
@@ -186,7 +187,7 @@ void PLS_PrepareShadowSampling(
 
 // Hyperbolic compare depth for one PCF tap: the receiver's own z in the cube face `tapDir` selects (so a wide
 // disk crossing a seam stays correct), lowered to the tangent-plane hit when nearer (so grazing receivers don't
-// self-shadow). Clamped at the near plane, inside which nothing was rasterized.
+// self-shadow). Clamped at the near plane, inside which nothing was rasterized. `tapDir` need not be normalized.
 float PLS_TapCompareDepth( float3 toPixel, float3 N, float planeNd, float3 tapDir, float lightRange )
 {
     float3 a = abs( tapDir );
@@ -228,7 +229,7 @@ float PLS_SampleShadowCube(
     {
         float2 kernel = PLS_SHADOW_BLUR_OFFSETS[i];
         float2 rotatedKernel = float2( kernel.x * cosA - kernel.y * sinA, kernel.x * sinA + kernel.y * cosA );
-        float3 perturbedDir = normalize( dir + (right * rotatedKernel.x + up * rotatedKernel.y) * fixedBlurScale );
+        float3 perturbedDir = dir + (right * rotatedKernel.x + up * rotatedKernel.y) * fixedBlurScale;
 
         float compareDepth = PLS_TapCompareDepth( toPixel, N, planeNd, perturbedDir, lightRange );
         shd += shadowCube.SampleCmpLevelZero( samplerState, perturbedDir, compareDepth - fixedBias );
@@ -283,27 +284,39 @@ float PLS_SampleShadowCubeArray(
     const float dynBlur = fixedBlurScale / PLS_STATIC_TIER_COARSE;
     const bool hasDyn = dynSlot >= 0;
 
-    float shd = 0;
-    [unroll] for ( int i = 0; i < PLS_SHADOW_BLUR_TIER_LOW_COUNT; i++ )
-    {
-        float2 kernel = PLS_SHADOW_BLUR_OFFSETS_TIER_LOW[i];
-        float2 rotatedKernel = float2( kernel.x * cosA - kernel.y * sinA, kernel.x * sinA + kernel.y * cosA );
-        float3 offset = right * rotatedKernel.x + up * rotatedKernel.y;
-
-        float3 perturbedDir = normalize( dir + offset * fixedBlurScale );
-        float s = staticCubeArray.SampleCmpLevelZero( samplerState, float4( perturbedDir, (float)staticSlot ),
-            PLS_TapCompareDepth( toPixel, N, planeNd, perturbedDir, lightRange ) - fixedBias );
-
-        if ( hasDyn )
-        {
-            float3 dynDir = normalize( dir + offset * dynBlur );
-            s = min( s, dynShadowCubeArray.SampleCmpLevelZero( samplerState, float4( dynDir, (float)dynSlot ),
-                PLS_TapCompareDepth( toPixel, N, planeNd, dynDir, lightRange ) - dynBias ) );
-        }
-        shd += s;
+    // One PCF tap of both tiers; needs the locals above.
+#define PLS_ARRAY_TAP( i ) \
+    { \
+        float2 kernel = PLS_SHADOW_BLUR_OFFSETS_TIER_LOW[i]; \
+        float3 offset = right * ( kernel.x * cosA - kernel.y * sinA ) + up * ( kernel.x * sinA + kernel.y * cosA ); \
+        float3 tapDir = dir + offset * fixedBlurScale; \
+        float s = staticCubeArray.SampleCmpLevelZero( samplerState, float4( tapDir, (float)staticSlot ), \
+            PLS_TapCompareDepth( toPixel, N, planeNd, tapDir, lightRange ) - fixedBias ); \
+        [branch] \
+        if ( hasDyn ) \
+        { \
+            float3 dynDir = dir + offset * dynBlur; \
+            s = min( s, dynShadowCubeArray.SampleCmpLevelZero( samplerState, float4( dynDir, (float)dynSlot ), \
+                PLS_TapCompareDepth( toPixel, N, planeNd, dynDir, lightRange ) - dynBias ) ); \
+        } \
+        shd += s; \
     }
 
-    float finalShadow = shd / (float)PLS_SHADOW_BLUR_TIER_LOW_COUNT;
+    float shd = 0;
+    [unroll] for ( int p = 0; p < PLS_SHADOW_PROBE_COUNT; p++ )
+        PLS_ARRAY_TAP( p )
+
+    float finalShadow = shd / (float)PLS_SHADOW_PROBE_COUNT;
+
+    // Probes that all agree are fully lit or fully occluded; only penumbra pixels pay for the whole disk.
+    [branch]
+    if ( finalShadow > 0.001f && finalShadow < 0.999f )
+    {
+        [unroll] for ( int i = PLS_SHADOW_PROBE_COUNT; i < PLS_SHADOW_BLUR_TIER_LOW_COUNT; i++ )
+            PLS_ARRAY_TAP( i )
+        finalShadow = shd / (float)PLS_SHADOW_BLUR_TIER_LOW_COUNT;
+    }
+#undef PLS_ARRAY_TAP
 
     // Shadow Distance Fading
     float distanceToLight = length(wsPosition - lightPosWorld);

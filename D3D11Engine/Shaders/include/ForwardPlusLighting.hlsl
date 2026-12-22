@@ -220,8 +220,10 @@ float3 FP_ComputePointLighting(
 
             // Don't fetch shadows if the light contribution is effectively zero. [branch]: this guards a real
             // cube-shadow sample, so forcing a branch instead of flattening avoids paying for it on every lane.
+            // In max mode a light that can't raise the running maximum even unshadowed needs no lookup.
+            const bool canContribute = !FP_LimitLightIntensity || any( saturate( lighting ) * realShare > maxLighting );
             [branch]
-            if ( light.ShadowCubeIndex != 0 && any(lighting > 0.001f) )
+            if ( light.ShadowCubeIndex != 0 && canContribute && any(lighting > 0.001f) )
             {
                 // SQ_FrameIndex is only ever incremented while camera jitter (TAA/FSR) is baked into the
                 // projection (see D3D11ShadowMap.cpp's FillSunCSMConstantBuffer) - same "is TAA active" signal
