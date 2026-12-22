@@ -31,7 +31,8 @@ public:
 
 private:
     Rhi::Device* m_Device;
-    std::mutex m_Mutex;
+    std::mutex m_Mutex;       // short: the render thread takes it too
+    std::mutex m_GrowMutex;   // loader threads only, held while a heap is created; taken before m_Mutex
     std::vector<Microsoft::WRL::ComPtr<Rhi::Heap>> m_Heaps;
     std::vector<std::vector<uint32_t>> m_Free;   // per heap, free tile indices
     std::atomic<uint32_t> m_HeapCount{ 0 };
