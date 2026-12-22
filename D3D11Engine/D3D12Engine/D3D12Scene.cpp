@@ -3580,6 +3580,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// Do any remaining dx12 stuff BEFORE setting PresentPending
 
 	m_PresentPending = true;
+	m_WorldImageReady = m_FrameOpen;   // the scene targets hold this frame's image until the next OnBeginFrame
     Engine::GAPI->GetRendererState().RendererInfo.RenderStage = RenderStage::STAGE_DRAW_UNKNOWN;
 
     // ...and back to native size for the 2D/UI phase, which draws onto the already-upscaled display target.

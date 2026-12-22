@@ -309,6 +309,9 @@ public:
     /** Returns the data of the backbuffer */
     void GetBackbufferData( bool thumbnail, byte** data, INT2& buffersize, int& pixelsize ) override;
 
+    void BeginOffFrameRender() override;
+    void EndOffFrameRender() override;
+
     /** Returns the line renderer object */
     BaseLineRenderer* GetLineRenderer() override;
 
@@ -914,6 +917,10 @@ private:
 
     /** If true, we will save a screenshot after the next frame */
     bool SaveScreenshotNextFrame;
+
+    bool m_FrameOpen = false;               // true between OnBeginFrame and OnEndFrame
+    bool m_OffFrame = false;                // a capture runs between two frames
+    bool m_WorldImageUpscaled = false;      // the finished HDR scene is in UpscaledHDRBuffer, not HDRBackBuffer
 
     bool m_flipWithTearing;
     bool m_swapchainflip;

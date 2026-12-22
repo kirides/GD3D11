@@ -42,6 +42,10 @@ namespace AutomationInput {
         volatile BYTE* g_Keys = nullptr;      // shared with the driver
         int g_WorldRenderDepth = 0;           // > 0 while zCWorld::Render is on the stack (WorldRenderScope)
         int g_PendingSaveLoad = -1;           // "loadsave N": slot to load at the next safe point, -1 = none
+        int g_PendingQuickSave = -1;          // "quicksave N ...": slot to write with thumbnail, -1 = none
+        int g_QuickSaveRequests = 0;          // backbuffer captures requested before that save, as mods do
+        bool g_QuickSaveBetweenFrames = false;
+        bool g_QuickSaveAfterMenu = false;    // between frames, after a frame without a world
         int g_PendingSaveWrite = -1;          // "savegame N": slot to write at the next safe point, -1 = none
         bool g_InSaveLoad = false;
         // Wall time between per-frame Ticks, for 'frametimes' (perf runs on any backend, GPU timers or not).
@@ -684,6 +688,23 @@ namespace AutomationInput {
                 g_PendingSaveLoad = slot;
                 return std::format( "OK queued slot {}", slot );
             }
+            if ( cmd == "quicksave" ) {
+                // A save the way a quicksave mod does it: REQUESTS backbuffer captures of its own (written to
+                // auto_capture_<i>.bmp), then the menu's save, which takes one more for the thumbnail. "frame" (default)
+                // runs inside the open frame after the UI, "between" between two frames, "menu" the same after a frame
+                // that drew no world, like the save menu.
+                // Overwrites the slot: only for test copies of a game folder.
+                int slot = -1, requests = 1;
+                char when[16] = "frame";
+                if ( sscanf_s( arg.c_str(), "%d %d %15s", &slot, &requests, when, static_cast<unsigned>( sizeof( when ) ) ) < 1 || slot < 0 )
+                    return "ERR usage: quicksave SLOT [REQUESTS] [frame|between|menu]";
+                if ( !oCGame::GetGame() ) return "ERR no game";
+                g_QuickSaveRequests = std::clamp( requests, 0, 16 );
+                g_QuickSaveAfterMenu = std::string_view( when ) == "menu";
+                g_QuickSaveBetweenFrames = g_QuickSaveAfterMenu || std::string_view( when ) == "between";
+                g_PendingQuickSave = slot;
+                return std::format( "OK queued slot {}", slot );
+            }
             if ( cmd == "savegame" ) {
                 // Save timing: writes the running game into that slot at the next safe point (as "loadsave").
                 // Overwrites the slot: only for test copies of a game folder.
@@ -830,6 +851,52 @@ namespace AutomationInput {
             reinterpret_cast<ReadSavegameFn>(GothicMemoryLocations::CGameManager::Read_Savegame)( gameMan, nullptr, slot );
         }
 
+        /** 32-bit top-down BMP beside auto_cmd.txt */
+        void WriteCapture( int index, const byte* pixels, INT2 size ) {
+            BITMAPFILEHEADER file = {};
+            BITMAPINFOHEADER info = {};
+            const DWORD bytes = static_cast<DWORD>( size.x ) * size.y * 4;
+            file.bfType = 0x4D42;
+            file.bfOffBits = sizeof( file ) + sizeof( info );
+            file.bfSize = file.bfOffBits + bytes;
+            info.biSize = sizeof( info );
+            info.biWidth = size.x;
+            info.biHeight = -size.y;
+            info.biPlanes = 1;
+            info.biBitCount = 32;
+            FILE* f = fopen( std::format( "{}auto_capture_{}.bmp", g_Dir, index ).c_str(), "wb" );
+            if ( !f ) return;
+            fwrite( &file, sizeof( file ), 1, f );
+            fwrite( &info, sizeof( info ), 1, f );
+            fwrite( pixels, 1, bytes, f );
+            fclose( f );
+        }
+
+        /** Serves the queued "quicksave"; the caller picked the point in the frame. */
+        void RunQuickSave() {
+            void* gameMan = *reinterpret_cast<void**>(GothicMemoryLocations::CGameManager::Global);
+            if ( g_PendingQuickSave < 0 || g_InSaveLoad || !gameMan || !oCGame::GetGame() || Engine::GAPI->IsInSavingLoadingState() ) return;
+            const int slot = g_PendingQuickSave;
+            g_PendingQuickSave = -1;
+            g_InSaveLoad = true;
+            if ( g_QuickSaveAfterMenu ) {
+                Engine::GraphicsEngine->OnBeginFrame();
+                Engine::GraphicsEngine->OnEndFrame();
+            }
+            for ( int i = 0; i < g_QuickSaveRequests; ++i ) {
+                byte* pixels = nullptr;
+                INT2 size( 0, 0 );
+                int pixelSize = 4;
+                Engine::GraphicsEngine->CaptureWorldImage( false, &pixels, size, pixelSize );
+                if ( pixels ) WriteCapture( i, pixels, size );
+                else Logging::Wrn( "Automation: quicksave capture {} failed", i );
+                delete[] pixels;
+            }
+            reinterpret_cast<ReadSavegameFn>(GothicMemoryLocations::CGameManager::Write_Savegame)( gameMan, nullptr, slot );
+            g_InSaveLoad = false;
+            Logging::Inf( "Automation: savegame slot {} written (quicksave)", slot );
+        }
+
         void __fastcall HookedLoadGame( void* game, void* edx, int slot, const zSTRING& world ) {
             const int load = g_LoadSaveSlot;
             g_LoadSaveSlot = -1;  // once: later loads (a level change, a load from the menu) are the game's own
@@ -886,6 +953,7 @@ namespace AutomationInput {
             g_InSaveLoad = false;
             Logging::Inf( "Automation: savegame slot {} loaded (loadsave)", slot );
         }
+        if ( force && g_QuickSaveBetweenFrames && g_WorldRenderDepth == 0 ) RunQuickSave();
         // A queued "savegame": same safe point. Times the write (with -GLOADPROFILE also its call stacks).
         if ( force && g_PendingSaveWrite >= 0 && !g_InSaveLoad && g_WorldRenderDepth == 0
             && oCGame::GetGame() && !Engine::GAPI->IsInSavingLoadingState() ) {
@@ -1036,6 +1104,12 @@ namespace AutomationInput {
             g_OrigLoadGame = reinterpret_cast<LoadGameFn>(GothicMemoryLocations::oCGame::LoadGame);
             DetourAttachTyped( &g_OrigLoadGame, HookedLoadGame );
         }
+#endif
+    }
+
+    void BeforeEndFrame() {
+#ifdef AUTOMATION_HAS_BEAM
+        if ( g_PendingQuickSave >= 0 && !g_QuickSaveBetweenFrames ) RunQuickSave();
 #endif
     }
 

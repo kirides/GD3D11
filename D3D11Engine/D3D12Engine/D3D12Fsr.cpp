@@ -873,9 +873,10 @@ void D3D12GraphicsEngine::TransitionFsrOutput( D3D12_RESOURCE_STATES before, D3D
 
 
 /** The texture the tonemap resolve (and GetBackbufferData's re-tonemap) samples: the display-res FSR output
-    when an upscaler ran this frame, else the render-res scene colour. */
+    when an upscaler ran this frame, else the render-res scene colour. Late FSR 1 writes its own LDR output instead,
+    which must not be tonemapped again. */
 UINT D3D12GraphicsEngine::GetTonemapSourceSrvSlot() const {
-    if ( m_FsrRanThisFrame && m_FsrOutputSrvSlot != UINT_MAX ) return m_FsrOutputSrvSlot;
+    if ( m_FsrRanThisFrame && !m_Fsr1LateCtx && m_FsrOutputSrvSlot != UINT_MAX ) return m_FsrOutputSrvSlot;
     return m_SceneColorSrvSlot;
 }
 

@@ -801,20 +801,11 @@ HRESULT MyDirectDrawSurface7::Lock( LPRECT lpDestRect, LPDDSURFACEDESC2 lpDDSurf
         extern bool CreatingThumbnail;
 
         // Assume 32-bit
-        // GetBackbufferData leaves these alone when the capture fails (and the base engine has no capture at all)
+        // The capture leaves these alone when it fails (and the base engine has no capture at all)
         byte* data = nullptr;
         INT2 buffersize = INT2( 0, 0 );
         int pixelSize = 4;
-        Engine::GraphicsEngine->BeginOffFrameRender();
-        Engine::GraphicsEngine->ResetPresentPending();
-        Engine::GraphicsEngine->FlushUI2D();
-        {
-            ZenGinVobToggleScope vobToggles;
-            Engine::GraphicsEngine->OnStartWorldRendering();
-        }
-        Engine::GraphicsEngine->GetBackbufferData( CreatingThumbnail, &data, buffersize, pixelSize );
-        Engine::GraphicsEngine->ResetPresentPending();
-        Engine::GraphicsEngine->EndOffFrameRender();
+        Engine::GraphicsEngine->CaptureWorldImage( CreatingThumbnail, &data, buffersize, pixelSize );
         if ( !data ) {
             // Failed capture: hand Gothic a black image of the size it asked for instead of no pixels
             if ( buffersize.x <= 0 || buffersize.y <= 0 ) buffersize = INT2( 256, 256 );

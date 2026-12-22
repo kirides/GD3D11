@@ -1656,6 +1656,7 @@ bool D3D12GraphicsEngine::CreateSceneColorTarget( INT2 size ) {
 	// sized → (re)created here on init and every resize (RTV heap + SRV slot persist; only the resource + views
 	// are rebuilt). DEFAULT-heap GPU memory (64bpp, or 32 when CompressBackBuffer picked R11G11B10 at init),
 	// so it barely touches the 32-bit CPU address space.
+	m_WorldImageReady = false;
 	if ( size.x <= 0 || size.y <= 0 ) return false;
 	Rhi::Device* device = m_Rhi.Get();
 	if ( !device || !m_RtvHeap ) return false;
@@ -1879,7 +1880,7 @@ void D3D12GraphicsEngine::FinishDisplayChain( D3D12CmdList& cmdList ) {
 }
 
 
-void D3D12GraphicsEngine::ResolveSceneToBackBuffer() {
+void D3D12GraphicsEngine::ResolveSceneToBackBuffer( bool displayChain ) {
 	// Tonemap the finished HDR scene onto the display target, then leave it bound so the 2D UI (drawn after
 	// OnStartWorldRendering) composites on top. If HDR is unavailable, no-op (nothing to show).
 	if ( !m_SceneColor || !m_Pipelines.Tonemap.PSO || !m_Pipelines.Tonemap.RootSig || !m_CmdList ) return;
@@ -1895,7 +1896,7 @@ void D3D12GraphicsEngine::ResolveSceneToBackBuffer() {
 	}
 
 	// Decides whether this lands in the real display target or opens the display chain in scratch 0.
-	PlanDisplayChain();
+	if ( displayChain ) PlanDisplayChain();
 
 	D3D12_CPU_DESCRIPTOR_HANDLE rtv = GetDisplayRtv();
 	m_CmdList->OMSetRenderTargets( 1, &rtv, FALSE, nullptr );   // no depth for the fullscreen resolve
@@ -2477,6 +2478,10 @@ bool D3D12GraphicsEngine::SetEditorHighlight( const EditorHighlight& highlight )
 
 XRESULT D3D12GraphicsEngine::OnBeginFrame() {
     if ( !m_SwapChainReady ) return XR_SUCCESS;
+    // A quicksave from inside the frame: the save's progress screen begins its own. Keep drawing into the open one,
+    // whose allocator can't be reset while its list records.
+    if ( m_FrameOpen ) return XR_SUCCESS;
+    m_WorldImageReady = false;
     m_VertexPullWorld = false;   // re-latched in OnStartWorldRendering; a frame without a world skips the world-family passes
     m_WorldTessActive = false;
 
@@ -2800,6 +2805,8 @@ XRESULT D3D12GraphicsEngine::OnEndFrame() {
 void D3D12GraphicsEngine::BeginOffFrameRender() {
     if ( !m_SwapChainReady || m_FrameOpen ) return;
     m_OffFrame = SUCCEEDED( OpenFrame() ) && m_FrameOpen;
+    // No world pass will run for this capture, but EndOffFrameRender presents: put the image back on the cleared target.
+    if ( m_OffFrame && m_WorldImageReady ) ResolveSceneToBackBuffer( false );
 }
 
 void D3D12GraphicsEngine::EndOffFrameRender() {
@@ -3705,9 +3712,8 @@ void D3D12GraphicsEngine::RestoreFrameRenderTarget() {
 }
 
 
-/** Returns the data of the backbuffer (savegame thumbnail / screenshot). See D3D11GraphicsEngine's
-    counterpart for the calling convention: MyDirectDrawSurface7::Lock calls OnStartWorldRendering() right
-    before this to force a fresh world render, then reads *data as a top-down 32bpp BGRA8 buffer. */
+/** Returns the frame's world image (savegame thumbnail / screenshot) as a top-down 32bpp BGRA8 buffer: a second
+    tonemap of the scene targets, which the 2D UI never touches. CaptureWorldImage made sure they are filled. */
 void D3D12GraphicsEngine::GetBackbufferData( bool thumbnail, byte** data, INT2& buffersize, int& pixelsize ) {
     *data = nullptr;
     pixelsize = 4;
@@ -3721,8 +3727,7 @@ void D3D12GraphicsEngine::GetBackbufferData( bool thumbnail, byte** data, INT2& 
 
     Rhi::Device* device = m_Rhi.Get();
 
-    // The world + tonemap-resolve commands recorded by the OnStartWorldRendering() call the caller just
-    // made are still sitting unexecuted in m_CmdList — nothing has actually landed on the GPU yet. Flush
+    // This frame's world + tonemap-resolve commands may still sit unexecuted in m_CmdList. Flush
     // + block (D3D12 has no immediate-context Flush() like D3D11's GetContext()->Flush()), then keep
     // recording afterwards so the rest of this frame's 2D UI + Present continue on the same list.
     FlushCommandListSync();

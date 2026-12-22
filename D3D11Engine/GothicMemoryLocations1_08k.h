@@ -27,6 +27,7 @@ struct GothicMemoryLocations {
     struct CGameManager {
         static const unsigned int Global = 0x0085E9E4;         // CGameManager* gameMan
         static const unsigned int Read_Savegame = 0x00428B50;  // void __thiscall (int slot), the menu's load path
+        static const unsigned int Write_Savegame = 0x00428790; // void __thiscall (int slot), the menu's save path
 
         // CALL sysEvent inside CGameManager::Run()'s ingame do-while loop - the single
         // funnel point every loop iteration passes through (verified via Ghidra against

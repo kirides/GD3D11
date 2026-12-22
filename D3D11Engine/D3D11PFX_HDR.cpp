@@ -39,7 +39,7 @@ D3D11PFX_HDR::~D3D11PFX_HDR() {
 }
 
 /** Draws this effect to the given buffer */
-XRESULT D3D11PFX_HDR::Render( ID3D11RenderTargetView* output, ID3D11ShaderResourceView* backbuffer, INT2 resolution ) {
+XRESULT D3D11PFX_HDR::Render( ID3D11RenderTargetView* output, ID3D11ShaderResourceView* backbuffer, INT2 resolution, bool adaptLuminance ) {
 	D3D11GraphicsEngine* engine = reinterpret_cast<D3D11GraphicsEngine*>(Engine::GraphicsEngine);
     engine->SetDefaultStates();
 	Engine::GAPI->GetRendererState().BlendState.BlendEnabled = false;
@@ -51,7 +51,7 @@ XRESULT D3D11PFX_HDR::Render( ID3D11RenderTargetView* output, ID3D11ShaderResour
 	Microsoft::WRL::ComPtr<ID3D11DepthStencilView> oldDSV;
 	engine->GetContext()->OMGetRenderTargets( 1, oldRTV.GetAddressOf(), oldDSV.GetAddressOf() );
 
-	RenderToTextureBuffer* lum = CalcLuminance( backbuffer );
+	RenderToTextureBuffer* lum = adaptLuminance ? CalcLuminance( backbuffer ) : LastLuminance();
 
     auto tempBufferDs4_1 = FxRenderer->GetTexturePool()->Acquire(
         TexturePool::Description{ resolution.x / 4, resolution.y / 4, DXGI_FORMAT_PFX_DOWNSAMPLED } );
@@ -87,6 +87,15 @@ XRESULT D3D11PFX_HDR::Render( ID3D11RenderTargetView* output, ID3D11ShaderResour
 	engine->GetContext()->OMSetRenderTargets( 1, oldRTV.GetAddressOf(), oldDSV.Get() );
 
 	return XR_SUCCESS;
+}
+
+RenderToTextureBuffer* D3D11PFX_HDR::LastLuminance() const {
+	// ActiveLumBuffer already points at the next slot; see CalcLuminance's rotation.
+	switch ( ActiveLumBuffer ) {
+	case 1: return LumBuffer1;
+	case 2: return LumBuffer3;
+	default: return LumBuffer2;
+	}
 }
 
 /** Blurs the backbuffer and puts the result into TempBufferDS4_2*/

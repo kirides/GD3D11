@@ -19,6 +19,22 @@ BaseGraphicsEngine::~BaseGraphicsEngine() = default;
 
 void BaseGraphicsEngine::FlushUI2D() { m_UIRenderer2D->Flush(); }
 
+void BaseGraphicsEngine::CaptureWorldImage( bool thumbnail, byte** data, INT2& buffersize, int& pixelsize ) {
+    BeginOffFrameRender();
+    FlushUI2D();
+    const bool reused = m_WorldImageReady;
+    if ( !reused ) {
+        // PresentPending stays set afterwards: in an open frame this was the frame's world render.
+        ResetPresentPending();
+        ZenGinVobToggleScope vobToggles;
+        OnStartWorldRendering();
+    }
+    GetBackbufferData( thumbnail, data, buffersize, pixelsize );
+    EndOffFrameRender();
+    Logging::Inf( "World image captured for the game: {}x{}, {}.", buffersize.x, buffersize.y,
+        reused ? "from the frame already drawn" : "world drawn for it" );
+}
+
 void BaseGraphicsEngine::DrawUI2D( std::span<const UIVertex2D>, std::span<const UIBatch2D>, const UIItemFrame& ) {}
 
 XRESULT BaseGraphicsEngine::DrawSkeletalMesh( SkeletalVobInfo*, const std::span<XMFLOAT4X4>, float4, const XMFLOAT4X4&, float ) { return XR_SUCCESS; }

@@ -338,8 +338,7 @@ public:
     virtual void OnResetBackBuffer() {}
 
     /** Clears the "waiting for a present" guard, so the next OnStartWorldRendering actually draws
-        the world instead of early-outing. Needed by the backbuffer-readback path (savegame
-        thumbnails/screenshots), which renders a frame on demand outside the normal present cycle. */
+        the world instead of early-outing. CaptureWorldImage needs it when this frame's image is gone. */
     virtual void ResetPresentPending() {}
 
     /** Sets the active pixel shader object */
@@ -382,11 +381,17 @@ public:
     virtual INT2 GetResolution() { return INT2( 0, 0 ); }
     virtual INT2 GetBackbufferResolution() { return GetResolution(); }
 
-    /** Brackets a world render made outside Begin/EndFrame (savegame thumbnail); backends with a closed frame open one. */
+    /** The picture Gothic or a mod asks for when it locks the backbuffer (savegame thumbnail, screenshot): the
+        finished 3D frame without Gothic's 2D UI and ImGui, read back synchronously. The world is drawn at most once
+        per frame: every request after that reads the scene targets again. *data is new[]'d top-down BGRA8, or null
+        when the capture failed. */
+    void CaptureWorldImage( bool thumbnail, byte** data, INT2& buffersize, int& pixelsize );
+
+    /** Brackets a capture made outside Begin/EndFrame; no-ops while a frame is open. */
     virtual void BeginOffFrameRender() {}
     virtual void EndOffFrameRender() {}
 
-    /** Returns the data of the backbuffer */
+    /** Resolves the scene targets into a CPU image; see CaptureWorldImage. */
     virtual void GetBackbufferData( bool thumbnail, byte** data, INT2& buffersize, int& pixelsize ) {}
 
     /** Draws a fullscreenquad, copying the given texture to the viewport */
@@ -568,6 +573,10 @@ protected:
     float m_CustomFontMultiplier = 1.0f;
 
     std::unique_ptr<UIRenderer2D> m_UIRenderer2D;
+
+    /** The scene targets hold the finished world image of the last frame begun. Backends set it at the end of a world
+        render and clear it in OnBeginFrame and when they recreate those targets. */
+    bool m_WorldImageReady = false;
     int m_UI2DScopeDepth = 0;
 
     HWND m_OutputWindow = nullptr;

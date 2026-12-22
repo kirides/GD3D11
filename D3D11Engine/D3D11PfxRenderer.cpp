@@ -99,8 +99,8 @@ XRESULT D3D11PfxRenderer::RenderBloom(ID3D11RenderTargetView* output, ID3D11Shad
 }
 
 /** Renders the HDR-Effect */
-XRESULT D3D11PfxRenderer::RenderHDR( ID3D11RenderTargetView* output, ID3D11ShaderResourceView* backbuffer, INT2 resolution ) {
-    return FX_HDR->Render( output, backbuffer, resolution );
+XRESULT D3D11PfxRenderer::RenderHDR( ID3D11RenderTargetView* output, ID3D11ShaderResourceView* backbuffer, INT2 resolution, bool adaptLuminance ) {
+    return FX_HDR->Render( output, backbuffer, resolution, adaptLuminance );
 }
 
 /** Renders the SMAA-Effect */

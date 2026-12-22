@@ -1161,6 +1161,7 @@ XRESULT D3D11GraphicsEngine::RecreateBuffers() {
         return XR_SUCCESS;
     }
     lastRoundedTextureResolution = roundedTextureResolution;
+    m_WorldImageReady = false;
     
     // Create PFX-Renderer
     if ( !PfxRenderer ) PfxRenderer = std::make_unique<D3D11PfxRenderer>();
@@ -1604,6 +1605,8 @@ static const char* beginFrameEventName = "Frame";
 
 /** Called when the game wants to render a new frame */
 XRESULT D3D11GraphicsEngine::OnBeginFrame() {
+    m_FrameOpen = true;
+    m_WorldImageReady = false;
     auto& rendererState = Engine::GAPI->GetRendererState();
     static WindowModes lastWindowMode = ImGuiShim::InterpretWindowMode(rendererState.RendererSettings);
     WindowModes currentWindowMode = (WindowModes)rendererState.RendererSettings.ChangeWindowPreset;
@@ -1763,6 +1766,7 @@ XRESULT D3D11GraphicsEngine::OnEndFrame() {
     renderInfo.RenderStage = STAGE_DRAW_PRESENT;
     FlushUI2D();
     Present();
+    m_FrameOpen = false;
 
     RenderedVobs.clear();
     GetPfxRenderer()->OnEndFrame();
@@ -4941,6 +4945,8 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
 
         // Store view-projection matrix only after the rendergraph, or else parts after geometry have wrong motion vectors
         StorePrevViewProjMatrix();
+        m_WorldImageUpscaled = sceneIsUpscaled;
+        m_WorldImageReady = true;
         
         GetContext()->ClearDepthStencilView( DepthStencilBuffer->GetDepthStencilView().Get(), D3D11_CLEAR_DEPTH, 0, 0 );
         GetContext()->ClearDepthStencilView( m_SwapchainDepthStencilBuffer->GetDepthStencilView().Get(), D3D11_CLEAR_DEPTH, 0, 0 );
@@ -8868,7 +8874,18 @@ void D3D11GraphicsEngine::DrawVobSingle( SkeletalVobInfo* vob, zCCamera& camera 
     GetContext()->PSSetSamplers( 0, 1, ClampSamplerState.GetAddressOf() );
 }
 
-/** Returns the data of the backbuffer */
+void D3D11GraphicsEngine::BeginOffFrameRender() {
+    m_OffFrame = !m_FrameOpen;
+}
+
+void D3D11GraphicsEngine::EndOffFrameRender() {
+    // Nothing presents this render, so the next frame must still draw its own world.
+    if ( m_OffFrame ) PresentPending = false;
+    m_OffFrame = false;
+}
+
+/** Resolves the frame's HDR scene (never touched by the 2D UI) into a CPU image. May run in the middle of Gothic's
+    2D phase, so everything it binds or changes is put back. */
 void D3D11GraphicsEngine::GetBackbufferData( bool thumbnail, byte** data, INT2& buffersize, int& pixelsize ) {
     if ( thumbnail ) {
         buffersize = INT2( 256, 256 );
@@ -8877,8 +8894,32 @@ void D3D11GraphicsEngine::GetBackbufferData( bool thumbnail, byte** data, INT2& 
     }
     byte* d = new byte[buffersize.x * buffersize.y * 4];
 
-    // Copy HDR scene to backbuffer
+    GothicRendererState& rs = Engine::GAPI->GetRendererState();
+    const GothicBlendStateInfo savedBlend = rs.BlendState;
+    const GothicDepthBufferStateInfo savedDepth = rs.DepthState;
+    const GothicRasterizerStateInfo savedRaster = rs.RasterizerState;
+    const auto savedVS = ActiveVS;
+    const auto savedPS = ActivePS;
+    wrl::ComPtr<ID3D11SamplerState> savedSampler;
+    GetContext()->PSGetSamplers( 0, 1, savedSampler.GetAddressOf() );
+    ID3D11ShaderResourceView* savedSrvs[3] = {};
+    GetContext()->PSGetShaderResources( 0, 3, savedSrvs );
+
+    RenderToTextureBuffer* scene = m_WorldImageUpscaled ? UpscaledHDRBuffer.get() : HDRBackBuffer.get();
+    GetContext()->PSSetSamplers( 0, 1, LinearSamplerState.GetAddressOf() );
+
+    // The same tonemap the frame went through, with the exposure it already settled on
+    TextureHandle tonemapped;
+    if ( rs.RendererSettings.EnableHDR ) {
+        tonemapped = PfxRenderer->GetBackbufferTempBuffer();
+        if ( tonemapped ) {
+            PfxRenderer->RenderHDR( tonemapped->GetRenderTargetView().Get(), scene->GetShaderResView().Get(), GetBackbufferResolution(), false );
+            scene = tonemapped.get();
+        }
+    }
+
     SetDefaultStates();
+    UpdateRenderStates();
 
     SetActivePixelShader( PShaderID::PS_PFX_GammaCorrectInv );
     ActivePS->Apply();
@@ -8892,7 +8933,25 @@ void D3D11GraphicsEngine::GetBackbufferData( bool thumbnail, byte** data, INT2& 
     HRESULT hr;
     auto rt = std::make_unique<RenderToTextureBuffer>(
         GetDevice().Get(), buffersize.x, buffersize.y, DXGI_FORMAT_ENGINE_SWAPCHAIN  );
-    PfxRenderer->CopyTextureToRTV( HDRBackBuffer->GetShaderResView(), rt->GetRenderTargetView(), buffersize, true );
+    PfxRenderer->CopyTextureToRTV( scene->GetShaderResView(), rt->GetRenderTargetView(), buffersize, true );
+
+    rs.BlendState = savedBlend;
+    rs.BlendState.SetDirty();
+    rs.DepthState = savedDepth;
+    rs.DepthState.SetDirty();
+    rs.RasterizerState = savedRaster;
+    rs.RasterizerState.SetDirty();
+    UpdateRenderStates();
+    ActiveVS = savedVS;
+    ActivePS = savedPS;
+    if ( ActiveVS ) ActiveVS->Apply();
+    if ( ActivePS ) ActivePS->Apply();
+    GetContext()->PSSetSamplers( 0, 1, savedSampler.GetAddressOf() );
+    GetContext()->PSSetShaderResources( 0, 3, savedSrvs );
+    for ( ID3D11ShaderResourceView* srv : savedSrvs ) {
+        if ( srv ) srv->Release();
+    }
+
     GetContext()->Flush();
 
     D3D11_TEXTURE2D_DESC texDesc;
