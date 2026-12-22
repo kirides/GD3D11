@@ -483,11 +483,21 @@ bool D3D12GraphicsEngine::LoadSmaaTextures() {
 
 
 bool D3D12GraphicsEngine::CreateLdrCopyResource( INT2 size ) {
-	// (Re)builds both LDR display-chain scratches; readiness is all-or-nothing, since two enabled chain passes
-	// already need both slots. SRV heap slots are allocated ONCE and re-pointed at the fresh resources on
-	// resize (like the bloom pyramid / m_SceneColor); the RTVs live in fixed heap slots. Rest in RENDER_TARGET.
+	// (Re)builds LDR display-chain scratch 0; PlanDisplayChain adds scratch 1 when two passes run. SRV heap slots are
+	// allocated ONCE and re-pointed on resize; the RTVs live in fixed heap slots. Rest in RENDER_TARGET.
 	m_LdrCopyReady = false;
-	if ( size.x < 4 || size.y < 4 ) return false;
+	for ( auto& scratch : m_LdrScratch ) scratch.Reset();
+	if ( size.x < 4 || size.y < 4 || !CreateLdrScratch( 0 ) ) return false;
+
+	m_DisplaySlot = -1;
+	m_DisplayChainRemaining = 0;
+	m_DisplayChainSrc = -1;
+	m_LdrCopyReady = true;
+	return true;
+}
+
+bool D3D12GraphicsEngine::CreateLdrScratch( UINT i ) {
+	const INT2 size = m_BackbufferResolution;
 	Rhi::Device* device = m_Rhi.Get();
 	if ( !device || !m_RtvHeap ) return false;
 
@@ -513,28 +523,21 @@ bool D3D12GraphicsEngine::CreateLdrCopyResource( INT2 size ) {
 	srv.Texture2D.MipLevels = 1;
 	srv.Format = m_Pipelines.DisplayFormat;
 
-	for ( UINT i = 0; i < 2; ++i ) {
-		if ( FAILED( m_Rhi->CreateResource( heapDefault.HeapType, &dd, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, m_LdrScratch[i].ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) ) {
-			Logging::Wrn( "D3D12: failed to create LDR display-chain scratch {} (SMAA/sharpen/underwater will be unavailable).", i );
-			return false;
-		}
-		m_LdrScratch[i]->SetName( i == 0 ? L"LdrDisplayScratch0" : L"LdrDisplayScratch1" );
-
-		if ( m_LdrScratchSrvSlot[i] == UINT_MAX ) m_LdrScratchSrvSlot[i] = AllocateSrvSlot();
-		if ( m_LdrScratchSrvSlot[i] == UINT_MAX ) return false;
-		device->CreateShaderResourceView( m_LdrScratch[i].Get(), &srv, GetSrvCpuHandle( m_LdrScratchSrvSlot[i] ) );
-
-		// RTV heap slots kBackBufferMax+6 / +7; see CreateFrameResources rtvHeapDesc.NumDescriptors.
-		m_LdrScratchRtv[i] = m_RtvHeap->GetCPUDescriptorHandleForHeapStart();
-		m_LdrScratchRtv[i].ptr += static_cast<SIZE_T>( kBackBufferMax + 6 + i ) * m_RtvDescriptorSize;
-		device->CreateRenderTargetView( m_LdrScratch[i].Get(), nullptr, m_LdrScratchRtv[i] );
+	if ( m_LdrScratchSrvSlot[i] == UINT_MAX ) m_LdrScratchSrvSlot[i] = AllocateSrvSlot();
+	if ( m_LdrScratchSrvSlot[i] == UINT_MAX ) return false;
+	if ( FAILED( m_Rhi->CreateResource( heapDefault.HeapType, &dd, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, m_LdrScratch[i].ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) ) {
+		Logging::Wrn( "D3D12: failed to create LDR display-chain scratch {} (SMAA/sharpen/underwater will be unavailable).", i );
+		return false;
 	}
+	m_LdrScratch[i]->SetName( i == 0 ? L"LdrDisplayScratch0" : L"LdrDisplayScratch1" );
+	device->CreateShaderResourceView( m_LdrScratch[i].Get(), &srv, GetSrvCpuHandle( m_LdrScratchSrvSlot[i] ) );
 
-	m_DisplaySlot = -1;
-	m_DisplayChainRemaining = 0;
-	m_DisplayChainSrc = -1;
+	// RTV heap slots kBackBufferMax+6 / +7; see CreateFrameResources rtvHeapDesc.NumDescriptors.
+	m_LdrScratchRtv[i] = m_RtvHeap->GetCPUDescriptorHandleForHeapStart();
+	m_LdrScratchRtv[i].ptr += static_cast<SIZE_T>( kBackBufferMax + 6 + i ) * m_RtvDescriptorSize;
+	device->CreateRenderTargetView( m_LdrScratch[i].Get(), nullptr, m_LdrScratchRtv[i] );
+	m_CmdList.InvalidateRenderTargets();   // descriptor rewritten in place
 	m_LdrScratchNeedsDiscard = true;
-	m_LdrCopyReady = true;
 	return true;
 }
 

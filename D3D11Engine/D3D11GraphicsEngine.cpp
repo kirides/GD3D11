@@ -997,6 +997,7 @@ XRESULT D3D11GraphicsEngine::SetWindow( HWND hWnd ) {
 /** Reset BackBuffer */
 void D3D11GraphicsEngine::OnResetBackBuffer() {
     auto res = GetResolution();
+    UpscaledHDRBuffer.reset();   // same format as the scene; UpdateOptionalTargets recreates it
     const UINT bind = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE
         | (Device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 ? D3D11_BIND_UNORDERED_ACCESS : 0);
     HDRBackBuffer = std::make_unique<RenderToTextureBuffer>( GetDevice().Get(), res.x, res.y, GetBackBufferFormat(), nullptr, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, 1, 1, bind );
@@ -1182,26 +1183,15 @@ XRESULT D3D11GraphicsEngine::RecreateBuffers() {
 
     RecreateMSAABuffers( roundedTextureResolution );
 
-    VelocityBuffer = std::make_unique<RenderToTextureBuffer>(
-        GetDevice().Get(), roundedTextureResolution.x, roundedTextureResolution.y, DXGI_FORMAT_R16G16_FLOAT );
-
-    SetDebugName( VelocityBuffer->GetTexture().Get(), "VelocityBuffer->TEX" );
-    SetDebugName( VelocityBuffer->GetShaderResView().Get(), "VelocityBuffer->SRV" );
-    SetDebugName( VelocityBuffer->GetRenderTargetView().Get(), "VelocityBuffer->RTV" );
+    // UpdateOptionalTargets creates them again at the new size if the settings read them.
+    VelocityBuffer.reset();
+    UpscaledHDRBuffer.reset();
 
     OnResetBackBuffer();
 
     // actual native-resolution backbuffer for UI and copy operations !!
     Backbuffer = std::make_unique<RenderToTextureBuffer>( GetDevice().Get(), Resolution.x, Resolution.y, DXGI_FORMAT_ENGINE_DEFAULT, nullptr, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, 1, 1,
     D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE );
-
-    // Native-resolution HDR (pre-tonemap) buffer that the upscaler writes into. Post-processing B
-    // (DoF, Bloom, tonemapping) runs on this at presentation resolution before the LDR Backbuffer is
-    // produced. Uses the HDR intermediate format; needs a UAV for the FSR3 compute dispatch output and
-    // for the Bloom/DoF compute passes on FL11+.
-    UpscaledHDRBuffer = std::make_unique<RenderToTextureBuffer>( GetDevice().Get(), Resolution.x, Resolution.y, GetBackBufferFormat(), nullptr, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, 1, 1,
-    D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | (Device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 ? D3D11_BIND_UNORDERED_ACCESS : 0) );
-    SetDebugName( UpscaledHDRBuffer->GetTexture().Get(), "UpscaledHDRBuffer->TEX" );
 
     m_SwapchainDepthStencilBuffer = std::make_unique<RenderToDepthStencilBuffer>(
         GetDevice().Get(), Resolution.x, Resolution.y, DXGI_FORMAT_R32_TYPELESS, nullptr,
@@ -1220,6 +1210,35 @@ XRESULT D3D11GraphicsEngine::RecreateBuffers() {
     }
     
     return XR_SUCCESS;
+}
+
+/** Full-resolution targets that only some settings read. Called at the start of a world frame. */
+void D3D11GraphicsEngine::UpdateOptionalTargets() {
+    const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+    const bool temporal = settings.AntiAliasingMode == GothicRendererSettings::AA_TAA
+        || settings.AntiAliasingMode == GothicRendererSettings::AA_FSR;
+
+    if ( !temporal && !settings.DebugSettings.TAA.DisplayVelocity ) {
+        VelocityBuffer.reset();
+    } else if ( !VelocityBuffer ) {
+        const INT2 size = GetResolution();
+        VelocityBuffer = std::make_unique<RenderToTextureBuffer>( GetDevice().Get(), size.x, size.y, DXGI_FORMAT_R16G16_FLOAT );
+        SetDebugName( VelocityBuffer->GetTexture().Get(), "VelocityBuffer->TEX" );
+        SetDebugName( VelocityBuffer->GetShaderResView().Get(), "VelocityBuffer->SRV" );
+        SetDebugName( VelocityBuffer->GetRenderTargetView().Get(), "VelocityBuffer->RTV" );
+    }
+
+    // Native-resolution HDR (pre-tonemap) buffer the upscaler writes; post-processing B (DoF, bloom, tonemap) runs on
+    // it. Needs a UAV for the FSR output and the bloom/DoF compute passes on FL11+.
+    if ( settings.ResolutionScalePercent == 100 && settings.AntiAliasingMode != GothicRendererSettings::AA_FSR ) {
+        UpscaledHDRBuffer.reset();
+        m_WorldImageUpscaled = false;
+    } else if ( !UpscaledHDRBuffer ) {
+        const INT2 size = GetBackbufferResolution();
+        UpscaledHDRBuffer = std::make_unique<RenderToTextureBuffer>( GetDevice().Get(), size.x, size.y, GetBackBufferFormat(), nullptr, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, 1, 1,
+            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | (Device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 ? D3D11_BIND_UNORDERED_ACCESS : 0) );
+        SetDebugName( UpscaledHDRBuffer->GetTexture().Get(), "UpscaledHDRBuffer->TEX" );
+    }
 }
 
 /** Called on window resize/resolution change */
@@ -1975,7 +1994,7 @@ XRESULT D3D11GraphicsEngine::Present() {
         PfxRenderer->CopyTextureToRTV( Backbuffer->GetShaderResView(), BackbufferRTV, {}, true );
         
         static int show_velocity = 0;
-        if (settings.DebugSettings.TAA.DisplayVelocity) {
+        if (settings.DebugSettings.TAA.DisplayVelocity && VelocityBuffer) {
             RenderVelocity(this, settings, BackbufferRTV);
         } else if (show_velocity == 2 && GetPfxRenderer()->GetTAAEffect()) {
             GetPfxRenderer()->CopyTextureToRTV(
@@ -4127,6 +4146,7 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
     // return XR_SUCCESS;
     if ( PresentPending ) return XR_SUCCESS;
 
+    UpdateOptionalTargets();
     RenderGraph graph( GetPfxRenderer()->GetTexturePool() );
 
     // TODO: Replace global Resources with RenderGraph resource
@@ -4814,7 +4834,7 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
     // Upscaling writes the (native-resolution) pre-tonemap HDR scene into UpscaledHDRBuffer.
     const bool isUpscaling = u.AddUpscalingPass( graph,
         *this,
-        UpscaledHDRBuffer->GetRenderTargetView().Get(),
+        UpscaledHDRBuffer ? UpscaledHDRBuffer->GetRenderTargetView().Get() : nullptr,
         backBufferHandle,
         DepthStencilBufferCopy->GetShaderResView().Get(),
         velocityBufferHandle,
@@ -8948,7 +8968,7 @@ void D3D11GraphicsEngine::DrawVobSingle( SkeletalVobInfo* vob, zCCamera& camera 
     sharpening. adaptLuminance = false repeats it for an image that already went through here. */
 void D3D11GraphicsEngine::ResolveWorldImage( bool adaptLuminance ) {
     const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
-    RenderToTextureBuffer* scene = m_WorldImageUpscaled ? UpscaledHDRBuffer.get() : HDRBackBuffer.get();
+    RenderToTextureBuffer* scene = m_WorldImageUpscaled && UpscaledHDRBuffer ? UpscaledHDRBuffer.get() : HDRBackBuffer.get();
 
     // Sharpening can't read and write the same texture, so the resolve renders into a temp the sharpen reads.
     TextureHandle sharpenSrc;
@@ -9014,7 +9034,7 @@ void D3D11GraphicsEngine::GetBackbufferData( bool thumbnail, byte** data, INT2& 
     ID3D11ShaderResourceView* savedSrvs[3] = {};
     GetContext()->PSGetShaderResources( 0, 3, savedSrvs );
 
-    RenderToTextureBuffer* scene = m_WorldImageUpscaled ? UpscaledHDRBuffer.get() : HDRBackBuffer.get();
+    RenderToTextureBuffer* scene = m_WorldImageUpscaled && UpscaledHDRBuffer ? UpscaledHDRBuffer.get() : HDRBackBuffer.get();
     GetContext()->PSSetSamplers( 0, 1, LinearSamplerState.GetAddressOf() );
 
     // The same tonemap the frame went through, with the exposure it already settled on

@@ -415,6 +415,21 @@ private:
     /** The pipelines of the opaque scene passes: the multisampled set between BeginMsaaPhase and EndMsaaPhase. */
     D3D12PipelineState& ScenePipes() { return m_MsaaPhase ? *m_MsaaPipelines : m_Pipelines; }
 
+    // --- Targets that only exist while a setting reads them (D3D12OptionalTargets.cpp) -----------------------
+    enum EOptionalTarget : uint32_t {
+        OPT_AO = 1u << 0,       // AO mask + blur scratch
+        OPT_GTAO = 1u << 1,     // XeGTAO's working depth
+        OPT_MOTION = 1u << 2,   // velocity, normals, visibility buffer
+        OPT_TAA = 1u << 3,
+        OPT_SSGI = 1u << 4,
+    };
+    uint32_t WantedOptionalTargets() const;          // from the settings alone, so it can't change inside a frame
+    void CreateOptionalTargets( uint32_t targets );  // GPU idle; a failed one is not retried before the next resize
+    void ReleaseOptionalTargets( uint32_t targets ); // GPU idle
+    void UpdateOptionalTargets();                    // from OnBeginFrame
+    uint32_t m_OptionalTargets = 0;                  // created (or tried)
+    uint32_t m_OptionalUnusedFrames = 0;
+
     // --- Real HDR display output (ST.2084 scanout) ---------------------------------------------------------
     // Decided once at Init from RendererSettings.HDR_Monitor + what DXGI reports about the adapter's outputs;
     // fixed for the process lifetime, because the display-buffer format is baked into every display-space PSO.
@@ -1807,7 +1822,8 @@ private:
     Microsoft::WRL::ComPtr<Rhi::Resource>      m_LdrScratch[2];
     UINT m_LdrScratchSrvSlot[2] = { UINT_MAX, UINT_MAX };
     D3D12_CPU_DESCRIPTOR_HANDLE m_LdrScratchRtv[2] = {};   // RTV heap slots kBackBufferMax+6 / +7
-    bool m_LdrCopyReady = false;              // BOTH scratches exist; every chain pass guards on it
+    bool m_LdrCopyReady = false;              // scratch 0 exists; every chain pass guards on it
+    bool CreateLdrScratch( UINT index );      // 1 only exists once a chain of two passes needed it
     bool m_LdrScratchNeedsDiscard = false;    // fresh scratches must be initialized before first draw (debug layer #1422)
     bool CreateLdrCopyResource( INT2 size );  // (re)builds both scratches + their SRVs/RTVs
     // World frame captured once on pause/save entry, shown behind menu frames that never render the world.

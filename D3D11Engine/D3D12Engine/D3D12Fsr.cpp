@@ -57,7 +57,7 @@ namespace {
     // FFX only allocates from the render thread that drives context create/dispatch, so no locking.
     std::unordered_map<ID3D12Resource*, ComPtr<D3D12MA::Allocation>> g_FsrAllocations;
 
-    /** Puts FFX's internal D3D12 resources in the engine's D3D12MA pool instead of bare committed resources. */
+    /** Allocates FFX's internal D3D12 resources through the engine's D3D12MA allocator, so its statistics count them. */
     ffxReturnCode_t FfxResourceAllocator( uint32_t /*effectId*/, D3D12_RESOURCE_STATES initialState,
         const D3D12_HEAP_PROPERTIES* pHeapProps, const D3D12_RESOURCE_DESC* pD3DDesc,
         const FfxApiResourceDescription* /*pFfxDesc*/, const D3D12_CLEAR_VALUE* pOptimizedClear,
@@ -71,6 +71,8 @@ namespace {
             || pHeapProps->Type == D3D12_HEAP_TYPE_READBACK ) {
             D3D12MA::ALLOCATION_DESC allocDesc = {};
             allocDesc.HeapType = pHeapProps->Type;
+            // Own memory, so leaving FSR returns it instead of leaving holes in blocks shared with the scene.
+            if ( pD3DDesc->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ) allocDesc.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED;
             ComPtr<D3D12MA::Allocation> allocation;
             if ( FAILED( allocator->CreateResource( &allocDesc, pD3DDesc, initialState, pOptimizedClear,
                 allocation.ReleaseAndGetAddressOf(), IID_PPV_ARGS( ppD3DResource ) ) ) ) {
@@ -1102,11 +1104,6 @@ void D3D12GraphicsEngine::RecordFsr1Late( D3D12RenderGraph& graph ) {
             if ( !m_FsrRanThisFrame ) {
                 ResolveSceneToBackBuffer();   // plain tonemap + bilinear upscale into the display chain
                 return;
-            }
-            if ( m_LdrScratchNeedsDiscard && m_LdrCopyReady ) {
-                m_CmdList->DiscardResource( m_LdrScratch[0].Get() );
-                m_CmdList->DiscardResource( m_LdrScratch[1].Get() );
-                m_LdrScratchNeedsDiscard = false;
             }
             PlanDisplayChain();   // m_FsrRanThisFrame is final: sharpen is off, SMAA already ran
 

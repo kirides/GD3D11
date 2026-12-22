@@ -1011,6 +1011,12 @@ namespace {
             const D3D12_CLEAR_VALUE* clearValue, Rhi::Resource** outResource, uint32_t flags ) override {
             D3D12MA::ALLOCATION_DESC allocDesc = {};
             allocDesc.HeapType = heapType;
+            // Screen-size targets come and go with settings; in shared blocks they left half-empty ones behind.
+            constexpr D3D12_RESOURCE_FLAGS kTargetFlags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
+                | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+            if ( desc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && ( desc->Flags & kTargetFlags )
+                && desc->Width * desc->Height >= 512 * 512 )
+                allocDesc.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED;
             ComPtr<D3D12MA::Allocation> allocation;
             ComPtr<ID3D12Resource> resource;
             HRESULT hr;

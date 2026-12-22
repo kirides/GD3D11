@@ -928,6 +928,7 @@ private:
     bool m_WorldImageUpscaled = false;      // the finished HDR scene is in UpscaledHDRBuffer, not HDRBackBuffer
     bool m_WorldImageSharpened = false;     // ... and the upscaler sharpened it already
     void ResolveWorldImage( bool adaptLuminance );
+    void UpdateOptionalTargets();   // VelocityBuffer, UpscaledHDRBuffer
 
     bool m_flipWithTearing;
     bool m_swapchainflip;

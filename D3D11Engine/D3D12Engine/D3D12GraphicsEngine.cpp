@@ -1906,6 +1906,14 @@ void D3D12GraphicsEngine::PlanDisplayChain() {
 	if ( WillRunSharpen() ) ++passes;
 	if ( WillRunUnderwaterFX() ) ++passes;
 	if ( passes == 0 ) return;
+	// Two passes ping-pong; without the second scratch BeginDisplayChainStep makes them skip.
+	if ( passes > 1 && !m_LdrScratch[1] && !CreateLdrScratch( 1 ) ) return;
+
+	// Nothing lives in the scratches yet this frame, so this is the safe spot to initialize fresh ones.
+	if ( m_LdrScratchNeedsDiscard ) {
+		for ( const auto& scratch : m_LdrScratch ) if ( scratch ) m_CmdList->DiscardResource( scratch.Get() );
+		m_LdrScratchNeedsDiscard = false;
+	}
 
 	m_DisplayChainRemaining = passes;
 	m_DisplaySlot = 0;
@@ -1970,13 +1978,6 @@ void D3D12GraphicsEngine::ResolveSceneToBackBuffer() {
 	DX_ZONE( m_CmdList.Get(), "Tonemap resolve (HDR->display)" );
 
 	TransitionSceneColor( m_CmdList, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
-
-	// Nothing lives in the scratches yet this frame, so this is the safe spot to initialize fresh ones.
-	if ( m_LdrScratchNeedsDiscard && m_LdrCopyReady ) {
-		m_CmdList->DiscardResource( m_LdrScratch[0].Get() );
-		m_CmdList->DiscardResource( m_LdrScratch[1].Get() );
-		m_LdrScratchNeedsDiscard = false;
-	}
 
 	// Decides whether this lands in the real display target or opens the display chain in scratch 0.
 	PlanDisplayChain();
@@ -2347,15 +2348,10 @@ bool D3D12GraphicsEngine::CreateRenderResolutionTargets( INT2 renderSize ) {
     if ( !CreateSceneColorTarget( renderSize ) ) return false;
     if ( m_MsaaColor ) CreateMsaaTargets( renderSize, m_MsaaApplied, m_MsaaVis != nullptr );
     CreateBloomResources( renderSize );
-    const INT2 aoSize = GetAoTargetResolution( renderSize );
-    CreateAOResources( aoSize );
-    CreateGtaoResources( aoSize );   // must follow CreateAOResources: XeGTAO writes ITS m_AOMask
-    m_AoResourceSize = aoSize;
-    m_AppliedAoResolution = Engine::GAPI->GetRendererState().RendererSettings.AoResolution;
-    CreateMotionResources( renderSize ); // motion-vector + normal G-buffer; prepass falls back to depth-only
-    CreateTaaResources( renderSize );    // also drops the history, which any resolution change invalidates
+    // AO, motion G-buffer, TAA and SSGI: only what the settings read; a resolution change drops the histories.
+    ReleaseOptionalTargets( m_OptionalTargets );
+    CreateOptionalTargets( WantedOptionalTargets() );
     CreateSsrHistoryResources( renderSize ); // opaque-SSR previous-frame color+depth; see D3D12Ssr.cpp
-    CreateSsgiResources( renderSize );       // screen-space GI; see D3D12SSGI.cpp
     m_TransparencyBackdropAttempted = false;   // lazy, like DoF: only re-size if it exists
     if ( m_TransparencyBackdrop ) CreateTransparencyBackdrop( renderSize );
     m_TransparencyBackdropDepthAttempted = false;
@@ -2693,6 +2689,9 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
 
     // Same spot, same reasoning, for a change of the MSAA sample count.
     ApplyPendingMsaaChange();
+
+    // Same spot, same reasoning: targets a setting switched on or off.
+    UpdateOptionalTargets();
 
     // Settings that select shader permutations (integrated-GPU tuning and the features it compiles out): when
     // they no longer match what was compiled, recompile. The static stops a failing compile from retrying
@@ -4209,14 +4208,11 @@ void D3D12GraphicsEngine::ApplyPendingAoResolutionChange() {
     const AoResolutionScale requested = Engine::GAPI->GetRendererState().RendererSettings.AoResolution;
     if ( requested == m_AppliedAoResolution ) return;
 
-    WaitForGpuIdle();   // the AO targets below are still referenced by up to kBackBufferCount in-flight frames
     const INT2 aoSize = GetAoTargetResolution( m_Resolution );
-    if ( !CreateAOResources( aoSize ) ) {
-        Logging::Wrn( "D3D12GraphicsEngine: failed to rebuild the SSAO targets at {}x{} for an AO resolution change.",
-            aoSize.x, aoSize.y );
+    if ( const uint32_t ao = m_OptionalTargets & ( OPT_AO | OPT_GTAO ) ) {
+        WaitForGpuIdle();   // the AO targets are still referenced by up to kBackBufferCount in-flight frames
+        CreateOptionalTargets( ao );
     }
-    CreateGtaoResources( aoSize );   // must follow CreateAOResources: XeGTAO writes ITS m_AOMask; non-fatal
-    m_AoResourceSize = aoSize;
     m_AppliedAoResolution = requested;
     Logging::Inf( "D3D12 AO resolution -> {} ({}x{}).",
         ( requested == AoResolutionScale::Half ? "Half" : "Full" ), aoSize.x, aoSize.y );

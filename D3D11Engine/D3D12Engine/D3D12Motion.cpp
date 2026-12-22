@@ -199,14 +199,15 @@ bool D3D12GraphicsEngine::CreateMotionConstantBuffers() {
 }
 
 D3D12_GPU_VIRTUAL_ADDRESS D3D12GraphicsEngine::GetMotionCbAddress() const {
-    if ( !m_MotionResourcesReady || !m_MotionCB[m_FrameIndex] ) return 0;
+    // Not tied to the targets: the opaque-SSR reprojection reads the CB without them.
+    if ( !m_MotionCB[m_FrameIndex] ) return 0;
     return m_MotionCB[m_FrameIndex]->GetGPUVirtualAddress();
 }
 
 /** Captures this frame's camera into the MotionCB. Runs at the TOP of OnStartWorldRendering, before any pass
     that binds it; StoreVobPreviousTransforms at the bottom of the same function then rolls it into history. */
 void D3D12GraphicsEngine::UploadMotionConstants() {
-    if ( !m_MotionResourcesReady || !m_MotionCBMapped[m_FrameIndex] ) return;
+    if ( !m_MotionCBMapped[m_FrameIndex] ) return;
 
     // Same ViewProj derivation as DrawWorldMesh / the depth prepass — except the TAA JITTER IS STRIPPED BACK
     // OUT. AdvanceJitter (which ran just before this) put a sub-pixel offset into TransformProj._13/_23 so the
