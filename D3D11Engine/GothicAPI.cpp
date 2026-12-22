@@ -2693,45 +2693,11 @@ void GothicAPI::OnVisualDeleted( zCVisual* visual ) {
     for (auto& ext : extv) {
         // Delete according to the type
         if ( ext == ".3DS" ) {
-            // Clear the visual from all vobs (TODO: This may be slow!)
-            for ( auto it = State->VobMap.begin(); it != State->VobMap.end();) {
-                // Its vob is drawn with nothing now: unlink it (below) rather than keep a VobInfo whose VisualInfo
-                // every list walker would have to check.
-                if ( it->second && it->second->VisualInfo && it->second->VisualInfo->Visual == static_cast<zCProgMeshProto*>(visual) ) {
-                    it->second->VisualInfo = nullptr;
-                    orphanedVobs.push_back( it->first );
-                }
-                ++it;
-            }
-
-            if ( auto sit = State->StaticMeshVisuals.find( static_cast<zCProgMeshProto*>(visual) ); sit != State->StaticMeshVisuals.end() ) {
-                MeshVisualInfo* dying = sit->second;
-                State->StaticMeshVisuals.erase( sit );
-                Inventory->OnStaticVisualInfoDeleted( dying );
-                RetireVisualInfo( dying );
-            }
+            DropStaticMeshVisual( static_cast<zCProgMeshProto*>(visual), orphanedVobs );
             break;
         } else if ( ext == ".MDS" || ext == ".ASC" ) {
             // We can load some MDS/ASC models as inventory objects
-            zCProgMeshProto* pm = static_cast<zCProgMeshProto*>(visual);
-            auto vit = State->StaticMeshVisuals.find( pm );
-            if ( vit != State->StaticMeshVisuals.end() ) {
-                // Clear the visual from all vobs (TODO: This may be slow!)
-                for ( auto it = State->VobMap.begin(); it != State->VobMap.end();) {
-                    // Its vob is drawn with nothing now: unlink it (below) rather than keep a VobInfo whose VisualInfo
-                    // every list walker would have to check.
-                    if ( it->second && it->second->VisualInfo && it->second->VisualInfo->Visual == pm ) {
-                        it->second->VisualInfo = nullptr;
-                        orphanedVobs.push_back( it->first );
-                    }
-                    ++it;
-                }
-
-                MeshVisualInfo* dying = vit->second;
-                State->StaticMeshVisuals.erase( vit );
-                Inventory->OnStaticVisualInfoDeleted( dying );
-                RetireVisualInfo( dying );
-            }
+            DropStaticMeshVisual( static_cast<zCProgMeshProto*>(visual), orphanedVobs );
 
             // ~zCModel has already run (we hang off ~zCVisual), so nothing may be read from the model any more:
             // not its prototypes' reference counts, not its soft-skin list for the name, not its home vob, which
@@ -2781,6 +2747,26 @@ void GothicAPI::OnVisualDeleted( zCVisual* visual ) {
     // itself may be gone already (that is often why its visual is), so only its address is used. The clear above
     // may have removed some of them already.
     UnlinkOrphanedVobs( orphanedVobs );
+}
+
+void GothicAPI::DropStaticMeshVisual( zCProgMeshProto* key, std::vector<zCVob*>& orphanedVobs ) {
+    // Every VobInfo::VisualInfo comes from this map, so an unknown visual has no users to look for. Most deleted
+    // meshes are unknown: a savegame load frees the model parts of every NPC while the old world is still listed.
+    auto it = State->StaticMeshVisuals.find( key );
+    if ( it == State->StaticMeshVisuals.end() ) return;
+    MeshVisualInfo* dying = it->second;
+
+    // Its vobs are drawn with nothing now: the caller unlinks them rather than keep a VobInfo whose VisualInfo
+    // every list walker would have to check.
+    for ( auto& [vob, vi] : State->VobMap ) {
+        if ( vi && vi->VisualInfo == dying ) {
+            vi->VisualInfo = nullptr;
+            orphanedVobs.push_back( vob );
+        }
+    }
+    State->StaticMeshVisuals.erase( it );
+    Inventory->OnStaticVisualInfoDeleted( dying );
+    RetireVisualInfo( dying );
 }
 
 void GothicAPI::UnlinkOrphanedVobs( const std::vector<zCVob*>& orphanedVobs ) {

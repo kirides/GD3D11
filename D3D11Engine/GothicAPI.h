@@ -478,6 +478,8 @@ public:
     void UnlinkVob( zCVob* vob );
     /** Unlinks vobs whose VobInfo lost its visual (VisualInfo already cleared), by address. */
     void UnlinkOrphanedVobs( const std::vector<zCVob*>& orphanedVobs );
+    /** Drops the StaticMeshVisuals entry of a visual that is going away and collects the vobs that drew it. */
+    void DropStaticMeshVisual( zCProgMeshProto* key, std::vector<zCVob*>& orphanedVobs );
 
     /** The reader gate (EngineLifetime::QuiesceReaders): joins background readers of our vob containers before
         they change, if any are running. A no-op off the game thread. Engine deaths and removals pass it inside
