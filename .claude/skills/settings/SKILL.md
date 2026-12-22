@@ -99,8 +99,9 @@ applied at the next frame start (directly inside a frame callback), then go thro
   `WantsDriverExtensions()`, which has to answer before the device exists.
 - **Device- or vendor-specific defaults that must reach existing inis are migrations**, not one-off flags.
   `[General] SettingsVersion` records the last step run; append a numbered step to `kSettingsMigrations` in
-  `GothicGraphicsState.cpp` (never renumber). `MigrateSettings( caps, modernBackend )` runs pending steps at the end of device init
-  (both backends) and on the reset buttons; a `modernOnly` step stops a D3D11 run so it still applies after a switch.
+  `GothicGraphicsState.cpp` (never renumber). `MigrateSettings()` runs pending steps at the end of device init
+  (both backends, writing what they changed to the ini at once) and on the reset buttons; a `modernOnly` step stops a
+  D3D11 run so it still applies after a switch.
 
 ## The two UIs
 

@@ -18,7 +18,7 @@ Fast start: --load-save N (-nomenu -GLOADSAVE:N; the DLL turns the new-game star
 skips the intro and the new-game setup), or --new-game (-nomenu) [--world W.zen] [--time HH:MM]: skips the main menu,
 starts a new game (its intro videos are skipped). Either way the run waits for the game state "ingame" instead of --wait.
 
-Runtime changes, no restart, nothing saved (the game never writes UserSettings.ini; the tool loads a separate ini):
+Runtime changes, no restart, nothing saved (the game only writes migrated defaults to UserSettings.ini, at start; the tool loads a separate ini):
   set:Sec.Key=V[,Sec.Key=V]  (apply + reload shaders)  setfast:... (no reload)  reset (back to the launch settings)  reload (shaders)
 Free camera (Gothic free-look, hero asleep; needs a loaded world):
   freecam:on|off  freecam_pos:x,y,z[,yawDeg,pitchDeg]  freecam_lookat:x,y,z[,dist]|NAME[,dist] (NAME = alias/waypoint/hero)  camget
@@ -511,7 +511,7 @@ class Game:
 
     def _apply_runtime(self, reload):
         dst = self.system / 'GD3D11' / 'auto_settings.ini'
-        shutil.copyfile(self.ini, dst)  # the launch ini: the game never saves, so the file is unchanged since launch
+        shutil.copyfile(self.ini, dst)  # the launch ini, plus defaults migrated at start
         for sk, v in self._rt_overrides.items():
             sec, key = sk.split('.', 1)
             _ini_set(dst, sec, key, v)

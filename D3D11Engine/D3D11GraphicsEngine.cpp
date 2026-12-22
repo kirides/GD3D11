@@ -758,7 +758,7 @@ XRESULT D3D11GraphicsEngine::Init() {
     m_DeviceCapabilities.TypedUAVLoadAdditionalFormats = true;
 
     Engine::GAPI->GetRendererState().RendererSettings.ApplyDeviceCapabilities( m_DeviceCapabilities );
-    Engine::GAPI->GetRendererState().RendererSettings.MigrateSettings( m_DeviceCapabilities, false );
+    Engine::GAPI->GetRendererState().RendererSettings.MigrateSettings( m_DeviceCapabilities, false, MENU_SETTINGS_FILE );
 
     DrawMultiIndexedInstancedIndirect = Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.UseMDI
         ? ResolvedDrawMultiIndexedInstancedIndirect

@@ -241,8 +241,8 @@ XRESULT D3D12GraphicsEngine::Init() {
     Engine::GAPI->GetRendererState().RendererSettings.ApplyDeviceCapabilities( m_DeviceCapabilities );
     Logging::Inf( "Device is {}integrated; integrated-GPU shader tuning {}.", m_DeviceCapabilities.IntegratedGpu ? "" : "not ",
         Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.IntegratedGpuTuning ? "on" : "off" );
-    // Pending ini migrations (iGPU / NVIDIA defaults); saved with the ini the next time settings are saved.
-    Engine::GAPI->GetRendererState().RendererSettings.MigrateSettings( m_DeviceCapabilities, true );
+    // Pending ini migrations (iGPU / NVIDIA defaults); what they change is written to the ini at once.
+    Engine::GAPI->GetRendererState().RendererSettings.MigrateSettings( m_DeviceCapabilities, true, MENU_SETTINGS_FILE );
     m_UmaDirectBufferWrites = caps.Integrated && caps.GpuUploadHeap
         && Engine::GAPI->GetRendererState().RendererSettings.UseUmaDirectBufferWrites;
     {

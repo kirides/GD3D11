@@ -5,6 +5,7 @@
 #include "D3D11ShadowMap.h"
 #include "BaseGraphicsEngine.h"
 #include "RHI/GpuDebug.h"
+#include <vector>
 
 static void ApplyFeatureLevel10Downgrades( GothicRendererSettings& s ) {
     // one 4k texture, 1/2 2k textures max.
@@ -258,70 +259,81 @@ void GothicRendererSettings::ResetToDeviceDefaults()
 }
 
 namespace {
+    struct IniChange { const char* section; const char* key; int value; };   // as SaveMenuSettings writes them
+    using IniChanges = std::vector<IniChange>;
+
     struct SettingsMigration {
         int version;
         bool modernOnly; // D3D12/Vulkan only: on D3D11 the run stops before it, so it still runs after a switch
         const char* name;
-        void ( *apply )( GothicRendererSettings& s, const GraphicsDeviceCapabilities& caps, std::string& changed );
+        void ( *apply )( GothicRendererSettings& s, const GraphicsDeviceCapabilities& caps, IniChanges& changed );
     };
-
-    void AddChange( std::string& changed, const char* what ) {
-        if ( !changed.empty() ) changed += ", ";
-        changed += what;
-    }
 
     // Append only; never renumber or reorder. Each ini runs every step above its SettingsVersion once.
     const SettingsMigration kSettingsMigrations[] = {
         // 680M at 1080p: the 2048 shadow map costs ~0.3 ms more than 512, fog zone volumes 0.6-0.8 ms.
         // Only values still at the shipping default move.
-        { 1, true, "integrated GPU defaults", []( GothicRendererSettings& s, const GraphicsDeviceCapabilities&, std::string& changed ) {
+        { 1, true, "integrated GPU defaults", []( GothicRendererSettings& s, const GraphicsDeviceCapabilities&, IniChanges& changed ) {
             if ( !s.DebugSettings.FeatureSet.IntegratedGpuTuning ) return;
             GothicRendererSettings shipped{};
             shipped.SetDefault();
             if ( s.ShadowMapSize == shipped.ShadowMapSize ) {
                 s.ShadowMapSize = 512;
-                AddChange( changed, "ShadowMapSize 512" );
+                changed.push_back( { "Shadows", "ShadowMapSize", 512 } );
             }
             if ( s.EnableFogZoneVolumes == shipped.EnableFogZoneVolumes && s.EnableFogZoneVolumes ) {
                 s.EnableFogZoneVolumes = false;
-                AddChange( changed, "fog zone volumes off" );
+                changed.push_back( { "General", "EnableFogZoneVolumes", 0 } );
             }
         } },
         // Threaded shadow culling crashes D3D12/Vulkan on NVIDIA. A saved 1 is the modern default, so it moves too.
-        { 2, true, "NVIDIA defaults", []( GothicRendererSettings& s, const GraphicsDeviceCapabilities& caps, std::string& changed ) {
+        { 2, true, "NVIDIA defaults", []( GothicRendererSettings& s, const GraphicsDeviceCapabilities& caps, IniChanges& changed ) {
             if ( caps.VendorId != 0x10DE || !s.ThreadedShadowCulling ) return;
             s.ThreadedShadowCulling = false;
-            AddChange( changed, "ThreadedShadowCulling off" );
+            changed.push_back( { "Debug", "ThreadedShadowCulling", 0 } );
         } },
         // The soft foliage edge pass costs 2.8 ms in a forest on the 680M. A saved 1 is the shipping default, so it moves too.
-        { 3, true, "integrated GPU soft foliage edges", []( GothicRendererSettings& s, const GraphicsDeviceCapabilities&, std::string& changed ) {
+        { 3, true, "integrated GPU soft foliage edges", []( GothicRendererSettings& s, const GraphicsDeviceCapabilities&, IniChanges& changed ) {
             if ( !s.DebugSettings.FeatureSet.IntegratedGpuTuning || !s.SoftAlphaEdges ) return;
             s.SoftAlphaEdges = false;
-            AddChange( changed, "SoftAlphaEdges off" );
+            changed.push_back( { "Display", "SoftAlphaEdges", 0 } );
         } },
         // Video memory is shared with the CPU: keep large texture packs from filling it. Vanilla scenes stay below 150 MB.
-        { 4, true, "integrated GPU texture streaming limit", []( GothicRendererSettings& s, const GraphicsDeviceCapabilities&, std::string& changed ) {
+        { 4, true, "integrated GPU texture streaming limit", []( GothicRendererSettings& s, const GraphicsDeviceCapabilities&, IniChanges& changed ) {
             GothicRendererSettings shipped{};
             shipped.SetDefault();
             if ( !s.DebugSettings.FeatureSet.IntegratedGpuTuning || s.TextureStreamingBudgetMB != shipped.TextureStreamingBudgetMB ) return;
             s.TextureStreamingBudgetMB = 256;
-            AddChange( changed, "TextureStreamingBudgetMB 256" );
+            changed.push_back( { "Debug", "TextureStreamingBudgetMB", 256 } );
         } },
     };
 }
 
-void GothicRendererSettings::MigrateSettings( const GraphicsDeviceCapabilities& caps, bool modernBackend )
+void GothicRendererSettings::MigrateSettings( const GraphicsDeviceCapabilities& caps, bool modernBackend, const char* iniFile )
 {
     // -GPUNOIGPUDEFAULTS: A/B baseline with the ini exactly as written.
     if ( GpuDebug::CommandLineHas( "-GPUNOIGPUDEFAULTS" ) ) return;
+    const int startVersion = SettingsVersion;
+    IniChanges all;
     for ( const SettingsMigration& m : kSettingsMigrations ) {
         if ( m.version <= SettingsVersion ) continue;
         if ( m.modernOnly && !modernBackend ) break;
-        std::string changed;
+        IniChanges changed;
         m.apply( *this, caps, changed );
         SettingsVersion = m.version;
-        if ( !changed.empty() ) Logging::Inf( "Settings migration {} ({}): {}.", m.version, m.name, changed );
+        for ( const IniChange& c : changed ) Logging::Inf( "Settings migration {} ({}): {}={}.", m.version, m.name, c.key, c.value );
+        all.insert( all.end(), changed.begin(), changed.end() );
     }
+    if ( !iniFile || SettingsVersion == startVersion ) return;
+
+    // Without this the steps run again at the next start, over values set by hand since; so the version is written even if
+    // nothing changed. Only the migrated keys: the other live settings may come from the command line.
+    all.push_back( { "General", "SettingsVersion", SettingsVersion } );
+    char dir[MAX_PATH];
+    const std::string ini = std::string( dir, GetCurrentDirectoryA( MAX_PATH, dir ) ) + "\\" + iniFile;
+    bool ok = true;
+    for ( const IniChange& c : all ) ok &= WritePrivateProfileStringA( c.section, c.key, std::to_string( c.value ).c_str(), ini.c_str() ) != FALSE;
+    if ( !ok ) Logging::Wrn( "Settings migration: could not write {}", ini );
 }
 
 void GothicRendererSettings::ResetDebugSettingsToDeviceDefaults()

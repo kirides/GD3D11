@@ -1226,8 +1226,9 @@ struct GothicRendererSettings {
         Keeps the requested GraphicsAPI so a reset doesn't switch backends on the next start. */
     void ResetToDeviceDefaults();
     /** Runs the numbered migration steps above SettingsVersion against the live device (end of device init, reset
-        buttons) and advances SettingsVersion. Steps that need D3D12/Vulkan stop the run on D3D11 until it switches. */
-    void MigrateSettings( const GraphicsDeviceCapabilities& caps, bool modernBackend );
+        buttons) and advances SettingsVersion. Steps that need D3D12/Vulkan stop the run on D3D11 until it switches.
+        `iniFile`: write what the steps changed there right away (device init; a reset only counts once saved). */
+    void MigrateSettings( const GraphicsDeviceCapabilities& caps, bool modernBackend, const char* iniFile = nullptr );
     /** ResetDebugSettings(), then re-resolves the capability-driven FeatureSet entries it cleared. */
     void ResetDebugSettingsToDeviceDefaults();
 
