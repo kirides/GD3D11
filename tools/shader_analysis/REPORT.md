@@ -166,3 +166,16 @@ with its `../include` sibling).
 - **Not done, with reasons:** SSR / water / TAA depth copies (`CopyResource` from the typeless D32 needs the R32 family), GTAO
   half-depth (linear view depth; R16F loses centimetres at range), cascade shadow maps to D16 (needs a larger constant bias and new
   PSOs, a quality risk), low-cloud layers to 8-bit (small gain), R16F AO result (needs a look at where AO is stored).
+
+### Register pressure round (2026-12-22, RGA 2.12, gfx1100, wave64)
+VGPR / waves, before -> after at default desktop settings: World opaque 146/4 -> 75/9, Vob bindless 157/4 -> 95/8, decal 130/5 -> 71/10,
+world resolve 161/4 -> 93/8, VOB resolve 178/4 -> 90/8, skeletal resolve 174/4 -> 84/9. All features on: 101 to 111, 6 to 7 waves.
+Measured on a 7900 XTX (2560x1440, Release_AVX2, normal maps on, shaders swapped within one launch, market and tower at noon):
+lit pass -22 / -24 % on D3D12 and -28 / -32 % on Vulkan, whole GPU frame -11 / -13 % and -13 / -17 %.
+The rebuilt normals pass (half the instructions) did not get faster.
+- `FEAT_RT_SHADOWS`, `FEAT_OPAQUE_SSR`, `FEAT_DDGI`, `FEAT_SNOW` now follow the settings on every GPU (`FEAT_WETNESS` waits for rain only with
+  the integrated-GPU tuning, so rain never reloads shaders on desktop GPUs).
+- What worked: look up the sun shadow before the material texels, reduce overlays to `rgb * keep + add` before the light loop, read light
+  fields where they are used, rebuild interpolated values from the pixel position in the resolves.
+- LLVM sinks single-use interpolation into the block that uses it, which keeps all three vertices alive until then.
+- Remaining peaks: the sun-shadow PCF (20 tap results live at once), the VOB resolve vertex setup, the light loop.

@@ -43,6 +43,9 @@ for e in ("CSClear", "CSInstances", "CSTail"):
 for e in ("CSDownsampleDepth", "CSPrefilterDepths16x16", "CSGenerateNormals", "CSGTAOLow", "CSGTAOMedium",
           "CSGTAOHigh", "CSGTAOUltra", "CSDenoisePass", "CSDenoiseLastPass"):
     EXTRA.append(("XeGTAO.hlsl", e, "cs_6_6", ()))
+# Visibility-buffer resolves (the entry name is a variable at the call site), both material fetch variants.
+for f, e in (("VisResolve.hlsl", "PSResolveWorld"), ("VisResolveVob.hlsl", "PSResolveVob"), ("VisResolveSkel.hlsl", "PSResolveSkel")):
+    EXTRA += [(f, e, "ps_6_6", ()), (f, e, "ps_6_6", (("VIS_MATERIAL_LOOP", "1"),))]
 # Forward lighting with USE_FP16_LIGHTING=0 (what DXIL gets without native 16-bit) for the A/B in the report.
 for f, e in (("World.hlsl", "PSMain"), ("World.hlsl", "PSMainOpaque"), ("Vob.hlsl", "PSMain"),
              ("Vob.hlsl", "PSMainBindless"), ("Skeletal.hlsl", "PSMain"), ("Vegetation.hlsl", "PSMain")):
@@ -79,8 +82,9 @@ def toint(v):
 
 def occupancy64(asic, vgprs):
     total, gran, cap = ARCH.get(asic, (1536, 24, 16))
+    total, gran = total // 2, gran // 2   # a wave64 register is two wave32 ones
     alloc = max(gran, -(-vgprs // gran) * gran)
-    return max(1, min(cap, total // (2 * alloc)))
+    return max(1, min(cap, total // alloc))
 
 
 def parse_isa(path):
