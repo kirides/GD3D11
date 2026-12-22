@@ -1,6 +1,6 @@
 #pragma once
 
-// FEAT_SNOW 0 (only ever set with IGPU_TUNING, while no snow has settled yet; see D3D12ShaderBackend): the snow
+// FEAT_SNOW 0 (GroundSnow off, or IGPU_TUNING and no snow has settled yet; see D3D12ShaderBackend): the snow
 // code is compiled out of the lit shaders. 1 = snow follows ShadowCB's SnowCover at runtime.
 #ifndef FEAT_SNOW
 #define FEAT_SNOW 1

@@ -6,13 +6,16 @@
 #ifndef IGPU_TUNING
 #define IGPU_TUNING 0
 #endif
-// Feature specialisation, only ever set to 0 when IGPU_TUNING is on and the matching setting is off (see
+// Feature specialisation, set to 0 while the matching setting is off (see
 // D3D12ShaderBackend::AppendGlobalMacros): the code is compiled out so it stops costing registers.
 #ifndef FEAT_RT_SHADOWS
 #define FEAT_RT_SHADOWS 1       // ray-traced sun/point shadow mask decode
 #endif
 #ifndef FEAT_OPAQUE_SSR
 #define FEAT_OPAQUE_SSR 1       // temporal screen-space reflections on opaque surfaces
+#endif
+#ifndef FEAT_DDGI
+#define FEAT_DDGI 1             // probe-volume GI and its fog glow
 #endif
 
 // Shared Forward+ lighting math for World.hlsl / Vob.hlsl / Skeletal.hlsl — previously triplicated verbatim
@@ -772,6 +775,9 @@ float3 ApplyBacklitVegetation( float3 lit, uint backlitClass, float3 albedo, flo
 // Distance fog's colour plus the probes' local light along the view ray (Fog Glow); f is the fog amount
 float3 FogProbeLight( float3 wpos, float3 camPos, float f )
 {
+#if !FEAT_DDGI
+    return 0.0;
+#endif
     [branch] if ( f <= 0.003 || DdgiIrradianceIndex == 0u || GiFogGlow <= 0.0 ) return 0.0;
     return DdgiFogLight( DdgiVolumeFromCB(), camPos, wpos, DdgiFlatAmbient(), smp ) * ( DdgiIntensity * GiFogGlow );
 }
@@ -821,6 +827,7 @@ float3 ComputeSunLightingPBR( float3 wpos, float3 N, float3 albedo, float vertLi
     // art is lit for that ambient, so the probes add occlusion and bounce rather than relight it.
     // Reflections: the probes know how much open sky lies toward R, so the sky only shows where it can be
     // seen; elsewhere the surface reflects the probe-lit surroundings (a torchlit room, not a blue sky).
+#if FEAT_DDGI
     [branch]
     if ( DdgiIrradianceIndex != 0u )
     {
@@ -855,6 +862,7 @@ float3 ComputeSunLightingPBR( float3 wpos, float3 N, float3 albedo, float vertLi
             ambientSun = lerp( ambientSun, indirect, ddgiWeight );
         }
     }
+#endif
 
     // Direct Sun term. PBR_DirectLighting saturates dot(N,L) and folds it in ONCE itself (see its final
     // `NdotL * attenuation`) — `attenuation` here must therefore be everything EXCEPT N.L (shadow/AO/

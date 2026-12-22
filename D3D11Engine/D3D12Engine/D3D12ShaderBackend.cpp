@@ -565,6 +565,7 @@ namespace {
     constexpr uint32_t kKeySnow = 1u << 4;
     constexpr uint32_t kKeyMetalRt = 1u << 5;   // ray-traced metal reflections; not tied to the tuning
     constexpr uint32_t kKeyPointShadowLite = 1u << 6;   // PointlightShadowQuality low; not tied to the tuning
+    constexpr uint32_t kKeyDdgi = 1u << 7;
     // Bits 8..9: the SMAA preset (SmaaQuality 0..3), stored inverted so the default (ULTRA = 3) is 0 and the key of
     // the default settings stays what it was before the preset became a setting.
     constexpr uint32_t kKeySmaaShift = 8, kKeySmaaMask = 3u << kKeySmaaShift;
@@ -617,7 +618,6 @@ static bool IsObjectShaderFile( const std::string& fileName ) {
 }
 
 void D3D12ShaderBackend::ObserveWeather( const GothicRendererSettings& s ) {
-    if ( !s.DebugSettings.FeatureSet.IntegratedGpuTuning ) return;
     if ( !g_WetSeen && ( s.RainSceneWettness > 0.0f || Engine::GAPI->GetSceneWetness() > 0.0f ) ) g_WetSeen = true;
     if ( !g_SnowSeen && s.GroundSnow && s.GroundSnowStrength > 0.0f && Engine::GAPI->GetSnowCover() > 0.0f ) g_SnowSeen = true;
 }
@@ -627,14 +627,15 @@ uint32_t D3D12ShaderBackend::SettingsKey( const GothicRendererSettings& s ) {
     uint32_t key = smaa << kKeySmaaShift;
     if ( g_RayQuery && s.EnvMapping && s.MetalReflections == GothicRendererSettings::METAL_REFLECTIONS_RAY_TRACED ) key |= kKeyMetalRt;
     if ( s.PointlightShadowQuality == GothicRendererSettings::PLSQ_LOW ) key |= kKeyPointShadowLite;
-    // Feature bits only matter while the tuning is on: the desktop permutation never reads them.
-    if ( !s.DebugSettings.FeatureSet.IntegratedGpuTuning ) return key;
-    key |= kKeyTuning;
+    const bool tuning = s.DebugSettings.FeatureSet.IntegratedGpuTuning;
+    if ( tuning ) key |= kKeyTuning;
     if ( s.RayTracedSunShadows != GothicRendererSettings::RT_SHADOWS_OFF || s.RayTracedPointShadows != GothicRendererSettings::RT_SHADOWS_OFF )
         key |= kKeyRtShadows;
     if ( s.OpaqueSSRQuality != GothicRendererSettings::WATER_SSR_DISABLED ) key |= kKeyOpaqueSsr;
-    if ( g_WetSeen ) key |= kKeyWetness;
-    if ( g_SnowSeen && s.GroundSnow ) key |= kKeySnow;
+    if ( g_RayQuery && s.DdgiSettings.Enabled ) key |= kKeyDdgi;
+    // Only the tuning waits for the weather: elsewhere the first rain must not cost a shader reload mid-game.
+    if ( !tuning || g_WetSeen ) key |= kKeyWetness;
+    if ( s.GroundSnow && ( !tuning || g_SnowSeen ) ) key |= kKeySnow;
     return key;
 }
 
@@ -659,24 +660,23 @@ void D3D12ShaderBackend::AppendGlobalMacros( std::vector<D3D_SHADER_MACRO>& list
         list.push_back( { "SMAA_QUALITY", sQuality[3u - ( ( key & kKeySmaaMask ) >> kKeySmaaShift )] } );
         return;
     }
-    // Integrated GPUs: the lit shaders pick the cheaper permutations (PBRLighting.hlsl).
     if ( !IsLitShaderFile( fileName ) || !target || target[0] != 'p' ) return;   // ps_*
-    // The tuning bit of the key is exactly IntegratedGpuTuning (SettingsKey sets no feature bits without it).
     const uint32_t key = t_Precompiling ? t_PrecompileKey : SettingsKey( s );
     if ( !t_Precompiling ) g_CompiledSettingsKey = key;
+    // Integrated GPUs: the lit shaders pick the cheaper permutations (PBRLighting.hlsl).
     list.push_back( { "IGPU_TUNING", ( key & kKeyTuning ) ? "1" : "0" } );
     if ( key & kKeyPointShadowLite ) list.push_back( { "POINT_SHADOW_LITE", "1" } );
     // A ray query costs every pixel of the object shaders registers, so it is only compiled in while used
     if ( ( key & kKeyMetalRt ) && IsObjectShaderFile( fileName ) ) list.push_back( { "METAL_REFLECT_RT", "1" } );
     static const char* const sExp[] = { "0", "1", "2", "3", "4" };
     if ( const int e = GpuDebug::ExpPointShadow(); e > 0 && e < 5 ) list.push_back( { "GPU_EXP_POINT_SHADOW", sExp[e] } );
-    if ( key & kKeyTuning ) {
-        // Features that are switched off compile out of the lit shaders (they would only cost registers).
-        list.push_back( { "FEAT_RT_SHADOWS", ( key & kKeyRtShadows ) ? "1" : "0" } );
-        list.push_back( { "FEAT_OPAQUE_SSR", ( key & kKeyOpaqueSsr ) ? "1" : "0" } );
-        list.push_back( { "FEAT_WETNESS", ( key & kKeyWetness ) ? "1" : "0" } );
-        list.push_back( { "FEAT_SNOW", ( key & kKeySnow ) ? "1" : "0" } );
-    }
+    // Features that are switched off compile out of the lit shaders on every GPU: behind a runtime branch they still
+    // cost registers, so fewer waves fit.
+    list.push_back( { "FEAT_RT_SHADOWS", ( key & kKeyRtShadows ) ? "1" : "0" } );
+    list.push_back( { "FEAT_OPAQUE_SSR", ( key & kKeyOpaqueSsr ) ? "1" : "0" } );
+    list.push_back( { "FEAT_DDGI", ( key & kKeyDdgi ) ? "1" : "0" } );
+    list.push_back( { "FEAT_WETNESS", ( key & kKeyWetness ) ? "1" : "0" } );
+    list.push_back( { "FEAT_SNOW", ( key & kKeySnow ) ? "1" : "0" } );
 }
 
 bool D3D12ShaderBackend::Reflect( ID3DBlob* code, ID3D12ShaderReflection** ppReflection ) {
