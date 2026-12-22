@@ -574,11 +574,11 @@ void CSFilter( uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi :
     RWTexture2D<uint> contactMask = GD_HEAP( ContactIndex );
     uint cc = contactOn ? contactMask[px] : 0u;
 
-    // Per slot: lit and tap counts per ring, shadowed taps at bit 24; the shadowed taps' code sum; contact counts
+    // Per slot: lit and tap counts per ring, shadowed taps at bit 24; and in `extras` the contact counts, with the
+    // shadowed taps' code sum (24 taps x 6 at most) from bit 16
     uint counts[kRtMaxPointLights];
-    uint codes[kRtMaxPointLights];
-    uint contacts[kRtMaxPointLights];
-    [unroll] for ( uint k0 = 0u; k0 < kRtMaxPointLights; ++k0 ) { counts[k0] = 0u; codes[k0] = 0u; contacts[k0] = 0u; }
+    uint extras[kRtMaxPointLights];
+    [unroll] for ( uint k0 = 0u; k0 < kRtMaxPointLights; ++k0 ) { counts[k0] = 0u; extras[k0] = 0u; }
     uint sunCounts = 0u, sunShadowed = 0u, sunCodes = 0u, sunContacts = 0u;
 
     // Contact-only blurs skip the outer ring
@@ -633,10 +633,10 @@ void CSFilter( uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi :
                         uint b = RtMaskPointBits( m, k );
                         bool lit = b == 7u;
                         counts[k] += ( lit ? 1u << ( ring * 4u ) : 1u << 24 ) + ( 1u << ( 12u + ring * 4u ) );
-                        codes[k] += lit ? 0u : b;
+                        extras[k] += lit ? 0u : b << 16;
                     }
                     if ( contactOn && contactRing && ( ( cq >> ( 16u + k ) ) & 1u ) != 0u )
-                        contacts[k] += ContactCount( ring, ( ( cq >> k ) & 1u ) != 0u );
+                        extras[k] += ContactCount( ring, ( ( cq >> k ) & 1u ) != 0u );
                 }
             }
         }
@@ -674,11 +674,11 @@ void CSFilter( uint3 id : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gi :
                 vis = 1.0;
                 if ( shadowed != 0u )
                 {
-                    float radius = float( codes[k] + ( lit ? 0u : b ) ) / ( float( shadowed ) * kPointCodes ) * MaxPenumbraPx;
+                    float radius = float( ( extras[k] >> 16 ) + ( lit ? 0u : b ) ) / ( float( shadowed ) * kPointCodes ) * MaxPenumbraPx;
                     vis = RingVisibility( lit, counts[k], radius );
                 }
             }
-            if ( contactOn ) vis *= ContactVisibility( ( ( cc >> ( 16u + k ) ) & 1u ) != 0u, ( ( cc >> k ) & 1u ) != 0u, contacts[k] );
+            if ( contactOn ) vis *= ContactVisibility( ( ( cc >> ( 16u + k ) ) & 1u ) != 0u, ( ( cc >> k ) & 1u ) != 0u, extras[k] );
             o = RtMaskSetPoint( o, k, vis );
         }
     }
