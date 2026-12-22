@@ -175,6 +175,8 @@ namespace VulkanRhi {
             const VkAttachmentLoadOp* colorLoad, const VkClearValue* colorClear, VkAttachmentLoadOp depthLoad,
             VkAttachmentLoadOp stencilLoad, const VkClearValue* depthClear );
         void EndRenderingScope();
+        /** Clears the rects (none = the whole render area) of one attachment of the open scope. */
+        void ClearAttachmentRects( const VkClearAttachment& attachment, UINT numRects, const D3D12_RECT* rects );
 
         void AddImageTransition( BarrierBatch& batch, ResourceImpl* r, const Rhi::ResourceTransition& t, const StateSync& before,
             const StateSync& after );
@@ -1271,6 +1273,29 @@ namespace VulkanRhi {
 
     // ---- Clears ---------------------------------------------------------------------------------
 
+    void CommandListImpl::ClearAttachmentRects( const VkClearAttachment& attachment, UINT numRects, const D3D12_RECT* rects ) {
+        if ( !numRects ) {
+            const VkClearRect all = { m_RenderArea, 0, m_RenderLayers };
+            vkCmdClearAttachments( m_Cmd, 1, &attachment, 1, &all );
+            return;
+        }
+        VkClearRect batch[16];
+        uint32_t n = 0;
+        for ( UINT i = 0; i < numRects; ++i ) {
+            // Vulkan forbids empty rects and rects outside the render area; D3D12 clips them.
+            const LONG left = std::max( rects[i].left, 0L ), top = std::max( rects[i].top, 0L );
+            const LONG right = std::min( rects[i].right, static_cast<LONG>( m_RenderArea.extent.width ) );
+            const LONG bottom = std::min( rects[i].bottom, static_cast<LONG>( m_RenderArea.extent.height ) );
+            if ( right <= left || bottom <= top ) continue;
+            batch[n++] = { { { left, top }, { static_cast<uint32_t>( right - left ), static_cast<uint32_t>( bottom - top ) } }, 0, m_RenderLayers };
+            if ( n == std::size( batch ) ) {
+                vkCmdClearAttachments( m_Cmd, 1, &attachment, n, batch );
+                n = 0;
+            }
+        }
+        if ( n ) vkCmdClearAttachments( m_Cmd, 1, &attachment, n, batch );
+    }
+
     void CommandListImpl::ClearRenderTargetView( D3D12_CPU_DESCRIPTOR_HANDLE rtv, const FLOAT color[4], UINT numRects, const D3D12_RECT* rects ) {
         if ( !rtv.ptr ) return;
         const Descriptor d = *reinterpret_cast<const Descriptor*>( rtv.ptr );
@@ -1310,15 +1335,7 @@ namespace VulkanRhi {
             attachment = 0;
         }
         VkClearAttachment ca = { VK_IMAGE_ASPECT_COLOR_BIT, static_cast<uint32_t>( attachment ), clear };
-        VkClearRect cr[8];
-        const uint32_t n = numRects ? std::min<UINT>( numRects, 8 ) : 1;
-        for ( uint32_t i = 0; i < n; ++i ) {
-            cr[i].rect = numRects ? VkRect2D{ { rects[i].left, rects[i].top },
-                { static_cast<uint32_t>( rects[i].right - rects[i].left ), static_cast<uint32_t>( rects[i].bottom - rects[i].top ) } } : m_RenderArea;
-            cr[i].baseArrayLayer = 0;
-            cr[i].layerCount = m_RenderLayers;
-        }
-        vkCmdClearAttachments( m_Cmd, 1, &ca, n, cr );
+        ClearAttachmentRects( ca, numRects, rects );
         if ( m_TargetsDirty ) EndRenderingScope();   // the temporary clear scope
     }
 
@@ -1346,17 +1363,7 @@ namespace VulkanRhi {
         VkClearAttachment ca = {};
         ca.aspectMask = ( clearDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : 0u ) | ( clearStencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u );
         ca.clearValue = clear;
-        if ( ca.aspectMask ) {
-            VkClearRect cr[8];
-            const uint32_t n = numRects ? std::min<UINT>( numRects, 8 ) : 1;
-            for ( uint32_t i = 0; i < n; ++i ) {
-                cr[i].rect = numRects ? VkRect2D{ { rects[i].left, rects[i].top },
-                    { static_cast<uint32_t>( rects[i].right - rects[i].left ), static_cast<uint32_t>( rects[i].bottom - rects[i].top ) } } : m_RenderArea;
-                cr[i].baseArrayLayer = 0;
-                cr[i].layerCount = m_RenderLayers;
-            }
-            vkCmdClearAttachments( m_Cmd, 1, &ca, n, cr );
-        }
+        if ( ca.aspectMask ) ClearAttachmentRects( ca, numRects, rects );
         if ( !bound ) EndRenderingScope();
     }
 
