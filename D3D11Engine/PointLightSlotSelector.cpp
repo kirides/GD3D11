@@ -160,6 +160,10 @@ void PointLightSlotSelector::ReleaseAllSlots() {
     m_Lookup->DynByKey.clear();
     m_Assignments.clear();
     m_Lookup->EncodedByKey.clear();
+    // No bake is left to invalidate. A savegame load releases everything here, then removes and adds every vob of
+    // the world: neither may walk the empty table or the pending list for each of them.
+    m_PendingVobChanges.clear();
+    m_HaveCachedStatic = false;
 }
 
 
@@ -296,10 +300,11 @@ void PointLightSlotSelector::InvalidateStaticForVobRemoved( const zCVob* vob ) {
     // being torn down, so its bbox and position can no longer be read. Never baked => nothing to invalidate,
     // which is what keeps an NPC's throwaway held item from re-rendering every cube nearby.
     if ( !vob ) return;
-    // It may still be parked for a deferred resolve - the drain must never look it up.
-    std::erase( m_PendingVobChanges, const_cast<zCVob*>( vob ) );
     m_Lookup->LastInvalidationPos.erase( vob );   // the address may be reused by a different vob later
     m_Lookup->Stationary.erase( vob );
+    if ( !m_HaveCachedStatic ) return;   // nothing baked, nothing parked
+    // It may still be parked for a deferred resolve - the drain must never look it up.
+    std::erase( m_PendingVobChanges, const_cast<zCVob*>( vob ) );
     for ( StaticSlot& ss : m_Static ) {
         if ( !ss.ownerKey || !ss.valid || ss.bakedVobs.empty() ) continue;
         if ( !ss.bakedSorted ) {

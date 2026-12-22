@@ -238,7 +238,7 @@ private:
     // the loop iterating a vector that is being erased from. Capacity is retained.
     std::vector<zCVob*> m_DrainScratch;
     // Until some slot has finished a bake there is no cache to invalidate; this keeps world load (tens of
-    // thousands of AddVob calls before the first frame) from parking any of them.
+    // thousands of AddVob calls before the first frame) from parking any of them. ReleaseAllSlots clears it again.
     bool m_HaveCachedStatic = false;
 
     uint32_t m_StarvedThisFrame = 0;
