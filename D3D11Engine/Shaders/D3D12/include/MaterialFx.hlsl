@@ -277,7 +277,10 @@ void MipFeedback( uint packedDiffuse, float2 uvDx, float2 uvDy )
         }
         return;
     }
-    [loop] for ( ;; )
+    // Bounded and with a `done` flag, not `break`: DXC moves the code before a break out of the loop and then drops the
+    // loop, so a mixed wave wrote only one lane's slot (DXC #5302, #6109; see also MaterialFetch.hlsl).
+    bool done = false;
+    [loop] for ( uint n = 0u; n < 128u && !done; ++n )
     {
         const uint first = WaveReadLaneFirst( slot );
         [branch] if ( slot == first )
@@ -286,9 +289,9 @@ void MipFeedback( uint packedDiffuse, float2 uvDx, float2 uvDy )
             if ( WaveIsFirstLane() )
             {
                 RWByteAddressBuffer fb = ResourceDescriptorHeap[kMipFeedbackSlot];
-                fb.InterlockedMax( slot * 4u, mx );
+                fb.InterlockedMax( first * 4u, mx );
             }
-            break;
+            done = true;
         }
     }
 #endif
