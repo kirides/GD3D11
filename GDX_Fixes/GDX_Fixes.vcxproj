@@ -91,6 +91,7 @@ copy /y "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\$(TargetName).pdb"
     <ClCompile Include="Fixes\PurgeCachesProgress.cpp" />
     <ClCompile Include="Fixes\SaveWriteBuffer.cpp" />
     <ClCompile Include="Fixes\ArchiveNameLookup.cpp" />
+    <ClCompile Include="Fixes\SaveObjectLookup.cpp" />
     <ClCompile Include="Fixes\VdfReadAhead.cpp" />
     <ClCompile Include="Fixes\OctreeBuild.cpp" />
     <ClCompile Include="Fixes\NpcCleanUpModel.cpp" />

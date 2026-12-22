@@ -16,6 +16,7 @@ namespace {
         &Fixes::PurgeCachesProgress,
         &Fixes::SaveWriteBuffer,
         &Fixes::ArchiveNameLookup,
+        &Fixes::SaveObjectLookup,
         &Fixes::VdfReadAhead,
         &Fixes::OctreeBuild,
         &Fixes::NpcCleanUpModel,
