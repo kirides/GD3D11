@@ -6,6 +6,7 @@
 #include "D3D12StateCache.h"
 #include "D3D12TracyDebug.h"
 #include "D3D12EngineCommon.h"
+#include "GpuMemoryReport.h"
 #include "../Toolbox.h"
 #include "../RHI/ShaderNames.h"
 #include "../RHI/GpuDebug.h"
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -22,6 +24,22 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
+    /** Live resources and heaps for GpuMemoryReport::Write; only filled with -D3D12MEMLOG. */
+    struct LiveMemory {
+        std::mutex Mutex;
+        std::unordered_map<ID3D12Pageable*, D3D12_HEAP_TYPE> Objects;
+        ComPtr<IDXGIAdapter3> Adapter;
+        void Add( ID3D12Pageable* object, D3D12_HEAP_TYPE heap ) {
+            std::lock_guard lock( Mutex );
+            Objects[object] = heap;
+        }
+        void Remove( ID3D12Pageable* object ) {
+            std::lock_guard lock( Mutex );
+            Objects.erase( object );
+        }
+    };
+    LiveMemory g_LiveMemory;
+
     // ---- Simple wrappers ------------------------------------------------------------------------
 
     class ResourceImpl final : public Rhi::Resource {
@@ -29,7 +47,11 @@ namespace {
         ResourceImpl( ComPtr<ID3D12Resource> resource, ComPtr<D3D12MA::Allocation> allocation )
             : m_Resource( std::move( resource ) ), m_Allocation( std::move( allocation ) ) {}
         // The resource goes before the allocation that owns its memory.
-        ~ResourceImpl() override { m_Resource.Reset(); m_Allocation.Reset(); }
+        ~ResourceImpl() override {
+            if ( GpuDebug::D3D12MemLog() ) g_LiveMemory.Remove( m_Resource.Get() );
+            m_Resource.Reset();
+            m_Allocation.Reset();
+        }
 
         D3D12_RESOURCE_DESC GetDesc() const override { return m_Resource->GetDesc(); }
         D3D12_GPU_VIRTUAL_ADDRESS GetGPUVirtualAddress() const override { return m_Resource->GetGPUVirtualAddress(); }
@@ -915,6 +937,7 @@ namespace {
             if ( m_D3D.GetAdapter() && SUCCEEDED( m_D3D.GetAdapter()->QueryInterface( IID_PPV_ARGS( adapter3.GetAddressOf() ) ) )
                 && SUCCEEDED( adapter3->QueryVideoMemoryInfo( 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local ) ) )
                 m_Caps.DedicatedVideoMemory = std::max<UINT64>( m_Caps.DedicatedVideoMemory, local.Budget );
+            if ( m_MemLog ) g_LiveMemory.Adapter = adapter3;
             BOOL tearing = FALSE;
             ComPtr<IDXGIFactory5> factory5;
             if ( m_D3D.GetFactory() && SUCCEEDED( m_D3D.GetFactory()->QueryInterface( IID_PPV_ARGS( factory5.GetAddressOf() ) ) ) )
@@ -999,7 +1022,10 @@ namespace {
                     IID_PPV_ARGS( resource.GetAddressOf() ) );
             }
             if ( FAILED( hr ) ) return hr;
-            if ( m_MemLog ) m_MemLog->OnResource( heapType, *desc, allocation.Get() );
+            if ( m_MemLog ) {
+                m_MemLog->OnResource( heapType, *desc, allocation.Get() );
+                g_LiveMemory.Add( resource.Get(), heapType );
+            }
             const bool placedRaster = allocation && allocation->GetHeap()
                 && ( desc->Flags & ( D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL ) );
             ResourceImpl* impl = new ResourceImpl( std::move( resource ), std::move( allocation ) );
@@ -1010,7 +1036,13 @@ namespace {
         HRESULT CreateHeap( const D3D12_HEAP_DESC* desc, Rhi::Heap** outHeap ) override {
             ComPtr<ID3D12Heap> heap;
             const HRESULT hr = Native()->CreateHeap( desc, IID_PPV_ARGS( heap.GetAddressOf() ) );
-            if ( SUCCEEDED( hr ) ) *outHeap = new HeapImpl( std::move( heap ) );
+            if ( SUCCEEDED( hr ) ) {
+                if ( m_MemLog ) {
+                    m_LoggedHeaps.push_back( heap );
+                    g_LiveMemory.Add( heap.Get(), desc->Properties.Type );
+                }
+                *outHeap = new HeapImpl( std::move( heap ) );
+            }
             return hr;
         }
         HRESULT CreateReservedResource( const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES initialState,
@@ -1218,7 +1250,10 @@ namespace {
         }
 
         ~DeviceImpl() override {
-            if ( m_MemLog ) m_MemLog->Stop();
+            if ( m_MemLog ) {
+                m_MemLog->Stop();
+                g_LiveMemory.Adapter.Reset();   // a static destructor would release it after DXGI has shut down
+            }
             if ( !m_Allocator ) return;
             D3D12MA::TotalStatistics stats = {};
             m_Allocator->CalculateStatistics( &stats );
@@ -1242,11 +1277,68 @@ namespace {
         ComPtr<D3D12MA::Allocator> m_Allocator;
         std::unique_ptr<MemTelemetry> m_MemLog;   // -D3D12MEMLOG; stopped before the allocator goes
         ComPtr<ID3D12Device10> m_Device10;   // CreatePlacedResource2; null without enhanced barriers
+        std::vector<ComPtr<ID3D12Heap>> m_LoggedHeaps;   // -D3D12MEMLOG: tile pool and transient arena, which never shrink
         ComPtr<ID3D12Device5> m_Device5;     // acceleration-structure prebuild info; null without ray queries
         ComPtr<Rhi::CommandQueue> m_DirectQueue;
         ComPtr<Rhi::CommandQueue> m_CopyQueue;
         Rhi::Caps m_Caps;
     };
+}
+
+std::string GpuMemoryReport::Write( const char* path ) {
+    struct Row { UINT64 Bytes = 0; uint32_t Count = 0; };
+    std::map<std::string, Row> rows;
+    static constexpr const char* kHeaps[] = { "?", "default", "upload", "readback", "custom", "gpu_upload" };
+    UINT64 total[_countof( kHeaps )] = {};
+    ComPtr<ID3D12Device> device;
+    {
+        std::lock_guard lock( g_LiveMemory.Mutex );
+        if ( g_LiveMemory.Objects.empty() ) return "ERR needs D3D12 with -D3D12MEMLOG";
+        for ( const auto& [object, heap] : g_LiveMemory.Objects ) {
+            wchar_t wide[128] = {};
+            UINT size = sizeof( wide ) - sizeof( wchar_t );
+            std::string name = SUCCEEDED( object->GetPrivateData( WKPDID_D3DDebugObjectNameW, &size, wide ) )
+                ? Toolbox::ToMultiByte( wide ) : "";
+            if ( name.empty() ) {   // SetNameA stores the narrow name on its own
+                char narrow[128] = {};
+                size = sizeof( narrow ) - 1;
+                name = SUCCEEDED( object->GetPrivateData( WKPDID_D3DDebugObjectName, &size, narrow ) ) ? narrow : "unnamed";
+            }
+            UINT64 bytes = 0;
+            std::string shape = "heap";
+            ComPtr<ID3D12Resource> resource;
+            ComPtr<ID3D12Heap> memory;
+            if ( SUCCEEDED( object->QueryInterface( IID_PPV_ARGS( resource.GetAddressOf() ) ) ) ) {
+                if ( !device ) resource->GetDevice( IID_PPV_ARGS( device.GetAddressOf() ) );
+                const D3D12_RESOURCE_DESC desc = resource->GetDesc();
+                bytes = device->GetResourceAllocationInfo( 0, 1, &desc ).SizeInBytes;
+                shape = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER ? "buffer" : std::format( "{}x{}x{} mips{} fmt{}",
+                    desc.Width, desc.Height, desc.DepthOrArraySize, desc.MipLevels, static_cast<int>( desc.Format ) );
+            } else if ( SUCCEEDED( object->QueryInterface( IID_PPV_ARGS( memory.GetAddressOf() ) ) ) ) {
+                bytes = memory->GetDesc().SizeInBytes;
+            }
+            const size_t h = heap < static_cast<int>( _countof( kHeaps ) ) ? heap : 0;
+            Row& row = rows[std::format( "{}\t{}\t{}", kHeaps[h], name, shape )];
+            row.Bytes += bytes;
+            row.Count++;
+            total[h] += bytes;
+        }
+    }
+    std::string text = "bytes\tcount\theap\tname\tshape\n";
+    for ( const auto& [key, row] : rows ) text += std::format( "{}\t{}\t{}\n", row.Bytes, row.Count, key );
+    FILE* file = nullptr;
+    if ( fopen_s( &file, path, "wb" ) != 0 || !file ) return "ERR can't write the report";
+    fwrite( text.data(), 1, text.size(), file );
+    fclose( file );
+
+    // What the OS charges this process: also holds the swapchain, pipelines, descriptor heaps and driver memory.
+    DXGI_QUERY_VIDEO_MEMORY_INFO local = {}, shared = {};
+    if ( ComPtr<IDXGIAdapter3> adapter = g_LiveMemory.Adapter; adapter ) {
+        adapter->QueryVideoMemoryInfo( 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local );
+        adapter->QueryVideoMemoryInfo( 0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared );
+    }
+    return std::format( "OK default={} upload={} readback={} gpu_upload={} os_local={} os_nonlocal={} budget={} (MB)", total[1] >> 20,
+        total[2] >> 20, total[3] >> 20, total[5] >> 20, local.CurrentUsage >> 20, shared.CurrentUsage >> 20, local.Budget >> 20 );
 }
 
 namespace D3D12Rhi {

@@ -13,6 +13,7 @@
 #include "BaseGraphicsEngine.h"
 #include "RHI/GpuDebug.h"
 #include "D3D12Engine/UploadPeaks.h"
+#include "D3D12Engine/GpuMemoryReport.h"
 #include "RHI/GpuDebug.h"
 #include "vendor/renderdoc_app.h"
 #include "ImGuiSettingsWindow.h"
@@ -785,6 +786,7 @@ namespace AutomationInput {
 
         std::string Execute( const std::string& cmd, const std::string& arg ) {
             if ( cmd == "frametimes" ) return FrameTimes();
+            if ( cmd == "gpumem" ) return GpuMemoryReport::Write( ( g_Dir + "auto_gpumem.txt" ).c_str() );
             if ( cmd == "uploadpeaks" ) return "OK " + UploadPeaks::TakeReport();
             if ( cmd == "rdoccapture" ) {
                 if ( !g_RenderDoc ) return "ERR RenderDoc not loaded (-RENDERDOCLOAD)";

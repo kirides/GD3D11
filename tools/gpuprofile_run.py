@@ -8,6 +8,7 @@ blocks that fall completely inside a spot's measurement window. Output in --out:
   Log.txt       the game's whole Log.txt of this launch (the game truncates it at start)
   <spot>.png    window capture after the measurement window (a capture stalls the game ~1 s, so never inside it)
   meta.json     api, settings, args, result
+  <spot>_gpumem.txt  live GPU heaps/resources (D3D12 with --args=-D3D12MEMLOG): bytes, count, heap, name, shape
 
 Spot poses (--spot NAME=POSE, repeatable, visited in order):
   beam WP                       teleport the hero to a waypoint / alias from gothic_waypoints.json (camera behind him)
@@ -162,6 +163,11 @@ try:
                 g.grab(name)
             except Exception as e:  # a failed capture must not lose the timing data
                 say('capture failed:', e)
+        if alive and '-D3D12MEMLOG' in a.args and a.api == 'D3D12':
+            say('gpumem:', g.cmd('gpumem', timeout=30))
+            report = Path(g.system) / 'auto_gpumem.txt'
+            if report.exists():
+                shutil.move(str(report), str(out / f'{name}_gpumem.txt'))
         g.cmd('freecam off')
     if not g.alive():
         meta['result'] = f'DIED, code={g.proc.returncode & 0xFFFFFFFF:#x}'
