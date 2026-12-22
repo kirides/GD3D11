@@ -353,6 +353,9 @@ private:
     D3D12_CPU_DESCRIPTOR_HANDLE GetSrvCpuHandleLocked( UINT slot ) const; // caller holds m_SrvHeapMutex
     D3D12_GPU_DESCRIPTOR_HANDLE GetSrvGpuHandleLocked( UINT slot ) const; // caller holds m_SrvHeapMutex
     bool CreateSwapChain( INT2 size );
+    /** D3D12 only: creates and drops a swapchain on a hidden window at the start of Init(). A failure means mismatched
+        DLLs (dxgi.dll against d3d12.dll): shows an error box naming them and ends the game, no D3D11 fallback. */
+    void RequireSwapChainSupport();
     bool CreateFrameResources();      // RTV heap + allocators + command list + fence + event
     bool CreateSrvHeap();             // shader-visible CBV_SRV_UAV heap for texture SRVs
     bool CreateMaterialFxTable();     // MaterialFx.h entries behind the fixed SRV slot kMaterialFxTableSlot

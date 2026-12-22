@@ -198,6 +198,7 @@ XRESULT D3D12GraphicsEngine::Init() {
         Logging::Err( "D3D12GraphicsEngine::Init: device creation failed." );
         return XR_FAILED;
     }
+    RequireSwapChainSupport();
     if ( m_Api == Rhi::Backend::D3D12 ) InitGpuScopeMarkers();
 
     const Rhi::Caps& caps = m_Rhi->GetCaps();
@@ -2311,6 +2312,45 @@ void D3D12GraphicsEngine::CreateDisplayResolutionTargets( INT2 displaySize ) {
 }
 
 
+void D3D12GraphicsEngine::RequireSwapChainSupport() {
+    // Vulkan: vkCreateSwapchainKHR can pull hundreds of MB of driver caches into the 32-bit process, not worth doing twice.
+    if ( m_Api != Rhi::Backend::D3D12 ) return;
+
+    const HWND window = CreateWindowExW( WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 64, 64,
+        nullptr, nullptr, GetModuleHandleW( nullptr ), nullptr );
+    if ( !window ) return;   // says nothing about the swapchain
+
+    Rhi::SwapchainDesc scd;
+    scd.Window = window;
+    scd.Width = 64;
+    scd.Height = 64;
+    scd.BufferCount = kBackBufferCount;
+    scd.Format = kSdrBackBufferFormat;
+    scd.Flags = ( m_Rhi->GetCaps().TearingSupported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0 )
+        | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    Microsoft::WRL::ComPtr<Rhi::Swapchain> swapchain;
+    const HRESULT hr = m_Rhi->CreateSwapchain( scd, swapchain.GetAddressOf() );
+    swapchain.Reset();
+    DestroyWindow( window );
+    if ( SUCCEEDED( hr ) ) return;
+
+    // The player asked for D3D12, so a broken setup is reported instead of hidden behind a D3D11 fallback.
+    auto modulePath = []( const char* name ) -> std::string {
+        char path[MAX_PATH] = {};
+        const HMODULE module = GetModuleHandleA( name );
+        return module && GetModuleFileNameA( module, path, MAX_PATH ) ? path : "not loaded";
+    };
+    Logging::ErrBox( "Direct3D 12 is selected, but this system can't create a D3D12 swapchain (0x{:08X}).\n\n"
+        "The usual cause is a dxgi.dll that doesn't match d3d12.dll, such as DXVK's dxgi.dll without VKD3D-Proton. Loaded:\n"
+        "{}\n{}\n\nRemove or replace the wrong DLL, or set GraphicsAPI=D3D11 under [Display] in "
+        "system\\GD3D11\\UserSettings.ini.\n\nThe game will now close.",
+        static_cast<uint32_t>( hr ), modulePath( "dxgi.dll" ), modulePath( "d3d12.dll" ) );
+    // exit() would run the engine shutdown on this half-built engine; its fault is swallowed and the game carries on.
+    Logging::Shutdown();
+    TerminateProcess( GetCurrentProcess(), 2 );
+}
+
+
 bool D3D12GraphicsEngine::CreateSwapChain( INT2 size ) {
     m_BackbufferResolution = size;
     m_Resolution = ComputeRenderResolution( size );
@@ -4121,8 +4161,11 @@ XRESULT D3D12GraphicsEngine::OnResize( INT2 newSize ) {
         // Splits Gothic's own startup (scripts, VDFS, menu) from the swapchain and screen targets below.
         LogAddressSpace( "before the swapchain", false );
         if ( !CreateSwapChain( newSize ) ) {
-            Logging::Err( "D3D12GraphicsEngine::OnResize: swapchain creation failed." );
-            return XR_FAILED;
+            // Going on would crash in the first world frame, which draws into render targets that don't exist.
+            Logging::ErrBox( "{} could not set up the {}x{} game window.\n\nTo use Direct3D 11 instead, set GraphicsAPI=D3D11 "
+                "under [Display] in system\\GD3D11\\UserSettings.ini. The log (system\\Log.txt) has the details.\n\nThe game will now close.",
+                m_Api == Rhi::Backend::Vulkan ? "Vulkan" : "Direct3D 12", newSize.x, newSize.y );
+            exit( 2 );
         }
         Logging::Inf( "D3D12 swapchain created ({}x{}).", newSize.x, newSize.y );
     } else {
