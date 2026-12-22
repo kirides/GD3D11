@@ -37,6 +37,7 @@ namespace {
         &Fixes::VobNameLookup,
         &Fixes::RayCacheRemove,
         &Fixes::AniNameLookup,
+        &Fixes::VarReferenceReset,
     };
 
     bool g_active[std::size( kFixes )] = {};

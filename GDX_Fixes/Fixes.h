@@ -28,4 +28,5 @@ namespace Gdx::Fixes {
     extern const FixDef VobNameLookup;
     extern const FixDef RayCacheRemove;
     extern const FixDef AniNameLookup;
+    extern const FixDef VarReferenceReset;
 }

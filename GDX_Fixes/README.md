@@ -47,6 +47,7 @@ SaveWriteBuffer=0
 | `VobNameLookup` | G2, G1 | `oCWorld::SearchVobByName` misses answered from a hash index instead of walking all vobs: ~100-180 us -> ~1 us per call, exact (inserted/removed/renamed vobs walk until the next rebuild). `-GVOBNAMEVERIFY` compares every call. |
 | `RayCacheRemove` | G2, G1 | Ray caches of collision objects leave their global list by a hash index instead of a walk over the whole list for each. `-GRAYCACHEVERIFY` compares with the walk. |
 | `AniNameLookup` | G2, G1 | `zCModelPrototype::SearchAniIndex` tries the position the name had last time and proves it against the sorted array before using it. `-GANINAMEVERIFY` compares with the engine's search. |
+| `VarReferenceReset` | G2, G1 | Script variables that point to a deleted item or NPC are cleared in one tight loop instead of three calls per variable. |
 
 Values in `GDX_Fixes.ini`: `0`/`off`/`false`, `1`/`on`/`true`, and `2`/`fast` for the fixes that offer an
 approximating variant (a fix without one runs `2` as `1`).
