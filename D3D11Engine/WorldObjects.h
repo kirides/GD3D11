@@ -689,6 +689,8 @@ struct SkeletalVobInfo : public BaseVobInfo {
     XMFLOAT4X4 PrevWorldMatrix;
     bool HasValidPrevTransforms;
     size_t LastAniUpdateFrame;
+    /** Baked static-light far field, as VobInfo::FarFieldColor; only MOBs built from rigid node meshes have one. */
+    DWORD FarFieldColor = 0;
     /** D3D12: drawn from the GPU scene's table as a posed snapshot, so the CPU skeletal passes skip it. */
     bool InGpuScene = false;
 };

@@ -1779,7 +1779,10 @@ void GothicAPI::BakeStaticLightFarField() {
     std::vector<VobInfo*> vobs;
     vobs.reserve( State->VobMap.size() );
     for ( const auto& [vob, vi] : State->VobMap ) if ( vi ) vobs.push_back( vi );
-    GetStaticLightFarField().Bake( vobs );
+    std::vector<SkeletalVobInfo*> mobs;
+    for ( const auto& [vob, vi] : State->SkeletalVobMap )
+        if ( vi && vob->GetVobType() != zVOB_TYPE_NSC ) mobs.push_back( vi );
+    GetStaticLightFarField().Bake( vobs, mobs );
 }
 
 void GothicAPI::LoadRendererWorldSettings( GothicRendererSettings& s )
@@ -2641,10 +2644,9 @@ void GothicAPI::OnVobMoved( zCVob* vob ) {
         auto sit = State->SkeletalVobMap.find( vob );
         if ( sit != State->SkeletalVobMap.end() ) {
             SkeletalVobInfo* vi = sit->second;
-            if ( vi->ParentBSPNodes.empty() || checkMatrix( vob->GetWorldMatrixXM(), XMLoadFloat4x4( &vi->WorldMatrix ) ) ) {
-                // No actual change
-                return;
-            }
+            if ( checkMatrix( vob->GetWorldMatrixXM(), XMLoadFloat4x4( &vi->WorldMatrix ) ) ) return;   // no actual change
+            vi->FarFieldColor = 0;   // baked at the old position
+            if ( vi->ParentBSPNodes.empty() ) return;
             // This is a mob, remove it from the bsp-cache and add to dynamic list
             MoveVobFromBspToDynamic( vi );
             vi->UpdateState();

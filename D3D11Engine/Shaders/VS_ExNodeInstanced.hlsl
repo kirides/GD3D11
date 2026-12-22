@@ -5,6 +5,7 @@
 
 #include "Globals_VS_ExConstants.h"
 #include "MaterialFx.h"
+#include "include/FarField.h"
 
 cbuffer Matrices_PerFrame : register( b0 )
 {
@@ -73,6 +74,12 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	Output.vPrevClipPos = mul(float4(prevPositionWorld, 1), frame.M_PrevViewProj);
 	Output.vTangent = float4(0,0,0,0);
 
+	// kNodeAttachFarFieldFlag: the baked light sits in bytes 0 (red), 2 (blue) and 3 (green), .g stays the ground light
 	Output.vFarField = 0;
+	if (Input.InstanceColorFlags.a & 0x40)
+	{
+		Output.vDiffuse.rgb = Output.vDiffuse.ggg;
+		Output.vFarField = FF_DecodeVob(float4(Input.InstanceColorFlags.b, 0, Input.InstanceColorFlags.r, 0x80 | (Input.InstanceColorFlags.a & 63)) / 255.0);
+	}
 	return Output;
 }

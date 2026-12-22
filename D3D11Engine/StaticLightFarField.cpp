@@ -8,6 +8,10 @@
 #include "VertexPacking.h"
 #include "zCVob.h"
 #include "zCVobLight.h"
+#include "zCModel.h"
+#include "oCMobInter.h"
+#include "WorldConverter.h"
+#include "SkeletalNodeAttachments.h"
 #include "zCMaterial.h"
 #include "zCTexture.h"
 #include "CacheKey.h"
@@ -20,10 +24,11 @@
 namespace {
     constexpr uint32_t kCacheMagic = 0x46464C53;   // 'SLFF'
     constexpr uint32_t kMaxCacheEntries = 8u << 20;   // sanity cap against a corrupted record
-    constexpr uint32_t kCacheVersion = 9;   // bump with every change to what the bake computes
+    constexpr uint32_t kCacheVersion = 10;   // bump with every change to what the bake computes
     constexpr float kLightFactor = 1.2f;           // BuildFrameLightBuffer / CullLights RGB scale
     constexpr uint32_t kWorldOwner = UINT32_MAX;     // Tri::Owner of world-mesh triangles (VOBs: their index)
     constexpr uint32_t kSkipNone = UINT32_MAX - 1;   // Occluded(): no owner is skipped
+    constexpr uint32_t kModelOwner = 0x40000000u;    // set in the owner of furniture triangles, on top of the index
     constexpr float kSurfaceBias = 4.0f;           // ray start off the surface, world units
     constexpr float kLightRadius = 20.0f;          // soft shadows: shadow rays aim at points this far around the flame
     constexpr int kLightSamples = 16;              // centre + 15 sphere points; 4 first, all only where those disagree
@@ -260,8 +265,8 @@ namespace {
             Subdivide( 0, 0, static_cast<uint32_t>( m_Tris.size() ) );
         }
 
-        /** Any hit along origin + dir * t, t in (0, tMax), ignoring the triangles of `skipOwner`. */
-        bool Occluded( const XMFLOAT3& o, const XMFLOAT3& d, float tMax, uint32_t skipOwner ) const {
+        /** Any hit along origin + dir * t, t in (0, tMax), ignoring the triangles of `skipOwner` (and all furniture). */
+        bool Occluded( const XMFLOAT3& o, const XMFLOAT3& d, float tMax, uint32_t skipOwner, bool skipModels = false ) const {
             if ( m_Nodes.empty() ) return false;
             const XMFLOAT3 inv( 1.0f / ( d.x != 0.0f ? d.x : 1e-20f ), 1.0f / ( d.y != 0.0f ? d.y : 1e-20f ),
                 1.0f / ( d.z != 0.0f ? d.z : 1e-20f ) );
@@ -274,7 +279,7 @@ namespace {
                 if ( n.Count ) {
                     for ( uint32_t i = 0; i < n.Count; ++i ) {
                         const Tri& t = m_Tris[n.First + i];
-                        if ( t.Owner != skipOwner && RayTri( t, o, d, tMax ) ) return true;
+                        if ( t.Owner != skipOwner && !( skipModels && t.Owner >> 30 == kModelOwner >> 30 ) && RayTri( t, o, d, tMax ) ) return true;
                     }
                 } else if ( sp + 2 <= 64 ) {
                     stack[sp++] = n.First;
@@ -371,15 +376,19 @@ namespace {
         bool Occluder;
     };
 
+    struct MeshRef { const MeshInfo* Mesh; XMFLOAT4X4 World; };
+
     struct VobRef {
-        VobInfo* Info;
+        DWORD* FarFieldColor;   // the VobInfo's or SkeletalVobInfo's
         XMFLOAT4X4 World;
         Aabb Bounds;
         XMFLOAT3 Center;
         float Diagonal;
         bool Moving;
         bool Occluder;
-        std::vector<const MeshInfo*> Meshes;   // opaque sub-meshes, only for occluders
+        bool HasVisual;
+        bool Model = false;   // furniture (a SkeletalVobInfo)
+        std::vector<MeshRef> Meshes;   // opaque sub-meshes, only for occluders
     };
 
     /** Uniform XZ grid of item indices; an item is listed in every cell its box overlaps. */
@@ -424,6 +433,38 @@ namespace {
         return XMFLOAT3( m._11 * p.x + m._12 * p.y + m._13 * p.z + m._14,
             m._21 * p.x + m._22 * p.y + m._23 * p.z + m._24,
             m._31 * p.x + m._32 * p.y + m._33 * p.z + m._34 );
+    }
+
+    void AddOccluderMeshes( const MeshVisualInfo& visual, const XMFLOAT4X4& world, std::vector<MeshRef>& out ) {
+        for ( auto& [key, meshes] : visual.MeshesByTexture )
+            if ( IsOccluderMaterial( key ) )
+                for ( const MeshInfo* mi : meshes ) if ( mi && !mi->Indices.empty() ) out.push_back( { mi, world } );
+    }
+
+    /** The model of a MOB made of .3DS node meshes only (beds, stoves, chests), else null: skinned and morphing
+        ones deform. Queues the node meshes that nothing has drawn yet. */
+    zCModel* PrepareRigidModel( SkeletalVobInfo& vi ) {
+        zCModel* model = vi.VisualInfo && vi.Vob ? static_cast<zCModel*>( vi.Vob->GetVisual() ) : nullptr;
+        zCArray<zCModelNodeInst*>* nodes = model ? model->GetNodeList() : nullptr;
+        if ( !nodes || model->GetMeshSoftSkinList()->NumInArray > 0 ) return nullptr;
+        bool any = false;
+        for ( int n = 0; n < nodes->NumInArray; ++n ) {
+            const zCModelNodeInst* node = nodes->Array[n];
+            if ( !node || !node->ProtoNode ) return nullptr;
+            if ( !node->NodeVisual ) continue;
+            if ( strcmp( node->NodeVisual->GetFileExtension( 0 ), ".3DS" ) != 0 ) return nullptr;
+            any = true;
+        }
+        if ( !any ) return nullptr;
+        for ( int n = 0; n < nodes->NumInArray; ++n ) {
+            zCModelNodeInst* node = nodes->Array[n];
+            if ( !node->NodeVisual ) continue;
+            const auto it = vi.NodeAttachments->find( n );
+            const MeshVisualInfo* mvi = it != vi.NodeAttachments->end() && !it->second.empty() ? it->second[0] : nullptr;
+            if ( !mvi || ( mvi->GetIsReady() && mvi->Visual != node->NodeVisual ) )
+                WorldConverter::ExtractNodeVisualAsync( n, node, *vi.NodeAttachments );
+        }
+        return model;
     }
 
     float Falloff( float dist, float range ) {
@@ -494,13 +535,14 @@ bool StaticLightFarField::IsActive() const {
     return m->Baked && Engine::GAPI->GetRendererState().RendererSettings.StaticLightFarField;
 }
 
-void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
+void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs, const std::vector<SkeletalVobInfo*>& models ) {
     ZoneScopedN( "StaticLightFarField::Bake" );
     m->RebakePending = false;
     m->Attempted = true;
     m->LastBakeTime = NowSeconds();
     ClearLightFlags();
     for ( VobInfo* vi : vobs ) vi->FarFieldColor = 0;
+    for ( SkeletalVobInfo* vi : models ) vi->FarFieldColor = 0;
     m->Lights.clear();
     // Kept aside: still valid if the hash below matches the last bake (same world, same lights)
     std::vector<uint32_t> keptIrradiance;
@@ -575,12 +617,13 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
 
     // VOBs: every one is a target, the large opaque static ones also occlude
     std::vector<VobRef> vobRefs;
-    vobRefs.reserve( vobs.size() );
+    vobRefs.reserve( vobs.size() + models.size() );
+    size_t occludingModels = 0;
     const double waitUntil = NowSeconds() + 10.0;
     for ( VobInfo* vi : vobs ) {
         if ( !vi || !vi->Vob ) continue;
         VobRef r;
-        r.Info = vi;
+        r.FarFieldColor = &vi->FarFieldColor;
         r.World = *vi->Vob->GetWorldMatrixPtr();
         const zTBBox3D& bb = vi->Vob->GetBBox();
         r.Bounds.Min = bb.Min;
@@ -589,6 +632,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
         const float diag = XMVectorGetX( XMVector3Length( XMVectorSubtract( XMLoadFloat3( &bb.Max ), XMLoadFloat3( &bb.Min ) ) ) );
         auto* visual = static_cast<MeshVisualInfo*>( vi->VisualInfo );
         r.Diagonal = diag;
+        r.HasVisual = visual != nullptr;
         const bool item = vi->Vob->GetVobType() == zVOB_TYPE_ITEM;
         r.Moving = !item && vi->Vob->GetSleepingMode() != 0;   // awake: rocking boats, windmill sails, a door just opening
         // In a BSP leaf = placed in the level; Gothic's staticVob flag isn't reliable on buildings.
@@ -602,11 +646,55 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
             if ( !visual->GetIsReady() ) r.Occluder = false;
         }
         if ( r.Occluder ) {
-            for ( auto& [key, meshes] : visual->MeshesByTexture )
-                if ( IsOccluderMaterial( key ) )
-                    for ( const MeshInfo* mi : meshes ) if ( mi && !mi->Indices.empty() ) r.Meshes.push_back( mi );
+            AddOccluderMeshes( *visual, r.World, r.Meshes );
             r.Occluder = !r.Meshes.empty();
         }
+        vobRefs.push_back( std::move( r ) );
+    }
+    // Furniture that is a model only so that it can be used. In the rest pose, box included: the live pose (a chest
+    // left open) differs between savegames. Doors cast nothing, and neither do models that aren't usable objects.
+    std::vector<std::pair<SkeletalVobInfo*, zCModel*>> rigidModels;
+    for ( SkeletalVobInfo* vi : models )
+        if ( zCModel* model = PrepareRigidModel( *vi ) ) rigidModels.emplace_back( vi, model );
+    if ( !rigidModels.empty() ) WorldConverter::WaitForAllPendingNodeVisuals();
+    std::vector<XMFLOAT4X4> restPose;
+    for ( const auto& [vi, model] : rigidModels ) {
+        const zCArray<zCModelNodeInst*>& nodes = *model->GetNodeList();
+        VobRef r;
+        r.FarFieldColor = &vi->FarFieldColor;
+        r.World = *vi->Vob->GetWorldMatrixPtr();
+        r.Moving = false;
+        r.HasVisual = true;
+        r.Model = true;
+        const XMMATRIX modelWorld = XMLoadFloat4x4( &r.World ) * XMMatrixScalingFromVector( model->GetModelScaleXM() );
+        restPose.resize( nodes.NumInArray );
+        for ( int n = 0; n < nodes.NumInArray; ++n ) {
+            const zCModelNodeInst* node = nodes.Array[n];
+            XMMATRIX pose = XMLoadFloat4x4( &node->ProtoNode->Transform );
+            for ( int p = 0; p < n && node->ParentNode; ++p )
+                if ( nodes.Array[p] == node->ParentNode ) { pose = XMLoadFloat4x4( &restPose[p] ) * pose; break; }
+            XMStoreFloat4x4( &restPose[n], pose );
+            const auto it = vi->NodeAttachments->find( n );
+            if ( !node->NodeVisual || it == vi->NodeAttachments->end() || it->second.empty() ) continue;
+            const MeshVisualInfo* visual = it->second[0];
+            if ( !visual || !visual->GetIsReady() || visual->MeshesByTexture.empty() ) continue;
+            XMFLOAT4X4 nodeWorld;
+            XMStoreFloat4x4( &nodeWorld, modelWorld * pose );
+            const XMFLOAT3 mn = visual->BBox.Min, mx = visual->BBox.Max;
+            for ( int c = 0; c < 8; ++c )
+                r.Bounds.Add( Xform( nodeWorld, XMFLOAT3( c & 1 ? mx.x : mn.x, c & 2 ? mx.y : mn.y, c & 4 ? mx.z : mn.z ) ) );
+            AddOccluderMeshes( *visual, nodeWorld, r.Meshes );
+        }
+        if ( r.Bounds.Min.x > r.Bounds.Max.x ) continue;
+        const XMFLOAT3 &lo = r.Bounds.Min, &hi = r.Bounds.Max;
+        r.Center = XMFLOAT3( ( lo.x + hi.x ) * 0.5f, ( lo.y + hi.y ) * 0.5f, ( lo.z + hi.z ) * 0.5f );
+        r.Diagonal = XMVectorGetX( XMVector3Length( XMVectorSubtract( XMLoadFloat3( &hi ), XMLoadFloat3( &lo ) ) ) );
+        // By scheme name, as ZenGin picks a mob's animations: Khorinis' beds are of class oCMobDoor
+        const bool door = model->GetModelName().starts_with( "DOOR" );
+        r.Occluder = !r.Meshes.empty() && r.Diagonal >= kMinOccluderVobSize && !door && vi->Vob->As<oCMobInter>()
+            && ( !vi->ParentBSPNodes.empty() || vi->Vob->GetFlags().StaticVob );
+        if ( !r.Occluder ) r.Meshes = {};
+        else ++occludingModels;
         vobRefs.push_back( std::move( r ) );
     }
     // Stable order for the cache: by position
@@ -630,7 +718,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
         vobKeys.push_back( MakeEntry( r.Center, static_cast<uint32_t>( Quantize( r.Diagonal ) ) ) );
         if ( !r.Occluder ) continue;
         uint64_t tris = 0;
-        for ( const MeshInfo* mi : r.Meshes ) tris += mi->Indices.size();
+        for ( const MeshRef& ref : r.Meshes ) tris += ref.Mesh->Indices.size();
         const uint64_t rot = ( static_cast<uint64_t>( static_cast<uint32_t>( Quantize( r.World._11 * 1000.0f ) ) ) << 32 )
             | static_cast<uint32_t>( Quantize( r.World._13 * 1000.0f ) );
         hash += Mix( EntryHash( vobKeys.back() ) ^ Mix( tris ) ^ Mix( rot ) );
@@ -682,7 +770,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
     std::vector<uint8_t> bakeVob( vobCount, fromCache ? 0 : 1 );
     size_t newVobs = 0;
     for ( uint32_t i : missedVobs )
-        if ( fromCache && vobRefs[i].Info->VisualInfo && !vobRefs[i].Moving ) { bakeVob[i] = 1; ++newVobs; }
+        if ( fromCache && vobRefs[i].HasVisual && !vobRefs[i].Moving ) { bakeVob[i] = 1; ++newVobs; }
     if ( !fromCache || newVobs ) {
         if ( clusters.empty() ) scanWorld( true );
         Grid clusterGrid, vobGrid;
@@ -715,12 +803,13 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
             std::vector<Tri> tris;
             // One sample per triangle corner, pulled into that triangle: a vertex on a wall seam is shared by
             // (or sits beside) surfaces on both sides, and must only be lit if every one of them sees the light
-            struct VertTarget { uint32_t Id; XMFLOAT3 Pos; XMFLOAT3 Inward; };
+            struct VertTarget { uint32_t Id; XMFLOAT3 Pos; XMFLOAT3 ToCentroid; };
             std::vector<VertTarget> targets;
             std::vector<uint32_t> vobTargets;
 
             // Twice over the same geometry: first only counting, so the memory is reserved (and waited for, see
             // BakeMemoryBudget) before anything is allocated, then collecting into vectors of the exact size.
+            bool hasModels = false;
             size_t triCount = 0, targetCount = 0, vobTargetCount = 0;
             auto gather = [&]( bool emit ) {
                 clusterGrid.Query( sphereBox, scratch );
@@ -747,10 +836,8 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
                             const XMFLOAT3& p = verts[idx[i + k]].Position;
                             if ( !inRange( p ) ) continue;
                             if ( !emit ) { ++targetCount; continue; }
-                            XMFLOAT3 in( centroid.x - p.x, centroid.y - p.y, centroid.z - p.z );
-                            const float len = std::sqrt( in.x * in.x + in.y * in.y + in.z * in.z );
-                            const float pull = len > 1e-3f ? std::min( kCornerPull, len * 0.5f ) / len : 0.0f;
-                            targets.push_back( { c.Mesh->BaseVertexLocation + idx[i + k], p, XMFLOAT3( in.x * pull, in.y * pull, in.z * pull ) } );
+                            targets.push_back( { c.Mesh->BaseVertexLocation + idx[i + k], p,
+                                XMFLOAT3( centroid.x - p.x, centroid.y - p.y, centroid.z - p.z ) } );
                         }
                     }
                 }
@@ -763,18 +850,19 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
                         else ++vobTargetCount;
                     }
                     if ( !r.Occluder || ( r.Diagonal <= kMaxLampVobSize && r.Bounds.Contains( L.Pos ) ) ) continue;   // its lamp, not its house
-                    for ( const MeshInfo* mi : r.Meshes ) {
+                    for ( const auto& [mi, meshWorld] : r.Meshes ) {
                         const size_t vertexCount = mi->Vertices.size();
                         for ( size_t i = 0; i + 2 < mi->Indices.size(); i += 3 ) {
                             if ( mi->Indices[i] >= vertexCount || mi->Indices[i + 1] >= vertexCount || mi->Indices[i + 2] >= vertexCount ) continue;
-                            const XMFLOAT3 p0 = Xform( r.World, mi->Vertices[mi->Indices[i]].Position );
-                            const XMFLOAT3 p1 = Xform( r.World, mi->Vertices[mi->Indices[i + 1]].Position );
-                            const XMFLOAT3 p2 = Xform( r.World, mi->Vertices[mi->Indices[i + 2]].Position );
+                            const XMFLOAT3 p0 = Xform( meshWorld, mi->Vertices[mi->Indices[i]].Position );
+                            const XMFLOAT3 p1 = Xform( meshWorld, mi->Vertices[mi->Indices[i + 1]].Position );
+                            const XMFLOAT3 p2 = Xform( meshWorld, mi->Vertices[mi->Indices[i + 2]].Position );
                             Aabb tb; tb.Add( p0 ); tb.Add( p1 ); tb.Add( p2 );
                             if ( !tb.Overlaps( sphereBox ) ) continue;
                             if ( emit ) tris.push_back( { p0, XMFLOAT3( p1.x - p0.x, p1.y - p0.y, p1.z - p0.z ),
-                                XMFLOAT3( p2.x - p0.x, p2.y - p0.y, p2.z - p0.z ), vi } );
+                                XMFLOAT3( p2.x - p0.x, p2.y - p0.y, p2.z - p0.z ), r.Model ? vi | kModelOwner : vi } );
                             else ++triCount;
+                            hasModels = hasModels || r.Model;
                         }
                     }
                 }
@@ -825,28 +913,28 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
                     lightPts[lightPtCount++] = XMFLOAT3( L.Pos.x + d.x * kLightRadius, L.Pos.y + d.y * kLightRadius, L.Pos.z + d.z * kLightRadius );
 
             // Traced from the light outward, so the clearance skips the lamp's own geometry
-            auto visibleFrom = [&]( const XMFLOAT3& from, const XMFLOAT3& p, uint32_t owner ) {
+            auto visibleFrom = [&]( const XMFLOAT3& from, const XMFLOAT3& p, uint32_t owner, bool skipModels ) {
                 XMFLOAT3 dir( p.x - from.x, p.y - from.y, p.z - from.z );
                 const float dist = std::sqrt( dir.x * dir.x + dir.y * dir.y + dir.z * dir.z );
                 if ( dist < 1.0f ) return true;
                 dir = XMFLOAT3( dir.x / dist, dir.y / dist, dir.z / dist );
                 const float start = std::min( kLightClearance, dist * 0.5f );
                 const XMFLOAT3 o( from.x + dir.x * start, from.y + dir.y * start, from.z + dir.z * start );
-                return !bvh.Occluded( o, dir, dist - start, owner );
+                return !bvh.Occluded( o, dir, dist - start, owner, skipModels );
             };
             // Fraction of the flame p sees: 4 spread samples, all of them only in a penumbra
-            auto visible = [&]( const XMFLOAT3& p, uint32_t owner ) -> float {
+            auto visible = [&]( const XMFLOAT3& p, uint32_t owner, bool skipModels = false ) -> float {
                 static constexpr int kFirst[4] = { 0, 1, 6, 11 };
                 int hits = 0, tested = 0;
                 for ( int k : kFirst ) {
                     if ( k >= lightPtCount ) continue;
-                    hits += visibleFrom( lightPts[k], p, owner ) ? 1 : 0;
+                    hits += visibleFrom( lightPts[k], p, owner, skipModels ) ? 1 : 0;
                     ++tested;
                 }
                 if ( hits == 0 || hits == tested ) return hits ? 1.0f : 0.0f;
                 for ( int k = 0; k < lightPtCount; ++k ) {
                     if ( k == 0 || k == 1 || k == 6 || k == 11 ) continue;
-                    hits += visibleFrom( lightPts[k], p, owner ) ? 1 : 0;
+                    hits += visibleFrom( lightPts[k], p, owner, skipModels ) ? 1 : 0;
                     ++tested;
                 }
                 return static_cast<float>( hits ) / static_cast<float>( tested );
@@ -867,15 +955,42 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
                 if ( dist < 1.0f || dist >= L.Range ) continue;
                 const float ndl = ( n.x * lp.x + n.y * lp.y + n.z * lp.z ) / dist;
                 if ( ndl <= 0.0f ) continue;
+                auto length = []( const XMFLOAT3& v ) { return std::sqrt( v.x * v.x + v.y * v.y + v.z * v.z ); };
+                auto sample = [&]( const XMFLOAT3& in, float f ) {   // f of the way from the corner to the centroid
+                    return XMFLOAT3( t.Pos.x + in.x * f + n.x * kSurfaceBias, t.Pos.y + in.y * f + n.y * kSurfaceBias,
+                        t.Pos.z + in.z * f + n.z * kSurfaceBias );
+                };
                 // The darkest corner wins, so a seam vertex never carries light past its wall
                 float vis = 1.0f;
+                bool furniture = false;
                 for ( size_t c = first; c < end && vis > 0.0f; ++c ) {
-                    const XMFLOAT3& in = targets[c].Inward;
-                    const XMFLOAT3 p( t.Pos.x + in.x + n.x * kSurfaceBias, t.Pos.y + in.y + n.y * kSurfaceBias,
-                        t.Pos.z + in.z + n.z * kSurfaceBias );
-                    vis = std::min( vis, visible( p, kSkipNone ) );
+                    const float len = length( targets[c].ToCentroid );
+                    const XMFLOAT3 p = sample( targets[c].ToCentroid, len > 1e-3f ? std::min( kCornerPull, len * 0.5f ) / len : 0.0f );
+                    float v = visible( p, kSkipNone );
+                    if ( v < 1.0f && hasModels ) {
+                        const float open = visible( p, kSkipNone, true );
+                        furniture = furniture || open > v;
+                        v = open;
+                    }
+                    vis = std::min( vis, v );
                 }
                 if ( vis <= 0.0f ) continue;
+                // Furniture darkens by the share of the surrounding triangles it covers: one corner under a bed must
+                // not black out a whole wall
+                if ( furniture ) {
+                    float lit = 0.0f, all = 0.0f;
+                    for ( size_t c = first; c < end; ++c ) {
+                        const XMFLOAT3& in = targets[c].ToCentroid;
+                        const float area = in.x * in.x + in.y * in.y + in.z * in.z;
+                        for ( float f : { 0.1f, 0.4f, 0.7f, 1.0f } ) {
+                            const XMFLOAT3 p = sample( in, f );
+                            lit += area * f * visible( p, kSkipNone );
+                            all += area * f * visible( p, kSkipNone, true );
+                        }
+                    }
+                    if ( all > 0.0f ) vis *= lit / all;
+                    if ( vis <= 0.0f ) continue;
+                }
                 const float w = Falloff( dist, L.Range ) * ndl * vis;
                 vertOut.emplace_back( t.Id, XMFLOAT3( L.Color.x * w, L.Color.y * w, L.Color.z * w ) );
             }
@@ -904,7 +1019,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
                     const XMFLOAT3 lp( L.Pos.x - p.x, L.Pos.y - p.y, L.Pos.z - p.z );
                     const float dist = std::sqrt( lp.x * lp.x + lp.y * lp.y + lp.z * lp.z );
                     if ( dist >= L.Range ) continue;
-                    w = Falloff( dist, L.Range ) * kVobOmniFactor * visible( p, vi );
+                    w = Falloff( dist, L.Range ) * kVobOmniFactor * visible( p, r.Model ? vi | kModelOwner : vi );
                 }
                 if ( w > 0.0f ) vobOut.emplace_back( vi, XMFLOAT3( L.Color.x * w, L.Color.y * w, L.Color.z * w ) );
             }
@@ -955,15 +1070,15 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
         }
     }
 
-    for ( uint32_t i = 0; i < vobCount; ++i ) vobRefs[i].Info->FarFieldColor = vobPacked[i];
+    for ( uint32_t i = 0; i < vobCount; ++i ) *vobRefs[i].FarFieldColor = vobPacked[i];
     for ( VobLightInfo* info : lightInfos ) info->FarFieldBaked = true;
     m->Baked = true;
     m->KeptHash = hash;
     ++m_Version;
 
     const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
-    Logging::Inf( "StaticLightFarField: {} lights, {} vertices, {} vobs {} in {:.0f} ms ({}, {} new vobs baked)",
-        m->Lights.size(), vertexCount, vobCount, fromCache ? "loaded from cache" : "baked", ms, cacheResult, newVobs );
+    Logging::Inf( "StaticLightFarField: {} lights, {} vertices, {} vobs ({} models, {} cast) {} in {:.0f} ms ({}, {} new vobs baked)",
+        m->Lights.size(), vertexCount, vobCount, rigidModels.size(), occludingModels, fromCache ? "loaded from cache" : "baked", ms, cacheResult, newVobs );
 }
 
 void StaticLightFarField::RequestRebake() {

@@ -6479,7 +6479,8 @@ void D3D12GraphicsEngine::PrepareFrameSkeletals( std::vector<SkeletalVobInfo*>& 
                             VobInstanceInfo vii = {};
                             PackAffine3x4( vii.world, attWorld );
                             PackAffine3x4( vii.prevWorld, attPrevWorld );
-                            vii.color = groundLight.ToDWORD();
+                            vii.color = StaticLightFarField::ComposeInstanceColor( groundLight.ToDWORD(), vi->FarFieldColor,
+                                vi->FarFieldColor && GetStaticLightFarField().IsActive() );
                             // Focus-highlight bit for node-attached MOBs (tree-saw trunks, beds) — mirrors Vob.hlsl's VSMainAttach.
                             vii.GP_Slot |= ( playerFocusVob && playerFocusVob == vi->Vob ) ? ( 1u << 31 ) : 0u;
                             vii.windStrenth = attFatness;             // reinterpreted as Fatness — see VSMainAttach

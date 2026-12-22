@@ -66,6 +66,7 @@ struct NodeAttachmentInstanceData {
 };
 
 inline constexpr DWORD kNodeAttachFocusFlag = 0x80u << 24;   // byte 3, bit 7
+inline constexpr DWORD kNodeAttachFarFieldFlag = 0x40u << 24;   // byte 3, bit 6: bytes 0/2/3 carry the far field
 
 /** Byte 0 is RED here, unlike the vob path's GroundColor, which is BGRA and gets swizzled in-shader. */
 inline DWORD PackNodeAttachColorFlags( const float4& color, bool focused ) {
@@ -74,6 +75,12 @@ inline DWORD PackNodeAttachColorFlags( const float4& color, bool focused ) {
     };
     return b( color.x ) | ( b( color.y ) << 8 ) | ( b( color.z ) << 16 )
         | ( focused ? kNodeAttachFocusFlag : 0u );
+}
+
+/** Puts a SkeletalVobInfo::FarFieldColor into the spare bytes: red, (ground light), blue, 6-bit green. */
+inline DWORD PackNodeAttachFarField( DWORD colorFlags, DWORD farField ) {
+    return ( colorFlags & ( kNodeAttachFocusFlag | 0x0000FF00u ) ) | kNodeAttachFarFieldFlag
+        | ( ( farField >> 16 ) & 0xFFu ) | ( ( farField & 0xFFu ) << 16 ) | ( farField & 0x3F000000u );
 }
 
 inline constexpr size_t kNodeAttachmentStrideNoMotion = offsetof( NodeAttachmentInstanceData, PrevWorld );

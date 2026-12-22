@@ -4,11 +4,13 @@
 #include <vector>
 
 struct VobInfo;
+struct SkeletalVobInfo;
 struct ExVertexStruct;
 
 /** The static point lights' contribution beyond StaticLightNearRadius, baked at world load: irradiance per
     wrapped world vertex (RGB9E5, GPU vertex order) and per VOB (VobInfo::FarFieldColor), occluded by the world
-    mesh and static VOBs. Lights in the bake (VobLightInfo::FarFieldBaked) fade out per pixel as this fades in. */
+    mesh, static VOBs and usable furniture (beds, stoves, chests; not doors). Lights in the bake
+    (VobLightInfo::FarFieldBaked) fade out per pixel as this fades in. */
 class StaticLightFarField {
 public:
     StaticLightFarField();
@@ -18,8 +20,8 @@ public:
     void CaptureWorldVertices( const std::vector<ExVertexStruct>& wrapped );
     /** World unload: drops everything and clears the lights' flags. */
     void Reset();
-    /** End of world load, main thread: bake (or read the cache) for these VOBs. */
-    void Bake( const std::vector<VobInfo*>& vobs );
+    /** End of world load, main thread: bake (or read the cache) for these VOBs and non-NPC models. */
+    void Bake( const std::vector<VobInfo*>& vobs, const std::vector<SkeletalVobInfo*>& models );
     /** Once per frame, main thread: true when Bake() should run again (setting switched on, or a baked light
         was removed, moved or switched off). Rate-limited. */
     bool NeedsRebake();

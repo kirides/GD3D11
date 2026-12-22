@@ -791,7 +791,8 @@ void D3D12GpuScene::SnapshotMob( uint32_t m ) {
     bones.clear();
     mob.Model->GetBoneTransformsTo( bones );
     const XMMATRIX world = vob->GetWorldMatrixXM() * XMMatrixScalingFromVector( mob.Model->GetModelScaleXM() );
-    const uint32_t color = D3D12GraphicsEngine::SkeletalGroundLight( vob ).ToDWORD();
+    const uint32_t color = StaticLightFarField::ComposeInstanceColor( D3D12GraphicsEngine::SkeletalGroundLight( vob ).ToDWORD(),
+        mob.Info->FarFieldColor, mob.Info->FarFieldColor && GetStaticLightFarField().IsActive() );
     bool posed = mob.CubesStale;
     for ( uint32_t i = 0; i < mob.SlotCount; ++i ) {
         const uint32_t slot = m_MobSlots[mob.SlotFirst + i];

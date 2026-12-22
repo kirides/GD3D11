@@ -3685,6 +3685,8 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
                         PackAffine3x4( instData.World, finalWorld );
                         PackAffine3x4( instData.PrevWorld, finalPrevWorld );
                         instData.ColorFlags = PackNodeAttachColorFlags( modelColor, vi->Vob == playerFocusVob );
+                        if ( vi->FarFieldColor && IsFarFieldActive() )
+                            instData.ColorFlags = PackNodeAttachFarField( instData.ColorFlags, vi->FarFieldColor );
 
                         // Any .MMS reaching here is out of morph range (the branch above took the rest),
                         // so it draws the shared rest mesh - its own copy still holds the deformation from
