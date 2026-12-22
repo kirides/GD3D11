@@ -80,7 +80,7 @@ public:
         bool ContactShadows;     // also march the depth buffer toward the lights
         UINT NoiseFrame;
         float NearZ, FarZ;       // cluster Z range, as BindFrameLights
-        UINT NumTilesX;
+        UINT NumTilesX, LightGridStride;
         D3D12_GPU_VIRTUAL_ADDRESS Lights, LightGrid;
     };
     /** Writes the R32G32_UINT shadow mask (RtShadowMask.hlsl) and leaves it in PIXEL_SHADER_RESOURCE. */

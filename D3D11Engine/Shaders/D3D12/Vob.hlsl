@@ -28,7 +28,7 @@ WORLD_CBUFFER( WIND, WindCB )
 
 // Forward+ tiled point lights (root-descriptor SRVs + per-tile grid)
 StructuredBuffer<GPULight>  Lights        : register(t1);
-StructuredBuffer<LightGrid> LightGridBuf  : register(t2);
+StructuredBuffer<uint>      LightGridBuf  : register(t2);
 
 Texture2D    tx  : register(t0);
 SamplerState smp : register(s0);

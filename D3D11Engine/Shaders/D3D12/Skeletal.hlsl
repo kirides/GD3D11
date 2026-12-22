@@ -15,7 +15,7 @@ cbuffer FrameCB    : register(b0) { float4x4 ViewProj; };
 
 // Forward+ tiled point lights (root-descriptor SRVs + per-cluster mask) — see the world shader for the rationale.
 StructuredBuffer<GPULight>  Lights        : register(t1);
-StructuredBuffer<LightGrid> LightGridBuf  : register(t2);
+StructuredBuffer<uint>      LightGridBuf  : register(t2);
 
 // No t0 diffuse texture: EVERY entry point in this file (lit, depth-prepass, shadow-clip and ghost) fetches its
 // diffuse bindlessly from MaterialCB.MatDiffuseIndex, so neither Skeletal.RootSig nor GhostSkeletal.RootSig

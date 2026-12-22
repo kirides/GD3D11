@@ -20,7 +20,7 @@ WORLD_CBUFFER( FOG, FogCB )
 // Bound as a ROOT descriptor SRV (no descriptor-table slot). The per-cluster mask produced by the light-cull
 // compute (DispatchLightCulling) narrows this loop to only the lights visible in this pixel's cluster.
 StructuredBuffer<GPULight>  Lights        : register(t1);   // root SRV — all visible lights, indexed by the grid
-StructuredBuffer<LightGrid> LightGridBuf  : register(t2);   // root SRV — per-cluster 64-bit membership mask
+StructuredBuffer<uint>      LightGridBuf  : register(t2);   // root SRV — per-cluster 64-bit membership mask
 
 Texture2D    tx  : register(t0);
 SamplerState smp : register(s0);

@@ -21,7 +21,7 @@ GD_SLOT_CBUFFER( GRASS, GRASS, GrassCB )
 
 // Forward+ tiled point lights (root-descriptor SRVs + per-cluster mask) — see World.hlsl for the rationale.
 StructuredBuffer<GPULight>  Lights        : register(t2);
-StructuredBuffer<LightGrid> LightGridBuf  : register(t3);
+StructuredBuffer<uint>      LightGridBuf  : register(t3);
 
 Texture2D    tx       : register(t0);   // grass blade texture (GVegetationBox::VegetationTexture)
 Texture2D    txGround : register(t1);   // ground/undercoat texture (GVegetationBox::MeshTexture) — tints the blades

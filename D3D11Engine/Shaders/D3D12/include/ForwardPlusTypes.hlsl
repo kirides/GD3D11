@@ -14,9 +14,7 @@
 // list, so raising this past 1024 needs that packing widened too.
 // Raised from 64 (P2.14's initial cap clipped visibly in ambient-heavy scenes — Gothic can have 400+
 // simultaneously visible point lights once static "atmospheric" fill lights are counted) to 1024 = 32 * 32-bit
-// words. Each cluster's mask is MASK_WORDS * 4 bytes: at 1080p (~8160 16x16 tiles * NUM_Z_SLICES=16 slices =
-// 130560 clusters) that's ~16.7 MB total — small next to a single HDR scene target, so still "low" by this
-// codebase's standards despite the 16x jump from the 64-bit original.
+// words. That is the ceiling: a cluster stores only the words the frame's light count needs (see LightGridStride).
 #define MAX_ACTIVE_LIGHTS 1024u
 #define MASK_WORDS (MAX_ACTIVE_LIGHTS / 32u)
 // Cluster Z slice count (log-distributed over [NearZ, FarZ], see LightCB's NearZ/FarZ/ProjA/ProjB and
@@ -39,13 +37,13 @@
 
 // Clustered Forward+ grid cell: a MAX_ACTIVE_LIGHTS-bit membership mask over the frame's active light list (bit
 // i set = light i is visible in this cluster), NOT an {Offset,Count} index slice — see LightCull.hlsl/
-// PBRLighting.hlsl's AccumTiledPointLights. (MASK_WORDS + 1) * 4 bytes per cluster.
+// PBRLighting.hlsl's AccumTiledPointLights. A StructuredBuffer<uint> with LightGridStride words per cluster:
+// [0] WordOccupancy, [1 + w] mask word w. The stride is 1 + ceil(light count / 32), from the pass' constant buffer.
 //
-// WordOccupancy is a summary of Mask: bit w is set iff Mask[w] != 0, so a lit pixel bit-scans one word instead
+// WordOccupancy is a summary of the mask: bit w is set iff mask word w != 0, so a lit pixel bit-scans one word instead
 // of testing all MASK_WORDS to discover an empty cluster (the common case — BuildFrameLightBuffer sorts
 // nearest-first, so the set bits bunch into the low words). The loop bound stays a popcount, so a corrupt grid
 // entry cannot spin away. MASK_WORDS is 32, so the summary fits exactly one word.
-struct LightGrid { uint WordOccupancy; uint Mask[MASK_WORDS]; };
 
 // LightCB (the per-frame tiled/clustered params cbuffer) is declared separately in LightCB.hlsl, NOT
 // included from here: LightCull.hlsl wants GPULight/LightGrid/the constants above but has no LightCB of

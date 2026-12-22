@@ -490,6 +490,7 @@ private:
     struct LightCBData {   // HLSL LightCB (include/LightCB.hlsl)
         UINT LightCount, NumTilesX, LimitLightIntensity, PointShadowDynIndex, RtShadowMaskIndex;
         float ProjA, ProjB, NearZ, FarZ;
+        UINT LightGridStride;
     };
     static constexpr UINT kLightCbStride = 256;   // root-CBV alignment
     static constexpr UINT kLightCbSlots = 64;     // distinct LightCB values per frame
@@ -1742,7 +1743,10 @@ private:
     // (NumTilesX * NumTilesY * kNumZSlices clusters). Lives permanently in UNORDERED_ACCESS. m_NumTilesX/Y =
     // screen-tile grid dimensions for the current resolution (Z slice count is the compile-time kNumZSlices).
     // Light-cull pipeline (RootSig/PSO/blob) now lives in m_Pipelines.LightCull
-    Microsoft::WRL::ComPtr<Rhi::Resource> m_LightGridBuffer;    // RWStructuredBuffer<LightGrid> (numClusters * 8 B)
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_LightGridBuffer;    // RWStructuredBuffer<uint>, LightGridStride() words per cluster
+    UINT m_LightGridCapacity = 0;                               // words per cluster the buffer has room for
+    UINT LightGridStride() const;                               // words per cluster this frame's light count needs
+    bool EnsureLightGrid();                                     // grows the buffer to LightGridStride()
     UINT m_NumTilesX = 0;
     UINT m_NumTilesY = 0;
     // The grid buffer round-trips UNORDERED_ACCESS (cull CS writes) -> PIXEL_SHADER_RESOURCE (lit PS reads)

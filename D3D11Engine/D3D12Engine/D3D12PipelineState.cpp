@@ -3150,7 +3150,7 @@ bool D3D12PipelineState::CreateWater() {
 
 bool D3D12PipelineState::CreateLightCull() {
     // CLUSTERED Forward+ light-culling compute pipeline (P2.14; tiled P2.9b-2 predecessor). One GLOBAL compute
-    // root signature + PSO, created once. b0 = cull constants (8 root 32-bit values); t0 = the point-light
+    // root signature + PSO, created once. b0 = cull constants (9 root 32-bit values); t0 = the point-light
     // StructuredBuffer as a root SRV (same UPLOAD buffer the world PS reads); u0 = the per-cluster 64-bit mask
     // DEFAULT-heap UAV as a root UAV (RWStructuredBuffer is valid as a root UAV; stride comes from the HLSL
     // declaration). Cluster Z bounds are now analytic (log-distributed over CullCB's NearZ/FarZ), not derived
@@ -3159,8 +3159,8 @@ bool D3D12PipelineState::CreateLightCull() {
     Rhi::Device* device = m_Device;
 
     D3D12RootLayout& rs = Layout( "LightCull" );
-    // 0: b0 CullCB — ProjScale(2) + ScreenDim(2) + TotalLights + NumTilesX + NearZ + FarZ
-    rs.AddConstants( 0, 8, D3D12_SHADER_VISIBILITY_ALL );
+    // 0: b0 CullCB — ProjScale(2) + ScreenDim(2) + TotalLights + NumTilesX + NearZ + FarZ + LightGridStride
+    rs.AddConstants( 0, 9, D3D12_SHADER_VISIBILITY_ALL );
     // t0: the same per-frame light buffer the lit passes read, filled by BuildFrameLightBuffer long
     // before this dispatch — final from the bind. u0 is GPU-written and stays volatile by construction.
     rs.AddSRV( 0, D3D12_SHADER_VISIBILITY_ALL, 0, D3D12RootLayout::RootDataStatic );   // 1: t0 SB_Lights

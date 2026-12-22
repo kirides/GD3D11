@@ -31,7 +31,7 @@
 //   cbuffer ShadowCB { float4x4 CascadeViewProj[NUM_CSM_CASCADES]; float3 SunDirWS; float ShadowMapSize;
 //                      float3 SunColor; float SunIntensity; float3 CascadeTexelWorld; float AmbientStrength;
 //                      float ShadowAOStrength; float WorldAOStrength; ...; }
-//   StructuredBuffer<GPULight> Lights; StructuredBuffer<LightGrid> LightGridBuf;
+//   StructuredBuffer<GPULight> Lights; StructuredBuffer<uint> LightGridBuf;
 //   Texture2DArray ShadowMap; SamplerComparisonState shadowCmp; Texture2DArray PointShadowCubes;
 // PointShadowCubes is the STATIC (core) cube array. The DYNAMIC overlay array is not a declared binding: it
 // is fetched bindlessly (SM6.6 ResourceDescriptorHeap) from LightCB's PointShadowDynIndex, so the second tier
@@ -985,9 +985,7 @@ float3 AccumTiledPointLights( float3 svpos, float3 wpos, float3 N, float3 albedo
     uint2 tile = uint2( svpos.xy ) / TILE_SIZE;
     uint  tileIndex = tile.y * NumTilesX + tile.x;
     uint  slice = ComputeZSlice( svpos.z );
-    // Index the fields directly rather than `LightGrid g = LightGridBuf[c]` — binding the whole struct loads all
-    // MASK_WORDS+1 words eagerly, which is exactly the cost WordOccupancy exists to avoid.
-    const uint cluster = tileIndex * NUM_Z_SLICES + slice;
+    const uint cluster = ( tileIndex * NUM_Z_SLICES + slice ) * LightGridStride;
     float3 V = normalize( CamPosWS - wpos );
     float3 total = 0;
     float3 maxLit = 0;
@@ -1000,12 +998,12 @@ float3 AccumTiledPointLights( float3 svpos, float3 wpos, float3 N, float3 albedo
     // the common case — is now one load instead of 32, and since the light list is sorted nearest-first the set
     // bits bunch into the low words, so even a lit cluster usually touches 1-2. The loop bound is still a
     // popcount, so a corrupt entry bounds at MASK_WORDS iterations exactly as the old fixed loop did.
-    uint wm = LightGridBuf[cluster].WordOccupancy;
+    uint wm = LightGridBuf[cluster];
     while ( wm != 0 )
     {
         uint w = firstbitlow( wm );
         wm &= wm - 1;
-        uint m = LightGridBuf[cluster].Mask[w];
+        uint m = LightGridBuf[cluster + 1u + w];
         while ( m != 0 )
         {
             uint bit = firstbitlow( m );

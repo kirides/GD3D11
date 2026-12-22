@@ -159,9 +159,8 @@ namespace {
     // MUST match NUM_Z_SLICES / MASK_WORDS in Shaders/D3D12/include/ForwardPlusTypes.hlsl.
     constexpr UINT kNumZSlices = 16;
     constexpr UINT kMaskWordsPerCluster = kMaxFrameLights / 32;
-    // Mask array plus the leading WordOccupancy summary word. Must match the HLSL LightGrid struct — this is a
-    // StructuredBuffer, so a stride mismatch misindexes every cluster.
-    constexpr UINT kWordsPerCluster = kMaskWordsPerCluster + 1;
+    // Mask words the grid buffer starts with (256 lights); it grows when a frame brings more lights.
+    constexpr UINT kLightGridStartWords = 8;
     // Gothic's projection has no real far plane, so the cluster Z grid needs a practical far distance to
     // log-distribute its slices over. A FLOOR only: GetClusterFarZ() raises it to VisualFXDrawRadius, the
     // range lights are collected out to. A fixed value here hard-clips lights past it — the cull's cluster
@@ -1008,7 +1007,7 @@ void D3D12GraphicsEngine::SetPreviewTexAni( zCMaterial* mat ) {
 bool D3D12GraphicsEngine::CreateLightCullBuffers( INT2 size ) {
 	// Per-resolution CLUSTERED Forward+ grid storage (P2.14; tiled P2.9b-2 predecessor). Recreated on resize
 	// alongside the depth buffer. RW_LightGrid: one MAX_ACTIVE_LIGHTS-bit membership mask plus its WordOccupancy
-	// summary word (kWordsPerCluster * 4 B) per (16x16 screen tile x Z slice) cluster. There is no
+	// summary word (LightGridStride() words) per (16x16 screen tile x Z slice) cluster. There is no
 	// separate index-list buffer: the mask itself IS the light list (bit i = light i). DEFAULT-heap UAV buffer
 	// created in UNORDERED_ACCESS; each frame DispatchLightCulling writes it (UAV) then transitions it to
 	// PIXEL_SHADER_RESOURCE for the lit geometry passes to read, then back.
@@ -1020,6 +1019,7 @@ bool D3D12GraphicsEngine::CreateLightCullBuffers( INT2 size ) {
 	m_NumTilesY = (static_cast<UINT>(size.y) + kTileSize - 1) / kTileSize;
 	const UINT numTiles = m_NumTilesX * m_NumTilesY;
 	if ( numTiles == 0 ) return false;
+	if ( m_LightGridCapacity == 0 ) m_LightGridCapacity = kLightGridStartWords + 1;
 	// MUST match NUM_Z_SLICES in Shaders/D3D12/include/ForwardPlusTypes.hlsl — both sides derive the same
 	// cluster index (tileIndex * kNumZSlices + slice) from it, so a mismatch silently misindexes every cluster.
 	const UINT numClusters = numTiles * kNumZSlices;
@@ -1045,12 +1045,41 @@ bool D3D12GraphicsEngine::CreateLightCullBuffers( INT2 size ) {
 		return true;
 		};
 
-	if ( !makeUavBuffer( static_cast<UINT64>(numClusters) * kWordsPerCluster * sizeof( uint32_t ), L"LightGrid", m_LightGridBuffer ) )
+	if ( !makeUavBuffer( static_cast<UINT64>(numClusters) * m_LightGridCapacity * sizeof( uint32_t ), L"LightGrid", m_LightGridBuffer ) )
 		return false;
 	m_LightGridInPixelState = false;   // freshly created in UNORDERED_ACCESS (see DispatchLightCulling round-trip)
 	return true;
 }
 
+
+
+static UINT WantedLightGridStride( UINT lights ) {
+	return 1 + std::clamp( ( lights + 31u ) / 32u, 1u, kMaskWordsPerCluster );
+}
+
+
+UINT D3D12GraphicsEngine::LightGridStride() const {
+	// Capped to the buffer: root SRVs have no bounds check, so a failed grow drops the farthest lights instead.
+	return std::min( WantedLightGridStride( m_FrameLightCount ), m_LightGridCapacity );
+}
+
+
+bool D3D12GraphicsEngine::EnsureLightGrid() {
+	const UINT stride = WantedLightGridStride( m_FrameLightCount );
+	if ( m_LightGridBuffer && stride <= m_LightGridCapacity ) return true;
+	const UINT oldCapacity = m_LightGridCapacity;
+	const bool oldReadState = m_LightGridInPixelState;
+	ComPtr<Rhi::Resource> old = m_LightGridBuffer;   // frames in flight still read it
+	m_LightGridCapacity = 1 + std::min( std::bit_ceil( stride - 1 ), kMaskWordsPerCluster );
+	if ( !CreateLightCullBuffers( m_Resolution ) ) {
+		m_LightGridBuffer = old;
+		m_LightGridCapacity = oldCapacity;
+		m_LightGridInPixelState = oldReadState;
+		return m_LightGridBuffer != nullptr;
+	}
+	QueueAfterFrameRetired( [old] {} );
+	return true;
+}
 
 
 bool D3D12GraphicsEngine::CreateVobInstanceBuffers() {
@@ -1773,6 +1802,7 @@ void D3D12GraphicsEngine::BindFrameLights( UINT srvParam, UINT countParam, UINT 
 	cb.ProjB = projM._34;
 	cb.NearZ = Engine::GAPI->GetNearPlane();
 	cb.FarZ = GetClusterFarZ();
+	cb.LightGridStride = LightGridStride();
 	m_CmdList->SetGraphicsRootConstantBufferView( countParam, AllocLightCb( cb ) );
 	m_CmdList->SetGraphicsRootShaderResourceView( gridParam, m_LightGridBuffer->GetGPUVirtualAddress() );
 }
@@ -1930,6 +1960,7 @@ void D3D12GraphicsEngine::TraceRtShadows() {
 	in.NearZ = Engine::GAPI->GetNearPlane();
 	in.FarZ = GetClusterFarZ();
 	in.NumTilesX = m_NumTilesX;
+	in.LightGridStride = LightGridStride();
 	in.Lights = m_LightBuffer[m_FrameIndex]->GetGPUVirtualAddress();
 	in.LightGrid = m_LightGridBuffer->GetGPUVirtualAddress();
 
@@ -5319,6 +5350,8 @@ void D3D12GraphicsEngine::DispatchLightCulling() {
     if ( !m_LightBuffer[m_FrameIndex] || m_NumTilesX == 0 || m_NumTilesY == 0 )
         return;
 
+    if ( !EnsureLightGrid() ) return;
+
     DX_ZONE( m_CmdList.Get(), "Light Culling (compute)" );
     TracyD3D12ZoneCGX( m_CmdList.Get(), "Light Culling (compute)" );
 
@@ -5342,19 +5375,21 @@ void D3D12GraphicsEngine::DispatchLightCulling() {
         uint32_t TotalLights;
         uint32_t NumTilesX;
         float    NearZ, FarZ;
+        uint32_t LightGridStride;
     } cb{};
     cb.ProjScaleX = projM._11;
     cb.ProjScaleY = projM._22;
     cb.ScreenX = static_cast<uint32_t>( m_Resolution.x );
     cb.ScreenY = static_cast<uint32_t>( m_Resolution.y );
-    cb.TotalLights = m_FrameLightCount;
+    cb.TotalLights = std::min( m_FrameLightCount, ( LightGridStride() - 1 ) * 32u );
     cb.NumTilesX = m_NumTilesX;
     cb.NearZ = Engine::GAPI->GetNearPlane();
     cb.FarZ = GetClusterFarZ();
+    cb.LightGridStride = LightGridStride();
 
     m_CmdList->SetPipelineState( m_Pipelines.LightCull.PSO.Get() );
     m_CmdList->SetComputeRootSignature( m_Pipelines.LightCull.RootSig.Get() );
-    m_CmdList->SetComputeRoot32BitConstants( 0, 8, &cb, 0 );
+    m_CmdList->SetComputeRoot32BitConstants( 0, 9, &cb, 0 );
     m_CmdList->SetComputeRootShaderResourceView( 1, m_LightBuffer[m_FrameIndex]->GetGPUVirtualAddress() );
     m_CmdList->SetComputeRootUnorderedAccessView( 2, m_LightGridBuffer->GetGPUVirtualAddress() );
     // One group per SCREEN TILE — the shader bins the whole column of clusters itself, since they share their

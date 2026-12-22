@@ -20,12 +20,13 @@ cbuffer RtShadowCB : register( b0 )
     uint     RawIndex;      uint  Filter;         float MaxPenumbraPx; uint  ContactShadows;
     float4x4 ViewProjRel;        // camera-relative world -> clip
     uint     ContactIndex;  uint  DebugFlags;     uint  TileIndex;     uint TileStamp;   // contact flags UAV (kFilterContact); kDebug*
+    uint     LightGridStride;    // as LightCB
     // TileIndex: R32_UINT per 8x8 tile, TileStamp where CSMain left a shadow or contact hit (filtered modes, else 0)
 };
 
 #include "include/RtScene.hlsl"
 StructuredBuffer<GPULight>  Lights       : register( t13 );
-StructuredBuffer<LightGrid> LightGridBuf : register( t14 );
+StructuredBuffer<uint>      LightGridBuf : register( t14 );
 RWByteAddressBuffer         Stats        : register( u0 );   // pixels over the cap, most slots one walk wanted, pixels with a slot
 RWStructuredBuffer<uint4>   ClusterGroups : register( u1 );  // per cluster 2 x uint4: RtGroup + 1 of point slots 0-14, 16 bits each
 
@@ -368,12 +369,12 @@ void CSMain( uint3 id : SV_DispatchThreadID )
         int groupId = -1;
         bool groupTraced = false;
         uint4 groupsA = 0u, groupsB = 0u;
-        uint wm = LightGridBuf[cluster].WordOccupancy;
+        uint wm = LightGridBuf[cluster * LightGridStride];
         [loop] while ( wm != 0u )
         {
             uint w = firstbitlow( wm );
             wm &= wm - 1u;
-            uint bits = LightGridBuf[cluster].Mask[w];
+            uint bits = LightGridBuf[cluster * LightGridStride + 1u + w];
             [loop] while ( bits != 0u )
             {
                 uint bit = firstbitlow( bits );

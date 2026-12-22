@@ -88,8 +88,9 @@ namespace {
         UINT RawIndex; UINT Filter; float MaxPenumbraPx; UINT ContactShadows;
         XMFLOAT4X4 ViewProjRel;
         UINT ContactIndex; UINT DebugFlags; UINT TileIndex; UINT TileStamp;
+        UINT LightGridStride;
     };
-    static_assert( sizeof( RtShadowCBData ) == 240, "RtShadowCBData must match RtShadows.hlsl's RtShadowCB" );
+    static_assert( sizeof( RtShadowCBData ) == 244, "RtShadowCBData must match RtShadows.hlsl's RtShadowCB" );
     // Mirror RtSceneInstances.hlsl
     struct VisualRtGPU { uint32_t BlasLo, BlasHi, TemplateBase, Layout; };
     struct RtSceneCBData {
@@ -1665,6 +1666,7 @@ struct D3D12RayTracing::Impl {
         cb.PointRays = static_cast<UINT>( std::max( in.PointRays, 0 ) );
         cb.PointSourceRadius = 12.0f;    // world units, about a torch flame
         cb.NumTilesX = in.NumTilesX;
+        cb.LightGridStride = in.LightGridStride;
         cb.PixelAngle = 2.0f / ( std::max( std::abs( in.Projection._22 ), 1e-4f ) * h );
         // The cluster Z basis BindFrameLights gives the lit passes, or the mask indexes other lights
         cb.ProjA = in.Projection._33;

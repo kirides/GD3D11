@@ -1,4 +1,4 @@
-// TILE_SIZE/MAX_ACTIVE_LIGHTS/MASK_WORDS/NUM_Z_SLICES/GPULight/LightGrid come from ForwardPlusTypes.hlsl —
+// TILE_SIZE/MAX_ACTIVE_LIGHTS/MASK_WORDS/NUM_Z_SLICES/GPULight come from ForwardPlusTypes.hlsl —
 // the same declarations World/Vob/Skeletal/Vegetation/Decal.hlsl bind their StructuredBuffer<GPULight> to,
 // so a stride/layout change can no longer drift between the cull pass and the lit shaders that consume its
 // output. (LightCB itself is NOT pulled in — see the note there; this pass has its own CullCB below.)
@@ -9,7 +9,7 @@
 #define CULL_GROUP_SIZE 64u
 
 StructuredBuffer<GPULight>        SB_Lights    : register(t0);
-RWStructuredBuffer<LightGrid>     RW_LightGrid : register(u0);
+RWStructuredBuffer<uint>          RW_LightGrid : register(u0);
 
 cbuffer CullCB : register(b0) {
     float2 ProjScale;    // (Proj._11, Proj._22): view->clip x/y scale (diagonal terms, layout-invariant)
@@ -21,10 +21,11 @@ cbuffer CullCB : register(b0) {
     float  FarZ;         // fixed practical cluster far distance (kClusterFarZ in D3D12Scene.cpp) — Gothic's
                           // reversed-Z projection has no real far plane, so clustering needs a chosen one;
                           // anything beyond it collapses into the last (coarsest) Z slice.
+    uint   LightGridStride;  // words per cluster: the occupancy word plus the mask words TotalLights needs
 };
 
-// The whole tile column's output, built in LDS and flushed once: NUM_Z_SLICES consecutive LightGrid entries,
-// which is exactly RW_LightGrid[tileIndex*NUM_Z_SLICES .. +NUM_Z_SLICES). 512 words = 2 KB.
+// The whole tile column's output, built in LDS and flushed once: NUM_Z_SLICES consecutive clusters
+// at full mask width; the flush drops the words the frame's lights don't reach. 512 words = 2 KB.
 groupshared uint gs_Mask[NUM_Z_SLICES * MASK_WORDS];
 // Lights that survived the column test, packed as: bit 0..9 = light index, bit 10..13 = first Z slice,
 // bit 14..17 = last Z slice. Capacity is MAX_ACTIVE_LIGHTS so an append can never overflow (4 KB).
@@ -48,7 +49,7 @@ uint SliceOfViewZ( float zView, float invLogRatio ) {
 //            survivors, derive the slice span [s0,s1] its sphere covers analytically from its Z extent.
 //            Wave-compacted into gs_Cand — one LDS atomic per wave, not one per surviving light.
 //   Phase 2  OR each candidate's bit into only the slices it actually spans. A torch touches 1-3 slices.
-//   Phase 3  flush all 512 mask words with the full group, coalesced.
+//   Phase 3  flush the mask words in use with the full group.
 //
 // Culling quality is equivalent-to-tighter than a per-cluster AABB test: the frustum column is a subset of the
 // axis-aligned slab bound, and the Z interval is exact.
@@ -151,14 +152,15 @@ void CSMain( uint3 groupID : SV_GroupID, uint ti : SV_GroupIndex ) {
     GroupMemoryBarrierWithGroupSync();
 
     // --- Phase 3: flush the whole column ---
-    // The tile's NUM_Z_SLICES clusters are contiguous in RW_LightGrid, so gs_Mask maps onto them flat and the
-    // 512-word store is fully coalesced across the group.
+    // The tile's NUM_Z_SLICES clusters are contiguous in RW_LightGrid. Mask words past the stride hold no light.
     const uint clusterBase = ( groupID.y * NumTilesX + groupID.x ) * NUM_Z_SLICES;
     [unroll]
     for ( uint o = 0; o < ( NUM_Z_SLICES * MASK_WORDS ) / CULL_GROUP_SIZE; ++o ) {
         const uint i = o * CULL_GROUP_SIZE + ti;
-        RW_LightGrid[clusterBase + ( i >> 5u )].Mask[i & 31u] = gs_Mask[i];
+        const uint maskWord = i & 31u;
+        if ( maskWord + 1u < LightGridStride )
+            RW_LightGrid[( clusterBase + ( i >> 5u ) ) * LightGridStride + 1u + maskWord] = gs_Mask[i];
     }
     // One summary word per slice — 16 lanes, alongside the mask flush above.
-    if ( ti < NUM_Z_SLICES ) RW_LightGrid[clusterBase + ti].WordOccupancy = gs_Occ[ti];
+    if ( ti < NUM_Z_SLICES ) RW_LightGrid[( clusterBase + ti ) * LightGridStride] = gs_Occ[ti];
 }
