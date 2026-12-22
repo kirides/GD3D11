@@ -811,6 +811,7 @@ private:
     // the slot the request landed in, and would leave stale null DSV/UAV bindings in the meantime.
     bool  m_SwapChainReady = false;
     bool  m_FrameOpen = false;        // true between OnBeginFrame and OnEndFrame
+    bool  m_WorldDrawnThisFrame = false;   // a world pass wrote the scene depth since OpenFrame cleared it
     bool  m_OffFrame = false;         // frame opened by BeginOffFrameRender (thumbnail between frames)
     XRESULT OpenFrame();              // OnBeginFrame body after pacing: reset list, bind + clear the display target
     float m_ClearColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f }; // black — the 2D UI draws over it

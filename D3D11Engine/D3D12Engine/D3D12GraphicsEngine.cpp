@@ -2729,6 +2729,7 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     m_SsrGatedThisFrame = false;
     m_WaterVisibilityTested = false;
     m_WaterModesReady = false;
+    m_WorldDrawnThisFrame = false;
     m_FrameOpen = true;
     // Wading/swimming characters since the last frame -> this frame's ripple sources (D3D12WaterRipples)
     WaterWakes::Update( Engine::GAPI->GetPreviousFrameTimeSec(), Engine::GAPI->GetCameraPosition() );

@@ -3616,6 +3616,14 @@ XRESULT D3D12GraphicsEngine::PrepareSky() {
 	const float clear[4] = { srgbToLinear( fc.x ), srgbToLinear( fc.y ), srgbToLinear( fc.z ), 1.0f };
 	m_CmdList->ClearRenderTargetView( m_SceneColorRtv, clear, 0, nullptr );
 
+	// OpenFrame cleared the depth for the first world pass only; a surface Lock (savegame thumbnail) adds more.
+	if ( m_WorldDrawnThisFrame && m_DepthBuffer && m_DsvHeap ) {
+		TransitionSceneDepth( m_CmdList, D3D12_RESOURCE_STATE_DEPTH_WRITE );
+		m_CmdList->ClearBoundDepthStencil( m_DepthBuffer.Get(), m_DsvHeap->GetCPUDescriptorHandleForHeapStart(),
+			D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0 );
+	}
+	m_WorldDrawnThisFrame = true;
+
 	Engine::GAPI->GetSky()->RenderSky(); // does not render, but calculates atmosphere data (AC_LightPos etc.)
 
 	// Indoor levels have no sky at all (ZenGin uses a zCSkyControler_Indoor there, which draws nothing).
