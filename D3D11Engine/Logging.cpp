@@ -1,7 +1,6 @@
 #include "pch.h"
 #include "Logging.h"
 
-#include <condition_variable>
 #include <cstdio>
 #include <mutex>
 #include <print>
@@ -17,18 +16,19 @@ namespace Logging {
         constexpr size_t FlushThresholdBytes = 64 * 1024;   // wake the worker early once a buffer holds this much
         constexpr size_t MaxBufferBytes = 1024 * 1024;      // hard cap per buffer; past it records are dropped and counted
         constexpr size_t RetainedBytes = 128 * 1024;        // capacity kept across flushes; a burst's excess is given back
-        constexpr auto FlushInterval = std::chrono::seconds( 1 );
+        constexpr DWORD FlushIntervalMs = 1000;
         constexpr uint64_t StaleFlushMs = 3000;             // past this without a flush, producers write the queue themselves
 
         struct State {
             std::mutex QueueMutex;
-            std::condition_variable Wake;
+            // An auto-reset event, not a condition_variable: Union replaces QueryPerformanceCounter right after we
+            // start, with a counter that is days behind. A std::chrono deadline taken before that is then days away.
+            HANDLE Wake = CreateEventW( nullptr, FALSE, FALSE, nullptr );
 
             std::vector<char> Buffers[2];
             int Active = 0;
             uint32_t Dropped = 0;
             bool Stopping = false;
-            bool FlushRequested = false;
 
             std::mutex FileMutex; // serialises the file write: worker vs. producer fallback vs. Shutdown() drain
 
@@ -126,7 +126,7 @@ namespace Logging {
                 buffer.insert( buffer.end(), data, data + size );
                 wake = buffer.size() >= FlushThresholdBytes;
             }
-            if ( wake ) state.Wake.notify_one();
+            if ( wake ) SetEvent( state.Wake );
         }
 
         /** Hands the active buffer over to the flusher and starts producers on the other one.
@@ -202,13 +202,9 @@ namespace Logging {
         void WorkerMain( State& state ) {
             state.WorkerStarted = true;
             for ( ;; ) {
+                if ( WaitForSingleObject( state.Wake, FlushIntervalMs ) == WAIT_FAILED ) Sleep( FlushIntervalMs );
                 {
-                    std::unique_lock lock( state.QueueMutex );
-                    state.Wake.wait_for( lock, FlushInterval, [&state] {
-                        return state.Stopping || state.FlushRequested
-                            || state.Buffers[state.Active].size() >= FlushThresholdBytes;
-                    } );
-                    state.FlushRequested = false;
+                    std::lock_guard lock( state.QueueMutex );
                     if ( state.Stopping ) return;
                 }
                 FlushOnce( state );
@@ -284,12 +280,7 @@ namespace Logging {
     }
 
     void Flush() {
-        State& state = Get();
-        {
-            std::lock_guard lock( state.QueueMutex );
-            state.FlushRequested = true;
-        }
-        state.Wake.notify_one();
+        SetEvent( Get().Wake );
     }
 
     void Shutdown() {
@@ -308,7 +299,7 @@ namespace Logging {
         if ( fileLock.owns_lock() ) retired = RetireActive( state, dropped );
         lock.unlock();
 
-        state.Wake.notify_all();
+        SetEvent( state.Wake );
         if ( retired ) WriteRetired( state, retired, dropped );
     }
 
