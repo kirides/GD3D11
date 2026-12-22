@@ -26,7 +26,8 @@
 
     If the database can't be opened or created (read-only install, locked file, first run before the
     directory exists, ...) the store silently becomes a no-op: every TryGet is a miss, every Put/Erase
-    does nothing. A broken cache degrades to "no caching", not a failed world/shader load. */
+    does nothing. A broken cache degrades to "no caching", not a failed world/shader load.
+    A damaged file (truncated, overwritten) is deleted and started anew once a call runs into the damage. */
 
 #include <cstdint>
 #include <mutex>
@@ -91,6 +92,13 @@ private:
     bool m_copying = false;                 // VACUUM INTO runs: Put also records its key in m_written
     std::vector<uint64_t> m_written;        // keys written during the copy, carried over before the swap
 
+    mutable bool m_damaged = false;         // SQLite reported a broken file; RepairLocked replaces it
+
+    void NoteResult( int rc ) const;
+    void StartSessionLocked();
+    void RepairLocked();
+    bool RemoveFiles() const;
+    void PutLocked( uint64_t key, const void* data, size_t size );
     bool OpenLocked();
     void CloseLocked();
     void FlushUsageLocked();

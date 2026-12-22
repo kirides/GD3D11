@@ -12,6 +12,11 @@
 #include <vector>
 
 namespace {
+    /** The file itself is broken, as opposed to busy, read-only, out of space, ... */
+    bool IsDamage( int rc ) {
+        return ( rc & 0xff ) == SQLITE_CORRUPT || ( rc & 0xff ) == SQLITE_NOTADB;
+    }
+
     bool Exec( sqlite3* db, const char* sql ) {
         char* errMsg = nullptr;
         const int rc = sqlite3_exec( db, sql, nullptr, nullptr, &errMsg );
@@ -28,13 +33,14 @@ namespace {
     std::mutex g_RegistryMutex;
     std::vector<SqliteBlobStore*> g_Instances;
 
-    int64_t QueryInt( sqlite3* db, const char* sql, int64_t fallback ) {
+    int64_t QueryInt( sqlite3* db, const char* sql, int64_t fallback, bool* damaged = nullptr ) {
         sqlite3_stmt* st = nullptr;
         int64_t value = fallback;
         if ( sqlite3_prepare_v2( db, sql, -1, &st, nullptr ) == SQLITE_OK && sqlite3_step( st ) == SQLITE_ROW
             && sqlite3_column_type( st, 0 ) != SQLITE_NULL ) {
             value = sqlite3_column_int64( st, 0 );
         }
+        if ( damaged && IsDamage( sqlite3_errcode( db ) ) ) *damaged = true;
         sqlite3_finalize( st );
         return value;
     }
@@ -66,18 +72,43 @@ SqliteBlobStore::SqliteBlobStore( const std::string& path, uint64_t maxBytes ) :
     std::filesystem::remove( path + ".compact-journal", ec );
 
     std::scoped_lock lock( m_mutex );
-    if ( !OpenLocked() ) return;
+    if ( OpenLocked() ) StartSessionLocked();
+    if ( m_damaged ) RepairLocked();
+}
+
+void SqliteBlobStore::StartSessionLocked() {
     sqlite3* db = m_db;
 
     // Launch counter of this store; rows from before usage tracking count as used when it started
     m_day = static_cast<int64_t>( std::time( nullptr ) / 86400 );
-    m_launch = QueryInt( db, "SELECT value FROM meta WHERE name='launches';", 0 ) + 1;
+    m_launch = QueryInt( db, "SELECT value FROM meta WHERE name='launches';", 0, &m_damaged ) + 1;
     SetMeta( db, "launches", m_launch );
     if ( QueryInt( db, "SELECT value FROM meta WHERE name='tracked_launch';", -1 ) < 0 ) {
         SetMeta( db, "tracked_launch", m_launch );
         SetMeta( db, "tracked_day", m_day );
     }
-    if ( m_maxBytes ) m_bytes = static_cast<uint64_t>( QueryInt( db, "SELECT SUM(length(data)) FROM blobs;", 0 ) );
+    if ( m_maxBytes ) m_bytes = static_cast<uint64_t>( QueryInt( db, "SELECT SUM(length(data)) FROM blobs;", 0, &m_damaged ) );
+}
+
+void SqliteBlobStore::RepairLocked() {
+    CloseLocked();
+    m_damaged = false;
+    m_used.clear();
+    if ( !RemoveFiles() ) {   // e.g. another game has it open; the next launch tries again
+        Logging::Wrn( "SqliteBlobStore: {} is damaged and could not be deleted - caching disabled for this store.", m_path );
+        return;
+    }
+    Logging::Wrn( "SqliteBlobStore: {} was damaged, starting a new one", m_path );
+    if ( OpenLocked() ) StartSessionLocked();
+}
+
+bool SqliteBlobStore::RemoveFiles() const {
+    std::error_code ec;
+    std::filesystem::remove( m_path, ec );
+    if ( ec ) return false;   // in use: leave its -wal alone too
+    std::filesystem::remove( m_path + "-wal", ec );
+    std::filesystem::remove( m_path + "-shm", ec );
+    return true;
 }
 
 bool SqliteBlobStore::OpenLocked() {
@@ -97,6 +128,7 @@ bool SqliteBlobStore::OpenLocked() {
         !Exec( db, "CREATE TABLE IF NOT EXISTS blobs (key INTEGER PRIMARY KEY, data BLOB NOT NULL);" ) ||
         !Exec( db, "CREATE TABLE IF NOT EXISTS used (key INTEGER PRIMARY KEY, launch INTEGER NOT NULL, day INTEGER NOT NULL);" ) ||
         !Exec( db, "CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value INTEGER NOT NULL);" ) ) {
+        m_damaged = IsDamage( sqlite3_errcode( db ) );
         sqlite3_close( db );
         return false;
     }
@@ -110,6 +142,7 @@ bool SqliteBlobStore::OpenLocked() {
             "ON CONFLICT(key) DO UPDATE SET data=zeroblob(?2);",
             -1, &upsertStmt, nullptr ) != SQLITE_OK ||
         sqlite3_prepare_v2( db, "DELETE FROM blobs WHERE key=?1;", -1, &deleteStmt, nullptr ) != SQLITE_OK ) {
+        m_damaged = IsDamage( sqlite3_errcode( db ) );
         if ( upsertStmt ) sqlite3_finalize( upsertStmt );
         if ( deleteStmt ) sqlite3_finalize( deleteStmt );
         sqlite3_close( db );
@@ -149,6 +182,7 @@ void SqliteBlobStore::Close() {
         // succeeds either way.
         sqlite3_close( m_db );
         m_db = nullptr;
+        if ( m_damaged ) RemoveFiles();   // the next launch starts a new one
     }
 }
 
@@ -186,6 +220,7 @@ void SqliteBlobStore::FlushAllUsage() {
 void SqliteBlobStore::FlushUsage() {
     std::scoped_lock lock( m_mutex );
     FlushUsageLocked();
+    if ( m_damaged ) RepairLocked();
 }
 
 void SqliteBlobStore::FlushUsageLocked() {
@@ -201,7 +236,7 @@ void SqliteBlobStore::FlushUsageLocked() {
             for ( uint64_t key : m_used ) {
                 sqlite3_bind_int64( st, 1, static_cast<sqlite3_int64>( key ) );
                 sqlite3_step( st );
-                sqlite3_reset( st );
+                NoteResult( sqlite3_reset( st ) );
             }
         }
         sqlite3_finalize( st );
@@ -222,6 +257,7 @@ void SqliteBlobStore::EvictLocked( uint64_t keep ) {
             total += rows.back().second;
         }
     }
+    NoteResult( sqlite3_errcode( m_db ) );
     sqlite3_finalize( st );
 
     const uint64_t target = m_maxBytes / 10 * 9;
@@ -413,13 +449,16 @@ bool SqliteBlobStore::TryGet( uint64_t key, std::vector<uint8_t>& outData ) cons
     if ( !m_db ) return false;
 
     sqlite3_blob* blob = nullptr;
-    if ( sqlite3_blob_open( m_db, "main", "blobs", "data", static_cast<sqlite3_int64>( key ), 0, &blob ) != SQLITE_OK ) {
+    if ( const int rc = sqlite3_blob_open( m_db, "main", "blobs", "data", static_cast<sqlite3_int64>( key ), 0, &blob ); rc != SQLITE_OK ) {
+        NoteResult( rc );
         return false;   // no row for this key - a miss, not an error
     }
 
     const int size = sqlite3_blob_bytes( blob );
     outData.resize( static_cast<size_t>( size ) );
-    const bool ok = size == 0 || sqlite3_blob_read( blob, outData.data(), size, 0 ) == SQLITE_OK;
+    const int rc = size == 0 ? SQLITE_OK : sqlite3_blob_read( blob, outData.data(), size, 0 );
+    const bool ok = rc == SQLITE_OK;
+    NoteResult( rc );
     sqlite3_blob_close( blob );
     if ( ok ) m_used.push_back( key );
     return ok;
@@ -427,21 +466,36 @@ bool SqliteBlobStore::TryGet( uint64_t key, std::vector<uint8_t>& outData ) cons
 
 void SqliteBlobStore::Put( uint64_t key, const void* data, size_t size ) {
     std::scoped_lock lock( m_mutex );
+    if ( m_damaged ) RepairLocked();   // a lookup found it
+    PutLocked( key, data, size );
+    if ( m_damaged ) {
+        RepairLocked();
+        PutLocked( key, data, size );
+    }
+}
+
+void SqliteBlobStore::NoteResult( int rc ) const {
+    if ( IsDamage( rc ) ) m_damaged = true;
+}
+
+void SqliteBlobStore::PutLocked( uint64_t key, const void* data, size_t size ) {
     if ( !m_db || size == 0 ) return;
 
     sqlite3_reset( m_upsertStmt );
     sqlite3_bind_int64( m_upsertStmt, 1, static_cast<sqlite3_int64>( key ) );
     sqlite3_bind_int64( m_upsertStmt, 2, static_cast<sqlite3_int64>( size ) );
     if ( sqlite3_step( m_upsertStmt ) != SQLITE_DONE ) {
+        NoteResult( sqlite3_reset( m_upsertStmt ) );
         return;
     }
 
     sqlite3_blob* blob = nullptr;
-    if ( sqlite3_blob_open( m_db, "main", "blobs", "data", static_cast<sqlite3_int64>( key ), 1, &blob ) != SQLITE_OK ) {
+    if ( const int rc = sqlite3_blob_open( m_db, "main", "blobs", "data", static_cast<sqlite3_int64>( key ), 1, &blob ); rc != SQLITE_OK ) {
+        NoteResult( rc );
         return;
     }
-    sqlite3_blob_write( blob, data, static_cast<int>( size ), 0 );
-    sqlite3_blob_close( blob );
+    NoteResult( sqlite3_blob_write( blob, data, static_cast<int>( size ), 0 ) );
+    NoteResult( sqlite3_blob_close( blob ) );
     m_used.push_back( key );
     if ( m_copying ) m_written.push_back( key );
     m_bytes += size;
