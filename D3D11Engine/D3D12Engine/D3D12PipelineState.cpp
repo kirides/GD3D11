@@ -2376,8 +2376,8 @@ bool D3D12PipelineState::CreatePointShadow() {
     pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     pso.RasterizerState.DepthClipEnable = TRUE;
-    pso.RasterizerState.DepthBias = 100;                 // hardware depth bias (hyperbolic depth) to fight acne
-    pso.RasterizerState.SlopeScaledDepthBias = 2.0f;     // — free with early-Z, unlike an in-shader bias
+    pso.RasterizerState.DepthBias = 0;                   // the constant part is in SamplePointShadow: its unit here is driver-defined on Vulkan
+    pso.RasterizerState.SlopeScaledDepthBias = 2.0f;     // against acne; free with early-Z
     pso.RasterizerState.DepthBiasClamp = 0.0f;
     pso.BlendState.RenderTarget[0].RenderTargetWriteMask = 0;
     pso.DepthStencilState.DepthEnable = TRUE;

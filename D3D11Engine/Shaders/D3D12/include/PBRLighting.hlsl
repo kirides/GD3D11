@@ -124,6 +124,10 @@ float3 PointShadowAtlasUv( float3 dir, uint slot, uint faceSize )
     return float3( px * ( 1.0 / kPointShadowPageSize ), (float)( slot / cubesPerPage ) );
 }
 
+// The casters' constant depth bias (100 steps of the D16 atlas), applied here: the unit of a pipeline DepthBias is up
+// to the driver on Vulkan (AMD's is twice D3D12's). The casters keep only the slope-scaled part (CreatePointShadow).
+static const float kPointShadowCasterBias = 100.0 / 65535.0;
+
 float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPos, float range )
 {
     wpos.y -= g_PointShadowSink;
@@ -146,8 +150,8 @@ float SamplePointShadow( int encodedIndex, float3 wpos, float3 N, float3 lightPo
     const float n = 15.0;
     float  f = range * 2.0;
     float  baseDepth = ( f / ( f - n ) ) * ( 1.0 - n / zView );        // same LH hyperbolic z the caster wrote
-    float  compareDepth    = baseDepth - 0.001 * coarse;
-    float  compareDepthDyn = baseDepth - 0.001;
+    float  compareDepth    = baseDepth - kPointShadowCasterBias - 0.001 * coarse;
+    float  compareDepthDyn = baseDepth - kPointShadowCasterBias - 0.001;
     float3 L = normalize( d );
 
     // 4-tap rotated-disk PCF on a basis perpendicular to L; the offset grows with distance so the world-space
