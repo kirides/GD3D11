@@ -8,7 +8,7 @@ class GfxTexture;
 /** Loads Gothic's compiled textures (_COMPILED/<name>-C.TEX) itself, on its own worker threads, instead of going
     through zCTexture::CacheIn and zCResourceManager. Keyed by texture name: workers never touch a zCTexture.
     Every texture first gets its small mips (cheap: they are the start of the file), then the full chain.
-    Opt-in (RendererSettings.TextureStreaming), modern backends only. */
+    RendererSettings.TextureStreaming: on by default on integrated GPUs, opt-in elsewhere; modern backends only. */
 namespace TextureStreamer {
     /** What is resident for a texture right now. Pointers stay valid until the next OnBeginFrame. */
     struct Resident {

@@ -306,6 +306,12 @@ namespace {
             s.TextureStreamingBudgetMB = 256;
             changed.push_back( { "Debug", "TextureStreamingBudgetMB", 256 } );
         } },
+        // Saves shared memory. A saved 0 may be the old default or a choice, so it moves once; a 0 set after this step stays.
+        { 5, true, "integrated GPU texture streaming", []( GothicRendererSettings& s, const GraphicsDeviceCapabilities&, IniChanges& changed ) {
+            if ( !s.DebugSettings.FeatureSet.IntegratedGpuTuning || s.TextureStreaming ) return;
+            s.TextureStreaming = true;
+            changed.push_back( { "Debug", "TextureStreaming", 1 } );
+        } },
     };
 }
 
