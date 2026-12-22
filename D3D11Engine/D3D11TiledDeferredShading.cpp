@@ -529,6 +529,32 @@ XRESULT D3D11TiledDeferredShading::DrawPointlightLights(
     return XR_SUCCESS;
 }
 
+// With LimitLightIntensity a pixel shows its brightest light only, and the light loop skips the shadow lookup of every
+// light that cannot raise the maximum so far. It walks the lights in buffer order, so the likely winners go first.
+// The maximum does not depend on the order. D3D12 and Vulkan keep their nearest-first order, which skips as many.
+static void SortLightsBrightestFirst( std::span<TiledPointLight> lights ) {
+    struct Key { float weight; uint32_t index; };
+    static std::vector<Key> s_keys;   // capacity is reused, no per-frame allocation
+    static std::vector<TiledPointLight> s_sorted;
+    if ( lights.size() < 2 ) return;
+    s_keys.clear();
+    for ( uint32_t i = 0; i < lights.size(); ++i ) {
+        const TiledPointLight& l = lights[i];
+        // Peak brightness times range, by the distance to the camera: a bright light far away covers few pixels.
+        // The offset (one metre) keeps a light at the camera finite.
+        const XMFLOAT3& p = l.PositionView;
+        const float distance = std::sqrt( p.x * p.x + p.y * p.y + p.z * p.z );
+        const float peak = std::max( { l.Color.x, l.Color.y, l.Color.z } );
+        s_keys.push_back( { peak * l.Range / ( distance + 100.0f ), i } );
+    }
+    std::sort( s_keys.begin(), s_keys.end(), []( const Key& a, const Key& b ) {
+        return a.weight != b.weight ? a.weight > b.weight : a.index < b.index;
+    } );
+    s_sorted.clear();
+    for ( const Key& k : s_keys ) s_sorted.push_back( lights[k.index] );
+    std::copy( s_sorted.begin(), s_sorted.end(), lights.begin() );
+}
+
 D3D11TiledDeferredShading::CullResult D3D11TiledDeferredShading::CullLights(
     std::vector<VobLightInfo*>& lights ) {
 
@@ -568,7 +594,9 @@ D3D11TiledDeferredShading::CullResult D3D11TiledDeferredShading::CullLights(
         "Tiled light buffer map (WRITE_DISCARD)" ) ) {
         return result;
     }
-    TiledPointLight* lightData = reinterpret_cast<TiledPointLight*>(mapped.pData);
+    // Built in CPU memory: the sort below reads it back, which mapped memory must never see.
+    static std::vector<TiledPointLight> s_lightStage( MAX_TILED_LIGHTS );
+    TiledPointLight* lightData = s_lightStage.data();
 
     const auto camPos = Engine::GAPI->GetCameraPositionXM();
 
@@ -668,6 +696,9 @@ D3D11TiledDeferredShading::CullResult D3D11TiledDeferredShading::CullLights(
         Engine::GAPI->GetRendererState().RendererInfo.FrameDrawnLights++;
     }
 
+    if ( settings.LimitLightIntesity )
+        SortLightsBrightestFirst( std::span( lightData, result.TiledLightCount ) );
+    memcpy( mapped.pData, lightData, result.TiledLightCount * sizeof( TiledPointLight ) );
     context->Unmap( m_LightBuffer.Get(), 0 );
 
     // Dispatch CS_LightCulling if we have lights

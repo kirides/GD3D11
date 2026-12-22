@@ -933,6 +933,9 @@ void ApplyTiledLight( uint lightIndex, float3 wpos, float3 N, float3 V, float3 a
     // Exact - the shadow only scales `lit`, and an all-zero `lit` adds nothing to `total` or `maxLit`.
     [branch]
     if ( !any( lit > 0.0 ) ) return;
+    // LimitLightIntensity keeps the maximum: a light that cannot raise it even unshadowed needs no visibility either.
+    [branch]
+    if ( LimitLightIntensity != 0 && all( lit * realShare <= maxLit ) ) return;
     [branch]
     if ( rtVisibility >= 0.0 )
     {
@@ -957,8 +960,10 @@ void ApplyTiledLight( uint lightIndex, float3 wpos, float3 N, float3 V, float3 a
     }
     lit *= realShare;
     total += lit;
+    // Limited, the baked share is whatever a baked light won: skipped lights cannot win, so it does not depend on the order
+    const float3 baked = L.BakedLight != 0 ? lit : 0.0;
+    bakedTotal = LimitLightIntensity != 0 ? select( lit > maxLit, baked, bakedTotal ) : bakedTotal + baked;
     maxLit = max( maxLit, lit );
-    if ( L.BakedLight != 0 ) bakedTotal += lit;
 }
 
 // Accumulate dynamic point lights at a world-space surface point using the CLUSTERED Forward+ grid: derive the
@@ -1024,9 +1029,7 @@ float3 AccumTiledPointLights( float3 svpos, float3 wpos, float3 N, float3 albedo
     // point lights overlap.
     if ( LimitLightIntensity != 0 )
     {
-        // The brightest light stands in for the sum: keep the static lights' share of the sum
-        const float3 kLuma = float3( 0.2126, 0.7152, 0.0722 );
-        g_BakedPointLight = maxLit * saturate( dot( bakedTotal, kLuma ) / max( dot( total, kLuma ), 1e-6 ) );
+        g_BakedPointLight = bakedTotal;
         return maxLit;
     }
     g_BakedPointLight = bakedTotal;
