@@ -97,6 +97,7 @@ public:
     static int __fastcall hooked_zOptionReadBool( void* thisptr, void* unknwn, zSTRING const& section, char const* var, int def ) {
 
         int r = HookedFunctions::OriginalFunctions.original_zCOptionReadBool( thisptr, section, var, def );
+        if ( !Engine::GAPI ) return r;   // Gothic still reads options after ShutDownEngine
         if ( _stricmp( var, "zWaterAniEnabled" ) == 0 ) {
             Engine::GAPI->SetIntParamFromConfig( "zWaterAniEnabled", 0 );
             return 0; // Disable water animations
@@ -120,6 +121,7 @@ public:
 
     /** Reads config stuff */
     static long __fastcall Do_hooked_zOptionReadInt( void* thisptr, zSTRING const& section, char const* var, int def ) {
+        if ( !Engine::GAPI ) return HookedFunctions::OriginalFunctions.original_zCOptionReadInt( thisptr, section, var, def );
         BaseGraphicsEngine* engine = Engine::GraphicsEngine;
         // TODO: Make Option checkable
         // Logging::Inf( "Reading Gothic-Config: {}", var );
@@ -199,7 +201,7 @@ public:
 
     static float __fastcall hooked_zOptionReadReal(void* thisptr, void* unknwn, zSTRING const& section, char const* var, float def)
     {
-        if ( _stricmp( var, "texDetailIndex" ) == 0 ) {
+        if ( Engine::GAPI && _stricmp( var, "texDetailIndex" ) == 0 ) {
             // Adjust the detail values so that the engine doesnt constantly throw away texture caches when closing menus
             const int texSize = Engine::GAPI->GetRendererState().RendererSettings.textureMaxSize;
             if (texSize >= 16384) return 1.0f;
@@ -223,7 +225,7 @@ public:
         int i = Do_hooked_zOptionReadInt( thisptr, section, var, def );
 
         // Save the variable
-        Engine::GAPI->SetIntParamFromConfig( var, i );
+        if ( Engine::GAPI ) Engine::GAPI->SetIntParamFromConfig( var, i );
 
         return i;
     }
