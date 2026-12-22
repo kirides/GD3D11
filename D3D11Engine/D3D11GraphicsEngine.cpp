@@ -10210,6 +10210,12 @@ void D3D11GraphicsEngine::DrawFrameParticles(
     GetContext()->PSSetShaderResources( 1, 2, s_nullSRVs );
 }
 
+void D3D11GraphicsEngine::OnVobsReset() {
+    // Every light is deleted with the vobs, so no cube is worth keeping, and the removals and additions of a
+    // savegame load needn't be matched against the bakes.
+    if ( ShadowMaps ) ShadowMaps->GetPointSlots().ReleaseAllSlots();
+}
+
 /** Called when a vob was removed from the world */
 XRESULT D3D11GraphicsEngine::OnVobRemovedFromWorld( zCVob* vob ) {
     if ( Engine::ImGuiHandle ) Engine::ImGuiHandle->OnVobRemovedFromWorld( vob );

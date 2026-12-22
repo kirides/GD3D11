@@ -236,6 +236,7 @@ public:
 
     /** Called when a vob was removed from the world */
     XRESULT OnVobRemovedFromWorld( zCVob* vob ) override;
+    void OnVobsReset() override;
 
     // World changes that can invalidate a point light's cached static shadow cube; all three resolve
     // through the shared PointLightSlotSelector, exactly as the D3D12 backend does.
