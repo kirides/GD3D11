@@ -481,7 +481,7 @@ void D3D12GraphicsEngine::DrawVobAlphaRun( std::span<const TransparentItem> item
         const D3D12_VERTEX_BUFFER_VIEW vbs[2] = { e.MeshVBV, e.InstVBV };
         m_CmdList->IASetVertexBuffers( 0, 2, vbs );
         m_CmdList->IASetIndexBuffer( &e.IBV );
-        m_CmdList->DrawIndexedInstanced( e.IndexCount, e.NumInstances, 0, 0, 0 );
+        m_CmdList->DrawIndexedInstanced( e.IndexCount, e.NumInstances, e.StartIndex, e.BaseVertex, 0 );
         drawnTriangles += ( e.IndexCount / 3 ) * e.NumInstances;
     }
 

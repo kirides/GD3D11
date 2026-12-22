@@ -131,6 +131,8 @@ public:
     UINT GetVertexBytes() const { return m_VertexCapacity * kVertexStride; }
     UINT GetIndexBytes() const { return m_IndexCapacity * kIndexStride; }
     static constexpr UINT VertexStride() { return kVertexStride; }
+    D3D12_VERTEX_BUFFER_VIEW VertexBufferView() const { return { m_VertexBuffer->GetGPUVirtualAddress(), GetVertexBytes(), kVertexStride }; }
+    D3D12_INDEX_BUFFER_VIEW IndexBufferView() const { return { m_IndexBuffer->GetGPUVirtualAddress(), GetIndexBytes(), DXGI_FORMAT_R16_UINT }; }
 
     /** Stats for the ImGui panel — resident sub-meshes and how much VRAM the two buffers cost. */
     UINT GetMeshCount() const { return static_cast<UINT>( m_Ranges.size() ); }

@@ -451,21 +451,10 @@ void D3D12GraphicsEngine::DrawFrameParticleMeshes( std::unordered_map<zCVob*, st
             m_CmdList->SetGraphicsRoot32BitConstants( 2, 4, &matCb, 0 );
 
             for ( auto const& mesh : mat.second ) {
-                if ( !mesh || mesh->Indices.empty() || !mesh->GetMeshVertexBuffer() || !mesh->GetMeshIndexBuffer() )
-                    continue;
-                D3D12VertexBuffer* mvb = D3D12VertexBuffer::From( mesh->GetMeshVertexBuffer() );
-                D3D12VertexBuffer* mib = D3D12VertexBuffer::From( mesh->GetMeshIndexBuffer() );
-                if ( !mvb->GetResource() || !mib->GetResource() ) continue;
-
-                const D3D12_VERTEX_BUFFER_VIEW vbv = { mvb->GetGpuVirtualAddress(), mvb->GetSizeInBytes(), sizeof( ExVertexStruct ) };
-                m_CmdList->IASetVertexBuffers( 0, 1, &vbv );
-                // Prog-mesh sub-mesh index buffers are 16-bit (VERTEX_INDEX), same as the VOB/attachment paths.
-                const D3D12_INDEX_BUFFER_VIEW ibv = { mib->GetGpuVirtualAddress(), mib->GetSizeInBytes(), DXGI_FORMAT_R16_UINT };
-                m_CmdList->IASetIndexBuffer( &ibv );
-
-                const UINT numIndices = static_cast<UINT>( mesh->Indices.size() );
-                m_CmdList->DrawIndexedInstanced( numIndices, 1, 0, 0, 0 );
-                drawnIndices += numIndices;
+                D3D12_DRAW_INDEXED_ARGUMENTS draw;
+                if ( !BindStaticMesh( mesh.get(), draw ) ) continue;
+                m_CmdList->DrawIndexedInstanced( draw.IndexCountPerInstance, 1, draw.StartIndexLocation, draw.BaseVertexLocation, 0 );
+                drawnIndices += draw.IndexCountPerInstance;
                 if ( addReader && !addCounted ) {
                     NoteParticleAddReader( it.first, nullptr );
                     addCounted = true;

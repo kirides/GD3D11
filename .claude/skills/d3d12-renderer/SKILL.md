@@ -73,8 +73,9 @@ the engine call into it.
   stream table (`include/WorldVertexPull.hlsl`, `VobVertexPull.hlsl`, `SkinnedVertexPull.hlsl`) or root SRVs, and
   their PSOs have no input layout. There are no input-assembler twins and no `PullPick`. `m_VertexPullWorld` now only
   means "this frame has a world VB in the stream table"; passes that need it skip without it. What still uses the
-  input assembler draws its own per-mesh VB: blended VOBs (`World.VobAlphaVsBlob`), the per-mesh point-light VOB
-  caster (`VSCubeVob`), inventory items, previews, UI, video, lines and quad marks. Vulkan floor: 1.3 plus the
+  input assembler: blended VOBs (`World.VobAlphaVsBlob`), the per-mesh point-light VOB
+  caster (`VSCubeVob`), inventory items, previews, UI, video, lines and quad marks. World sections and VOB sub-meshes
+  have no buffers of their own here (`MeshesOwnBuffers` in WorldConverter.cpp): bind one mesh with `BindStaticMesh`. Vulkan floor: 1.3 plus the
   zero vertex-attribute divisor (1.4 core or `VK_KHR/EXT_vertex_attribute_divisor`).
 - Visibility buffer (`[Display] VisibilityBuffer`, restart): R32G32_UINT draw key (`kind<<28 | cmd index`) +
   primitive. The resolve (`VisBufferResolve`) is opt-in. Tessellated world, grass, decals, water and blended

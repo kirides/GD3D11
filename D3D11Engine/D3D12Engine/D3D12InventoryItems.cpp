@@ -250,22 +250,7 @@ void D3D12GraphicsEngine::DrawUIItems( const UIItemFrame& items, const UIBatch2D
     m_CmdList->SetGraphicsRootSignature( pipeline.RootSig.Get() );
     m_CmdList->SetGraphicsRootShaderResourceView( 1, instanceVA );
 
-    auto drawBound = [&]( const UIItemDraw& draw, GfxVertexBuffer* vertexBuffer, GfxVertexBuffer* indexBuffer, UINT stride, size_t indexCount ) {
-        D3D12VertexBuffer* vb = D3D12VertexBuffer::From( vertexBuffer );
-        D3D12VertexBuffer* ib = D3D12VertexBuffer::From( indexBuffer );
-        if ( !vb->GetResource() || !ib->GetResource() ) return;
-
-        const D3D12_VERTEX_BUFFER_VIEW vbv = { vb->GetGpuVirtualAddress(), vb->GetSizeInBytes(), stride };
-        const D3D12_INDEX_BUFFER_VIEW ibv = { ib->GetGpuVirtualAddress(), ib->GetSizeInBytes(), DXGI_FORMAT_R16_UINT };
-        m_CmdList->IASetVertexBuffers( 0, 1, &vbv );
-        m_CmdList->IASetIndexBuffer( &ibv );
-        const UINT constants[2] = { draw.Instance, PackMaterialFx( GetUITextureIndex( draw.Texture ), draw.Material ) };
-        m_CmdList->SetGraphicsRoot32BitConstants( 0, 2, constants, 0 );
-        m_CmdList->DrawIndexedInstanced( static_cast<UINT>( indexCount ), 1, 0, 0, 0 );
-        rs.RendererInfo.FrameDrawnTriangles += static_cast<unsigned int>( indexCount ) / 3;
-    };
-
-    // A mesh bound by BindSkinnedMesh/BindAttachmentMesh.
+    // A mesh bound by BindSkinnedMesh/BindStaticMesh.
     auto drawArena = [&]( const UIItemDraw& draw, const D3D12_DRAW_INDEXED_ARGUMENTS& args ) {
         const UINT constants[2] = { draw.Instance, PackMaterialFx( GetUITextureIndex( draw.Texture ), draw.Material ) };
         m_CmdList->SetGraphicsRoot32BitConstants( 0, 2, constants, 0 );
@@ -277,14 +262,8 @@ void D3D12GraphicsEngine::DrawUIItems( const UIItemFrame& items, const UIBatch2D
     if ( staticPso && !unbound.empty() ) {
         m_CmdList->SetPipelineState( staticPso );
         for ( const UIItemDraw* draw : unbound ) {
-            const MeshInfo* mesh = draw->Mesh;
-            if ( mesh->GetMeshVertexBuffer() && mesh->GetMeshIndexBuffer() ) {
-                drawBound( *draw, mesh->GetMeshVertexBuffer(), mesh->GetMeshIndexBuffer(), sizeof( ExVertexStruct ), mesh->Indices.size() );
-                continue;
-            }
-            // Node attachments have no buffers of their own here, only their attachment-arena range.
             D3D12_DRAW_INDEXED_ARGUMENTS args;
-            if ( BindAttachmentMesh( mesh, args ) ) drawArena( *draw, args );
+            if ( BindStaticMesh( draw->Mesh, args ) ) drawArena( *draw, args );
         }
     }
 

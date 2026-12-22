@@ -1476,7 +1476,8 @@ private:
         first sight. False until a flush has uploaded it; on true, `draw` holds the mesh's draw arguments. */
     /** `pulled`: the VS reads the arena vertices itself (b10.y = draw.BaseVertexLocation), so no vertex buffer is bound. */
     bool BindSkinnedMesh( const SkeletalMeshInfo* mesh, D3D12_DRAW_INDEXED_ARGUMENTS& draw, bool pulled = false );
-    bool BindAttachmentMesh( const MeshInfo* mesh, D3D12_DRAW_INDEXED_ARGUMENTS& draw );
+    /** VOB arena first, attachment arena otherwise; a morph mesh keeps its own (deformed) vertices. */
+    bool BindStaticMesh( const MeshInfo* mesh, D3D12_DRAW_INDEXED_ARGUMENTS& draw );
     bool CreateSkeletalIndirectSignature();
     bool CreateSkeletalIndirect();                   // command signature + both per-frame arg rings (once, at init)
 

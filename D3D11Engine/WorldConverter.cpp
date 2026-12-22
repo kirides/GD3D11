@@ -147,10 +147,21 @@ WorldConverter::WorldConverter() {}
 WorldConverter::~WorldConverter() {}
 
 namespace {
-    /** The modern renderer draws node attachments from its attachment arena (D3D12MeshArena), so their meshes
-        get no per-mesh GPU buffers there; a morph mesh keeps only its vertex buffer, the deform target. */
+    /** The modern renderer draws the world from the wrapped mesh and everything else from its arenas, so section
+        and VOB meshes get no GPU buffers of their own there; a morph mesh keeps its vertex buffer, the deform target. */
+    bool MeshesOwnBuffers() {
+        return !Engine::IsModernBackend();
+    }
+
+    /** The attachment arena (D3D12MeshArena) draws full indices only. */
     bool AttachmentDrawnFromArena( const MeshVisualInfo* visual ) {
         return visual->NodeAttachment && Engine::IsModernBackend();
+    }
+
+    /** After OptimizeMeshBuffers, which is all a mesh without buffers of its own needs the objects for. */
+    void DropMeshBuffers( MeshInfo* mesh ) {
+        mesh->MeshVertexBuffer.reset();
+        mesh->MeshIndexBuffer.reset();
     }
 
     void CreateShadowIndexBuffer( MeshInfo* meshInfo ) {
@@ -302,7 +313,8 @@ namespace {
         interleaved vertices. Bound for opaque depth/shadow passes; indices remain valid because the
         ordering matches the mesh/shadow index buffers built from the same array. */
     void BuildWrappedPositionBuffer( MeshInfo* meshInfo, const std::vector<ExVertexStruct>& vertices ) {
-        if ( !meshInfo || vertices.empty() ) {
+        // D3D12 and Vulkan pull positions from the packed stream.
+        if ( !meshInfo || vertices.empty() || !MeshesOwnBuffers() ) {
             return;
         }
 
@@ -822,6 +834,10 @@ namespace {
             if ( WorldMeshCache::TryLoad( cacheKey, mesh ) ) {
                 ++WorldMeshCache::g_Hits;
                 ComputeWorldMeshBounds( mesh );
+                if ( !MeshesOwnBuffers() ) {
+                    DropMeshBuffers( mesh );
+                    return;
+                }
                 mesh->MeshVertexBuffer->Init( &mesh->Vertices[0], mesh->Vertices.size() * sizeof( ExVertexStruct ), D3D11VertexBuffer::B_VERTEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
                 mesh->MeshIndexBuffer->Init( &mesh->Indices[0], mesh->Indices.size() * sizeof( VERTEX_INDEX ), D3D11VertexBuffer::B_INDEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
                 CreateShadowIndexBuffer( mesh );
@@ -862,6 +878,11 @@ namespace {
         if ( rs.WorldMeshCache ) {
             ++WorldMeshCache::g_Misses;
             WorldMeshCache::Store( cacheKey, mesh );
+        }
+
+        if ( !MeshesOwnBuffers() ) {
+            DropMeshBuffers( mesh );
+            return;
         }
 
         // Init and fill them
@@ -1099,9 +1120,13 @@ XRESULT WorldConverter::LoadWorldMeshFromFile( const std::string& file, std::map
                     &it.second->ShadowIndices, nullptr );
 
                 // Init and fill them
-                it.second->MeshVertexBuffer->Init( &it.second->Vertices[0], it.second->Vertices.size() * sizeof( ExVertexStruct ), D3D11VertexBuffer::B_VERTEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
-                it.second->MeshIndexBuffer->Init( &it.second->Indices[0], it.second->Indices.size() * sizeof( VERTEX_INDEX ), D3D11VertexBuffer::B_INDEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
-                CreateShadowIndexBuffer( it.second );
+                if ( MeshesOwnBuffers() ) {
+                    it.second->MeshVertexBuffer->Init( &it.second->Vertices[0], it.second->Vertices.size() * sizeof( ExVertexStruct ), D3D11VertexBuffer::B_VERTEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
+                    it.second->MeshIndexBuffer->Init( &it.second->Indices[0], it.second->Indices.size() * sizeof( VERTEX_INDEX ), D3D11VertexBuffer::B_INDEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
+                    CreateShadowIndexBuffer( it.second );
+                } else {
+                    DropMeshBuffers( it.second );
+                }
 
                 // Remember them, to wrap then up later
                 vertexBuffers.emplace_back( &it.second->Vertices );
@@ -1975,9 +2000,13 @@ void WorldConverter::Extract3DSMeshFromVisual( zCProgMeshProto* visual, MeshVisu
         OptimizeMeshBuffers( mi->MeshVertexBuffer.get(), mi->Indices, mi->Vertices, &mi->ShadowIndices, nullptr );
 
         // Init and fill it
-        mi->MeshVertexBuffer->Init( &mi->Vertices[0], mi->Vertices.size() * sizeof( ExVertexStruct ) );
-        mi->MeshIndexBuffer->Init( &mi->Indices[0], mi->Indices.size() * sizeof( VERTEX_INDEX ), D3D11VertexBuffer::B_INDEXBUFFER );
-        CreateShadowIndexBuffer( mi );
+        if ( MeshesOwnBuffers() ) {
+            mi->MeshVertexBuffer->Init( &mi->Vertices[0], mi->Vertices.size() * sizeof( ExVertexStruct ) );
+            mi->MeshIndexBuffer->Init( &mi->Indices[0], mi->Indices.size() * sizeof( VERTEX_INDEX ), D3D11VertexBuffer::B_INDEXBUFFER );
+            CreateShadowIndexBuffer( mi );
+        } else {
+            DropMeshBuffers( mi );
+        }
 
         meshInfo->Meshes[mat].emplace_back( mi );
     }
@@ -2231,8 +2260,8 @@ namespace {
                 arenaOnly ? nullptr : &mi->ShadowIndices, nullptr );
 
             // Init and fill it
-            if ( arenaOnly ) {
-                mi->MeshVertexBuffer.reset();   // only the optimizer needed it
+            if ( !MeshesOwnBuffers() ) {
+                DropMeshBuffers( mi );
             } else {
                 Engine::GraphicsEngine->CreateVertexBuffer( mi->MeshIndexBuffer );
                 mi->MeshVertexBuffer->Init( &mi->Vertices[0], mi->Vertices.size() * sizeof( ExVertexStruct ), D3D11VertexBuffer::B_VERTEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
@@ -2416,9 +2445,13 @@ void WorldConverter::ExtractProgMeshProtoFromMesh( zCMesh* mesh, MeshVisualInfo*
     OptimizeMeshBuffers( mi->MeshVertexBuffer.get(), mi->Indices, mi->Vertices, &mi->ShadowIndices, nullptr );
 
     // Init and fill it
-    mi->MeshVertexBuffer->Init( &mi->Vertices[0], mi->Vertices.size() * sizeof( ExVertexStruct ) );
-    mi->MeshIndexBuffer->Init( &mi->Indices[0], mi->Indices.size() * sizeof( VERTEX_INDEX ), D3D11VertexBuffer::B_INDEXBUFFER );
-    CreateShadowIndexBuffer( mi );
+    if ( MeshesOwnBuffers() ) {
+        mi->MeshVertexBuffer->Init( &mi->Vertices[0], mi->Vertices.size() * sizeof( ExVertexStruct ) );
+        mi->MeshIndexBuffer->Init( &mi->Indices[0], mi->Indices.size() * sizeof( VERTEX_INDEX ), D3D11VertexBuffer::B_INDEXBUFFER );
+        CreateShadowIndexBuffer( mi );
+    } else {
+        DropMeshBuffers( mi );
+    }
 
     meshInfo->Meshes[mat].emplace_back( mi );
     meshInfo->Visual = reinterpret_cast<zCVisual*>(mesh);
@@ -3022,7 +3055,7 @@ void WorldConverter::Extract3DSMeshFromVisual2( zCProgMeshProto* visual, MeshVis
         // Create the buffers
         const bool arenaOnly = AttachmentDrawnFromArena( meshInfo );
         Engine::GraphicsEngine->CreateVertexBuffer( mi->MeshVertexBuffer );
-        if ( !arenaOnly ) Engine::GraphicsEngine->CreateVertexBuffer( mi->MeshIndexBuffer );
+        if ( MeshesOwnBuffers() ) Engine::GraphicsEngine->CreateVertexBuffer( mi->MeshIndexBuffer );
 
         if ( meshInfo->MorphMeshVisual ) {
             // A morph submesh deliberately skips OptimizeFaces/OptimizeVertices: both deform paths address
@@ -3052,13 +3085,13 @@ void WorldConverter::Extract3DSMeshFromVisual2( zCProgMeshProto* visual, MeshVis
                 ( Engine::IsModernBackend() && !arenaOnly ) ? &mi->LodIndices : nullptr );
 
             // Init and fill it
-            if ( arenaOnly ) {
-                mi->MeshVertexBuffer.reset();   // only the optimizer needed it
+            if ( !MeshesOwnBuffers() ) {
+                DropMeshBuffers( mi );
             } else {
                 mi->MeshVertexBuffer->Init( &mi->Vertices[0], mi->Vertices.size() * sizeof( ExVertexStruct ), D3D11VertexBuffer::B_VERTEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
             }
         }
-        if ( !arenaOnly ) {
+        if ( MeshesOwnBuffers() ) {
             mi->MeshIndexBuffer->Init( &mi->Indices[0], mi->Indices.size() * sizeof( VERTEX_INDEX ), D3D11VertexBuffer::B_INDEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
             CreateShadowIndexBuffer( mi );
         }

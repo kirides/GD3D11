@@ -189,6 +189,8 @@ struct VobAlphaMesh {
     float    MatAlpha;                       // b6[3], material color alpha (Vob.hlsl MatAlpha)
     float    WindMinHeight;                  // b4[4..5], per visual
     float    WindMaxHeight;
+    UINT     StartIndex;                     // where the sub-mesh sits in the VOB arena
+    INT      BaseVertex;
     UINT     IndexCount;
     UINT     NumInstances;
     bool     Additive;                       // zMAT_ALPHA_FUNC_ADD -> additive blend, else plain alpha blending

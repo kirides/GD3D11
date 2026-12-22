@@ -86,7 +86,7 @@ through `System\auto_cmd.txt` / `auto_result.txt`; any of them as a step: `cmd:T
 
 `pick X Y` (vis-buffer pick at a client pixel vs. the old ray pick: object, texture, material, world position),
 `matlayers reload`, `zstartsnow [STRENGTH]` (snow weather) / `startrain [STRENGTH]` (rain; G1 too) / `weather` (report), Gothic 2 only, `script FUNC`
-(parameterless Daedalus function), `frametimes`, `uploadpeaks`, `skelinst|vismatloop on|off|default`, `applyini [reload]`,
+(parameterless Daedalus function), `frametimes`, `uploadpeaks`, `gpumem` (needs `-D3D12MEMLOG`: every live GPU heap and resource to `System\auto_gpumem.txt`), `skelinst|vismatloop on|off|default`, `applyini [reload]`,
 `rdoccapture` / `rdocstatus` (with `-RENDERDOCLOAD`), `loadsave` (lifetime stress),
 `quicksave SLOT [REQUESTS] [frame|between|menu]` (a save like a quicksave mod's: REQUESTS backbuffer captures to
 `System\auto_capture_<i>.bmp`, then the menu's save with its thumbnail; overwrites the slot, test copies only,

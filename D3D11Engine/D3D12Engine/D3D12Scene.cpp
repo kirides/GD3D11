@@ -558,19 +558,10 @@ void D3D12GraphicsEngine::DrawVobSingle( VobInfo* vob, zCCamera& camera ) {
         SetPreviewTexAni( material );
 
         for ( auto const& mesh : meshes ) {
-            if ( !mesh || mesh->Indices.empty() || !mesh->GetMeshVertexBuffer() || !mesh->GetMeshIndexBuffer() ) continue;
-            D3D12VertexBuffer* mvb = D3D12VertexBuffer::From( mesh->GetMeshVertexBuffer() );
-            D3D12VertexBuffer* mib = D3D12VertexBuffer::From( mesh->GetMeshIndexBuffer() );
-            if ( !mvb->GetResource() || !mib->GetResource() ) continue;
-
-            const D3D12_VERTEX_BUFFER_VIEW vbv = { mvb->GetGpuVirtualAddress(), mvb->GetSizeInBytes(), sizeof( ExVertexStruct ) };
-            m_CmdList->IASetVertexBuffers( 0, 1, &vbv );
-            // VOB sub-mesh index buffers are 16-bit (VERTEX_INDEX), same as DrawVobsInstanced.
-            const D3D12_INDEX_BUFFER_VIEW ibv = { mib->GetGpuVirtualAddress(), mib->GetSizeInBytes(), DXGI_FORMAT_R16_UINT };
-            m_CmdList->IASetIndexBuffer( &ibv );
-
-            m_CmdList->DrawIndexedInstanced( static_cast<UINT>( mesh->Indices.size() ), 1, 0, 0, 0 );
-            rs.RendererInfo.FrameDrawnTriangles += static_cast<unsigned int>( mesh->Indices.size() ) / 3;
+            D3D12_DRAW_INDEXED_ARGUMENTS draw;
+            if ( !BindStaticMesh( mesh.get(), draw ) ) continue;
+            m_CmdList->DrawIndexedInstanced( draw.IndexCountPerInstance, 1, draw.StartIndexLocation, draw.BaseVertexLocation, 0 );
+            rs.RendererInfo.FrameDrawnTriangles += draw.IndexCountPerInstance / 3;
         }
     }
 
@@ -732,7 +723,7 @@ void D3D12GraphicsEngine::DrawVobSingle( SkeletalVobInfo* vob, zCCamera& camera 
 
                     for ( auto const& mesh : meshes ) {
                         D3D12_DRAW_INDEXED_ARGUMENTS draw;
-                        if ( !BindAttachmentMesh( mesh.get(), draw ) ) continue;
+                        if ( !BindStaticMesh( mesh.get(), draw ) ) continue;
                         m_CmdList->DrawIndexedInstanced( draw.IndexCountPerInstance, 1, draw.StartIndexLocation, draw.BaseVertexLocation, 0 );
                         rs.RendererInfo.FrameDrawnTriangles += draw.IndexCountPerInstance / 3;
                     }
@@ -2621,7 +2612,7 @@ void D3D12GraphicsEngine::DrawGhostRun( std::span<const TransparentItem> items )
 
 							for ( auto const& attMesh : attMeshes ) {
 								D3D12_DRAW_INDEXED_ARGUMENTS draw;
-								if ( !BindAttachmentMesh( attMesh.get(), draw ) ) continue;
+								if ( !BindStaticMesh( attMesh.get(), draw ) ) continue;
 								m_CmdList->DrawIndexedInstanced( draw.IndexCountPerInstance, 1, draw.StartIndexLocation, draw.BaseVertexLocation, 0 );
 								drawnTris += draw.IndexCountPerInstance / 3;
 							}
@@ -2659,19 +2650,10 @@ void D3D12GraphicsEngine::DrawGhostRun( std::span<const TransparentItem> items )
 			SetPreviewTexAni( materialMesh.first );
 
 			for ( auto const& meshInfo : materialMesh.second ) {
-				if ( !meshInfo || meshInfo->Indices.empty() || !meshInfo->GetMeshVertexBuffer() || !meshInfo->GetMeshIndexBuffer() )
-					continue;
-				D3D12VertexBuffer* mvb = D3D12VertexBuffer::From( meshInfo->GetMeshVertexBuffer() );
-				D3D12VertexBuffer* mib = D3D12VertexBuffer::From( meshInfo->GetMeshIndexBuffer() );
-				if ( !mvb->GetResource() || !mib->GetResource() ) continue;
-
-				const D3D12_VERTEX_BUFFER_VIEW vbv = { mvb->GetGpuVirtualAddress(), mvb->GetSizeInBytes(), sizeof( ExVertexStruct ) };
-				m_CmdList->IASetVertexBuffers( 0, 1, &vbv );
-				const D3D12_INDEX_BUFFER_VIEW ibv = { mib->GetGpuVirtualAddress(), mib->GetSizeInBytes(), DXGI_FORMAT_R16_UINT };
-				m_CmdList->IASetIndexBuffer( &ibv );
-
-				m_CmdList->DrawIndexedInstanced( static_cast<UINT>(meshInfo->Indices.size()), 1, 0, 0, 0 );
-				drawnTris += static_cast<unsigned int>(meshInfo->Indices.size()) / 3;
+				D3D12_DRAW_INDEXED_ARGUMENTS draw;
+				if ( !BindStaticMesh( meshInfo.get(), draw ) ) continue;
+				m_CmdList->DrawIndexedInstanced( draw.IndexCountPerInstance, 1, draw.StartIndexLocation, draw.BaseVertexLocation, 0 );
+				drawnTris += draw.IndexCountPerInstance / 3;
 			}
 		}
 	}
@@ -4394,23 +4376,35 @@ bool D3D12GraphicsEngine::BindSkinnedMesh( const SkeletalMeshInfo* mesh, D3D12_D
 }
 
 
-bool D3D12GraphicsEngine::BindAttachmentMesh( const MeshInfo* mesh, D3D12_DRAW_INDEXED_ARGUMENTS& draw ) {
+bool D3D12GraphicsEngine::BindStaticMesh( const MeshInfo* mesh, D3D12_DRAW_INDEXED_ARGUMENTS& draw ) {
     if ( !mesh || mesh->Indices.empty() ) return false;
-    m_AttachArena->Request( mesh->ArenaSlot, mesh->Vertices.data(), static_cast<UINT>( mesh->Vertices.size() ),
-        mesh->Indices.data(), static_cast<UINT>( mesh->Indices.size() ) );
-    const D3D12MeshArena::Range* range = m_AttachArena->Find( mesh->ArenaSlot );
-    if ( !range || !m_AttachArena->Ready() ) return false;
+    D3D12_VERTEX_BUFFER_VIEW arenaVertices;
+    D3D12_INDEX_BUFFER_VIEW ibv;
+    const D3D12VobArena::Range* vob = m_VobArena->Ready() ? m_VobArena->Find( mesh ) : nullptr;
+    if ( vob && vob->IndexCount > 0 ) {
+        arenaVertices = m_VobArena->VertexBufferView();
+        ibv = m_VobArena->IndexBufferView();
+        draw = { vob->IndexCount, 1, vob->IndexStart, static_cast<INT>( vob->BaseVertex ), 0 };
+    } else {
+        // Not a world VOB's mesh (node attachments, particle meshes, previews): the attachment arena takes it.
+        m_AttachArena->Request( mesh->ArenaSlot, mesh->Vertices.data(), static_cast<UINT>( mesh->Vertices.size() ),
+            mesh->Indices.data(), static_cast<UINT>( mesh->Indices.size() ) );
+        const D3D12MeshArena::Range* range = m_AttachArena->Find( mesh->ArenaSlot );
+        if ( !range || !m_AttachArena->Ready() ) return false;
+        arenaVertices = m_AttachArena->VertexBufferView();
+        ibv = m_AttachArena->IndexBufferView();
+        draw = { range->IndexCount, 1, range->StartIndex, static_cast<INT>( range->BaseVertex ), 0 };
+    }
     // A morph mesh keeps its own vertex buffer, deformed for this very draw; its indices are mesh-relative,
     // so they address it with base vertex 0.
     D3D12VertexBuffer* own = mesh->GetMeshVertexBuffer() ? D3D12VertexBuffer::From( mesh->GetMeshVertexBuffer() ) : nullptr;
     const bool ownVertices = own && own->GetResource();
     const D3D12_VERTEX_BUFFER_VIEW vbv = ownVertices
         ? D3D12_VERTEX_BUFFER_VIEW{ own->GetGpuVirtualAddress(), own->GetSizeInBytes(), sizeof( ExVertexStruct ) }
-        : m_AttachArena->VertexBufferView();
-    const D3D12_INDEX_BUFFER_VIEW ibv = m_AttachArena->IndexBufferView();
+        : arenaVertices;
+    if ( ownVertices ) draw.BaseVertexLocation = 0;
     m_CmdList->IASetVertexBuffers( 0, 1, &vbv );
     m_CmdList->IASetIndexBuffer( &ibv );
-    draw = { range->IndexCount, 1, range->StartIndex, ownVertices ? 0 : static_cast<INT>( range->BaseVertex ), 0 };
     return true;
 }
 
@@ -4549,24 +4543,24 @@ UINT D3D12GraphicsEngine::BuildVobDrawCommands( const std::vector<FrameVobUpload
                         if ( alphaDistanceSq == FLT_MAX ) alphaDistanceSq = 0.0f;
                     }
 
-                    if ( !mi->GetMeshVertexBuffer() || !mi->GetMeshIndexBuffer() ) continue;
-                    D3D12VertexBuffer* mvb = D3D12VertexBuffer::From( mi->GetMeshVertexBuffer() );
-                    D3D12VertexBuffer* mib = D3D12VertexBuffer::From( mi->GetMeshIndexBuffer() );
-                    if ( !mvb->GetResource() || !mib->GetResource() ) continue;
+                    const D3D12VobArena::Range* range = m_VobArena->Ready() ? m_VobArena->Find( mi ) : nullptr;
+                    if ( !range || range->IndexCount == 0 ) continue;
                     // Draws from the UNcompacted instance stream: the GPU cull only patches instance counts
                     // inside the indirect arg buffer, and this pass is a plain CPU draw loop that never sees
                     // that patch. A handful of cobweb draws is not worth a second GPU-culled command set.
                     VobAlphaMesh a;
-                    a.MeshVBV = { mvb->GetGpuVirtualAddress(), mvb->GetSizeInBytes(), sizeof( ExVertexStruct ) };
+                    a.MeshVBV = m_VobArena->VertexBufferView();
                     a.InstVBV = up.instView;
-                    a.IBV = { mib->GetGpuVirtualAddress(), mib->GetSizeInBytes(), DXGI_FORMAT_R16_UINT };
+                    a.IBV = m_VobArena->IndexBufferView();
+                    a.StartIndex = range->IndexStart;
+                    a.BaseVertex = static_cast<INT>( range->BaseVertex );
                     a.MatIndices[0] = normalIdx;
                     a.MatIndices[1] = ormIdx;
                     a.MatIndices[2] = diffuseIdx;
                     a.MatAlpha = zColor( meshKey.Material->GetColor() ).bgra.alpha * (1.0f / 255.0f);
                     a.WindMinHeight = minH;
                     a.WindMaxHeight = maxH;
-                    a.IndexCount = static_cast<UINT>( mi->Indices.size() );
+                    a.IndexCount = range->IndexCount;
                     a.NumInstances = up.numInstances;
                     a.Additive = ( alphaFunc == zMAT_ALPHA_FUNC_ADD );
                     a.DistanceSq = alphaDistanceSq;
