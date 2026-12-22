@@ -291,6 +291,12 @@ namespace {
             s.ThreadedShadowCulling = false;
             AddChange( changed, "ThreadedShadowCulling off" );
         } },
+        // The soft foliage edge pass costs 2.8 ms in a forest on the 680M. A saved 1 is the shipping default, so it moves too.
+        { 3, true, "integrated GPU soft foliage edges", []( GothicRendererSettings& s, const GraphicsDeviceCapabilities&, std::string& changed ) {
+            if ( !s.DebugSettings.FeatureSet.IntegratedGpuTuning || !s.SoftAlphaEdges ) return;
+            s.SoftAlphaEdges = false;
+            AddChange( changed, "SoftAlphaEdges off" );
+        } },
     };
 }
 
