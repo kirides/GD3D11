@@ -893,6 +893,8 @@ namespace {
             allocatorDesc.pDevice = m_D3D.GetDevice();
             allocatorDesc.pAdapter = m_D3D.GetAdapter();
             allocatorDesc.Flags = D3D12MA::ALLOCATOR_FLAG_DEFAULT_POOLS_NOT_ZEROED;
+            // As on Vulkan: the default 64 MB blocks left ~170 MB unused after a world load, and mapped ones cost address space.
+            allocatorDesc.PreferredBlockSize = 16ull * 1024 * 1024;
             if ( GetModuleHandleA( "renderdoc.dll" ) != NULL ) {
                 allocatorDesc.Flags |= D3D12MA::ALLOCATOR_FLAGS::ALLOCATOR_FLAG_ALWAYS_COMMITTED;
             }

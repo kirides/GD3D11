@@ -39,7 +39,7 @@ public:
     static constexpr UINT64 kArenaCapacityBytes = 256ull * 1024 * 1024;
     // The cap is reached in heaps of this size, created as names first need them: the transient set is ~20 MB at
     // 1440p, so one fixed 256 MB heap left most of it unused (GD3D11_vkmem / the reservation log show it).
-    static constexpr UINT64 kChunkBytes = 32ull * 1024 * 1024;
+    static constexpr UINT64 kChunkBytes = 16ull * 1024 * 1024;
     // RTV heap sized like D3D12TexturePool's — a handful of transient targets per graph in practice.
     static constexpr UINT kMaxSlots = 64;
 
