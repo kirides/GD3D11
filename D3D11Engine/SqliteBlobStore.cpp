@@ -50,7 +50,7 @@ namespace {
     }
 }
 
-SqliteBlobStore::SqliteBlobStore( const std::string& path ) : m_path( path ) {
+SqliteBlobStore::SqliteBlobStore( const std::string& path, uint64_t maxBytes ) : m_path( path ), m_maxBytes( maxBytes ) {
     {
         std::scoped_lock lock( g_RegistryMutex );
         g_Instances.push_back( this );
@@ -77,6 +77,7 @@ SqliteBlobStore::SqliteBlobStore( const std::string& path ) : m_path( path ) {
         SetMeta( db, "tracked_launch", m_launch );
         SetMeta( db, "tracked_day", m_day );
     }
+    if ( m_maxBytes ) m_bytes = static_cast<uint64_t>( QueryInt( db, "SELECT SUM(length(data)) FROM blobs;", 0 ) );
 }
 
 bool SqliteBlobStore::OpenLocked() {
@@ -207,6 +208,44 @@ void SqliteBlobStore::FlushUsageLocked() {
         Exec( m_db, "COMMIT;" );
     }
     m_used.clear();
+}
+
+void SqliteBlobStore::EvictLocked( uint64_t keep ) {
+    FlushUsageLocked();   // this session's keys count as the newest
+    std::vector<std::pair<int64_t, uint64_t>> rows;   // key, size; used longest ago first
+    uint64_t total = 0;
+    sqlite3_stmt* st = nullptr;
+    if ( sqlite3_prepare_v2( m_db, "SELECT b.key, length(b.data) FROM blobs b LEFT JOIN used u ON u.key=b.key "
+            "ORDER BY IFNULL(u.launch, 0);", -1, &st, nullptr ) == SQLITE_OK ) {
+        while ( sqlite3_step( st ) == SQLITE_ROW ) {
+            rows.emplace_back( sqlite3_column_int64( st, 0 ), static_cast<uint64_t>( sqlite3_column_int64( st, 1 ) ) );
+            total += rows.back().second;
+        }
+    }
+    sqlite3_finalize( st );
+
+    const uint64_t target = m_maxBytes / 10 * 9;
+    size_t dropped = 0;
+    sqlite3_stmt* delUsed = nullptr;
+    if ( total > m_maxBytes && Exec( m_db, "BEGIN;" ) ) {
+        sqlite3_prepare_v2( m_db, "DELETE FROM used WHERE key=?1;", -1, &delUsed, nullptr );
+        for ( const auto& [key, size] : rows ) {
+            if ( total <= target ) break;
+            if ( key == static_cast<int64_t>( keep ) ) continue;
+            for ( sqlite3_stmt* del : { m_deleteStmt, delUsed } ) {
+                sqlite3_reset( del );
+                sqlite3_bind_int64( del, 1, key );
+                sqlite3_step( del );
+                sqlite3_reset( del );
+            }
+            total -= size;
+            ++dropped;
+        }
+        sqlite3_finalize( delUsed );
+        Exec( m_db, "COMMIT;" );
+        Logging::Inf( "SqliteBlobStore: {} reached its {} MiB limit, dropped the {} entries used longest ago", m_path, m_maxBytes >> 20, dropped );
+    }
+    m_bytes = total;
 }
 
 void SqliteBlobStore::Maintain() {
@@ -405,6 +444,8 @@ void SqliteBlobStore::Put( uint64_t key, const void* data, size_t size ) {
     sqlite3_blob_close( blob );
     m_used.push_back( key );
     if ( m_copying ) m_written.push_back( key );
+    m_bytes += size;
+    if ( m_maxBytes && m_bytes > m_maxBytes ) EvictLocked( key );
 }
 
 void SqliteBlobStore::Erase( uint64_t key ) {

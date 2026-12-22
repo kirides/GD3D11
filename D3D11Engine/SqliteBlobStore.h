@@ -35,8 +35,9 @@
 
 class SqliteBlobStore {
 public:
-    /** Opens (creating if needed, including the parent directory) the database at `path`. */
-    explicit SqliteBlobStore( const std::string& path );
+    /** Opens (creating if needed, including the parent directory) the database at `path`. With `maxBytes`, a Put
+        that takes the blobs over it drops the ones used longest ago (by launch) until 90% remain. */
+    explicit SqliteBlobStore( const std::string& path, uint64_t maxBytes = 0 );
     ~SqliteBlobStore();
 
     SqliteBlobStore( const SqliteBlobStore& ) = delete;
@@ -84,6 +85,8 @@ private:
     std::string m_path;
     int64_t m_launch = 0;
     int64_t m_day = 0;
+    uint64_t m_maxBytes = 0;                // 0 = no limit
+    uint64_t m_bytes = 0;                   // upper estimate of the blobs' size, kept with a limit only
     mutable std::vector<uint64_t> m_used;   // keys hit or written since the last FlushUsage
     bool m_copying = false;                 // VACUUM INTO runs: Put also records its key in m_written
     std::vector<uint64_t> m_written;        // keys written during the copy, carried over before the swap
@@ -91,6 +94,7 @@ private:
     bool OpenLocked();
     void CloseLocked();
     void FlushUsageLocked();
+    void EvictLocked( uint64_t keep );
     void Maintain();
     bool Prune( struct sqlite3* db );
     void Compact( struct sqlite3* db );

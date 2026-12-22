@@ -2028,6 +2028,11 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
             "skips that work on later loads. Off neither reads nor writes the file.\n"
             "Takes effect on the next world load." );
 
+        ImGui::Checkbox( "Create missing texture mips", &settings.CreateMissingMips );
+        ImGui::SetItemTooltip( "World textures of 512 pixels and more that a mod stores without smaller versions (mips) get\n"
+            "them in the background, kept in system\\GD3D11\\cache\\texmips.db (up to 256 MB). Less shimmer and\n"
+            "bandwidth, and Texture Quality can shrink them. Applies to textures loaded from now on." );
+
         // ImGui::Checkbox( "Draw Sky", &settings.DrawSky );
         if ( ImGui::Checkbox( "Draw Fog", &settings.DrawFog ) ) {
             if ( Engine::GraphicsEngine->GetBackendAPI() == EGraphicsEngineBackend::D3D11 ) {

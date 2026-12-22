@@ -4,6 +4,7 @@
 #include "ZTexGztxHooks.h"
 #include "AdditionalTextures.h"
 #include "TextureHeaders.h"
+#include "TextureMipCache.h"
 #include "TextureLoadPriority.h"
 #include "RHI/GpuDebug.h"
 #include "Engine.h"
@@ -78,6 +79,9 @@ namespace {
         bool Item = false;          // inventory copy (s_ItemEntries): Full only, no maps, not in the budget
         uint32_t AskedDim = 0;      // Item: size of the last load queued
         float DimPerTexel = 1.0f;   // Item: larger side / sqrt( width * height )
+        bool MipsAsked = false;     // TextureMipCache was asked once for the mips the file lacks
+        bool MipsReady = false;     // they exist now: reload the small mips, ...
+        bool RemakeFull = false;    // ... then the full chain, as a new texture
 
         // Load priority (TextureLoadPriority key: squared camera distance), the smallest of the frame's requests.
         // Written by the main thread, read by the workers when they pick their next job.
@@ -128,6 +132,7 @@ namespace {
         JobKind Kind = Queued;        // what it loaded: a small texture's low job loads it in full
         bool Unsupported = false;
         bool HasAlpha = false;
+        bool MissingMips = false;     // TextureMipCache can create the mips the file lacks
         std::unique_ptr<GfxTexture> Texture;  // null on failure
         AdditionalTextures::Set Maps;
         uint32_t Dim = 0;             // larger side of the loaded top mip
@@ -299,6 +304,26 @@ namespace {
         }
         r.HasAlpha = layout.HasAlpha;
 
+        // Created mips count as the file's own from here on; t_Mips holds them, smallest first.
+        thread_local std::vector<uint8_t> t_Mips;
+        bool created = false;
+        if ( TextureMipCache::Wants( layout.Gpu, h.Width, h.Height, h.MipCount ) ) {
+            created = TextureMipCache::TryLoad( job.E->Name, layout.Gpu, h.Width, h.Height,
+                [&]( std::vector<uint8_t>& pixels ) { return ReadInto( file.get(), pixels, ZTex::SrcTailBytes( h, layout, 0 ) ); }, t_Mips );
+            r.MissingMips = !created;
+            if ( created ) h.MipCount = TextureMipCache::ChainMips( h.Width, h.Height );
+            file->Seek( sizeof( h ) );
+        }
+        auto readTail = [&]( uint32_t firstMip ) {
+            const size_t bytes = ZTex::SrcTailBytes( h, layout, firstMip );
+            if ( !created ) return ReadInto( file.get(), t_Pixels, bytes );
+            t_Pixels.assign( t_Mips.begin(), t_Mips.begin() + std::min( bytes, t_Mips.size() ) );
+            if ( firstMip > 0 ) return true;
+            const size_t top = ZTex::SrcMipBytes( h, layout, 0 );   // mip 0 is all the file has
+            t_Pixels.resize( bytes );
+            return file->Read( t_Pixels.data() + bytes - top, static_cast<long>( top ) ) == static_cast<long>( top );
+        };
+
         // Tiled grow: stream the mips from the wanted size up to what the texture has into it.
         if ( job.Target ) {
             r.Kind = JobKind::Full;
@@ -308,7 +333,7 @@ namespace {
             r.Dim = std::max( ZTex::MipDim( h.Width, first ), ZTex::MipDim( h.Height, first ) );
             bool ok = true;
             if ( r.ResidentMip < job.Target->GetResidentMip() ) {   // else already there (packed tail): just show it
-                ok = ReadInto( file.get(), t_Pixels, ZTex::SrcTailBytes( h, layout, first ) );
+                ok = readTail( first );
                 if ( ok ) {
                     t_Chain.resize( ZTex::GpuChainBytes( h, layout, first ) );
                     ZTex::BuildChain( h, layout, first, t_Pixels.data(), t_Chain.data() );
@@ -361,7 +386,7 @@ namespace {
         }
 
         // The mips are stored smallest first, so the chain we want is a prefix of the pixel data.
-        const bool ok = ReadInto( file.get(), t_Pixels, ZTex::SrcTailBytes( h, layout, first ) );
+        const bool ok = readTail( first );
         file->Close();
         if ( !ok ) {
             Logging::Wrn( "TextureStreamer: short read in {}", path );
@@ -481,12 +506,13 @@ namespace {
         return e.SrcDim ? std::min( dim, e.SrcDim ) : dim;
     }
 
-    void Enqueue( const EntryPtr& e, JobKind kind, uint32_t maxDim = 0 ) {
+    /** `remake`: a full job builds a new texture even if the current one is tiled and could grow. */
+    void Enqueue( const EntryPtr& e, JobKind kind, uint32_t maxDim = 0, bool remake = false ) {
         EnsureWorkers();
         Job job{ e, s_Generation.load(), kind, maxDim ? maxDim : QualityCap() };
         job.CapDim = QualityCap();
         job.Tiles = Settings().TextureStreamingTiles && !e->Item;
-        if ( kind == JobKind::Full && e->Full && e->Full->IsTiled() ) {
+        if ( kind == JobKind::Full && !remake && e->Full && e->Full->IsTiled() ) {
             job.Target = e->Full;
             job.TileBase = e->TileBase;
             job.Maps = !e->Maps.Empty() || !e->PendingMaps.Empty();   // a texture without maps never gains any by growing
@@ -661,7 +687,16 @@ Result Request( zCTexture* tex, Resident& out ) {
             *reinterpret_cast<unsigned char*>( reinterpret_cast<char*>( tex ) + GothicMemoryLocations::zCTexture::Offset_Flags )
                 |= GothicMemoryLocations::zCTexture::Mask_FlagHasAlpha;
         }
-        if ( !e->Low && !e->Full ) {
+        if ( e->MipsReady && !e->LowQueued && !e->FullQueued ) {
+            e->MipsReady = false;
+            e->RemakeFull = e->Full != nullptr;
+            e->LowQueued = true;
+            Enqueue( e, JobKind::Low );
+        } else if ( e->RemakeFull && e->Low && !e->LowQueued && !e->FullQueued ) {
+            e->RemakeFull = false;
+            e->FullQueued = true;
+            Enqueue( e, JobKind::Full, TargetDim( *e ), true );
+        } else if ( !e->Low && !e->Full ) {
             if ( !e->LowQueued ) {   // first use, or a small texture whose only copy was evicted
                 e->LowQueued = true;
                 Enqueue( e, JobKind::Low );
@@ -740,6 +775,10 @@ Result RequestItem( zCTexture* tex, float texels, GfxTexture*& out ) {
     e->LastUsedFrame = s_Frame;
     e->KeyFrame.store( s_Frame, std::memory_order_relaxed );
 
+    if ( e->MipsReady && !e->FullQueued ) {   // the size asked for exists now
+        e->MipsReady = false;
+        e->AskedDim = 0;
+    }
     if ( !e->FullQueued && want > e->AskedDim ) {   // only ever grows
         e->AskedDim = want;
         e->FullQueued = true;
@@ -789,6 +828,10 @@ void OnBeginFrame() {
     for ( JobResult& r : done ) {
         if ( r.Generation != gen ) continue;   // flushed: the texture dies here, nothing references it
         Entry& e = *r.E;
+        if ( r.MissingMips && !e.MipsAsked ) {
+            e.MipsAsked = true;
+            TextureMipCache::Request( e.Name );
+        }
         if ( e.Item ) {
             e.FullQueued = false;
             if ( r.Texture ) {
@@ -943,6 +986,11 @@ void ApplyMipFeedback( const uint32_t* needBySlot, uint32_t slotCount, uint32_t 
         e->NeedLog2 = need;
         e->NeedFrame = s_Frame;
     }
+}
+
+void OnMipsReady( const std::string& name ) {
+    if ( auto it = s_Entries.find( name ); it != s_Entries.end() ) it->second->MipsReady = true;
+    if ( auto it = s_ItemEntries.find( name ); it != s_ItemEntries.end() ) it->second->MipsReady = true;
 }
 
 void Flush() {

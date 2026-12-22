@@ -42,6 +42,9 @@ namespace TextureStreamer {
     /** Main thread, once per frame before recording: publishes finished loads, evicts over budget. */
     void OnBeginFrame();
 
+    /** Main thread: TextureMipCache has the mips this texture's file lacks; reloads its copies with them. */
+    void OnMipsReady( const std::string& name );
+
     /** Main thread: drops every streamed texture (texture quality change, purge). */
     void Flush();
 

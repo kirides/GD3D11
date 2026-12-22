@@ -116,6 +116,32 @@ namespace ZTexGztx {
         return 1;
     }
 
+    /** ZenGin's rule: top mips to drop, while larger than the reference size shifted by numHigherThanRef. */
+    inline uint32_t MipsToSkip( const uint8_t* ffi, const TexInfo& ti, uint32_t width, uint32_t height, uint32_t mips ) {
+        const int numHigher = *reinterpret_cast<const int*>( ffi + kNumHigherOffset );
+        const int maxPixel = *reinterpret_cast<const int*>( ffi + kMaxPixelOffset );
+        int maxX = std::min( maxPixel, numHigher >= 0 ? ti.RefSizeX << numHigher : ti.RefSizeX >> -numHigher );
+        int maxY = std::min( maxPixel, numHigher >= 0 ? ti.RefSizeY << numHigher : ti.RefSizeY >> -numHigher );
+        maxX = std::max( maxX, 1 );
+        maxY = std::max( maxY, 1 );
+        uint32_t skip = 0;
+        while ( mips - skip > 1 && ( static_cast<int>( TextureZstd::MipDim( width, skip ) ) > maxX || static_cast<int>( TextureZstd::MipDim( height, skip ) ) > maxY ) ) ++skip;
+        return skip;
+    }
+
+    /** ZenGin's own copy rule: srcPitch = bpp * width, whole mip if the pitches match, else line by line. */
+    inline void CopyMip( int zenFormat, uint32_t w, uint32_t h, const uint8_t* src, size_t avail, void* data, int destPitch ) {
+        const float bpp = ZenBpp( zenFormat );
+        const int srcPitch = static_cast<int>( bpp * w );
+        const size_t mipBytes = static_cast<size_t>( bpp * w * h );
+        if ( destPitch == srcPitch ) {
+            memcpy( data, src, std::min( mipBytes, avail ) );
+        } else {
+            for ( uint32_t y = 0; y < h && size_t( y + 1 ) * srcPitch <= avail; ++y )
+                memcpy( static_cast<uint8_t*>( data ) + size_t( y ) * destPitch, src + size_t( y ) * srcPitch, srcPitch );
+        }
+    }
+
     /** Instead of the original ReadData. -1: not ours (call the original), else ZenGin's zBOOL. */
     inline int ReadData( State& st, void* ffi, void* file, void* exchange, DecodeFn decode ) {
         using namespace TextureZstd;
@@ -130,18 +156,10 @@ namespace ZTexGztx {
         if ( p->Broken ) return 0;
         uint8_t* base = static_cast<uint8_t*>( ffi );
         TexInfo& ti = *reinterpret_cast<TexInfo*>( base + kTexInfoOffset );
-        const int numHigher = *reinterpret_cast<int*>( base + kNumHigherOffset );
-        const int maxPixel = *reinterpret_cast<int*>( base + kMaxPixelOffset );
         const View& v = p->View;
         const FileHeader& h = *v.Header;
 
-        // ZenGin's rule: drop top mips while larger than the reference size shifted by numHigherThanRef.
-        int maxX = std::min( maxPixel, numHigher >= 0 ? ti.RefSizeX << numHigher : ti.RefSizeX >> -numHigher );
-        int maxY = std::min( maxPixel, numHigher >= 0 ? ti.RefSizeY << numHigher : ti.RefSizeY >> -numHigher );
-        maxX = std::max( maxX, 1 );
-        maxY = std::max( maxY, 1 );
-        uint32_t skip = 0, mips = h.MipCount;
-        while ( mips - skip > 1 && ( static_cast<int>( MipDim( h.Width, skip ) ) > maxX || static_cast<int>( MipDim( h.Height, skip ) ) > maxY ) ) ++skip;
+        const uint32_t mips = h.MipCount, skip = MipsToSkip( base, ti, h.Width, h.Height, mips );
         uint32_t count = mips - skip;
         const bool passThrough = ti.Format == ZenDXT1 || ti.Format == ZenDXT3;
         if ( passThrough ) {   // zCTex_D3D fails DXT mips under 4x4
@@ -174,7 +192,6 @@ namespace ZTexGztx {
         if ( !VCall<int>( exchange, kLock, 2 /* zTEX_LOCK_WRITE */ ) ) return 0;
         VCall<int>( exchange, kSetTextureInfo, static_cast<const TexInfo*>( &ti ) );
 
-        const float bpp = ZenBpp( ti.Format );
         const DXGI_FORMAT target = ti.Format == ZenARGB4444 ? DXGI_FORMAT_B4G4R4A4_UNORM : DXGI_FORMAT_B5G6R5_UNORM;
         std::vector<uint8_t> conv;
         for ( int i = static_cast<int>( count ) - 1; i >= 0; --i ) {
@@ -190,16 +207,7 @@ namespace ZTexGztx {
                 if ( !decode || !decode( v.Format, src, w, ht, target, conv.data() ) ) return 0;
                 src = conv.data();
             }
-            // ZenGin's own copy rule: srcPitch = bpp * width, whole mip if the pitches match, else line by line.
-            const int srcPitch = static_cast<int>( bpp * w );
-            const size_t mipBytes = static_cast<size_t>( bpp * w * ht );
-            const size_t avail = passThrough ? srcBytes : conv.size();
-            if ( destPitch == srcPitch ) {
-                memcpy( data, src, std::min( mipBytes, avail ) );
-            } else {
-                for ( uint32_t y = 0; y < ht && size_t( y + 1 ) * srcPitch <= avail; ++y )
-                    memcpy( static_cast<uint8_t*>( data ) + size_t( y ) * destPitch, src + size_t( y ) * srcPitch, srcPitch );
-            }
+            CopyMip( ti.Format, w, ht, src, passThrough ? srcBytes : conv.size(), data, destPitch );
         }
         // Leave the file at its end, as the original does with skipUnreadBytes.
         VCall<int>( file, kFileSeek, VCall<long>( file, kFileSize ) );

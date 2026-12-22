@@ -1008,6 +1008,7 @@ struct GothicRendererSettings {
         EnableShadowIndexBuffers = true;
         MeshOptimizeCacheFlags = MOC_DISK | MOC_MEMORY;
         WorldMeshCache = true;
+        CreateMissingMips = true;
 
         WindQuality = WIND_QUALITY_ADVANCED;
         HeroAffectsObjects = true;
@@ -1498,6 +1499,8 @@ struct GothicRendererSettings {
     /** Keep the finished world-section meshes in cache\worldmesh_<mod>.db (WorldMeshCache.h), so a world loaded
         before skips welding, tangents, optimizing and clustering. */
     bool WorldMeshCache;
+    /** Create the mips that large single-mip textures lack, in the background (TextureMipCache.h). */
+    bool CreateMissingMips;
     EPointLightShadowMode EnablePointlightShadows;
     E_PointlightShadowQuality PointlightShadowQuality;
     E_RayTracedShadows RayTracedSunShadows;     // D3D12 with ray queries only; the CSM takes over past the distance

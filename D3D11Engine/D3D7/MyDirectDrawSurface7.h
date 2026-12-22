@@ -99,6 +99,12 @@ public:
     /** Returns the engine texture of this surface */
     GfxTexture* GetEngineTexture();
 
+    /** Main thread, no readers running: puts `texture` in place and returns the one it replaces. */
+    std::unique_ptr<GfxTexture> ReplaceEngineTexture( std::unique_ptr<GfxTexture> texture );
+
+    /** Set by the loading thread if TextureMipCache can create mips for this texture: mips over the quality cap + 1. */
+    std::atomic<uint32_t> MissingMips{ 0 };
+
     /** Returns the normalmap of this surface */
     GfxTexture* GetNormalmap();
 

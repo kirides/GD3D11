@@ -1,6 +1,8 @@
 #include "pch.h"
 #include "zCTexture.h"
 #include "TextureStreamer.h"
+#include "TextureHeaders.h"
+#include "TextureMipCache.h"
 
 namespace {
     // Main thread: queue the texture's load (the streamer on D3D12/Vulkan, ZenGin's resource manager otherwise)
@@ -8,6 +10,11 @@ namespace {
         TextureStreamer::Resident resident;
         if ( TextureStreamer::Request( tex, resident ) == TextureStreamer::Result::NotStreamed ) tex->CacheIn( 0.6f );
     }
+}
+
+void zCTexture::RequestMissingMips( MyDirectDrawSurface7* surface ) {
+    const uint32_t missing = surface->MissingMips.exchange( 0 );
+    if ( missing ) TextureMipCache::Request( std::string( TextureHeaders::KeyOf( this ) ), surface, missing - 1 );
 }
 
 bool zCTexture::IsReadyForDraw() {

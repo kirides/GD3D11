@@ -217,6 +217,12 @@ GfxTexture* MyDirectDrawSurface7::GetEngineTexture() {
     return EngineTexture;
 }
 
+std::unique_ptr<GfxTexture> MyDirectDrawSurface7::ReplaceEngineTexture( std::unique_ptr<GfxTexture> texture ) {
+    std::unique_ptr<GfxTexture> old( EngineTexture );
+    EngineTexture = texture.release();
+    return old;
+}
+
 /** Returns the engine texture of this surface. Null until the async load publishes it. */
 GfxTexture* MyDirectDrawSurface7::GetNormalmap() {
     return IfContentReady( Normalmap.load( std::memory_order_acquire ) );

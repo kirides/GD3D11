@@ -7000,6 +7000,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "General", "EnableShadowIndexBuffers", to_string_locale_independent( s.EnableShadowIndexBuffers ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "MeshOptimizeCacheFlags", to_string_locale_independent( s.MeshOptimizeCacheFlags ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "WorldMeshCache", to_string_locale_independent( s.WorldMeshCache ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "General", "CreateMissingMips", to_string_locale_independent( s.CreateMissingMips ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "FpsLimit", to_string_locale_independent( s.FpsLimit ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "PausedFpsLimit", to_string_locale_independent( s.PausedFpsLimit ).c_str(), ini.c_str() );
     
@@ -7324,6 +7325,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.EnableShadowIndexBuffers = GetPrivateProfileBoolA( "General", "EnableShadowIndexBuffers", ds.EnableShadowIndexBuffers, ini );
         s.MeshOptimizeCacheFlags = GetPrivateProfileSignedIntA( "General", "MeshOptimizeCacheFlags", ds.MeshOptimizeCacheFlags, ini );
         s.WorldMeshCache = GetPrivateProfileBoolA( "General", "WorldMeshCache", ds.WorldMeshCache, ini );
+        s.CreateMissingMips = GetPrivateProfileBoolA( "General", "CreateMissingMips", ds.CreateMissingMips, ini );
         s.FpsLimit = GetPrivateProfileIntA( "General", "FpsLimit", 0, ini.c_str() );
         s.PausedFpsLimit = GetPrivateProfileIntA( "General", "PausedFpsLimit", ds.PausedFpsLimit, ini.c_str() );
         // Not optional: an unthrottled paused loop crashes drivers, so the ini can only pick a value

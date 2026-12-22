@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "ZTexGztxHooks.h"
 #include "HookedFunctions.h"
+#include "TextureMipCache.h"
 #include "../Shared/ZTexGztx.h"
 
 #include <DirectXTex.h>
@@ -58,6 +59,47 @@ namespace ZTexGztxHooks {
             return true;
         }
 
+        thread_local uint32_t t_MissingMips = 0;
+
+        /** A large DXT file with a single mip: delivers it with the mips from TextureMipCache, minus the ones over the
+            quality cap. -1: not one, or no mips yet (file position restored, call the original); else zBOOL. */
+        int ReadWithCreatedMips( void* self, void* file, void* exchange ) {
+            using namespace ZTexGztx;
+            uint8_t* base = static_cast<uint8_t*>( self );
+            TexInfo& ti = *reinterpret_cast<TexInfo*>( base + kTexInfoOffset );
+            if ( ti.Format != ZenDXT1 && ti.Format != ZenDXT3 ) return -1;
+            const uint32_t w = static_cast<uint32_t>( ti.SizeX ), h = static_cast<uint32_t>( ti.SizeY );
+            const uint32_t format = ti.Format == ZenDXT1 ? DXGI_FORMAT_BC1_UNORM : DXGI_FORMAT_BC2_UNORM;
+            if ( ti.SizeX <= 0 || ti.SizeY <= 0 || !TextureMipCache::Wants( format, w, h, static_cast<uint32_t>( ti.NumMipMap ) ) ) return -1;
+
+            auto mipBytes = [&]( uint32_t m ) { return static_cast<size_t>( ZenBpp( ti.Format ) * ( w >> m ) * ( h >> m ) ); };
+            const long start = VCall<long>( file, kFilePos ), size = static_cast<long>( mipBytes( 0 ) );
+            if ( VCall<long>( file, kFileSize ) - start != size ) return -1;
+            std::vector<uint8_t> top( static_cast<size_t>( size ) ), mips;
+            const uint32_t count = TextureMipCache::ChainMips( w, h ), skip = MipsToSkip( base, ti, w, h, count );
+            if ( VCall<long>( file, kFileRead, static_cast<void*>( top.data() ), size ) != size
+                || !TextureMipCache::TryLoad( format, w, h, top.data(), top.size(), mips ) ) {
+                VCall<int>( file, kFileSeek, start );
+                t_MissingMips = skip + 1;
+                return -1;
+            }
+
+            ti.SizeX = static_cast<int>( w >> skip );
+            ti.SizeY = static_cast<int>( h >> skip );
+            ti.NumMipMap = static_cast<int>( count - skip );
+            if ( !VCall<int>( exchange, kLock, 2 /* zTEX_LOCK_WRITE */ ) ) return 0;
+            VCall<int>( exchange, kSetTextureInfo, static_cast<const TexInfo*>( &ti ) );
+            size_t offset = 0;   // mips are stored smallest first
+            for ( uint32_t m = count; m-- > skip; ) {
+                void* data = nullptr;
+                int destPitch = 0;
+                if ( !VCall<int>( exchange, kGetTextureBuffer, static_cast<int>( m - skip ), &data, &destPitch ) || !data ) return 0;
+                CopyMip( ti.Format, w >> m, h >> m, m ? mips.data() + offset : top.data(), mipBytes( m ), data, destPitch );
+                offset += mipBytes( m );
+            }
+            return VCall<int>( exchange, kUnlock ) ? 1 : 0;
+        }
+
         int __fastcall ReadHeader_Hook( void* self, void*, void* file ) {
             const int ok = g_ReadHeader( self, file );
             if ( ok && !PluginActive() ) ZTexGztx::AfterReadHeader( g_State, self, file );
@@ -66,7 +108,10 @@ namespace ZTexGztxHooks {
 
         int __fastcall ReadData_Hook( void* self, void*, void* file, void* exchange, int skipUnreadBytes ) {
             const int r = ZTexGztx::ReadData( g_State, self, file, exchange, &DecodeTo16 );
-            if ( r < 0 ) return g_ReadData( self, file, exchange, skipUnreadBytes );
+            if ( r < 0 ) {
+                const int created = exchange ? ReadWithCreatedMips( self, file, exchange ) : -1;
+                return created < 0 ? g_ReadData( self, file, exchange, skipUnreadBytes ) : created;
+            }
             if ( r ) {
                 ++g_Loaded;
                 const int fmt = reinterpret_cast<ZTexGztx::TexInfo*>( static_cast<uint8_t*>( self ) + ZTexGztx::kTexInfoOffset )->Format;
@@ -90,6 +135,8 @@ namespace ZTexGztxHooks {
         DetourAttachTyped( &g_ReadData, ReadData_Hook );
         DetourAttachTyped( &g_LoadTexture, LoadTexture_Hook );
     }
+
+    uint32_t TakeMissingMips() { return std::exchange( t_MissingMips, 0u ); }
 
     void NoteStreamed( bool ok ) { ++( ok ? g_Streamed : g_StreamFailed ); }
 

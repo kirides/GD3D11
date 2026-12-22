@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include "TextureStreamer.h"
+#include "TextureMipCache.h"
 #include "TextureZstdLoader.h"
 
 //#define TESTING
@@ -236,6 +237,7 @@ namespace Engine {
         }
         if ( WorkerThreadPool ) WorkerThreadPool->clearAndFlush();
         if ( RenderingThreadPool ) RenderingThreadPool->clearAndFlush();
+        TextureMipCache::Shutdown();
         TextureStreamer::Shutdown();
         TextureZstdLoader::LogSummary( "shutdown" );
 

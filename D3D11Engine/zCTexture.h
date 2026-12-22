@@ -6,6 +6,7 @@
 #include "zCResource.h"
 #include "zSTRING.h"
 #include "D3D7\MyDirectDrawSurface7.h"
+#include "ZTexGztxHooks.h"
 
 class zCTexture;
 
@@ -39,7 +40,12 @@ public:
         GothicAPI::ScopedLoadingTexture loading( thisptr );
 
         // TODO: Figure out why some DTX1a Textures crash this
-        return HookedFunctions::OriginalFunctions.ofiginal_zCTextureLoadResourceData( thisptr );
+        ZTexGztxHooks::TakeMissingMips();   // left by a read outside LoadResourceData
+        const int ok = HookedFunctions::OriginalFunctions.ofiginal_zCTextureLoadResourceData( thisptr );
+        if ( const uint32_t missing = ZTexGztxHooks::TakeMissingMips() ) {
+            if ( MyDirectDrawSurface7* surface = ok ? thisptr->GetSurface() : nullptr ) surface->MissingMips.store( missing, std::memory_order_release );
+        }
+        return ok;
     }
 
     /*
@@ -192,9 +198,13 @@ public:
             else
                 return zRES_CACHED_OUT;
         }
+        // Priority -1 is the UI's and the sky's: those keep the texture as stored
+        if ( priority >= 0.0f && surface && surface->MissingMips.load( std::memory_order_acquire ) ) RequestMissingMips( surface );
 
         return GetCacheState();
     }
+
+    void RequestMissingMips( MyDirectDrawSurface7* surface );
 
     void PrecacheTexAniFrames( float priority ) {
         reinterpret_cast<void( __fastcall* )( zCTexture*, int, float )>

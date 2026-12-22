@@ -70,6 +70,7 @@
 #include "GothicStateCache.h"
 #include "WorldMeshSection.h"
 #include "TransparencyQueue.h"
+#include "TextureMipCache.h"
 #include "D3D11ForwardPlusRenderer.h"
 #include "D3D11SkeletalPoseCache.h"
 #include "MaterialFx.h"
@@ -1737,6 +1738,7 @@ XRESULT D3D11GraphicsEngine::OnBeginFrame() {
 
     Engine::GAPI->SetFrameProcessedTexturesReady();
     Engine::GAPI->LeaveResourceCriticalSection();
+    TextureMipCache::OnBeginFrame();
 
     // Notify the shader manager
     ShaderManager->OnFrameStart();
