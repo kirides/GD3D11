@@ -991,7 +991,7 @@ void D3D12GpuScene::ProcessFeedback() {
         ++done;
         vis.Queued = false;
         const float key = vis.LoadKey;
-        TextureLoadPriority::Scope origin( key );   // TextureStreamer orders its jobs by it
+        TextureLoadPriority::Scope origin( key, true );   // TextureStreamer orders its jobs by it
         if ( ready ) { BuildTemplates( v, true ); continue; }
         const auto t0 = std::chrono::steady_clock::now();
         BuildTemplates( v, true );

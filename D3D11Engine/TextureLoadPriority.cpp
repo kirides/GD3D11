@@ -12,6 +12,7 @@ namespace {
     constexpr float kNoLimit = 3.4e38f;
 
     thread_local float t_Key = kNeutralKey;
+    thread_local bool t_MipFeedback = false;
 
     XMFLOAT3 s_Camera = {};
     bool s_CameraValid = false;
@@ -122,8 +123,16 @@ void Charge( float key, double ms ) {
 
 float CurrentKey() { return t_Key; }
 
-Scope::Scope( float key ) : Previous( t_Key ) { t_Key = key; }
-Scope::~Scope() { t_Key = Previous; }
+bool CurrentHasMipFeedback() { return t_MipFeedback; }
+
+Scope::Scope( float key, bool mipFeedback ) : Previous( t_Key ), PreviousFeedback( t_MipFeedback ) {
+    t_Key = key;
+    t_MipFeedback = mipFeedback;
+}
+Scope::~Scope() {
+    t_Key = Previous;
+    t_MipFeedback = PreviousFeedback;
+}
 
 Stats GetStats() {
     Stats s;

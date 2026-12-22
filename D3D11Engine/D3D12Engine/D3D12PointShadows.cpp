@@ -2,6 +2,7 @@
 // and the prepare/record pass. Split out of D3D12Scene.cpp; see D3D12PointShadows.h for the phase model.
 #include "../pch.h"
 #include "D3D12PointShadows.h"
+#include "../TextureLoadPriority.h"
 #include "D3D12GraphicsEngine.h"
 #include "D3D12VertexBuffer.h"
 #include "D3D12Texture.h"
@@ -685,6 +686,7 @@ namespace {
 	UINT ResolveDiffuseCacheIn( zCTexture* tex ) {
 		if ( !tex ) return g_In.blackSlot;
 		const auto [it, inserted] = s_diffuseSlots.try_emplace( tex, g_In.blackSlot );
+		const TextureLoadPriority::Scope casters( TextureLoadPriority::kNeutralKey, true );   // alpha test only
 		if ( D3D12GraphicsEngine::ResidentTexture r; inserted && D3D12GraphicsEngine::ResolveResidentTexture( tex, true, r ) ) {
 			if ( D3D12Texture* d12 = D3D12Texture::From( r.Diffuse ); d12->HasSRV() ) it->second = d12->GetSrvSlot();
 		}
@@ -1472,6 +1474,7 @@ void D3D12PointShadows::ConsumeBakeReports() {
 bool D3D12PointShadows::RequestResident( const PendingBake& pending ) {
 	// Every item is asked for, not only the first one still missing, so they load side by side.
 	bool resident = true;
+	const TextureLoadPriority::Scope casters( TextureLoadPriority::kNeutralKey, true );   // alpha test only
 	for ( zCTexture* tex : pending.textures ) {
 		if ( m_E->ResolveShadowDiffuseSlot( tex ) != m_E->m_BlackTexture->GetSrvSlot() ) continue;
 		D3D12GraphicsEngine::ResidentTexture ignored;

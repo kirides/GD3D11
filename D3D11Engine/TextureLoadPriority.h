@@ -33,13 +33,17 @@ namespace TextureLoadPriority {
 
     /** Key of the request being made on this thread (kNeutralKey outside any Scope). */
     float CurrentKey();
+    /** `mipFeedback`: what is requested inside gets its size from mip feedback (or is only alpha-tested), so the
+        TextureStreamer need not load it in full while it isn't drawn. */
     struct Scope {
-        explicit Scope( float key );
+        explicit Scope( float key, bool mipFeedback = false );
         ~Scope();
         Scope( const Scope& ) = delete;
         Scope& operator=( const Scope& ) = delete;
         float Previous;
+        bool PreviousFeedback;
     };
+    bool CurrentHasMipFeedback();
 
     /** -TEXPRIOLOG: one log line per frame that loaded or deferred textures. */
     bool LogEnabled();

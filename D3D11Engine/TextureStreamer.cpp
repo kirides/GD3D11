@@ -69,6 +69,9 @@ namespace {
         uint32_t LowFrame = 0;      // frame the small mips were published
         uint32_t NeedFrame = 0;     // frame of the last mip feedback for this texture
         uint8_t NeedLog2 = 0xFF;    // largest log2 size drawn recently (0xFF = no feedback)
+        float NeedKey = 0.0f;       // SeenKey when NeedLog2 was measured
+        float SeenKey = -1.0f;      // squared distance of the latest request that knew it (-1 = none)
+        uint32_t PlainFrame = 0;    // last request from a pass without mip feedback (0 = never)
         // Tiled full chain: the texture spans every mip up to the quality cap, the resident ones are mapped.
         uint32_t TileBase = 0;      // file mip of the texture's mip 0
         uint32_t ResDim = 0;        // larger side of the texture's mip 0
@@ -499,10 +502,29 @@ namespace {
     bool FeedbackActive() { return s_FeedbackFrame && s_Frame - s_FeedbackFrame <= kFeedbackWaitFrames; }
     bool HasRecentNeed( const Entry& e ) { return e.NeedLog2 != 0xFF && s_Frame - e.NeedFrame <= kNeedHoldFrames; }
 
+    /** Requested but not drawn (occluded, off screen, only casting shadows): the size it would likely be drawn at from
+        here, so a turn of the camera finds it sharp. 0 = unknown. */
+    uint32_t OffScreenDim( const Entry& e ) {
+        if ( !s_FeedbackFrame || ( e.PlainFrame && s_Frame - e.PlainFrame <= kNeedHoldFrames ) ) return 0;
+        if ( e.SeenKey < 0.0f ) return e.NeedLog2 != 0xFF ? 1u << e.NeedLog2 : kMinFullDim;   // shadow casters
+        constexpr float kMinKey = 100.0f * 100.0f;   // 1 m
+        const float key = std::max( e.SeenKey, kMinKey );
+        float dim;
+        if ( e.NeedLog2 != 0xFF ) {
+            dim = std::ldexp( std::sqrt( ( e.NeedKey < 0.0f ? key : std::max( e.NeedKey, kMinKey ) ) / key ), e.NeedLog2 );
+        } else {
+            constexpr float kTextureSpan = 300.0f;   // never drawn yet: assume the texture covers 3 m
+            const float focal = 0.8f * static_cast<float>( Engine::GraphicsEngine->GetResolution().y );
+            dim = focal * kTextureSpan / std::sqrt( key );
+        }
+        return std::bit_ceil( static_cast<uint32_t>( std::clamp( dim * 0.75f, 1.0f, 16384.0f ) ) );   // nearest power of two
+    }
+
     /** Size the full chain should have: as large as drawn recently, within the quality cap and the file. */
     uint32_t TargetDim( const Entry& e ) {
         uint32_t dim = QualityCap();
-        if ( HasRecentNeed( e ) ) dim = std::min( dim, std::max( kMinFullDim, 1u << e.NeedLog2 ) );
+        const uint32_t need = HasRecentNeed( e ) ? 1u << e.NeedLog2 : OffScreenDim( e );
+        if ( need ) dim = std::min( dim, std::max( kMinFullDim, need ) );
         return e.SrcDim ? std::min( dim, e.SrcDim ) : dim;
     }
 
@@ -670,6 +692,9 @@ Result Request( zCTexture* tex, Resident& out ) {
     e->LastUsedFrame = s_Frame;
     {
         const float key = TextureLoadPriority::CurrentKey();
+        const bool known = key != TextureLoadPriority::kNeutralKey && key < TextureLoadPriority::kLowestKey;
+        if ( known ) e->SeenKey = e->KeyFrame.load( std::memory_order_relaxed ) == s_Frame && e->SeenKey >= 0.0f ? std::min( e->SeenKey, key ) : key;
+        if ( !TextureLoadPriority::CurrentHasMipFeedback() ) e->PlainFrame = s_Frame;
         if ( e->KeyFrame.load( std::memory_order_relaxed ) != s_Frame ) {
             e->Key.store( key, std::memory_order_relaxed );
             e->KeyFrame.store( s_Frame, std::memory_order_relaxed );
@@ -984,6 +1009,7 @@ void ApplyMipFeedback( const uint32_t* needBySlot, uint32_t slotCount, uint32_t 
         // A smaller value only takes over once the larger one has aged out (kNeedHoldFrames without being seen).
         if ( HasRecentNeed( *e ) && need < e->NeedLog2 ) continue;
         e->NeedLog2 = need;
+        e->NeedKey = e->SeenKey;
         e->NeedFrame = s_Frame;
     }
 }

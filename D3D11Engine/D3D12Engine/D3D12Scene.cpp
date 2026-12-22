@@ -4929,7 +4929,7 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
             // incorrect textures if not done correctly.
             model->UpdateMeshLibTexAniState();
             // Streamed textures of this NPC load in the order of its distance.
-            const TextureLoadPriority::Scope origin( TextureLoadPriority::KeyForSphere( d.vobInfo->Vob->GetPositionWorld(), 0.0f ) );
+            const TextureLoadPriority::Scope origin( TextureLoadPriority::KeyForSphere( d.vobInfo->Vob->GetPositionWorld(), 0.0f ), true );
 
             UINT mats[3] = {};
             bool alphaTested = false;
@@ -5048,6 +5048,8 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
             const D3D12MeshArena::Range* range = m_AttachArena->Find( a.arenaSlot );
             if ( !range ) continue;   // requested this frame, not uploaded yet
 
+            const TextureLoadPriority::Scope origin( a.owner ? TextureLoadPriority::KeyForSphere( a.owner->GetPositionWorld(), 0.0f )
+                : TextureLoadPriority::kNeutralKey, a.owner != nullptr );
             UINT mats[3];
             ResolveMaterialMapSlots( a.tex, mats, a.mat ? Engine::GAPI->GetMaterialInfoFrom( a.mat ) : nullptr );
             mats[2] = PackMaterialFx( ResolveDiffuseSlotCacheIn( a.tex ), a.mat );

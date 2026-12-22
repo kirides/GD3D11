@@ -481,7 +481,7 @@ void D3D12GpuWorld::ProcessFeedback() {
         }
         ++done;
         m.Queued = false;
-        TextureLoadPriority::Scope origin( m.LoadKey );   // TextureStreamer orders its jobs by it
+        TextureLoadPriority::Scope origin( m.LoadKey, true );   // TextureStreamer orders its jobs by it
         if ( m.Ready ) { Resolve( i, true ); continue; }
         const auto t0 = std::chrono::steady_clock::now();
         Resolve( i, true );
