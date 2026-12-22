@@ -13,6 +13,7 @@ namespace Gdx::Fixes {
     extern const FixDef OctreeBuild;
     extern const FixDef VdfReadAhead;
     extern const FixDef SaveWriteBuffer;
+    extern const FixDef ArchiveNameLookup;
     extern const FixDef PurgeCachesProgress;
     extern const FixDef ResourceCacheLock;
     extern const FixDef ProgressThrottle;

@@ -195,6 +195,8 @@ def main():
                         problems += 1
         text_all = '\n'.join(sources.values())
         for ga, gs, gname in gdx[game]:
+            if '(Called' in gname:   # kCalled_* tables: engine functions a fix only calls, ddraw may call them too
+                continue
             for spelled in {f'0x{ga:08X}', f'0x{ga:08x}', f'0x{ga:X}', f'0x{ga:x}'}:
                 for name, text in sources.items():
                     if re.search(r'\b' + re.escape(spelled) + r'\b', text) and not any(r[0] == ga for r in rows):
