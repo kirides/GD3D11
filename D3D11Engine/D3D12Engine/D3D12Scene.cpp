@@ -3394,7 +3394,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		    XMFLOAT4X4 viewProj;
 		    XMStoreFloat4x4( &viewProj, XMMatrixMultiply( XMLoadFloat4x4( &Engine::GAPI->GetProjectionMatrix() ), XMLoadFloat4x4( &viewM ) ) );
 		    // With the visibility buffer the prepass wrote the sheet's IDs: the resolve shades it, else the forward draw
-		    if ( !( m_SnowShell->WroteVis() && m_VisResolve && m_VisResolve->ResolveSnow( viewProj, m_SnowShell->GridSrv() ) ) )
+		    if ( !( m_SnowShell->WroteVis() && SceneVisResolve() && SceneVisResolve()->ResolveSnow( viewProj, m_SnowShell->GridSrv() ) ) )
 			    m_SnowShell->Draw( viewProj );
 	    }
 	    {
@@ -5468,7 +5468,7 @@ XRESULT D3D12GraphicsEngine::DrawWorldMesh( bool /*noTextures*/ ) {
     XMStoreFloat4x4( &viewProj, XMMatrixMultiply( XMLoadFloat4x4( &projM ), XMLoadFloat4x4( &viewM ) ) );
 
     // With [Display] VisBufferResolve the opaque run is shaded from the visibility buffer instead (D3D12VisResolve.cpp).
-    const bool resolved = m_VisResolve && m_VisResolve->ResolveWorld( viewProj );
+    const bool resolved = SceneVisResolve() && SceneVisResolve()->ResolveWorld( viewProj );
 
     // Opaque run depth-EQUAL against the prepass (no clip, early depth); alpha-tested run keeps PSO's clip.
     // Tessellated (patch) twins while m_WorldTessActive, matching the prepass of this frame.
@@ -5915,7 +5915,7 @@ XRESULT D3D12GraphicsEngine::DrawVobsInstanced() {
     XMStoreFloat4x4( &viewProj, XMMatrixMultiply( XMLoadFloat4x4( &projM ), XMLoadFloat4x4( &viewM ) ) );
 
     // With [Display] VisBufferResolve every instanced VOB is shaded from the visibility buffer instead (D3D12VisResolve.cpp).
-    if ( m_VisResolve && m_VisResolve->ResolveVobs( viewProj, false ) ) {
+    if ( SceneVisResolve() && SceneVisResolve()->ResolveVobs( viewProj, false ) ) {
         rs.RendererInfo.FrameDrawnTriangles += m_VobDrawnTriangles;
         return XR_SUCCESS;
     }
@@ -6656,8 +6656,8 @@ void D3D12GraphicsEngine::DrawSkeletalColor() {
     D3D12_RECT     sc = { 0, 0, m_Resolution.x, m_Resolution.y };
 
     // With [Display] VisBufferResolve both lists are shaded from the visibility buffer instead (D3D12VisResolve.cpp).
-    const bool skelResolved = m_VisResolve && m_SkeletalDrawCount > 0 && m_VisResolve->ResolveSkeletal( viewProj );
-    const bool attachResolved = m_VisResolve && m_AttachDrawCount > 0 && m_VisResolve->ResolveVobs( viewProj, true );
+    const bool skelResolved = SceneVisResolve() && m_SkeletalDrawCount > 0 && SceneVisResolve()->ResolveSkeletal( viewProj );
+    const bool attachResolved = SceneVisResolve() && m_AttachDrawCount > 0 && SceneVisResolve()->ResolveVobs( viewProj, true );
 
     // Base skinned meshes (lit) — one ExecuteIndirect over the shared command set (see the prepass).
     if ( !skelResolved && m_SkeletalDrawCount > 0 && m_SkeletalDrawOnlyCmdSig && m_SkeletalDrawArgs[m_FrameIndex] && m_SkelArena->Ready()

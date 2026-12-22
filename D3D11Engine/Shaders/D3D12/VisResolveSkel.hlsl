@@ -29,16 +29,13 @@ cbuffer VisResolveSkelCB : register( b6 )
 
 #include "include/VisResolveTile.hlsl"
 
-float4 PSResolveSkel( VS_RESOLVE_OUT input ) : SV_Target
+float4 PSResolveSkel( VS_RESOLVE_OUT input MSAA_COVERAGE_OUT ) : SV_Target
 {
-    const int2 px = int2( input.pos.xy );
-    const Texture2D<uint2> visTex = GD_HEAP( VisIndex );
-    const uint2 v = visTex.Load( int3( px, 0 ) );
     VisResolveParams rp;
     rp.Flags = Flags;
     rp.WorldOpaqueCount = 0u;
     rp.GpuOpaqueCapacity = 0u;
-    if ( !VisResolves( v, rp ) ) discard;
+    VIS_FETCH( v, input, rp )
 
     // SkeletalDrawCommand: InstanceRow @0, b6 material @12..20, StartIndexLocation @32, BaseVertexLocation @36.
     const uint at = VisDraw( v ) * kVisSkelStride;

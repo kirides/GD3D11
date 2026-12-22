@@ -402,11 +402,12 @@ private:
     // --- MSAA of the opaque scene (RendererSettings.MSAASamples, D3D12Msaa.cpp) ------------------------------
     UINT SupportedMsaaSamples( UINT wanted ) const;
     void ApplyPendingMsaaChange();
-    bool CreateMsaaTargets( INT2 size, UINT samples );
+    bool CreateMsaaTargets( INT2 size, UINT samples, bool vis );
     void ReleaseMsaaTargets();
     void InvalidateMsaaPipelines();
     bool BeginMsaaPhase();
     void EndMsaaPhase();
+    D3D12VisResolve* SceneVisResolve() const { return m_MsaaPhase ? m_MsaaVisResolve.get() : m_VisResolve.get(); }
     /** The pipelines of the opaque scene passes: the multisampled set between BeginMsaaPhase and EndMsaaPhase. */
     D3D12PipelineState& ScenePipes() { return m_MsaaPhase ? *m_MsaaPipelines : m_Pipelines; }
 
@@ -893,6 +894,13 @@ private:
     UINT m_MsaaBuildSamples = 0;                                // being built, 0 = none
     UINT m_MsaaApplied = 1;                                     // the setting last acted on, 0 = rebuild
     bool m_MsaaPhase = false;
+    bool m_MsaaVisPhase = false;                                // ...whose prepass wrote m_MsaaVis (VisBufferResolve)
+    bool m_MsaaVisApplied = false;                              // m_MsaaApplied was built with the visibility buffer resolve
+    std::unique_ptr<D3D12VisResolve> m_MsaaVisResolve, m_MsaaVisResolvePending;
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_MsaaVis;            // R32G32_UINT draw keys, only with the resolve
+    D3D12_CPU_DESCRIPTOR_HANDLE m_MsaaVisRtv = {};              // RTV heap slot kBackBufferMax+13
+    UINT m_MsaaVisSrvSlot = UINT_MAX;
+    bool m_MsaaVisReadable = false;
     bool m_MsaaReadable = false;                                // both targets rest shader-readable between EndMsaaPhase and the next frame
     bool m_MsaaSceneReady = false;                              // this frame's opaque scene was drawn multisampled
     float m_SceneFill[4] = {};                                  // PrepareSky's clear colour
@@ -2019,7 +2027,7 @@ private:
     // BeginMotionGBuffer and by each of the three prepass draws.
     bool MotionGBufferActive() const;
     /** The prepass being drawn has the motion/normal targets bound (the MSAA one is depth only). */
-    bool PrepassWritesGBuffer() const { return !m_MsaaPhase && MotionGBufferActive(); }
+    bool PrepassWritesGBuffer() const { return ( !m_MsaaPhase || m_MsaaVisPhase ) && MotionGBufferActive(); }
     /** Per-instance upload stride. The *GBuf PSOs are the only layouts declaring prevWorld, and CSCull has a
         VOB_NO_MOTION variant, so dropping the tail is safe whenever MotionGBufferActive() is false. */
     UINT VobInstanceStride() const {

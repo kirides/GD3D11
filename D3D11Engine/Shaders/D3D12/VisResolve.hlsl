@@ -58,16 +58,13 @@ WorldCommand LoadWorldCommand( Buf1 args, Buf2 ib, uint index, uint prim )
     return c;
 }
 
-float4 PSResolveWorld( VS_RESOLVE_OUT input ) : SV_Target
+float4 PSResolveWorld( VS_RESOLVE_OUT input MSAA_COVERAGE_OUT ) : SV_Target
 {
-    const int2 px = int2( input.pos.xy );
-    const Texture2D<uint2> visTex = GD_HEAP( VisIndex );
-    const uint2 v = visTex.Load( int3( px, 0 ) );
     VisResolveParams rp;
     rp.Flags = Flags;
     rp.WorldOpaqueCount = WorldOpaqueCount;
     rp.GpuOpaqueCapacity = GpuOpaqueCapacity;
-    if ( !VisResolves( v, rp ) ) discard;
+    VIS_FETCH( v, input, rp )
 
     const uint kind = VisKind( v ), index = VisDraw( v );
     WorldCommand c;
@@ -122,12 +119,13 @@ float4 PSResolveWorld( VS_RESOLVE_OUT input ) : SV_Target
 
 // The snow sheet (VIS_RS_PASS_SNOW): the pixel's grid triangle from this frame's vertex records (SnowShell.hlsl
 // CSGrid), shaded as World.hlsl's PSSnowField. The snow pass sends the records' heap slot in WorldOpaqueCount.
-float4 PSResolveSnow( VS_RESOLVE_OUT input ) : SV_Target
+float4 PSResolveSnow( VS_RESOLVE_OUT input MSAA_COVERAGE_OUT ) : SV_Target
 {
-    const int2 px = int2( input.pos.xy );
-    const Texture2D<uint2> visTex = GD_HEAP( VisIndex );
-    const uint2 v = visTex.Load( int3( px, 0 ) );
-    if ( VisKind( v ) != kVisKindSnow ) discard;
+    VisResolveParams rp;
+    rp.Flags = Flags;
+    rp.WorldOpaqueCount = 0u;
+    rp.GpuOpaqueCapacity = 0u;
+    VIS_FETCH( v, input, rp )
     MatNormalIndex = WorldOpaqueCount;   // SnowGridLoad4 reads the records through it
 
     float3 wpos[3], wnrm[3], hc[3];

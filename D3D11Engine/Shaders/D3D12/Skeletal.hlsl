@@ -318,7 +318,7 @@ float4 PSGhost( VS_DEPTH_OUT i ) : SV_TARGET
 
 struct VS_GBUF_OUT
 {
-    float4 clip     : SV_POSITION;
+    MSAA_PRECISE float4 clip : SV_POSITION;
     float2 uv       : TEXCOORD0;
     float3 wnrm     : TEXCOORD1;
     float4 currClip : TEXCOORD2;
@@ -345,11 +345,11 @@ VS_GBUF_OUT VSDepthGBuf( VS_POSED_ENTRY_IN e )
     return o;
 }
 
-GBUF_OUT PSDepthClipGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
+GBUF_OUT PSDepthClipGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID MSAA_COVERAGE_OUT )
 {
     SKEL_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
-    clip( SampleSkelDiffuse( i.uv ).a - 0.5 );   // identical cutout to PSDepthClip
+    ALPHA_TEST( SampleSkelDiffuse( i.uv ).a - 0.5 );   // identical cutout to PSDepthClip
     return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPack( i.drawKey, prim ) );
 }
 

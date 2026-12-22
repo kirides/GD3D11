@@ -193,14 +193,14 @@ VS_GBUF_OUT DSWorldGBuf( WorldTessPatch t, float3 bary : SV_DomainLocation, cons
     return o;
 }
 
-GBUF_OUT PSClipGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
+GBUF_OUT PSClipGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID MSAA_COVERAGE_OUT )
 {
     WORLD_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     const SurfGrad g = SurfGradFromQuad( i.uv, i.wpos );
     i.uv = PomResolve( MaterialHeightSlot( MatDiffuseIndex ), i.uv, g, i.wpos, i.wnrm, i.wtan, i.pom );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
-    clip( difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy ).a - 0.5 );   // identical cutout to PSClip — same depth, same coverage
+    ALPHA_TEST( difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy ).a - 0.5 );   // identical cutout to PSClip — same depth, same coverage
     return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPack( MatDrawKey, prim ) );
 }
 

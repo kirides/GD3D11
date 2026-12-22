@@ -426,7 +426,11 @@ float2 PSSnowFieldGBuf( VS_SNOW i ) : SV_Target1
 
 // The visibility-buffer prepass: the sheet's own IDs, so the resolve shades it (VisResolve.hlsl PSResolveSnow) and
 // VisGBuffer.hlsl rebuilds its normal; the primitive is the grid triangle (SV_VertexID / 3 of its corners).
+#ifdef GD_MSAA
+uint2 PSSnowFieldVis( VS_SNOW i, uint prim : SV_PrimitiveID ) : SV_Target0
+#else
 uint2 PSSnowFieldVis( VS_SNOW i, uint prim : SV_PrimitiveID ) : SV_Target1
+#endif
 {
     return VisPack( kVisKindSnow << kVisDrawBits, prim );
 }

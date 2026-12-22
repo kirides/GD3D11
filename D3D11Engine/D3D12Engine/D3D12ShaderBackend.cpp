@@ -888,19 +888,22 @@ void D3D12ShaderBackend::SetMsaaSamples( uint32_t samples ) {
 static uint32_t g_MsaaReplay = 1;
 void D3D12ShaderBackend::SetMsaaReplay( uint32_t samples ) { g_MsaaReplay = samples; }
 
-void D3D12ShaderBackend::AddMsaaVariants( uint32_t samples ) const {
+void D3D12ShaderBackend::AddMsaaVariants( uint32_t samples, bool vis ) const {
     static const std::unordered_set<std::string> kFiles = { "World.hlsl", "DepthPrepass.hlsl", "Vob.hlsl", "Skeletal.hlsl", "Vegetation.hlsl", "Sky.hlsl",
         "HeightFog.hlsl", "FogZones.hlsl" };
     EnsureManifestLoaded( m_IL );
     std::lock_guard<std::mutex> lock( g_ManifestMutex );
     std::vector<ShaderJob> twins;
     for ( const ShaderJob& j : g_Manifest ) {
-        if ( !kFiles.count( j.File ) || j.Target[0] == 'c' ) continue;
+        const bool visFile = j.File.starts_with( "VisResolve" ) || j.File == "VisClassify.hlsl";
+        if ( visFile ? !vis : !kFiles.count( j.File ) || j.Target[0] == 'c' ) continue;
         bool wanted = true;   // the passes D3D12PipelineState::CreateMsaaSet leaves out
         for ( const char* skip : { "GBuf", "Rim", "Transparent", "Snow", "Ghost", "Blend" } )
             wanted = wanted && j.Entry.find( skip ) == std::string::npos;
-        for ( const ShaderDefine& d : j.Defines )
-            wanted = wanted && d.Name != "GD_MSAA" && d.Name != "VISBUFFER";
+        // With the visibility buffer resolve: its passes, and the prepass that writes the IDs
+        const bool visDefine = std::ranges::any_of( j.Defines, []( const ShaderDefine& d ) { return d.Name == "VISBUFFER"; } );
+        wanted = visFile || ( visDefine ? vis : wanted );
+        for ( const ShaderDefine& d : j.Defines ) wanted = wanted && d.Name != "GD_MSAA";
         if ( !wanted ) continue;
         twins.push_back( j );
         twins.back().Defines.push_back( { "GD_MSAA", std::to_string( samples ), true } );

@@ -91,16 +91,13 @@ ResolvedVobVertex ResolveVobVertex( GD_HEAP_BAB_T vb, uint vertexIndex, bool att
     return r;
 }
 
-float4 PSResolveVob( VS_RESOLVE_OUT input ) : SV_Target
+float4 PSResolveVob( VS_RESOLVE_OUT input MSAA_COVERAGE_OUT ) : SV_Target
 {
-    const int2 px = int2( input.pos.xy );
-    const Texture2D<uint2> visTex = GD_HEAP( VisIndex );
-    const uint2 v = visTex.Load( int3( px, 0 ) );
     VisResolveParams rp;
     rp.Flags = Flags;
     rp.WorldOpaqueCount = 0u;
     rp.GpuOpaqueCapacity = 0u;
-    if ( !VisResolves( v, rp ) ) discard;
+    VIS_FETCH( v, input, rp )
 
     const uint kind = VisKind( v ), index = VisDraw( v );
     // Attachments have their own pass (VIS_RS_ATTACH is never set together with VIS_RS_VOBS / VIS_RS_SCENE, and

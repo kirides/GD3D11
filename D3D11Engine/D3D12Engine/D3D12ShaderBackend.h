@@ -124,7 +124,7 @@ public:
     static void StopPrecompile();
     static PrecompileStatus GetPrecompileStatus();
     /** Adds the GD_MSAA=<samples> twin of every recorded opaque scene shader to the manifest, for the next StartPrecompile. */
-    void AddMsaaVariants( uint32_t samples ) const;
+    void AddMsaaVariants( uint32_t samples, bool vis ) const;
     /** The GD_MSAA value a StartPrecompile replays; recorded shaders of other sample counts are left out. */
     static void SetMsaaReplay( uint32_t samples );
     // Writes the manifest if it gained entries since it was last written (best effort).

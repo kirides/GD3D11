@@ -132,8 +132,14 @@ float3 DecodeOctNormalMV( float2 e )
 // So those prepass shaders write no velocity at all (GBUF_NO_VELOCITY: their PSO masks RT0 off, and the vertex
 // shaders skip last frame's position); only grass, which the visibility buffer cannot rebuild, keeps writing it
 // (VISBUFFER_VELOCITY).
+// With MSAA the multisampled prepass writes the IDs alone, as its only target.
 #include "VisBuffer.hlsl"
-#if defined( VISBUFFER ) && !defined( VISBUFFER_VELOCITY )
+#ifdef GD_MSAA
+#define VISBUFFER_TARGET SV_Target0
+#else
+#define VISBUFFER_TARGET SV_Target1
+#endif
+#if defined( VISBUFFER ) && ( !defined( VISBUFFER_VELOCITY ) || defined( GD_MSAA ) )
 #define GBUF_NO_VELOCITY 1
 #endif
 struct GBUF_OUT
@@ -142,7 +148,7 @@ struct GBUF_OUT
     float2 velocity : SV_Target0;
 #endif
 #ifdef VISBUFFER
-    uint2  vis      : SV_Target1;
+    uint2  vis      : VISBUFFER_TARGET;
 #else
     float2 normal   : SV_Target1;
 #endif

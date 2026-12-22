@@ -512,7 +512,7 @@ struct VS_GBUF_IN
 };
 struct VS_GBUF_OUT
 {
-    float4 clip     : SV_POSITION;
+    MSAA_PRECISE float4 clip : SV_POSITION;
     float2 uv       : TEXCOORD0;
     float3 wnrm     : TEXCOORD1;
     float4 currClip : TEXCOORD2;
@@ -591,12 +591,12 @@ VS_GBUF_OUT VSDepthAttachGBuf( VS_GBUF_ENTRY_IN e )
     return o;
 }
 
-GBUF_OUT PSDepthClipBindlessGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID )
+GBUF_OUT PSDepthClipBindlessGBuf( VS_GBUF_OUT i, uint prim : SV_PrimitiveID MSAA_COVERAGE_OUT )
 {
     VOB_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
-    clip( difTex.Sample( smp, i.uv ).a - 0.5 );
+    ALPHA_TEST( difTex.Sample( smp, i.uv ).a - 0.5 );
     return MakeGBufOut( i.currClip, i.prevClip, i.wnrm, VisPackInstanced( MatDrawKey, prim, i.inst ) );
 }
 

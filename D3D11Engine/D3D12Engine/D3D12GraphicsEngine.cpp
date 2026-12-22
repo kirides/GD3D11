@@ -2270,7 +2270,7 @@ bool D3D12GraphicsEngine::CreateRenderResolutionTargets( INT2 renderSize ) {
     ReleaseFsr();
     if ( !CreateDepthBuffer( renderSize ) ) return false;
     if ( !CreateSceneColorTarget( renderSize ) ) return false;
-    if ( m_MsaaColor ) CreateMsaaTargets( renderSize, m_MsaaApplied );
+    if ( m_MsaaColor ) CreateMsaaTargets( renderSize, m_MsaaApplied, m_MsaaVis != nullptr );
     CreateBloomResources( renderSize );
     const INT2 aoSize = GetAoTargetResolution( renderSize );
     CreateAOResources( aoSize );
@@ -2436,7 +2436,7 @@ bool D3D12GraphicsEngine::CreateFrameResources() {
     // +3 HDR display, +4/+5 motion/normal G-buffer (D3D12Motion.cpp), +6/+7 LDR display-chain scratches (D3D12PostFX.cpp),
     // +8 FSR reactive mask, +9/+10 FSR 1 late render-res LDR pair (D3D12Fsr.cpp).
     D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc = {};
-    rtvHeapDesc.NumDescriptors = kBackBufferMax + 13;   // +11: the visibility buffer (CreateMotionResources), +12: MSAA colour (D3D12Msaa.cpp)
+    rtvHeapDesc.NumDescriptors = kBackBufferMax + 14;   // +11: the visibility buffer (CreateMotionResources), +12, +13: MSAA colour and visibility buffer (D3D12Msaa.cpp)
     rtvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     rtvHeapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
     if ( FAILED( m_Rhi->CreateDescriptorHeap( &rtvHeapDesc, m_RtvHeap.ReleaseAndGetAddressOf() ) ) )

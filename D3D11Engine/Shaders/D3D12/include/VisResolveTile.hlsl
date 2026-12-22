@@ -9,6 +9,24 @@ ByteAddressBuffer VisTiles : register( t12 );   // VisClassify.hlsl's list
 
 struct VS_RESOLVE_OUT { float4 pos : SV_Position; };
 
+// VIS_FETCH: the draw key and primitive this quad shades at the pixel; leaves the shader when the pass has none there.
+// With MSAA it is the triangle of the pass's rank, on the samples it covers, and input.pos moves among those.
+#ifdef GD_MSAA
+#include "VisMsaa.hlsl"
+#include "MsaaCoverage.hlsl"
+#define VIS_FETCH( v, input, params ) \
+    const uint2 v = VisOfRank( GD_HEAP( VisIndex ), params, input.pos.xy, msaaCoverage ); \
+    if ( msaaCoverage == 0u ) discard;
+#else
+#define VIS_FETCH( v, input, params ) \
+    const Texture2D<uint2> visTex = GD_HEAP( VisIndex ); \
+    const uint2 v = visTex.Load( int3( int2( input.pos.xy ), 0 ) ); \
+    if ( !VisResolves( v, params ) ) discard;
+#ifndef MSAA_COVERAGE_OUT
+#define MSAA_COVERAGE_OUT
+#endif
+#endif
+
 // Instance = tile; six vertices = its two triangles.
 VS_RESOLVE_OUT VSResolveTile( uint vid : SV_VertexID, uint iid : SV_InstanceID )
 {

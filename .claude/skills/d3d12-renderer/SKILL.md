@@ -87,6 +87,8 @@ the engine call into it.
   sample of an edge pixel (`include/MsaaEdge.hlsl`). In the MSAA phase the prepass writes no G-buffer
   (`PrepassWritesGBuffer()`), but `MotionGBufferActive()` must stay true: the VOB instance stride follows it. Check
   with `python tools/validate_spirv.py --msaa 4`.
+  With `VisBufferResolve` that prepass writes `m_MsaaVis` (its only target) and a second `D3D12VisResolve` shades each
+  pixel once per triangle it sees: one indirect draw per rank, coverage output (`include/VisMsaa.hlsl`, `VIS_FETCH`).
 - Keep the per-visual `Instances` clear-after-draw contract (mirrors D3D11). A VOB snapshot for later passes must be
   taken right after the main command build, before the instance lists are cleared.
 

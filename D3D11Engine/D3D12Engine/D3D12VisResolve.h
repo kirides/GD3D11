@@ -9,6 +9,7 @@
 namespace Rhi { class CmdList; }
 
 class D3D12GraphicsEngine;
+class D3D12ShaderBackend;
 struct D3D12VisSources;
 
 /** Visibility-buffer resolve ([Display] VisBufferResolve): shades what the depth prepass already rasterized into the
@@ -21,7 +22,11 @@ struct D3D12VisSources;
     materials, tessellated frames and everything else stay on the forward path. */
 class D3D12VisResolve {
 public:
-    explicit D3D12VisResolve( D3D12GraphicsEngine& engine ) : E( engine ) {}
+    /** `samples` > 1: the resolver of the MSAA phase, over the multisampled visibility buffer (D3D12Msaa.cpp). */
+    explicit D3D12VisResolve( D3D12GraphicsEngine& engine, UINT samples = 1 ) : E( engine ), m_Samples( samples ) {}
+
+    /** Builds every pipeline up front (on the MSAA build thread); false when one failed. */
+    bool Prepare();
 
     /** In DrawWorldMesh, ahead of its opaque run: true when it shaded the opaque world, which the caller then skips.
         Leaves the scene color and depth bound and the caller's root state unset. */
@@ -67,11 +72,17 @@ private:
     void Classify( const uint32_t* consts, D3D12VisSources& src );
     /** The quads: scene color target, viewport, topology; the caller then binds its root state and calls DrawTiles. */
     void BeginTiles( Pass& pass );
-    void DrawTiles( D3D12VisSources& src );
+    void DrawTiles( D3D12VisSources& src, UINT constsParam, uint32_t flags, UINT tilesParam );
     /** The world pass's root state (World.hlsl's frame state, the pass constants, its lists and tiles). */
     void BindWorldPass( const DirectX::XMFLOAT4X4& viewProj, const uint32_t* consts, const D3D12VisSources& src );
 
+    D3D12ShaderBackend& Shaders() const;
+    UINT VisSlot() const;
+    /** Bytes between two ranks' tile lists. */
+    UINT TileListStride() const;
+
     D3D12GraphicsEngine& E;
+    const UINT m_Samples;
     bool m_SharedFailed = false;
     Microsoft::WRL::ComPtr<Rhi::RootSignature> m_ClassifyRootSig;
     Microsoft::WRL::ComPtr<Rhi::PipelineState> m_ResetPso, m_ClassifyPso;

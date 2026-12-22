@@ -53,6 +53,7 @@ TARGET_ALIASES = {"Shadermodel_VS": "vs_6_6", "Shadermodel_PS": "ps_6_6", "Shade
 # --msaa: D3D12PipelineState::CreateMsaaSet's shaders (D3D12ShaderBackend::AddMsaaVariants keeps the same lists).
 MSAA_FILES = {"World.hlsl", "DepthPrepass.hlsl", "Vob.hlsl", "Skeletal.hlsl", "Vegetation.hlsl", "Sky.hlsl",
               "HeightFog.hlsl", "FogZones.hlsl", "MsaaResolve.hlsl"}
+MSAA_VIS_FILES = {"VisClassify.hlsl", "VisResolve.hlsl", "VisResolveVob.hlsl", "VisResolveSkel.hlsl"}   # with VisBufferResolve
 MSAA_SKIP = "GBuf|Rim|Transparent|Snow|Ghost|Blend"
 
 # Call name -> index of the defines argument.
@@ -313,8 +314,8 @@ def main():
 
     entries, unresolved = collect_entries()
     if opts.msaa:
-        entries = [e for e in entries if e[0] in MSAA_FILES and not re.search(MSAA_SKIP, e[1])
-                   and not any(n == "VISBUFFER" for n, _ in e[3])]
+        entries = [e for e in entries if e[0] in MSAA_VIS_FILES or e[1] == "PSSnowFieldVis" or (e[0] in MSAA_FILES
+                   and (any(n == "VISBUFFER" for n, _ in e[3]) or not re.search(MSAA_SKIP, e[1])))]
         for g in GLOBAL_MACRO_SETS:
             g.append(("GD_MSAA", str(opts.msaa)))
     if opts.filter:

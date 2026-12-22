@@ -117,7 +117,16 @@ static const D3D_SHADER_MACRO kVisBufferVelocityDefines[] = { { "VISBUFFER", "1"
 // The prepass G-buffer targets: velocity, then the normals, or the visibility buffer when it is on (the normals
 // are then rebuilt from it by D3D12VisGBuffer). With the visibility buffer only grass writes the velocity; the
 // others keep it bound with its writes masked off, and D3D12VisGBuffer writes it for whatever moved.
+// In the MSAA phase (pso.SampleDesc.Count > 1) the visibility buffer is the only target.
 static void SetGBufTargets( Rhi::GraphicsPipelineStateDesc& pso, bool visBuffer, DXGI_FORMAT normalFormat, bool velocity = false ) {
+    if ( pso.SampleDesc.Count > 1 ) {
+        pso.NumRenderTargets = 1;
+        pso.RTVFormats[0] = kVisBufferFormat;
+        pso.RTVFormats[1] = pso.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
+        pso.BlendState.IndependentBlendEnable = FALSE;
+        pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        return;
+    }
     pso.NumRenderTargets = 2;
     pso.RTVFormats[0] = kVelocityFormat;
     pso.RTVFormats[1] = visBuffer ? kVisBufferFormat : normalFormat;
@@ -1173,7 +1182,7 @@ bool D3D12PipelineState::CreateGrassDepthPrepass() {
         return false;
     }
 
-    if ( SampleCount > 1 ) return true;   // the MSAA prepass is depth only
+    if ( SampleCount > 1 && !MsaaVis ) return true;   // the MSAA prepass is depth only
 
     // G-buffer variant: the two real prepass targets instead.
     pso.VS = { Grass.DepthGBufVsBlob->GetBufferPointer(), Grass.DepthGBufVsBlob->GetBufferSize() };
@@ -1429,7 +1438,7 @@ bool D3D12PipelineState::CreateDepthPrepass() {
         }
     }
 
-    if ( SampleCount > 1 ) return true;   // the MSAA prepass is depth only
+    if ( SampleCount > 1 && !MsaaVis ) return true;   // the MSAA prepass is depth only
     if ( !CreateDepthPrepassGBuf() ) {
         // Non-fatal by design: the plain depth-only PSOs above are untouched and still drive a correct frame.
         // Losing this costs the motion-vector + normal G-buffer (so TAA/FSR3/XeGTAO downstream), not rendering.
@@ -1476,9 +1485,9 @@ bool D3D12PipelineState::CreateDepthPrepassGBuf() {
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = World.RootSig.Get();
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pso.SampleDesc.Count = SampleCount;
     SetGBufTargets( pso, VisBuffer, NormalFormat );
     pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-    pso.SampleDesc.Count = 1;
     pso.SampleMask = UINT_MAX;
     pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     pso.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
@@ -2263,7 +2272,7 @@ bool D3D12PipelineState::CreateSkeletal() {
         }
     }
 
-    if ( SampleCount > 1 ) return true;   // the MSAA prepass is depth only
+    if ( SampleCount > 1 && !MsaaVis ) return true;   // the MSAA prepass is depth only
 
     // G-buffer prepass variant: motion vectors + normals for skinned meshes (the previous-frame position comes
     // posed from SkinVertices.hlsl, in the second stream). Optional —
@@ -5137,6 +5146,10 @@ bool D3D12PipelineState::CreateMsaaSet() {
     UI.Pipelines.clear();
     if ( !CreateUI() || !CreateWorld() || !CreateDepthPrepass() || !CreateVob() || !CreateSkeletal() || !CreateGrass()
         || !CreateSky() || !CreateMsaaResolve() ) return false;
+    // The resolves need every prepass draw to write its IDs; without them the lit passes draw as usual
+    MsaaVis = MsaaVis && World.DepthPrepassGBufPSOStream && World.DepthPrepassGBufOpaquePSOStream && World.DepthPrepassVobGBufPSOStream
+        && World.DepthPrepassVobGBufOpaquePSOStream && World.DepthPrepassVobAttachGBufPSOStream && World.DepthPrepassVobAttachGBufOpaquePSOStream
+        && Skeletal.DepthPrepassGBufPSOStream && Skeletal.DepthPrepassGBufOpaquePSOStream && Grass.DepthPrepassGBufPSO;
     // Fog of edge pixels; optional, the plain composites stay the fallback
     if ( !CreateFog() ) Fog.CompositePSO.Reset(), Fog.UpsamplePSO.Reset();
     if ( !CreateFogZones() ) ZoneFog.CompositePSO.Reset();

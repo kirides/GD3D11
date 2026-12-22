@@ -950,6 +950,7 @@ public:
     bool VisBuffer = false;
     // Samples of the scene targets this set draws to; CreateMsaaSet builds the opaque scene passes for more than one.
     UINT SampleCount = 1;
+    bool MsaaVis = false;   // SampleCount > 1: the prepass writes a multisampled visibility buffer (VisBufferResolve)
     /** The passes drawn between the MSAA phase's prepass and its resolve (D3D12Msaa.cpp), at SampleCount. */
     bool CreateMsaaSet();
     bool CreateMsaaResolve();

@@ -4,8 +4,12 @@
 // they are. After them, BeginMsaaPhase lays the same draws into a multisampled depth buffer, the sky and the lit passes
 // shade against that EQUAL per sample, and EndMsaaPhase resolves the colour into m_SceneColor. ScenePipes() hands the
 // draw functions the multisampled twin of their pipelines meanwhile.
+//
+// With [Display] VisBufferResolve that prepass also writes a multisampled visibility buffer, and a second D3D12VisResolve
+// shades from it: every pixel once per triangle it sees (Shaders/D3D12/include/VisMsaa.hlsl).
 #include "D3D12GraphicsEngine.h"
 #include "D3D12SnowShell.h"
+#include "D3D12VisResolve.h"
 #include "../Engine.h"
 #include "../GothicAPI.h"
 #include "../Logger.h"
@@ -14,7 +18,7 @@ using Microsoft::WRL::ComPtr;
 using namespace DirectX;
 
 static constexpr UINT kMsaaDsvSlot = 3;    // see CreateDepthBuffer
-static constexpr UINT kMsaaRtvOffset = 12; // past kBackBufferMax, see CreateFrameResources
+static constexpr UINT kMsaaRtvOffset = 12, kMsaaVisRtvOffset = 13; // past kBackBufferMax, see CreateFrameResources
 
 /** The highest supported sample count at or below `wanted` (1 = MSAA off). */
 UINT D3D12GraphicsEngine::SupportedMsaaSamples( UINT wanted ) const {
@@ -25,7 +29,7 @@ UINT D3D12GraphicsEngine::SupportedMsaaSamples( UINT wanted ) const {
     return samples;
 }
 
-bool D3D12GraphicsEngine::CreateMsaaTargets( INT2 size, UINT samples ) {
+bool D3D12GraphicsEngine::CreateMsaaTargets( INT2 size, UINT samples, bool vis ) {
     ReleaseMsaaTargets();
     if ( samples <= 1 || size.x <= 0 || size.y <= 0 || !m_RtvHeap || !m_DsvHeap ) return false;
 
@@ -41,6 +45,16 @@ bool D3D12GraphicsEngine::CreateMsaaTargets( INT2 size, UINT samples ) {
     dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     HRESULT hr = m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &dd, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr,
         m_MsaaColor.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT );
+
+    if ( vis && SUCCEEDED( hr ) ) {
+        dd.Format = kVisBufferFormat;
+        D3D12_CLEAR_VALUE none = {};
+        none.Format = kVisBufferFormat;
+        hr = m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &dd, D3D12_RESOURCE_STATE_RENDER_TARGET, &none,
+            m_MsaaVis.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT );
+        if ( m_MsaaVisSrvSlot == UINT_MAX ) m_MsaaVisSrvSlot = AllocateSrvSlot();
+        if ( m_MsaaVisSrvSlot == UINT_MAX ) hr = E_FAIL;
+    }
 
     dd.Format = DXGI_FORMAT_R32_TYPELESS;
     dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
@@ -58,7 +72,7 @@ bool D3D12GraphicsEngine::CreateMsaaTargets( INT2 size, UINT samples ) {
     }
     m_MsaaColor->SetName( L"SceneColorMSAA" );
     m_MsaaDepth->SetName( L"DepthBufferMSAA" );
-    m_MsaaReadable = false;
+    m_MsaaReadable = m_MsaaVisReadable = false;
 
     m_MsaaRtv = m_RtvHeap->GetCPUDescriptorHandleForHeapStart();
     m_MsaaRtv.ptr += static_cast<SIZE_T>( kBackBufferMax + kMsaaRtvOffset ) * m_RtvDescriptorSize;
@@ -78,6 +92,14 @@ bool D3D12GraphicsEngine::CreateMsaaTargets( INT2 size, UINT samples ) {
     m_Rhi->CreateShaderResourceView( m_MsaaColor.Get(), &srv, GetSrvCpuHandle( m_MsaaColorSrvSlot ) );
     srv.Format = DXGI_FORMAT_R32_FLOAT;
     m_Rhi->CreateShaderResourceView( m_MsaaDepth.Get(), &srv, GetSrvCpuHandle( m_MsaaDepthSrvSlot ) );
+    if ( vis ) {
+        m_MsaaVis->SetName( L"VisibilityBufferMSAA" );
+        m_MsaaVisRtv = m_RtvHeap->GetCPUDescriptorHandleForHeapStart();
+        m_MsaaVisRtv.ptr += static_cast<SIZE_T>( kBackBufferMax + kMsaaVisRtvOffset ) * m_RtvDescriptorSize;
+        m_Rhi->CreateRenderTargetView( m_MsaaVis.Get(), nullptr, m_MsaaVisRtv );
+        srv.Format = kVisBufferFormat;
+        m_Rhi->CreateShaderResourceView( m_MsaaVis.Get(), &srv, GetSrvCpuHandle( m_MsaaVisSrvSlot ) );
+    }
     return true;
 }
 
@@ -85,6 +107,7 @@ bool D3D12GraphicsEngine::CreateMsaaTargets( INT2 size, UINT samples ) {
 void D3D12GraphicsEngine::ReleaseMsaaTargets() {
     m_MsaaColor.Reset();
     m_MsaaDepth.Reset();
+    m_MsaaVis.Reset();
 }
 
 /** Frame start: follows RendererSettings.MSAASamples. The pipelines are built on a thread while the frames go on without
@@ -98,13 +121,15 @@ void D3D12GraphicsEngine::ApplyPendingMsaaChange() {
         D3D12ShaderBackend::StopPrecompile();
         D3D12ShaderBackend::HoldSources( false );
         std::unique_ptr<D3D12PipelineState> built = std::move( m_MsaaPending );
+        std::unique_ptr<D3D12VisResolve> resolve = std::move( m_MsaaVisResolvePending );
         const UINT samples = std::exchange( m_MsaaBuildSamples, 0u );
         m_MsaaApplied = samples;
         WaitForGpuIdle();
-        if ( m_MsaaBuildOk && CreateMsaaTargets( m_Resolution, samples ) ) {
+        if ( m_MsaaBuildOk && CreateMsaaTargets( m_Resolution, samples, built->MsaaVis ) ) {
             m_MsaaPipelines = std::move( built );
+            m_MsaaVisResolve = m_MsaaPipelines->MsaaVis ? std::move( resolve ) : nullptr;
             D3D12ShaderBackend::SaveManifest();
-            Logging::Inf( "D3D12 MSAA -> {}x ({}x{}).", samples, m_Resolution.x, m_Resolution.y );
+            Logging::Inf( "D3D12 MSAA -> {}x ({}x{}){}.", samples, m_Resolution.x, m_Resolution.y, m_MsaaVis ? ", visibility buffer" : "" );
         } else {
             Logging::Wrn( "D3D12: {}x MSAA is unavailable, the scene stays single-sampled.", samples );
         }
@@ -118,10 +143,12 @@ void D3D12GraphicsEngine::ApplyPendingMsaaChange() {
         Logging::Wrn( "D3D12: {}x MSAA is not supported here, using {}x.", wanted, samples );
         rs.MSAASamples = static_cast<int>( samples );
     }
-    if ( samples == m_MsaaApplied ) return;
+    const bool vis = rs.VisBufferResolve && m_Pipelines.VisBuffer && ( m_Rhi->GetSupportedSampleCounts( kVisBufferFormat, false ) & ( 1u << samples ) );
+    if ( samples == m_MsaaApplied && ( samples == 1 || vis == m_MsaaVisApplied ) ) return;
     if ( samples == 1 ) {
         WaitForGpuIdle();
         m_MsaaPipelines.reset();
+        m_MsaaVisResolve.reset();
         ReleaseMsaaTargets();
         m_MsaaApplied = 1;
         D3D12ShaderBackend::SetMsaaReplay( 1 );
@@ -133,7 +160,7 @@ void D3D12GraphicsEngine::ApplyPendingMsaaChange() {
 
     m_MsaaShaderBackend.SetTarget( m_ShaderBackend.GetTarget() );
     m_MsaaShaderBackend.SetMsaaSamples( samples );
-    m_MsaaShaderBackend.AddMsaaVariants( samples );
+    m_MsaaShaderBackend.AddMsaaVariants( samples, vis );
     D3D12ShaderBackend::SetMsaaReplay( samples );
     m_MsaaPending = std::make_unique<D3D12PipelineState>();
     m_MsaaPending->Init( m_Rhi.Get(), &m_MsaaShaderBackend );
@@ -142,11 +169,15 @@ void D3D12GraphicsEngine::ApplyPendingMsaaChange() {
     m_MsaaPending->DisplayFormat = m_Pipelines.DisplayFormat;
     m_MsaaPending->SwapchainFormat = m_Pipelines.SwapchainFormat;
     m_MsaaPending->SampleCount = samples;
+    m_MsaaPending->MsaaVis = m_MsaaVisApplied = vis;
+    m_MsaaVisResolvePending = vis ? std::make_unique<D3D12VisResolve>( *this, samples ) : nullptr;
     m_MsaaBuildSamples = samples;
     m_MsaaBuildOk = false;
     m_MsaaBuildDone = false;
     auto build = [this] {
         m_MsaaBuildOk = m_MsaaPending->CreateMsaaSet();
+        // Without its resolves the set still shades forward
+        if ( m_MsaaBuildOk && m_MsaaPending->MsaaVis ) m_MsaaPending->MsaaVis = m_MsaaVisResolvePending->Prepare();
         m_MsaaBuildDone.store( true, std::memory_order_release );
     };
     // The batch reads every source up front; a thread must not go to VDFS itself
@@ -165,6 +196,7 @@ void D3D12GraphicsEngine::ApplyPendingMsaaChange() {
 /** The world pipelines were rebuilt (reload, sampler change): the multisampled set follows, MSAA pauses until it has. */
 void D3D12GraphicsEngine::InvalidateMsaaPipelines() {
     m_MsaaPipelines.reset();
+    m_MsaaVisResolve.reset();
     if ( m_MsaaApplied > 1 ) m_MsaaApplied = 0;
 }
 
@@ -181,8 +213,18 @@ bool D3D12GraphicsEngine::BeginMsaaPhase() {
     }
     m_MsaaPhase = true;
     BindSceneColorTarget();
+    m_MsaaVisPhase = m_MsaaVis && m_MsaaVisResolve && VisBufferActive() && GetMotionCbAddress()
+        && Engine::GAPI->GetRendererState().RendererSettings.VisBufferResolve;
     m_CmdList->ClearRenderTargetView( m_MsaaRtv, m_SceneFill, 0, nullptr );
     m_CmdList->ClearDepthStencilView( m_MsaaDsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr );
+    if ( m_MsaaVisPhase ) {
+        if ( m_MsaaVisReadable )
+            m_CmdList->TransitionBarrier( m_MsaaVis.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_RENDER_TARGET );
+        m_CmdList->OMSetRenderTargets( 1, &m_MsaaVisRtv, FALSE, &m_MsaaDsv );
+        const float none[4] = {};
+        m_CmdList->ClearRenderTargetView( m_MsaaVisRtv, none, 0, nullptr );
+    }
 
     // What the single-sample prepass recorded about the visibility buffer stays valid for its readers
     const bool vob = m_VobPrepassVis, skel = m_SkelPrepassVis, attach = m_AttachPrepassVis;
@@ -192,7 +234,7 @@ bool D3D12GraphicsEngine::BeginMsaaPhase() {
         const XMFLOAT4X4& viewM = Engine::GAPI->GetRendererState().TransformState.TransformView;
         XMFLOAT4X4 viewProj;
         XMStoreFloat4x4( &viewProj, XMMatrixMultiply( XMLoadFloat4x4( &Engine::GAPI->GetProjectionMatrix() ), XMLoadFloat4x4( &viewM ) ) );
-        m_SnowShell->DrawDepth( viewProj, false );
+        m_SnowShell->DrawDepth( viewProj, m_MsaaVisPhase );
     }
     DrawVobDepthPrepass();
     DrawSkeletalDepthPrepass();
@@ -200,12 +242,18 @@ bool D3D12GraphicsEngine::BeginMsaaPhase() {
     m_VobPrepassVis = vob;
     m_SkelPrepassVis = skel;
     m_AttachPrepassVis = attach;
+    if ( m_MsaaVisPhase ) {
+        m_CmdList->TransitionBarrier( m_MsaaVis.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE );
+        m_MsaaVisReadable = true;
+        BindSceneColorTarget();
+    }
     return true;
 }
 
 /** Resolves the lit opaque scene into m_SceneColor and goes back to the single-sample targets. */
 void D3D12GraphicsEngine::EndMsaaPhase() {
-    m_MsaaPhase = false;
+    m_MsaaPhase = m_MsaaVisPhase = false;
     {
         DX_ZONE( m_CmdList.Get(), "MSAA resolve" );
         TracyD3D12ZoneCGX( m_CmdList.Get(), "MSAA resolve" );

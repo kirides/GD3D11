@@ -249,9 +249,9 @@ VS_DEPTH_GBUF_OUT VSDepthGBuf( GRASS_ENTRY_ARGS )
     return o;
 }
 
-GBUF_OUT PSDepthClipGBuf( VS_DEPTH_GBUF_OUT i, uint prim : SV_PrimitiveID )
+GBUF_OUT PSDepthClipGBuf( VS_DEPTH_GBUF_OUT i, uint prim : SV_PrimitiveID MSAA_COVERAGE_OUT )
 {
-    clip( tx.Sample( smp, i.uv ).a * 0.7f - 0.5f );   // identical cutout to PSShadowClip/PSMain
+    ALPHA_TEST( tx.Sample( smp, i.uv ).a * 0.7f - 0.5f );   // identical cutout to PSShadowClip/PSMain
 
     // The SAME shading normal PSMain lights with, derived the same way (geometric normal from the swayed world
     // position's derivatives, bent 70% toward world-up) — see PSMain for why the raw card normal is unusable.
