@@ -178,11 +178,36 @@ bool Moved( VisVerts t )
     return any( t.move[0] != 0.0 ) || any( t.move[1] != 0.0 ) || any( t.move[2] != 0.0 );
 }
 
+// The draw command and triangle of a pixel. Each kind loads these from its own list; the vertex work after it is one
+// body per vertex format, so a wave with several kinds in it runs that body once instead of once per kind.
+struct VisWorldRef { uint3 tri; uint mat; };
+struct VisVobRef { uint startIndex; int baseVertex; uint instance; uint mat; float2 heights; };
+
 template<typename Buf1, typename Buf2>
-VisVerts WorldVerts( Buf1 args, Buf2 ib, uint index, uint prim )
+VisWorldRef WorldRef( Buf1 args, Buf2 ib, uint index, uint prim )
 {
-    const uint3 tri = VisWorldTriangle( args, ib, index, prim );
-    const uint mat = VisCommandMaterial( args, index, kVisWorldStride );
+    VisWorldRef r;
+    r.tri = VisWorldTriangle( args, ib, index, prim );
+    r.mat = VisCommandMaterial( args, index, kVisWorldStride );
+    return r;
+}
+
+template<typename Buf1>
+VisVobRef VobRef( Buf1 args, uint index, uint2 v )
+{
+    VisVobRef r;
+    uint instanceBase;
+    VisVobCommand( args, index, r.startIndex, r.baseVertex, instanceBase );
+    r.instance = VisVobInstance( instanceBase, v.y >> kVisInstanceShift );
+    r.mat = VisCommandMaterial( args, index, kVisVobStride );
+    r.heights = VisVobWindHeights( args, index );
+    return r;
+}
+
+VisVerts WorldVerts( VisWorldRef ref )
+{
+    const uint3 tri = ref.tri;
+    const uint mat = ref.mat;
     const GD_HEAP_BAB_T vb = GD_HEAP_BAB( WorldVbSlot );
     VisVerts t;
     // Written out per vertex: DXC's SPIR-V path kept an [unroll] loop here, which put pos/move/nrm in scratch
@@ -203,23 +228,18 @@ VisVerts WorldVerts( Buf1 args, Buf2 ib, uint index, uint prim )
 }
 
 // Vob.hlsl VSDepthGBuf: wind sway at this and last frame's wind clock, the instance matrices, material waves.
-template<typename Buf1>
-VisVerts VobVerts( Buf1 args, uint index, uint2 v )
+VisVerts VobVerts( VisVobRef ref, uint2 v )
 {
-    uint startIndex, instanceBase;
-    int baseVertex;
-    VisVobCommand( args, index, startIndex, baseVertex, instanceBase );
-    const uint mat = VisCommandMaterial( args, index, kVisVobStride );
-    const float2 heights = VisVobWindHeights( args, index );
+    const uint mat = ref.mat;
     VobWindParams w;
     w.Dir = WindDir;
     w.PlayerPos = WindPlayerPos;
-    w.MinHeight = heights.x;
-    w.MaxHeight = heights.y;
+    w.MinHeight = ref.heights.x;
+    w.MaxHeight = ref.heights.y;
     const GD_HEAP_BAB_T ib = GD_HEAP_BAB( VobIbSlot );
     const GD_HEAP_BAB_T vb = GD_HEAP_BAB( VobVbSlot );
-    const uint3 tri = VisArenaTriangle( ib, startIndex, baseVertex, v.y & 0xFFFFu );
-    const VobInstance inst = LoadVobInstance( VisVobInst, InstanceStride, VisVobInstance( instanceBase, v.y >> kVisInstanceShift ) );
+    const uint3 tri = VisArenaTriangle( ib, ref.startIndex, ref.baseVertex, v.y & 0xFFFFu );
+    const VobInstance inst = LoadVobInstance( VisVobInst, InstanceStride, ref.instance );
     const float3x3 r = (float3x3)inst.world;
     VisVerts t;
     // Written out per vertex for the same reason as WorldVerts.
@@ -323,12 +343,24 @@ void CSVisGBuffer( uint3 tid : SV_DispatchThreadID )
 
     const uint index = VisDraw( v );
     bool have = true;
+    bool isWorld = true, isVob = false;
+    VisWorldRef world = (VisWorldRef)0;
+    VisVobRef vob = (VisVobRef)0;
+    if ( kind == kVisKindWorld )                                         world = WorldRef( VisWorldArgs, VisWorldIb, index, v.y );
+    else if ( kind == kVisKindWorldGpu && ( Flags & VIS_SRC_EARLY ) )    world = WorldRef( VisEarlyArgs, VisEarlyIb, index, v.y );
+    else if ( kind == kVisKindWorldGpuLate && ( Flags & VIS_SRC_LATE ) ) world = WorldRef( VisLateArgs, VisLateIb, index, v.y );
+    else
+    {
+        isWorld = false;
+        isVob = true;
+        if ( kind == kVisKindVob && ( Flags & VIS_SRC_VOBS ) )               vob = VobRef( VisVobArgs, index, v );
+        else if ( kind == kVisKindVobScene && ( Flags & VIS_SRC_SCENE ) )    vob = VobRef( VisSceneArgs, index, v );
+        else isVob = false;
+    }
+
     VisVerts t = (VisVerts)0;
-    if ( kind == kVisKindWorld )                                         t = WorldVerts( VisWorldArgs, VisWorldIb, index, v.y );
-    else if ( kind == kVisKindWorldGpu && ( Flags & VIS_SRC_EARLY ) )    t = WorldVerts( VisEarlyArgs, VisEarlyIb, index, v.y );
-    else if ( kind == kVisKindWorldGpuLate && ( Flags & VIS_SRC_LATE ) ) t = WorldVerts( VisLateArgs, VisLateIb, index, v.y );
-    else if ( kind == kVisKindVob && ( Flags & VIS_SRC_VOBS ) )          t = VobVerts( VisVobArgs, index, v );
-    else if ( kind == kVisKindVobScene && ( Flags & VIS_SRC_SCENE ) )    t = VobVerts( VisSceneArgs, index, v );
+    if ( isWorld )                                                       t = WorldVerts( world );
+    else if ( isVob )                                                    t = VobVerts( vob, v );
     else if ( kind == kVisKindAttach && ( Flags & VIS_SRC_ATTACH ) )     t = AttachVerts( index, v );
     else if ( kind == kVisKindSkeletal && ( Flags & VIS_SRC_SKEL ) )     t = SkeletalVerts( index, v.y );
     else if ( kind == kVisKindSnow && SnowGridSlot != 0xFFFFFFFFu )     t = SnowVerts( v.y );
