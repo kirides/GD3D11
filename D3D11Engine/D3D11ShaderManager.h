@@ -6,6 +6,7 @@
 #include "D3D11GShader.h"
 #include "D3D11CShader.h"
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -16,7 +17,7 @@ public:
 
     // Compiles the shader from file and outputs error messages if needed. Cached on disk in
     // system\GD3D11\shadercache\D3D11\; delete that directory to force a full recompile.
-    static HRESULT CompileShaderFromFile( const CHAR* szFileName, LPCSTR szEntryPoint, LPCSTR szShaderModel, ID3DBlob** ppBlobOut, const std::vector<D3D_SHADER_MACRO>& makros );
+    static HRESULT CompileShaderFromFile( const CHAR* szFileName, LPCSTR szEntryPoint, LPCSTR szShaderModel, ID3DBlob** ppBlobOut, const std::vector<D3D_SHADER_MACRO>& makros, uint64_t* outCacheKey = nullptr );
     static HRESULT CompileShaderFromFile( const WCHAR* szFileName, LPCSTR szEntryPoint, LPCSTR szShaderModel, ID3DBlob** ppBlobOut, const std::vector<D3D_SHADER_MACRO>& makros );
 
     static void LogAndResetCacheStats( const char* context );
@@ -31,6 +32,10 @@ public:
 
     /** Deletes all shaders and loads them again */
     XRESULT ReloadShaders( ShaderCategory categories = ShaderCategory::All );
+
+    /** Compiles what the current settings make stale on worker threads and keeps the loaded shaders until all of it
+        is ready. Only for setting changes the old shaders still draw correctly with. */
+    void ReloadShadersInBackground() { m_BackgroundRequested = true; }
 
     /** Called on frame start */
     XRESULT OnFrameStart();
@@ -52,6 +57,8 @@ private:
         ID3DBlob** ppBlobOut, const std::vector<D3D_SHADER_MACRO>& makros, ShaderDeps* outDeps );
 
     XRESULT CompileShader( ShaderInfo& si );
+
+    void UpdateBackgroundReload();
 
     void UpdateVShader( size_t index, D3D11VShader* shader ) { std::unique_lock<std::mutex> lock( _VShaderMutex ); VShaders[index].reset( shader ); }
     void UpdatePShader( size_t index, D3D11PShader* shader ) { std::unique_lock<std::mutex> lock( _PShaderMutex );  PShaders[index].reset( shader ); }
@@ -84,4 +91,8 @@ private:
 
     /** ShaderRegistry::ComputeSourceTreeStamp, taken once per LoadShaders pass */
     uint64_t m_SourceTreeStamp = 0;
+
+    struct BackgroundReload;
+    std::unique_ptr<BackgroundReload> m_Background;
+    bool m_BackgroundRequested = false;
 };

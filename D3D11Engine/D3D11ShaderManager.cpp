@@ -28,7 +28,10 @@
 #pragma ruledisable 0x0802405f
 #endif
 
+#include <atomic>
+#include <chrono>
 #include <fstream>
+#include <set>
 #include <unordered_map>
 
 const int NUM_MAX_BONES = 96;
@@ -51,8 +54,14 @@ namespace {
     constexpr uint32_t kDxbcCacheArgsRevision = 1;
     constexpr uint32_t kDxbcCacheFormatVersion = 1;
 
-    int g_CacheHits = 0;
-    int g_CacheMisses = 0;
+    std::atomic<int> g_CacheHits = 0;
+    std::atomic<int> g_CacheMisses = 0;
+
+    // Results of a background reload until LoadShaders picks them up, by cache key.
+    std::mutex g_ReadyBlobsMutex;
+    std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<ID3DBlob>> g_ReadyBlobs;
+
+    constexpr size_t kBackgroundCompileThreads = 2;   // each FXC run needs address space of the 32-bit process
 
     uint64_t HashFileContents( const std::string& path ) {
         std::ifstream in( path, std::ios::binary );
@@ -173,6 +182,16 @@ namespace {
     }
 }
 
+struct D3D11ShaderManager::BackgroundReload {
+    std::set<std::pair<size_t, size_t>> Compiled;   // { registry index, compile hash } handed to the workers
+    std::atomic<size_t> Remaining = 0;
+    std::atomic<bool> Cancel = false;
+    std::chrono::steady_clock::time_point Start = std::chrono::steady_clock::now();
+    ThreadPool Pool{ L"ShaderCompile", kBackgroundCompileThreads };   // last: joins before the rest is destroyed
+
+    ~BackgroundReload() { Cancel = true; }
+};
+
 D3D11ShaderManager::D3D11ShaderManager()
     : VShaders( static_cast<size_t>(VShaderID::COUNT) )
     , PShaders( static_cast<size_t>(PShaderID::COUNT) )
@@ -190,7 +209,7 @@ D3D11ShaderManager::~D3D11ShaderManager() {
 //--------------------------------------------------------------------------------------
 // Find and compile the specified shader
 //--------------------------------------------------------------------------------------
-HRESULT D3D11ShaderManager::CompileShaderFromFile( const CHAR* szFileName, LPCSTR szEntryPoint, LPCSTR szShaderModel, ID3DBlob** ppBlobOut, const std::vector<D3D_SHADER_MACRO>& makros ) {
+HRESULT D3D11ShaderManager::CompileShaderFromFile( const CHAR* szFileName, LPCSTR szEntryPoint, LPCSTR szShaderModel, ID3DBlob** ppBlobOut, const std::vector<D3D_SHADER_MACRO>& makros, uint64_t* outCacheKey ) {
     const std::string relFileName = szFileName;
     const std::string fullPath = Engine::GAPI->GetStartDirectory() + "\\" + relFileName;
 
@@ -204,6 +223,11 @@ HRESULT D3D11ShaderManager::CompileShaderFromFile( const CHAR* szFileName, LPCST
     source.assign( std::istreambuf_iterator<char>( srcIn ), std::istreambuf_iterator<char>() );
 
     const uint64_t cacheKey = ComputeCacheKey( relFileName, source, szEntryPoint, szShaderModel, makros );
+    if ( outCacheKey ) *outCacheKey = cacheKey;
+    {
+        std::scoped_lock lock( g_ReadyBlobsMutex );
+        if ( auto it = g_ReadyBlobs.find( cacheKey ); it != g_ReadyBlobs.end() ) return it->second.CopyTo( ppBlobOut );
+    }
     if ( TryLoadCachedBlob( cacheKey, ppBlobOut ) ) {
         ++g_CacheHits;
         return S_OK;
@@ -222,7 +246,7 @@ HRESULT D3D11ShaderManager::CompileShaderFromFile( const CHAR* szFileName, LPCST
 void D3D11ShaderManager::LogAndResetCacheStats( const char* context ) {
     if ( g_CacheHits == 0 && g_CacheMisses == 0 ) return;
     Logging::Inf( "D3D11 shader cache ({}): {} reused from disk, {} compiled.{}",
-        ( context ? context : "" ), g_CacheHits, g_CacheMisses, ( g_CacheHits == 0 ? " (first run for these shaders, or d3dcompiler_47.dll changed)" : "" ) );
+        ( context ? context : "" ), g_CacheHits.load(), g_CacheMisses.load(), ( g_CacheHits == 0 ? " (first run for these shaders, or d3dcompiler_47.dll changed)" : "" ) );
     g_CacheHits = 0;
     g_CacheMisses = 0;
 }
@@ -499,8 +523,67 @@ XRESULT D3D11ShaderManager::OnFrameStart() {
         LoadShaders( ShaderCategoriesToReloadNextFrame );
         ShaderCategoriesToReloadNextFrame = ShaderCategory::None;
     }
+    UpdateBackgroundReload();
 
     return XR_SUCCESS;
+}
+
+/** Starts a requested background reload and swaps the shaders in once every stale one has compiled */
+void D3D11ShaderManager::UpdateBackgroundReload() {
+    if ( m_Background ? m_Background->Remaining.load() != 0 : !m_BackgroundRequested ) return;
+    if ( !m_Background ) m_Background = std::make_unique<BackgroundReload>();
+    m_BackgroundRequested = false;
+
+    // Settings may have changed while the workers ran, so look for stale shaders again before swapping.
+    m_SourceTreeStamp = ShaderRegistry::ComputeSourceTreeStamp();
+    struct Job { std::string File, Entry; const char* Model; std::vector<D3D_SHADER_MACRO> Macros; };
+    std::vector<Job> jobs;
+    const std::vector<ShaderInfo>& shaders = m_Registry.Shaders();
+    for ( size_t i = 0; i < shaders.size(); ++i ) {
+        const ShaderInfo& si = shaders[i];
+        const char* defaultEntry;
+        const char* model;
+        // Same entry points and models as the LoadShader functions; the other types have no setting macros.
+        switch ( si.type ) {
+        case ShaderType::Vertex:  defaultEntry = "VSMain"; model = FeatureLevel10Compatibility ? "vs_4_0" : "vs_5_0"; break;
+        case ShaderType::Pixel:   defaultEntry = "PSMain"; model = FeatureLevel10Compatibility ? "ps_4_0" : "ps_5_0"; break;
+        case ShaderType::Compute: defaultEntry = "CSMain"; model = "cs_5_0"; break;
+        default: continue;
+        }
+        const size_t hash = ShaderRegistry::ComputeShaderHash( si, m_SourceTreeStamp );
+        if ( si.compiledHash == hash || !m_Background->Compiled.emplace( i, hash ).second ) continue;
+
+        Job& job = jobs.emplace_back( "system\\GD3D11\\shaders\\" + si.fileName,
+            si.entryPoint.empty() ? defaultEntry : si.entryPoint, model, si.shaderMakros );
+        if ( si.macroBuilder ) si.macroBuilder( job.Macros );
+    }
+
+    if ( jobs.empty() ) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>( std::chrono::steady_clock::now() - m_Background->Start ).count();
+        Logging::Inf( "D3D11 shaders: {} compiled in the background in {} ms", m_Background->Compiled.size(), ms );
+        m_Background.reset();
+        LoadShaders();
+        std::scoped_lock lock( g_ReadyBlobsMutex );
+        g_ReadyBlobs.clear();
+        return;
+    }
+
+    BackgroundReload* reload = m_Background.get();
+    reload->Remaining = jobs.size();
+    for ( Job& job : jobs ) {
+        reload->Pool.enqueue( [reload, job = std::move( job )]( const std::stop_token& ) {
+            if ( !reload->Cancel ) {
+                SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL );
+                Microsoft::WRL::ComPtr<ID3DBlob> code;
+                uint64_t cacheKey = 0;
+                if ( SUCCEEDED( CompileShaderFromFile( job.File.c_str(), job.Entry.c_str(), job.Model, code.GetAddressOf(), job.Macros, &cacheKey ) ) ) {
+                    std::scoped_lock lock( g_ReadyBlobsMutex );
+                    g_ReadyBlobs[cacheKey] = std::move( code );
+                }
+            }
+            --reload->Remaining;
+        } );
+    }
 }
 
 /** Deletes all shaders */
