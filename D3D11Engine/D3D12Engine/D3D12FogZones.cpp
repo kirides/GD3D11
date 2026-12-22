@@ -55,6 +55,7 @@ void D3D12GraphicsEngine::GenerateFogZones() {
     m_FogZoneLayerSrvSlot = UINT_MAX;
     m_FogZoneDepthSrvSlot = UINT_MAX;
     m_FogZoneCompositeActive = false;
+    m_FogZoneSubView = false;
 
     if ( !m_FrameOpen || !m_CmdList ) return;
     if ( !m_Pipelines.ZoneFog.GeneratePSO || !m_Pipelines.ZoneFog.CompositePSO || !m_FogZoneCBMapped[m_FrameIndex] ) return;
@@ -69,6 +70,7 @@ void D3D12GraphicsEngine::GenerateFogZones() {
     const auto& atmo = Engine::GAPI->GetSky()->GetAtmosphereCB();
     memcpy( m_FogZoneCBMapped[m_FrameIndex] + kFogZoneAtmosphereCbOffset, &atmo, sizeof( atmo ) );
     m_FogZoneCompositeActive = true;
+    m_FogZoneSubView = cb.FZ_SubCamera < 0.999f;
     if ( !count ) return;   // no mist near: the composite only dims the view
 
     const uint32_t width = static_cast<uint32_t>( std::max( 1, ( m_Resolution.x + 1 ) / 2 ) );

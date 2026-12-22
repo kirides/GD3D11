@@ -145,6 +145,9 @@ public:
         // ...of the lit world pass (World.hlsl VSMain / PSMain / PSMainOpaque)...
         Microsoft::WRL::ComPtr<ID3DBlob>            StreamLitVsBlob, StreamLitPsBlob, StreamLitOpaquePsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> PSOStream, OpaquePSOStream;
+        // Soft rims of the alpha-tested runs (include/AlphaRim.hlsl): blended stream twins. Optional: null = hard edges.
+        Microsoft::WRL::ComPtr<ID3DBlob>            StreamRimPsBlob, VobStreamRimPsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> RimPSOStream, TessRimPSOStream, VobRimPSOStream;
         // ...and of the tessellated ones (VSWorldTess / HSWorldTess carry the command through the control points).
         Microsoft::WRL::ComPtr<ID3DBlob>            StreamTessVsBlob, StreamTessHsBlob, StreamTessDsBlob, StreamTessDepthDsBlob, StreamTessGBufDsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> TessPSOStream, TessOpaquePSOStream, TessDepthPrepassPSOStream, TessDepthPrepassNoAlphaPSOStream,

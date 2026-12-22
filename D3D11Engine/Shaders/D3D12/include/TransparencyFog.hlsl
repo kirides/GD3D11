@@ -45,6 +45,9 @@ struct TransparencyFrameData {
     float ReflAmbient;       // the sky irradiance's scale, or the flat ambient without it
     float3 ReflSunRadiance;  // linear color * intensity
     uint ReflIrradianceIndex;   // sky-IBL irradiance cube, 0xFFFFFFFF = flat ambient
+    uint MistLayerIndex;     // FogZones.hlsl's half-res mist (premultiplied), 0xFFFFFFFF = none
+    uint MistDepthIndex;     // the raw depth each of its texels was marched to
+    uint2 MistPad;
 };
 
 struct TransparencyWeather {
@@ -156,6 +159,41 @@ float3 FinishTransparentColor( uint frameIndex, uint mode, float2 pixel, float3 
     if ( mode == TF_MODE_ADD && tf.OpaqueSceneIndex != 0xFFFFFFFFu && alpha > ( 1.0 / 255.0 ) )
         rgb = GammaSpaceAddSource( tf.OpaqueSceneIndex, pixel, srgbColor, alpha );
     return ApplyTransparencyFog( tf, mode, rgb, worldPos );
+}
+
+// The fog zone mist in front of a surface, premultiplied, from the half-res texels marched to about its depth.
+// matched = 0 where none was: the surface's mist is unknown there.
+float4 TransparencyMist( uint frameIndex, float2 pixel, float rawDepth, out float matched )
+{
+    matched = 1.0;
+    [branch] if ( frameIndex == 0xFFFFFFFFu ) return 0.0;
+    GD_HEAP_CB( TransparencyFrameData, cb, frameIndex );
+    [branch] if ( cb.MistLayerIndex == 0xFFFFFFFFu ) return 0.0;
+
+    Texture2D<float4> layer = GD_HEAP( cb.MistLayerIndex );
+    Texture2D<float> layerDepth = GD_HEAP( cb.MistDepthIndex );
+    uint w, h;
+    layer.GetDimensions( w, h );
+    const float2 position = pixel * 0.5 - 0.5;
+    const int2 center = int2( floor( position + 0.5 ) );
+    float4 sum = 0.0;
+    float total = 0.0;
+    [unroll] for ( int y = -1; y <= 1; ++y )
+    {
+        [unroll] for ( int x = -1; x <= 1; ++x )
+        {
+            const int2 texel = clamp( center + int2( x, y ), int2( 0, 0 ), int2( w, h ) - 1 );
+            const float2 d = float2( texel ) - position;
+            const float z = layerDepth.Load( int3( texel, 0 ) );
+            const float delta = abs( rawDepth - z ) / max( max( rawDepth, z ), 1e-5 );
+            // FogZones.hlsl's FogZoneLayerDepthWeight
+            const float weight = delta >= 0.18 ? 0.0 : exp2( -dot( d, d ) * 0.9 - delta * 32.0 );
+            sum += layer.Load( int3( texel, 0 ) ) * weight;
+            total += weight;
+        }
+    }
+    matched = saturate( total * 8.0 );
+    return sum / max( total, 1e-5 );
 }
 
 #endif // D3D12_TRANSPARENCY_FOG_HLSL

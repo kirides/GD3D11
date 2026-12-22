@@ -191,6 +191,7 @@ void ShaderRegistry::Build() {
     // Lit quad marks (blood/ground decals): modulates by baked per-vertex static light instead of
     // PS_World's unlit deferred-fill output. See PS_QuadMarkLit.hlsl for why.
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_QuadMarkLit>( "PS_QuadMarkLit.hlsl" )  );
+    Shaders.push_back( ShaderInfo::make<PShaderID::PS_AlphaRim>( "PS_AlphaRim.hlsl" )  );
 
 
     Shaders.push_back( ShaderInfo::make<PShaderID::PS_Water>( "PS_Water.hlsl" )

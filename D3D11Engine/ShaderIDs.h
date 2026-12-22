@@ -67,6 +67,7 @@ enum class PShaderID : size_t {
     PS_World,
     PS_World_NoMV,
     PS_QuadMarkLit,
+    PS_AlphaRim,
     PS_QuadMarkLitFP,
     PS_Water,
     PS_ParticleDistortion,

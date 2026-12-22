@@ -7021,6 +7021,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Display", "WindQuality", to_string_locale_independent( s.WindQuality ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "WindStrength", to_string_locale_independent( s.GlobalWindStrength ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "WaterWaves", to_string_locale_independent( (int)s.WaterWaves ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "SoftAlphaEdges", to_string_locale_independent( s.SoftAlphaEdges ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "ObjectMaterialWaves", to_string_locale_independent( s.ObjectMaterialWaves ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "WaterSimulation", to_string_locale_independent( (int)s.WaterSimulation ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "WaterTessellation", to_string_locale_independent( s.WaterTessellation ? TRUE : FALSE ).c_str(), ini.c_str() );
@@ -7429,6 +7430,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
             ? GothicRendererSettings::WATER_WAVES_D3D11 : ds.WaterWaves;
         s.WaterWaves = static_cast<GothicRendererSettings::E_WaterWaves>( std::clamp<INT>( GetPrivateProfileIntA( "Display", "WaterWaves", legacyWaterWaves, ini.c_str() ),
             GothicRendererSettings::WATER_WAVES_OFF, GothicRendererSettings::WATER_WAVES_D3D11 ) );
+        s.SoftAlphaEdges = GetPrivateProfileBoolA( "Display", "SoftAlphaEdges", ds.SoftAlphaEdges, ini );
         s.ObjectMaterialWaves = GetPrivateProfileBoolA( "Display", "ObjectMaterialWaves", ds.ObjectMaterialWaves, ini );
         s.WaterSimulation = static_cast<GothicRendererSettings::E_WaterSimulation>( std::clamp<INT>( GetPrivateProfileIntA( "Display", "WaterSimulation", ds.WaterSimulation, ini.c_str() ),
             GothicRendererSettings::WATER_SIM_OFF, GothicRendererSettings::WATER_SIM_HIGH ) );

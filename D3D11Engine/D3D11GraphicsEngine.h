@@ -258,6 +258,9 @@ public:
     void DrawTransparencyQueue();
 
     void DrawWorldTransparencyRun( std::span<const TransparentItem> items, EWorldTransparencyVariant variant );
+    /** Blends the sub-cutoff texels of the alpha-tested world and VOB draws over the fogged scene (SoftAlphaEdges). */
+    void DrawAlphaRims();
+
     void DrawAlphaVobRun( std::span<const TransparentItem> items );
     void DrawGhostRun( std::span<const TransparentItem> items );
     void DrawDecalRun( std::span<const TransparentItem> items );
@@ -783,6 +786,7 @@ private:
         // Cluster-granularity ranges over the main-view frustum (see GothicAPI::CollectVisibleMeshRanges),
         // reused by both the Z-prepass and lit-geometry DrawWorldMesh calls each frame.
         std::vector<MeshDrawRange> visibleMeshRanges;
+        std::vector<MeshDrawRange> alphaTestedWorldRanges;   ///< the lit pass' alpha-tested draws, repeated by DrawAlphaRims
         std::vector<D3D11_DRAW_INDEXED_INSTANCED_INDIRECT_ARGS> drawIndirectArgs;
         std::vector<CachedWorldMeshDraw> sortedDepthWorldMeshes;
         D3D11IndirectBuffer*           MainWorldIndirectArgsBuffer = nullptr;
@@ -799,6 +803,7 @@ private:
 
         void Reset() {
             worldMeshBuilt      = false;
+            alphaTestedWorldRanges.clear();
             vobInstancesUploaded = false;
             vobWindMetadataPrepared = false;
             nodeAttachmentInstancesUploaded = false;

@@ -4568,6 +4568,14 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
         };
     });
 
+    if ( rendererState.RendererSettings.SoftAlphaEdges && !MSAADepthStencilBuffer ) {   // MSAA covers the edges itself
+        graph.AddPass( RG_PASS_NAME("Alpha Rims"), [&]( RGBuilder& builder, RenderPass& pass ) {
+            builder.Read( backBufferHandle );
+            builder.Write( backBufferHandle );
+            pass.m_executeCallback = [this]( const RenderGraph& ) { DrawAlphaRims(); };
+        });
+    }
+
     graph.AddPass( RG_PASS_NAME("Draw ParticlesSimple"), [&]( RGBuilder& builder, RenderPass& pass ) {
         auto size = GetResolution();
 
@@ -5785,6 +5793,13 @@ XRESULT D3D11GraphicsEngine::DrawWorldMesh( bool noTextures ) {
     MaterialInfo defInfo = {};
     auto materialInfoBuffer = ActivePS->GetInputIndex("MI_MaterialInfo");
     ActivePS->UpdateBuffer(materialInfoBuffer, &defInfo.buffer, sizeof(defInfo.buffer));
+
+    m_FrameGeometryCache.alphaTestedWorldRanges.clear();
+    if ( Engine::GAPI->GetRendererState().RendererSettings.SoftAlphaEdges ) {
+        for ( const WorldMeshDrawEntry& mesh : meshList ) {
+            if ( mesh.AlphaLevel > 0 ) m_FrameGeometryCache.alphaTestedWorldRanges.push_back( mesh.Range );
+        }
+    }
 
     // Now draw the actual pixels
     zCTexture* bound = nullptr;
@@ -7897,6 +7912,119 @@ void D3D11GraphicsEngine::PrepareAlphaMeshWindMetadata()
     }
 
     m_AlphaMeshWindMetadataValid = useWindMetadata;
+}
+
+void D3D11GraphicsEngine::DrawAlphaRims() {
+    const FrameGeometryCache& cache = m_FrameGeometryCache;
+    const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+    const bool drawWorld = settings.DrawWorldMesh > 2 && !cache.alphaTestedWorldRanges.empty();
+    const bool drawVobs = settings.DrawVOBs && cache.vobInstancesUploaded && cache.MainVobInstancingBuffer && !cache.sortedInstancedMeshes.empty();
+    if ( !drawWorld && !drawVobs ) return;
+
+    TracyD3D11ZoneCGX( "D3D11GraphicsEngine::Alpha Rims" );
+    auto _scope = RecordGraphicsEvent( GE_NAME( "Alpha Rims" ) );
+
+    SetDefaultStates();
+
+    // The rims take the finished colour of the solid pixel next to them: scratch copy as in DrawWaterSurfaces
+    TextureHandle pooledScene;
+    RenderToTextureBuffer* sceneCopy = GetHDRBackBufferSwap();
+    if ( !sceneCopy ) {
+        pooledScene = PfxRenderer->GetTempBuffer();
+        sceneCopy = pooledScene.get();
+    }
+    GetContext()->OMSetRenderTargets( 0, nullptr, nullptr );
+    GetContext()->CopyResource( sceneCopy->GetTexture().Get(), HDRBackBuffer->GetTexture().Get() );
+    ID3D11ShaderResourceView* const sceneAndDepth[2] = { sceneCopy->GetShaderResView().Get(), AcquireDepthReadSRV() };
+    GetContext()->OMSetRenderTargets( 1, HDRBackBuffer->GetRenderTargetView().GetAddressOf(), GetDepthReadOnlyDSV() );
+    SetViewport( ViewportInfo( 0, 0, GetResolution() ) );
+
+    auto& state = Engine::GAPI->GetRendererState();
+    state.BlendState.SetAlphaBlending();
+    state.BlendState.SetDirty();
+    state.DepthState.DepthWriteEnabled = false;
+    state.DepthState.SetDirty();
+    UpdateRenderStates();
+
+    Engine::GAPI->SetViewTransformXM( Engine::GAPI->GetViewMatrixXM() );
+    Engine::GAPI->ResetWorldTransform();
+    D3D11PipelineStateCache::SetPrimitiveTopology( GetContext().Get(), D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+    SetActivePixelShader( PShaderID::PS_AlphaRim );
+    ActivePS->UpdateBuffer( "FFPipelineConstantBuffer", &state.GraphicsState, sizeof( state.GraphicsState ) );
+    GetContext()->PSSetShaderResources( 1, 2, sceneAndDepth );
+
+    zCTexture* bound = nullptr;
+    auto bindTexture = [&]( zCTexture* tex ) {
+        if ( tex == bound ) return true;
+        if ( !tex || tex->CacheIn( 0.6f ) != zRES_CACHED_IN || !tex->GetSurface() ) return false;   // drawn solid black meanwhile
+        tex->GetSurface()->GetEngineTexture()->BindToPixelShader( 0 );
+        bound = tex;
+        return true;
+    };
+
+    if ( drawWorld ) {
+        SetActiveVertexShader( VShaderID::VS_ExPacked );
+        SetupVS_ExMeshDrawCall();
+        SetupVS_ExConstantBuffer();
+        const XMMATRIX identityMatrix = XMMatrixIdentity();
+        ActiveVS->UpdateBuffer( "Matrices_PerInstances", &identityMatrix, sizeof( identityMatrix ) );
+        BindWrappedWorldMeshPacked( Engine::GAPI->GetWrappedWorldMesh() );
+        for ( const MeshDrawRange& range : cache.alphaTestedWorldRanges ) {
+            if ( !bindTexture( range.Key.Material->GetAniTexture() ) ) continue;
+            BindMaterialFx( range.Key.Material );
+            DrawVertexBufferIndexedUINT( nullptr, nullptr, range.IndexCount, range.Mesh->BaseIndexLocation + range.IndexOffset );
+        }
+        BindMaterialFx( nullptr );
+    }
+
+    if ( drawVobs ) {
+        SetActiveVertexShader( VShaderID::VS_ExInstancedObj );
+        SetupVS_ExMeshDrawCall();
+        SetupVS_ExConstantBuffer();
+
+        // The opaque pass' wind, still in WindMetadataBuffer: the rims must land on the same swayed positions
+        const bool useWindMetadata = cache.vobWindMetadataPrepared && !cache.vobWindMetadata.empty() && WindMetadataBuffer
+            && ActiveVS->GetInputIndex( "WindMetaData" ) != -1;
+        if ( useWindMetadata ) {
+            ActiveVS->BindResource( "WindMetaData", WindMetadataBuffer->GetShaderResourceView().Get() );
+        }
+        ConstantBufferSlot windBuffer = INVALID_SHADER_CB_SLOT;
+        if ( settings.WindQuality > 0 || settings.HeroAffectsObjects ) {
+            windBuffer = ActiveVS->GetInputIndex( "WindParams" );
+        }
+        if ( windBuffer != INVALID_SHADER_CB_SLOT ) {
+            BindDynamicCBToVertexShader( windBuffer, AllocateDynamicCB( &g_windBuffer ) );
+        }
+
+        const MeshVisualInfo* lastWindVisual = nullptr;
+        for ( const auto& item : cache.sortedInstancedMeshes ) {
+            zCMaterial* const material = item.Mesh.Material;
+            if ( !material || !item.MeshEntry || item.VisualIndex >= cache.vobVisuals.size() ) continue;
+            const int alphaFunc = material->GetAlphaFunc();
+            if ( alphaFunc == zMAT_ALPHA_FUNC_BLEND || alphaFunc == zMAT_ALPHA_FUNC_ADD ) continue;
+            zCTexture* const tex = material->GetAniTexture();
+            if ( !tex || !( tex->HasAlphaChannel() || material->HasAlphaTest() ) || !bindTexture( tex ) ) continue;
+
+            const auto& visual = cache.vobVisuals[item.VisualIndex];
+            if ( !useWindMetadata && windBuffer != INVALID_SHADER_CB_SLOT && lastWindVisual != visual.Visual ) {
+                lastWindVisual = visual.Visual;
+                g_windBuffer.minHeight = visual.Visual->BBox.Min.y;
+                g_windBuffer.maxHeight = visual.Visual->BBox.Max.y;
+                BindDynamicCBToVertexShader( windBuffer, AllocateDynamicCB( &g_windBuffer ) );
+            }
+            BindMaterialFx( material, true );
+            DrawInstanced( item.MeshEntry->GetMeshVertexBuffer(), item.MeshEntry->GetMeshIndexBuffer(), item.MeshEntry->Indices.size(),
+                cache.MainVobInstancingBuffer, VobInstanceUploadStride(), visual.Instances.size(), sizeof( ExVertexStruct ),
+                visual.StartInstanceNum, 0, cache.MainVobInstancingBufferOffset );
+        }
+        BindMaterialFx( nullptr );
+        if ( useWindMetadata ) UnbindWindMetadata();
+    }
+
+    // The next passes expect the writable depth buffer
+    GetContext()->PSSetShaderResources( 0, 4, s_nullSRVs );
+    GetContext()->OMSetRenderTargets( 1, HDRBackBuffer->GetRenderTargetView().GetAddressOf(), DepthStencilBuffer->GetDepthStencilView().Get() );
+    SetDefaultStates();
 }
 
 /** One run of alpha-blended VOB instances. Items are per instance; consecutive items of the same

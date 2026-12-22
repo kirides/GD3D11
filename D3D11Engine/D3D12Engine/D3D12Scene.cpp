@@ -3394,6 +3394,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	FlushSceneIfGpuCaughtUp();
 
 	// The queue collected above draws after the fog pass; these fog themselves.
+	DrawAlphaRims();
 	
     // Billboarded PFX, depth-tested but not depth-writing. Not queue content yet, same as D3D11.
 	{
@@ -5936,6 +5937,76 @@ XRESULT D3D12GraphicsEngine::DrawVobsInstanced() {
 
     rs.RendererInfo.FrameDrawnTriangles += m_VobDrawnTriangles;
     return XR_SUCCESS;
+}
+
+
+void D3D12GraphicsEngine::DrawAlphaRims() {
+    // The same alpha-tested commands as the lit passes, blended over the finished, fogged scene (include/AlphaRim.hlsl).
+    const GothicRendererState& rs = Engine::GAPI->GetRendererState();
+    const D3D12PipelineState::WorldPipeline& wp = m_Pipelines.World;
+    if ( !rs.RendererSettings.SoftAlphaEdges || !m_FrameOpen || !wp.RootSig || !m_DepthBuffer ) return;
+    if ( m_FogZoneSubView ) return;   // its composite dimmed the scene per depth, which the rims cannot follow
+
+    DX_ZONE( m_CmdList.Get(), "Alpha rims" );
+    TracyD3D12ZoneCGX( m_CmdList.Get(), "Alpha rims" );
+    const D3D12GpuTimerScope timer( m_GpuTimers.get(), m_CmdList, "alpha rims" );
+
+    // Same derivation as DrawWorldMesh / DrawVobsInstanced
+    Engine::GAPI->SetViewTransformXM( Engine::GAPI->GetViewMatrixXM() );
+    Engine::GAPI->ResetWorldTransform();
+    const XMFLOAT4X4& viewM = rs.TransformState.TransformView;
+    XMFLOAT4X4 viewProj;
+    XMStoreFloat4x4( &viewProj, XMMatrixMultiply( XMLoadFloat4x4( &Engine::GAPI->GetProjectionMatrix() ), XMLoadFloat4x4( &viewM ) ) );
+
+    const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>(m_Resolution.x), static_cast<float>(m_Resolution.y), 0.0f, 1.0f };
+    const D3D12_RECT     sc = { 0, 0, m_Resolution.x, m_Resolution.y };
+    m_CmdList->RSSetViewports( 1, &vp );
+    m_CmdList->RSSetScissorRects( 1, &sc );
+    BindWorldFrameRootState( viewProj );
+    m_CmdList->SetGraphicsRoot32BitConstant( 6, m_TransparencyFrameIndex != UINT_MAX ? m_TransparencyFrameIndex + 1 : 0u, 0 );   // b8: self-fog
+
+    MeshInfo* wm = Engine::GAPI->GetWrappedWorldMesh();
+    Rhi::PipelineState* const worldPso = m_WorldTessActive ? wp.TessRimPSOStream.Get() : wp.RimPSOStream.Get();
+    if ( worldPso && WorldCmdStreamAllowed() && wm && wm->GetMeshVertexBuffer() && wm->GetMeshIndexBuffer() ) {
+        D3D12VertexBuffer* vb = D3D12VertexBuffer::From( wm->GetMeshVertexBuffer() );
+        D3D12VertexBuffer* ib = D3D12VertexBuffer::From( wm->GetMeshIndexBuffer() );
+        if ( vb->GetResource() && ib->GetResource() ) {
+            const WorldTessScope tessScope( m_CmdList, m_WorldTessActive );
+            const D3D12_VERTEX_BUFFER_VIEW vbv = { vb->GetGpuVirtualAddress(), vb->GetSizeInBytes(), sizeof( ExVertexStructGPU ) };
+            const D3D12_INDEX_BUFFER_VIEW  ibv = { ib->GetGpuVirtualAddress(), ib->GetSizeInBytes(), DXGI_FORMAT_R32_UINT };
+            m_CmdList->SetPipelineState( worldPso );
+            m_CmdList->IASetVertexBuffers( 0, 1, &vbv );
+            m_CmdList->IASetIndexBuffer( &ibv );
+            m_CmdList->IASetPrimitiveTopology( m_WorldTessActive ? D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+            if ( m_GpuWorldActive ) {
+                for ( const UINT view : { D3D12GpuWorld::kViewMain, D3D12GpuWorld::kViewMainLate } ) {
+                    if ( !m_GpuWorld->Drawable( view ) || ( view == D3D12GpuWorld::kViewMainLate && !m_GpuWorldTwoPhase ) ) continue;
+                    m_GpuWorld->BindCommandStream( m_CmdList, view );
+                    m_GpuWorld->DrawStream( m_CmdList, view, true );
+                }
+            } else if ( m_WorldDrawCount > m_WorldOpaqueDrawCount ) {
+                Rhi::Resource* const args = m_WorldDrawArgs[m_FrameIndex].Get();
+                BindWorldCmdStream( m_CmdList, args );
+                DrawWorldCmds( m_CmdList, args, m_WorldOpaqueDrawCount, m_WorldDrawCount - m_WorldOpaqueDrawCount );
+            }
+        }
+    }
+
+    Rhi::Resource* const drawArgs = GetVobDrawArgsBuffer();
+    if ( !rs.RendererSettings.DrawVOBs || !m_VertexPullWorld || !wp.VobRimPSOStream || !m_VobDrawOnlyCmdSig ) return;
+    m_CmdList->SetPipelineState( wp.VobRimPSOStream.Get() );
+    m_CmdList->SetGraphicsRoot32BitConstants( 11, 12, &m_WindBuffer, 0 );
+    m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+    if ( !BindVobArena( m_CmdList, GetVobInstanceBufferForDraws(), GetVobInstanceBytesForDraws(), 0, wp.VobPull ) ) return;
+    if ( drawArgs && m_VobDrawCount > m_VobOpaqueDrawCount ) {
+        BindVobCmdStream( drawArgs );
+        m_CmdList->ExecuteIndirect( m_VobDrawOnlyCmdSig.Get(), m_VobDrawCount - m_VobOpaqueDrawCount, drawArgs,
+            offsetof( VobDrawCommand, Draw ) + static_cast<UINT64>( m_VobOpaqueDrawCount ) * sizeof( VobDrawCommand ), nullptr, 0 );
+    }
+    if ( m_GpuSceneActive && m_GpuScene->ArgsDrawable ) {
+        BindVobCmdStream( m_GpuScene->Args() );
+        DrawGpuSceneVobs( true );
+    }
 }
 
 

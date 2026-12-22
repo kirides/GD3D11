@@ -463,6 +463,7 @@ void Registry::RegisterAll( Registry& r ) {
     // Water, tessellation, height maps
     GDX_ENUM( WaterWaves, RS::WATER_WAVES_OFF, RS::WATER_WAVES_D3D11 ).ReloadD3D11( ShaderCategory::Water );
     GDX_BOOL( ObjectMaterialWaves );
+    GDX_BOOL( SoftAlphaEdges );
     GDX_ENUM( WaterSimulation, RS::WATER_SIM_OFF, RS::WATER_SIM_HIGH );
     GDX_BOOL( WaterTessellation );
     GDX_INT( WaterTessellationMaxFactor ).Range( 4, 64 );

@@ -8,7 +8,9 @@
 #define WORLD_CMD_FULL
 #endif
 #define WORLD_FIELDS_WIND( F, S ) F( S, float4, QmWorldRow0 ) F( S, float4, QmWorldRow1 ) F( S, float4, QmWorldRow2 )   // QuadMarkCB
+#define WORLD_FIELDS_SCENEADD( F, S ) F( S, uint, AlphaRimFrame )   // PSAlphaRim: TransparencyFrameData CBV index + 1, 0 = none
 #include "include/RootLayout_World.hlsli"
+WORLD_CBUFFER( SCENEADD, AlphaRimCB )
 WORLD_CBUFFER( VIEWPROJ, WorldCB )
 WORLD_CBUFFER( FOG, FogCB )
 #include "include/ForwardPlusTypes.hlsl"
@@ -86,6 +88,7 @@ float4 DecodeTangent( float4 packed )
 #include "include/Wetness.hlsl"
 #include "include/MaterialFetch.hlsl"   // VIS_MATERIAL_LOOP: the resolves fetch a material's textures in one loop
 #include "include/MaterialLayer.hlsl"   // layered materials (Materials\<name>.json): blend layer by mask
+#include "include/AlphaRim.hlsl"
 #include "include/WorldTessCB.hlsl"
 #include "include/MaterialMaps.hlsl"
 #include "include/HeightShading.hlsl"
@@ -265,7 +268,7 @@ float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest, bool feedback = true )
     float4 t = difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy );
 #endif
     if ( feedback ) MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );
-    if ( alphaTest ) clip( t.a - 0.5 );       // fixed alpha-test cutout (opaque textures have a==1 -> kept)
+    if ( alphaTest ) CutoutClip( t.a );       // fixed alpha-test cutout (opaque textures have a==1 -> kept)
     const HeightCtx hc = HeightBegin( heightSlot, i.uv, g, geomN, i.wtan, i.pom.x, i.fogDist );
     if ( MatNormalIndex != 0xffffffff )       // bindless normal map (BC5/BC1, Z reconstructed) if this material has one
     {
@@ -508,6 +511,20 @@ struct VST_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; float4 col : 
 
 #include "include/TransparencyFog.hlsl"
 #include "include/TransparentReflection.hlsl"
+
+// The soft rim of the alpha-tested run (include/AlphaRim.hlsl), blended after the fog pass, so it fogs itself.
+[earlydepthstencil]
+float4 PSAlphaRim( VS_OUT i ) : SV_TARGET
+{
+    WORLD_CMD_PS_LOAD( i );
+    g_AlphaRim = true;
+    const float4 c = ShadeWorld( i, WorldQuadGrad( i ), true, false );
+    const float a = AlphaRimOpacity( c.a );
+    float matched;
+    const float4 mist = TransparencyMist( AlphaRimFrame - 1u, i.clip.xy, i.clip.z, matched );
+    const float3 fogged = FinishTransparentColor( AlphaRimFrame - 1u, TF_MODE_BLEND, i.clip.xy, i.wpos, c.rgb, c.rgb, a );
+    return float4( fogged * ( 1.0 - mist.a ) + mist.rgb, a * matched );
+}
 
 // Shares VS_IN + the world input layout with VSMain; NORMAL is simply not read. This ONE blob feeds both
 // the blended color PSO and the depth-fill PSO that follows it — same rule as the water Z-prepass: a

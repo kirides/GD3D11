@@ -943,6 +943,9 @@ void RenderEffectsTab( GothicRendererSettings& settings, ShaderCategory& shaders
     }
 #endif //BUILD_GOTHIC_2_6_fix
 
+    CheckRow( "Soft Foliage Edges", &settings.SoftAlphaEdges,
+        "Leaves, twigs and other cut-out textures fade out at their edges instead of ending in hard pixels.", "SoftAlphaEdges" );
+
     if ( IsD3D12() ) {
         CheckRow( "Backlit Vegetation", &settings.BacklitVegetation,
             "Sun and moonlight shine through leaves and thin plants when they are between you and the light.",

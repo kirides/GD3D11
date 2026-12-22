@@ -70,6 +70,7 @@ SamplerState smpAoClamp : register(s1);
 #include "include/MaterialFetch.hlsl"   // VIS_MATERIAL_LOOP: the resolves fetch a material's textures in one loop
 #include "include/MetalReflection.hlsl"
 #include "include/MaterialLayer.hlsl"   // layered materials (Materials\<name>.json): blend layer by mask
+#include "include/AlphaRim.hlsl"
 
 // Shared by VSMain and VSDepth so the depth prepass writes EXACTLY the bit-for-bit same swayed position as the
 // color pass — any divergence here would make the reversed-Z GREATER_EQUAL depth test discard swaying geometry
@@ -329,7 +330,7 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
 #endif
     MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );
 #ifndef SHADE_VOB_NO_CLIP
-    clip( t.a - 0.5 );
+    CutoutClip( t.a );
 #endif
     float3 N = normalize( i.wnrm );
     float3 geomN = N;
@@ -404,6 +405,20 @@ float4 PSMainBindless( VS_OUT i ) : SV_TARGET
 {
     VOB_CMD_LIT_PS_LOAD( i );
     return ShadeVob( i, VobQuadGrad( i ) );
+}
+
+// The soft rim of the alpha-tested run (include/AlphaRim.hlsl), blended after the fog pass, so it fogs itself.
+[earlydepthstencil]
+float4 PSAlphaRimBindless( VS_OUT i ) : SV_TARGET
+{
+    VOB_CMD_LIT_PS_LOAD( i );
+    g_AlphaRim = true;
+    const float3 rgb = ShadeVob( i, VobQuadGrad( i ) ).rgb;
+    const float a = AlphaRimOpacity( g_CutoutAlpha );
+    float matched;
+    const float4 mist = TransparencyMist( TransparencyFrameAdd - 1u, i.clip.xy, i.clip.z, matched );
+    const float3 fogged = FinishTransparentColor( TransparencyFrameAdd - 1u, TF_MODE_BLEND, i.clip.xy, i.wpos, rgb, rgb, a );
+    return float4( fogged * ( 1.0 - mist.a ) + mist.rgb, a * matched );
 }
 
 // --- BLENDED instanced VOBs (cobwebs, hanging cloth, magic sheets) ---

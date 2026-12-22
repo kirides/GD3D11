@@ -71,8 +71,11 @@ namespace {
         float ReflAmbient;
         XMFLOAT3 ReflSunRadiance;
         uint32_t ReflIrradianceIndex;
+        uint32_t MistLayerIndex;
+        uint32_t MistDepthIndex;
+        uint32_t MistPad[2];
     };
-    static_assert( sizeof( TransparencyFrameCB ) == 256, "TransparencyFrameCB must match the HLSL TransparencyFrameData" );
+    static_assert( sizeof( TransparencyFrameCB ) == 272, "TransparencyFrameCB must match the HLSL TransparencyFrameData" );
 
     // The depth buffer is still bound as the DSV from the geometry passes — dropped (color target only)
     // before transitioning it to a shader-resource state. Combined NON_PIXEL|PIXEL because the god-ray mask
@@ -126,7 +129,7 @@ bool D3D12GraphicsEngine::CreateFogConstantBuffers() {
 
     D3D12_RESOURCE_DESC cbDesc = {};
     cbDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    cbDesc.Width = 768;
+    cbDesc.Width = kTransparencyFrameCbOffset + kTransparencyFrameCbSize;
     cbDesc.Height = 1;
     cbDesc.DepthOrArraySize = 1;
     cbDesc.MipLevels = 1;
@@ -160,7 +163,7 @@ bool D3D12GraphicsEngine::CreateFogConstantBuffers() {
         for ( UINT b = 0; b < 3; ++b ) {
             *slots[b] = AllocateSrvSlot();
             if ( *slots[b] == UINT_MAX ) { cbvsReady = false; break; }
-            D3D12_CONSTANT_BUFFER_VIEW_DESC cbv = { m_FogCBGpu[i] + b * 256u, 256u };
+            D3D12_CONSTANT_BUFFER_VIEW_DESC cbv = { m_FogCBGpu[i] + b * 256u, b == 2 ? kTransparencyFrameCbSize : 256u };
             device->CreateConstantBufferView( &cbv, GetSrvCpuHandle( *slots[b] ) );
         }
     }
@@ -317,13 +320,17 @@ void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot ) {
     m_TransparencyFrameIndex = UINT_MAX;
     if ( !m_TransparencyFrameCbvReady || !m_FogCBMapped[m_FrameIndex] ) return;
 
-    static_assert( kTransparencyFrameCbOffset + sizeof( TransparencyFrameCB ) <= 3 * 256u, "transparency frame block overflow" );
+    static_assert( sizeof( TransparencyFrameCB ) <= kTransparencyFrameCbSize, "transparency frame block overflow" );
     TransparencyFrameCB data = {};
     // The gamma-space add measures against what is actually behind: the fogged copy when fog ran.
     data.OpaqueSceneIndex = backdropSlot != UINT_MAX ? backdropSlot : GetOpaqueSceneSrvIndex();
     data.HeightfogIndex = m_FogHeightfogCbvSlot[m_FrameIndex];
     data.AtmosphereIndex = m_FogAtmosphereCbvSlot[m_FrameIndex];
     data.FogActive = m_TransparencyFogActive ? 1u : 0u;
+
+    const bool mist = m_FogZoneLayerSrvSlot != UINT_MAX && m_FogZoneDepthSrvSlot != UINT_MAX;
+    data.MistLayerIndex = mist ? m_FogZoneLayerSrvSlot : UINT_MAX;
+    data.MistDepthIndex = mist ? m_FogZoneDepthSrvSlot : UINT_MAX;
 
     // Particle weather (include/ParticleWeather.hlsl, host side shared with D3D11 in ParticleWeather.h). The rain
     // map is the one the lit passes' wetness reads (same validity test as UploadWetnessConstants); it doubles as the

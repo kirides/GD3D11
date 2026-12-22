@@ -442,6 +442,7 @@ private:
     bool UploadVobs(const std::vector<RenderBucket>& vobs, std::vector<FrameVobUpload>& uploads, UINT ringSlot);
     void DrawVobDepthPrepass();       // lay down instanced VOB depth (alpha-clipped) into the Forward+ prepass
     XRESULT DrawVobsInstanced();      // collect visible VOBs + draw each visual instanced (textured)
+    void DrawAlphaRims();             // SoftAlphaEdges: blends the below-cutoff texels of the alpha-tested world and VOB runs
     // Set a lit draw's per-material bindless normal/ORM indices (b6 root consts). matRootParam = 10 (world/VOB
     // root sig) or 12 (skeletal). Call once per material change, right after binding its diffuse SRV.
     void BindMaterialMaps( class zCTexture* tex, UINT matRootParam, const MaterialInfo* info = nullptr );
@@ -2223,8 +2224,9 @@ private:
     // blocks — [0,256) the HeightfogConstantBuffer (b0), [256,512) the AtmosphereConstantBuffer (b1). Both
     // are filled once per frame in RenderFogAndGodRays from the exact same GAPI/GSky values D3D11 uses.
     static constexpr UINT kFogAtmosphereCbOffset = 256;
-    // [512,768): TransparencyFrameData (include/TransparencyFog.hlsl), refilled by PrepareTransparencyFrame.
+    // [512,1024): TransparencyFrameData (include/TransparencyFog.hlsl), refilled by PrepareTransparencyFrame.
     static constexpr UINT kTransparencyFrameCbOffset = 512;
+    static constexpr UINT kTransparencyFrameCbSize = 512;
     Microsoft::WRL::ComPtr<Rhi::Resource>      m_FogCB[kBackBufferMax];
     uint8_t* m_FogCBMapped[kBackBufferMax] = {};
     D3D12_GPU_VIRTUAL_ADDRESS m_FogCBGpu[kBackBufferMax] = {};
@@ -2270,6 +2272,7 @@ private:
     // This frame's half-resolution layer (arena textures), UINT_MAX while no zone is drawn
     UINT m_FogZoneLayerSrvSlot = UINT_MAX;
     UINT m_FogZoneDepthSrvSlot = UINT_MAX;
+    bool m_FogZoneSubView = false;           // the camera is inside a _SUB zone: the composite dims the view out
     bool m_FogZoneCompositeActive = false;   // mist layer drawn, or the camera is inside a _SUB zone
     bool CreateFogZoneConstantBuffers();
     void UploadFogSubConstants();            // the _SUB zone block of the shadow CB; every frame, from UploadWetnessConstants

@@ -234,8 +234,24 @@ void D3D12PipelineState::CreateWorldTessStreamPso( Rhi::GraphicsPipelineStateDes
     }
 }
 
+// Blend state of the soft-rim PSOs: colour only, the scene alpha keeps the GI bounce weight of the surface behind.
+static void SetAlphaRimState( Rhi::GraphicsPipelineStateDesc& pso ) {
+    D3D12_RENDER_TARGET_BLEND_DESC& rt = pso.BlendState.RenderTarget[0];
+    rt.BlendEnable = TRUE;
+    rt.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+    rt.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    rt.BlendOp = D3D12_BLEND_OP_ADD;
+    rt.SrcBlendAlpha = D3D12_BLEND_ZERO;
+    rt.DestBlendAlpha = D3D12_BLEND_ONE;
+    rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+    pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+}
+
 void D3D12PipelineState::FailWorldTess( const char* what ) {
     Logging::Wrn( "D3D12: world tessellation unavailable ({}); the world stays flat.", what );
+    World.TessRimPSOStream.Reset();
     World.TessPSOStream.Reset();
     World.TessOpaquePSOStream.Reset();
     World.TessDepthPrepassPSOStream.Reset();
@@ -464,6 +480,8 @@ bool D3D12PipelineState::CreateWorld() {
     // WORLD_CMD_STREAM twins of the lit pass (the GPU world draws them through the draw-only signature).
     World.PSOStream.Reset();
     World.OpaquePSOStream.Reset();
+    World.RimPSOStream.Reset();
+    World.TessRimPSOStream.Reset();
     if ( World.PSO && CompileWorldStream( "VSMain", Shadermodel_VS, false, World.StreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, false, "World.hlsl" )
         && CompileWorldStream( "PSMain", Shadermodel_PS, false, World.StreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl" ) ) {
         Rhi::GraphicsPipelineStateDesc lit = pso;
@@ -472,6 +490,10 @@ bool D3D12PipelineState::CreateWorld() {
         if ( World.OpaquePSO && CompileWorldStream( "PSMainOpaque", Shadermodel_PS, false, World.StreamLitOpaquePsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl" ) ) {
             lit.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
             CreateWorldStreamTwin( lit, World.StreamLitVsBlob.Get(), World.StreamLitOpaquePsBlob.Get(), World.OpaquePSOStream.ReleaseAndGetAddressOf(), "world opaque" );
+        }
+        if ( CompileWorldStream( "PSAlphaRim", Shadermodel_PS, false, World.StreamRimPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl" ) ) {
+            SetAlphaRimState( lit );
+            CreateWorldStreamTwin( lit, World.StreamLitVsBlob.Get(), World.StreamRimPsBlob.Get(), World.RimPSOStream.ReleaseAndGetAddressOf(), "world alpha rim" );
         }
     }
 
@@ -509,6 +531,12 @@ bool D3D12PipelineState::CreateWorld() {
                 pso.PS = { World.StreamLitOpaquePsBlob->GetBufferPointer(), World.StreamLitOpaquePsBlob->GetBufferSize() };
                 pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
                 CreateWorldTessStreamPso( pso, World.StreamTessDsBlob.Get(), World.TessOpaquePSOStream.ReleaseAndGetAddressOf(), "world opaque" );
+            }
+            if ( World.StreamRimPsBlob ) {
+                Rhi::GraphicsPipelineStateDesc rim = pso;
+                rim.PS = { World.StreamRimPsBlob->GetBufferPointer(), World.StreamRimPsBlob->GetBufferSize() };
+                SetAlphaRimState( rim );
+                CreateWorldTessStreamPso( rim, World.StreamTessDsBlob.Get(), World.TessRimPSOStream.ReleaseAndGetAddressOf(), "world alpha rim" );
             }
         } else {
             World.StreamTessVsBlob.Reset();
@@ -1603,10 +1631,16 @@ bool D3D12PipelineState::CreateVob() {
     }
     // VOB_CMD_STREAM twins of the lit VOB and attachment PSOs: the material comes from the command stream.
     World.VobIndirectPSOStream.Reset();
+    World.VobRimPSOStream.Reset();
     World.VobAttachPSOStream.Reset();
     if ( CompileWorldStream( "PSMainBindless", Shadermodel_PS, false, World.VobStreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true ) ) {
         if ( CompileWorldStream( "VSMain", Shadermodel_VS, false, World.VobStreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) )
             CreateWorldStreamTwin( pso, World.VobStreamLitVsBlob.Get(), World.VobStreamLitPsBlob.Get(), World.VobIndirectPSOStream.ReleaseAndGetAddressOf(), "VOB lit", true );
+        if ( World.VobStreamLitVsBlob && CompileWorldStream( "PSAlphaRimBindless", Shadermodel_PS, false, World.VobStreamRimPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true ) ) {
+            Rhi::GraphicsPipelineStateDesc rim = pso;
+            SetAlphaRimState( rim );
+            CreateWorldStreamTwin( rim, World.VobStreamLitVsBlob.Get(), World.VobStreamRimPsBlob.Get(), World.VobRimPSOStream.ReleaseAndGetAddressOf(), "VOB alpha rim", true );
+        }
         if ( CompileWorldStream( "VSMainAttach", Shadermodel_VS, false, World.VobStreamAttachLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) )
             CreateWorldStreamTwin( pso, World.VobStreamAttachLitVsBlob.Get(), World.VobStreamLitPsBlob.Get(), World.VobAttachPSOStream.ReleaseAndGetAddressOf(), "VOB attachment lit", true );
     }
