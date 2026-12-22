@@ -164,7 +164,8 @@ class Game:
             sys.exit(f'{self.root} has no {INSTANCE_MARKER}: not an instance folder from tools/make_instance_folder.ps1. The game '
                      f'writes Gothic.ini, paths.d, logs and settings there. Point {env} at an instance, or pass '
                      f'--allow-real-install (GOTHIC_AUTO_ALLOW_REAL_INSTALL=1) to run in a real install anyway.')
-        self.exe = self.system / ('Gothic2.exe' if game == 'g2' else 'Gothic.exe')
+        # Gothic 1's Gothic.exe is the packed retail exe, which only starts GothicStarter and exits
+        self.exe = self.system / ('Gothic2.exe' if game == 'g2' else 'GothicMod.exe')
         self.ini = self.system / 'GD3D11' / 'UserSettings.ini'
         self.gothic_ini = self.system / 'Gothic.ini'  # Gothic writes it on exit; the automation's muted sound must not stick
         self.sound = sound
