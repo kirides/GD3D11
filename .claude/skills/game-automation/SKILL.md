@@ -55,11 +55,16 @@ python tools/gothic_auto.py sweep --api D3D12 --set-each "Shadows.EnableShadows=
 | `freecam:on|off`, `freecam_pos:x,y,z[,yaw,pitch]`, `freecam_lookat:x,y,z[,dist]` or `NAME[,dist]`, `camget` | Gothic's free camera; units are cm, yaw 0 = +Z, pitch > 0 looks down |
 | `set:Sec.Key=V[,...]`, `setfast:...`, `reset`, `reload` | live settings (with/without shader reload), back to launch settings, reload shaders only |
 | `state`, `pick:N`, `dlgkey:NAME` | game state line; choose dialog option N; keys into the dialog list |
+| `console:TEXT` | a line for Gothic's marvin console (F2), e.g. `console:insert PC_Itemfeller`, `console:set time 12 0`; prints the console's answer. Without TEXT it writes all commands to `console.txt` |
+| `npcfocus[:NAME]`, `takeover[:NAME]` | show or set the hero's focused NPC; marvin's O key: the focused NPC (or the nearest one called NAME) becomes the hero, `takeover:PC_HERO` goes back |
 | `quit` | end the run |
 
 - `set:` writes a separate `GD3D11\auto_settings.ini` that the DLL loads over the live settings; the real ini is never
   touched and the game never saves. Key names are the ini ones (`GothicAPI.cpp` Load/SaveMenuSettings). The
   "Reloading shaders..." text stays a few seconds: wait before a `shot`.
+- `console:` needs no marvin mode and answers `ERR` only for a command Gothic doesn't know; read the text for the rest
+  (`'X' not found.`). `edit focus|abilities|species|combat|ai` open a second console that takes the next lines
+  (`console:VAR = VALUE`) until `console:close`. `save game`/`load game` use slot 0: test copies only.
 - After a teleport the tool waits 2.5 s for streaming. With `freecam_lookat` + `dist` the camera flies along its line of
   sight and can end up inside a wall; pick another approach with `freecam_pos`. `tp:` the hero near the target first
   so the area is simulated and streamed in.

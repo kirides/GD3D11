@@ -207,7 +207,24 @@ struct GothicMemoryLocations {
         static const unsigned int WriteSavegame = 0x006C5250; // void __thiscall (int slot, int saveGlobals)
     };
 
+    struct zCConsole {
+        static const unsigned int Global = 0x00AB3860;       // zCConsole zcon, the marvin console (F2)
+        static const unsigned int Current = 0x00AB3944;      // static zCConsole* cur_console: the open one that takes the keys
+        static const unsigned int GameInitDone = 0x00AB0894; // int game_con: the first F2 has registered the game's commands
+        static const unsigned int GameInit = 0x006D01F0;     // void __cdecl Game_InitConsole()
+        static const unsigned int Evaluate = 0x00784860;     // int __thiscall (const zSTRING& upper-case command line)
+        static const unsigned int Update = 0x007838E0;
+        static const unsigned int Hide = 0x007836B0;
+        static const unsigned int IsVisible = 0x00783890;
+        static const unsigned int Offset_Id = 0x04;      // zSTRING, title of an edit console
+        static const unsigned int Offset_LastResult = 0x2C; // zSTRING
+        static const unsigned int Offset_HasVars = 0x6C;
+        static const unsigned int Offset_FirstEntry = 0x80; // zCConDat*
+    };
+
     struct oCNPC {
+        static const unsigned int SetAsPlayer = 0x007426A0;  // void __thiscall (), what marvin mode's O key calls
+        static const unsigned int SetFocusVob = 0x00732B60;  // void __thiscall (zCVob*)
         static const unsigned int Offset_focus_vob = 0x9ac;
         static const unsigned int BeamTo = 0x00736EE0; // int __thiscall (const zSTRING& waypoint/freepoint/vob name)
         static const unsigned int ResetPos = 0x006824D0;

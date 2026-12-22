@@ -545,6 +545,137 @@ namespace AutomationInput {
         }
 #endif
 
+#ifdef AUTOMATION_HAS_BEAM
+        // ---- Marvin mode: the F2 console and the O key's takeover, called directly (no keys, no testmode) -----------
+        struct ConsoleEntry { zSTRING hint, name; int type; void* adr; int ele; int var; ConsoleEntry* next; };   // zCConDat
+        static_assert( sizeof( ConsoleEntry ) == 0x3C );
+
+        std::string OneLine( std::string s ) {
+            for ( char& c : s ) if ( c == '\n' || c == '\r' ) c = ' ';
+            while ( !s.empty() && s.back() == ' ' ) s.pop_back();
+            return s;
+        }
+
+        std::string ConsoleValue( const ConsoleEntry& e ) {
+            if ( !e.adr ) return {};
+            if ( e.ele > 1 ) return std::format( "({} values)", e.ele );
+            switch ( e.type ) {   // zCON_TYPE_*
+            case 0: return std::to_string( *static_cast<int*>(e.adr) );
+            case 1: return std::format( "{}", *static_cast<float*>(e.adr) );
+            case 2: return static_cast<zSTRING*>(e.adr)->ToChar();
+            case 3: return *static_cast<zSTRING**>(e.adr) ? (*static_cast<zSTRING**>(e.adr))->ToChar() : "";
+            default: return {};
+            }
+        }
+
+        /** "console TEXT": what typing TEXT + Enter does. Like the keys, it goes to an open edit console first
+            ("edit focus" opens one, "VAR = VALUE" sets, "console close" closes it), else to the F2 console.
+            Without TEXT: lists that console's commands or variables to auto_console.txt. */
+        std::string ExecuteConsole( const std::string& arg ) {
+            using Loc = GothicMemoryLocations::zCConsole;
+            if ( !*reinterpret_cast<int*>(Loc::GameInitDone) ) reinterpret_cast<void( __cdecl* )()>(Loc::GameInit)();
+            BYTE* current = *reinterpret_cast<BYTE**>(Loc::Current);
+            BYTE* con = current ? current : reinterpret_cast<BYTE*>(Loc::Global);
+            auto call = [&]( unsigned int fn ) { return reinterpret_cast<int( __fastcall* )( void*, void* )>(fn)( con, nullptr ); };
+            const std::string id = OneLine( reinterpret_cast<zSTRING*>(con + Loc::Offset_Id)->ToChar() );
+            const std::string where = current && !id.empty() ? "[" + id + "] " : "";
+
+            if ( arg.empty() ) {
+                std::string list;
+                int count = 0;
+                for ( auto* e = *reinterpret_cast<ConsoleEntry**>(con + Loc::Offset_FirstEntry); e; e = e->next, ++count ) {
+                    list += std::format( "{} : {}", e->name.ToChar(), e->hint.ToChar() );
+                    if ( e->adr ) list += " = " + ConsoleValue( *e );
+                    list += '\n';
+                }
+                FILE* f = fopen( (g_Dir + "auto_console.txt").c_str(), "wb" );
+                if ( !f ) return "ERR cannot write auto_console.txt";
+                fwrite( list.data(), 1, list.size(), f );
+                fclose( f );
+                return std::format( "OK {}{} entries", where, count );
+            }
+            if ( _stricmp( arg.c_str(), "close" ) == 0 ) {
+                if ( !current ) return "ERR no console open";
+                call( Loc::Hide );
+                return "OK " + where + "closed";
+            }
+
+            std::string line = arg;
+            for ( char& c : line ) if ( c >= 'a' && c <= 'z' ) c -= 'a' - 'A';   // Enter upper-cases the line too
+            reinterpret_cast<int( __fastcall* )( void*, void*, const zSTRING& )>(Loc::Evaluate)( con, nullptr, zSTRING( line.c_str() ) );
+            const std::string msg = OneLine( reinterpret_cast<zSTRING*>(con + Loc::Offset_LastResult)->ToChar() );
+            if ( *reinterpret_cast<int*>(con + Loc::Offset_HasVars) && call( Loc::IsVisible ) ) call( Loc::Update );
+            if ( _strnicmp( msg.c_str(), "unknown command", 15 ) == 0 ) {
+                // Gothic runs these three and still reports them as unknown.
+                const bool ran = line.starts_with( "TOGGLE MUSICCONTROL" ) || line.starts_with( "EDIT ABILITIES" ) || line.starts_with( "TORCH" );
+                return ran ? "OK " + where : "ERR " + where + msg;
+            }
+            return "OK " + where + msg;
+        }
+
+        /** Nearest NPC in the world with that instance name (PC_ITEMFELLER) or display name, never the current hero. */
+        oCNPC* FindNpc( const std::string& name, oCNPC* player ) {
+            oCNPC* best = nullptr;
+            float bestDist = FLT_MAX;
+            const XMFLOAT3 from = player->GetPositionWorld();
+            for ( const SkeletalVobInfo* s : Engine::GAPI->GetNpcSkeletalVobs() ) {
+                if ( !s || !s->Vob || s->Vob == player ) continue;
+                auto* npc = static_cast<oCNPC*>(s->Vob);
+                if ( _stricmp( npc->GetName().ToChar(), name.c_str() ) != 0 && _stricmp( npc->zCVob::GetName().c_str(), name.c_str() ) != 0 ) continue;
+                const XMFLOAT3 p = npc->GetPositionWorld();
+                const float dist = XMVectorGetX( XMVector3LengthSq( XMLoadFloat3( &p ) - XMLoadFloat3( &from ) ) );
+                if ( dist < bestDist ) { best = npc; bestDist = dist; }
+            }
+            return best;
+        }
+
+        std::string DescribeNpc( oCNPC* npc ) {
+            const XMFLOAT3 p = npc->GetPositionWorld();
+            return std::format( "{} \"{}\" at {:.0f} {:.0f} {:.0f}", npc->zCVob::GetName(), npc->GetName().ToChar(), p.x, p.y, p.z );
+        }
+
+        /** "npcfocus [NAME]": reports the focused NPC, or focuses NAME first (an awake hero picks his own focus again).
+            "takeover [NAME]": marvin mode's O key, the focused NPC (or NAME) becomes the hero. */
+        std::string ExecuteNpc( const std::string& cmd, const std::string& arg ) {
+            oCNPC* player = oCGame::GetPlayer();
+            oCNPC* npc = nullptr;
+            if ( !arg.empty() ) {
+                npc = FindNpc( arg, player );
+                if ( !npc ) return "ERR no such NPC in the world: " + arg;
+            } else {
+                zCVob* focus = player->GetFocusVob();
+                if ( !focus || focus->GetVobType() != zVOB_TYPE_NSC ) return "ERR no NPC in focus";
+                npc = static_cast<oCNPC*>(focus);
+            }
+            if ( cmd == "npcfocus" ) {
+                if ( !arg.empty() ) reinterpret_cast<void( __fastcall* )( oCNPC*, void*, zCVob* )>(GothicMemoryLocations::oCNPC::SetFocusVob)( player, nullptr, npc );
+                return "OK " + DescribeNpc( npc );
+            }
+            if ( g_FreeCam ) if ( auto r = SetFreeCam( false ); r != "OK" ) return r;
+            SetParked( player, false );   // or the old hero would stay asleep
+            reinterpret_cast<void( __fastcall* )( oCNPC*, void* )>(GothicMemoryLocations::oCNPC::SetAsPlayer)( npc, nullptr );
+            if ( oCGame::GetPlayer() != npc ) return "ERR Gothic refused the takeover";
+            return "OK " + DescribeNpc( npc );
+        }
+
+        // These change the world or load games, so they wait for BetweenFrames, which also writes their answer.
+        bool IsBetweenFramesCommand( const std::string& cmd ) { return cmd == "console" || cmd == "npcfocus" || cmd == "takeover"; }
+        struct { std::string id, line, cmd, arg; } g_PendingGameCommand;   // no id = none
+
+        void RunPendingGameCommand() {
+            if ( g_PendingGameCommand.id.empty() || g_InSaveLoad || Engine::GAPI->IsInSavingLoadingState() ) return;
+            const auto pending = std::exchange( g_PendingGameCommand, {} );
+            std::string result = "ERR no player (world not loaded)";
+            if ( oCGame::GetGame() && oCGame::GetPlayer() ) {
+                g_InSaveLoad = true;   // "load game" and "save game" pump messages
+                result = pending.cmd == "console" ? ExecuteConsole( pending.arg ) : ExecuteNpc( pending.cmd, pending.arg );
+                g_InSaveLoad = false;
+            }
+            Logging::Inf( "Automation: '{}' -> {}", pending.line, result );
+            WriteResult( pending.id, result );
+        }
+#endif
+
         /** -RENDERDOCLOAD: RenderDoc's 32-bit capture DLL loaded before the graphics device exists, so captures
             can be taken without a launcher ('rdoccapture', 'rdocstatus'). Test tooling only. */
         RENDERDOC_API_1_6_0* g_RenderDoc = nullptr;
@@ -1019,6 +1150,12 @@ namespace AutomationInput {
         const std::string id = line.substr( 0, a );
         const std::string cmd = line.substr( a + 1, b == std::string::npos ? std::string::npos : b - a - 1 );
         const std::string arg = b == std::string::npos ? std::string() : line.substr( b + 1 );
+#ifdef AUTOMATION_HAS_BEAM
+        if ( IsBetweenFramesCommand( cmd ) ) {
+            g_PendingGameCommand = { id, line, cmd, arg };
+            return;
+        }
+#endif
         const std::string result = Execute( cmd, arg );
         Logging::Inf( "Automation: '{}' -> {}", line, result );
         WriteResult( id, result );
@@ -1137,6 +1274,7 @@ namespace AutomationInput {
 
     void BetweenFrames() {
 #ifdef AUTOMATION_HAS_BEAM
+        RunPendingGameCommand();
         if ( !g_PendingMenu || g_InSaveLoad || !oCGame::GetPlayer() || Engine::GAPI->IsInSavingLoadingState() ) return;
         g_PendingMenu = false;
         void* gameMan = *reinterpret_cast<void**>(GothicMemoryLocations::CGameManager::Global);

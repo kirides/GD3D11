@@ -28,6 +28,10 @@ Step language (";" separated): beam:NAME|tp:ALIAS (teleport player to waypoint, 
 The hero is immortal while -GAUTOMATION runs; a beam parks him (asleep: no AI or physics, hits don't move him), park:off undoes it.
   wait:SEC  key:NAME[+NAME] (game input)  wmkey:NAME (GD3D11 hotkey: f11, num0)  hold:NAME:SEC  text:STR  click:X,Y  shot:LABEL (window capture, png)  eshot:LABEL (engine NUMPAD7 jpg)
   log:SUBSTRING (wait until Log.txt contains it, 120 s)  state (print the game state)  cmd:TEXT (any DLL command, e.g. frametimes)  quit
+  console:TEXT (Gothic's marvin console, F2: insert PC_Itemfeller, cheat full, set time 12 0, kill, ...; prints its answer)
+    console: (without TEXT: writes all its commands to console.txt)  console:close (closes an "edit ..." console)
+  npcfocus[:NAME] (show the hero's focused NPC, or focus NAME)  takeover[:NAME] (marvin's O key: the focused NPC, or the
+    nearest one called NAME, instance or display name, becomes the hero; takeover:PC_HERO goes back)
   pick:N (dialog: choose option N, 1-based)  dlgkey:NAME[+NAME] (keys straight into the dialog option list, which ignores key:)
 Waiting on game state instead of sleeping: waitfor:COND[,SEC] (default 120 s), COND = ingame | dialog | nodialog |
   choices (dialog waiting for a pick) | changed (the dialog state differs from when the wait began: opened/closed, next
@@ -512,6 +516,15 @@ class Game:
         print(f'  settings {dict(self._rt_overrides)}: {r}')
         return r.startswith('OK')
 
+    def console(self, text=''):
+        """A line for Gothic's marvin console (F2); returns 'OK <the console's answer>' / 'ERR ...'. No text: list its commands."""
+        r = self.cmd(f'console {text}'.strip(), timeout=120)  # "load game" takes a while
+        print(f'  {r}')
+        if r.startswith('OK') and not text.strip():
+            shutil.copy(self.system / 'auto_console.txt', self.out / 'console.txt')
+            print(f'  -> {self.out / "console.txt"}')
+        return r
+
     def reload_shaders(self):
         r = self.cmd('reload', timeout=180)
         print(f'  reload shaders: {r}')
@@ -670,6 +683,8 @@ class Game:
             elif cmd == 'log': print('  found' if self.wait_log(arg) else '  TIMEOUT')
             elif cmd == 'state': print('  ' + self.cmd('state'))
             elif cmd == 'cmd': print('  ' + self.cmd(arg))
+            elif cmd == 'console': self.console(arg)
+            elif cmd in ('npcfocus', 'takeover'): print('  ' + self.cmd(f'{cmd} {arg}'.strip()))
             elif cmd == 'pick': print('  ' + self.cmd('dlgpick ' + arg))
             elif cmd == 'dlgkey': print('  ' + self.cmd('dlgkey ' + ' '.join(str(SC[n] | (0x80 if n in EXT else 0)) for n in arg.lower().split('+'))))
             elif cmd == 'waitfor':
