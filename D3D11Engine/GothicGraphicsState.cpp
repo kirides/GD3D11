@@ -299,6 +299,14 @@ namespace {
             s.SoftAlphaEdges = false;
             AddChange( changed, "SoftAlphaEdges off" );
         } },
+        // Video memory is shared with the CPU: keep large texture packs from filling it. Vanilla scenes stay below 150 MB.
+        { 4, true, "integrated GPU texture streaming limit", []( GothicRendererSettings& s, const GraphicsDeviceCapabilities&, std::string& changed ) {
+            GothicRendererSettings shipped{};
+            shipped.SetDefault();
+            if ( !s.DebugSettings.FeatureSet.IntegratedGpuTuning || s.TextureStreamingBudgetMB != shipped.TextureStreamingBudgetMB ) return;
+            s.TextureStreamingBudgetMB = 256;
+            AddChange( changed, "TextureStreamingBudgetMB 256" );
+        } },
     };
 }
 
