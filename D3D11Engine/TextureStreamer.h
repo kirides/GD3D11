@@ -34,6 +34,11 @@ namespace TextureStreamer {
     /** Any thread: the current state, without queueing or bookkeeping. */
     Result Peek( zCTexture* tex, Resident& out );
 
+    /** Main thread: the texture for an inventory preview, without its unneeded top mips and without replacement maps.
+        `texels` is the wanted square root of width * height. A full copy the world already holds is reused; otherwise a
+        small copy of its own loads, even with streaming off, and goes away once unused. NotStreamed: use CacheIn. */
+    Result RequestItem( zCTexture* tex, float texels, GfxTexture*& out );
+
     /** Main thread, once per frame before recording: publishes finished loads, evicts over budget. */
     void OnBeginFrame();
 

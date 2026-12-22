@@ -1,6 +1,7 @@
 // D3D12GraphicsEngine — scene renderer: world/vob/skeletal/water/particles/decals/ghost/veg/sky/shadows/lightcull.
 #include "../pch.h"
 #include "../TextureStreamer.h"
+#include "../InventoryRenderer.h"
 #include "../TextureLoadPriority.h"
 #include "../TextureHeaders.h"
 #include "D3D12GraphicsEngine.h"
@@ -546,13 +547,13 @@ void D3D12GraphicsEngine::DrawVobSingle( VobInfo* vob, zCCamera& camera ) {
 
     const D3D12_GPU_DESCRIPTOR_HANDLE whiteSrv = GetSrvGpuHandle( m_BlackTexture->GetSrvSlot() );
 
+    const float slotPixels = std::max( vp.Width, vp.Height );
     for ( auto const& [material, meshes] : vob->VisualInfo->Meshes ) {
-        zCTexture* texture = material ? material->GetAniTexture() : nullptr;
-        ResidentTexture resident;
-        if ( !ResolveResidentTexture( texture, true, resident ) ) continue;
+        GfxTexture* texture = InventoryRenderer::ItemTexture( material, meshes, slotPixels );
+        if ( !texture ) continue;
 
         D3D12_GPU_DESCRIPTOR_HANDLE srv = whiteSrv;
-        if ( D3D12Texture* d12 = D3D12Texture::From( resident.Diffuse ); d12->HasSRV() ) srv = d12->GetSrvGpuHandle();
+        if ( D3D12Texture* d12 = D3D12Texture::From( texture ); d12->HasSRV() ) srv = d12->GetSrvGpuHandle();
         m_CmdList->SetGraphicsRootDescriptorTable( 2, srv );   // t0 diffuse
         SetPreviewTexAni( material );
 
@@ -627,13 +628,12 @@ void D3D12GraphicsEngine::DrawVobSingle( SkeletalVobInfo* vob, zCCamera& camera 
     const XMMATRIX worldXm = XMLoadFloat4x4( &world );
 
     const D3D12_GPU_DESCRIPTOR_HANDLE fallbackSrv = GetSrvGpuHandle( m_BlackTexture->GetSrvSlot() );
-    auto bindDiffuse = [&]( zCMaterial* material, UINT rootParam ) -> bool {
-        zCTexture* texture = material ? material->GetAniTexture() : nullptr;
-        ResidentTexture resident;
-        if ( !ResolveResidentTexture( texture, true, resident ) ) return false;
+    const float slotPixels = std::max( vp.Width, vp.Height );
+    auto bindDiffuse = [&]( zCMaterial* material, GfxTexture* texture, UINT rootParam ) -> bool {
+        if ( !texture ) return false;
 
         D3D12_GPU_DESCRIPTOR_HANDLE srv = fallbackSrv;
-        if ( D3D12Texture* d12 = D3D12Texture::From( resident.Diffuse ); d12->HasSRV() ) srv = d12->GetSrvGpuHandle();
+        if ( D3D12Texture* d12 = D3D12Texture::From( texture ); d12->HasSRV() ) srv = d12->GetSrvGpuHandle();
         m_CmdList->SetGraphicsRootDescriptorTable( rootParam, srv );
         SetPreviewTexAni( material );
         return true;
@@ -664,7 +664,7 @@ void D3D12GraphicsEngine::DrawVobSingle( SkeletalVobInfo* vob, zCCamera& camera 
                 m_SkeletalCBBuffer[frame]->GetGPUVirtualAddress() + boneOff ); // b2 bone palette
 
             for ( auto const& [material, meshes] : visualInfo->SkeletalMeshes ) {
-                if ( !bindDiffuse( material, 3 ) ) continue;
+                if ( !bindDiffuse( material, InventoryRenderer::ItemTexture( material, meshes, boneTransforms, slotPixels ), 3 ) ) continue;
 
                 for ( auto const& mesh : meshes ) {
                     D3D12_DRAW_INDEXED_ARGUMENTS draw;
@@ -718,7 +718,7 @@ void D3D12GraphicsEngine::DrawVobSingle( SkeletalVobInfo* vob, zCCamera& camera 
                 m_CmdList->SetGraphicsRoot32BitConstants( 1, 16, &attWorld, 0 );   // b1 World
 
                 for ( auto const& [material, meshes] : mvi->Meshes ) {
-                    if ( !bindDiffuse( material, 2 ) ) continue;
+                    if ( !bindDiffuse( material, InventoryRenderer::ItemTexture( material, meshes, slotPixels ), 2 ) ) continue;
 
                     for ( auto const& mesh : meshes ) {
                         D3D12_DRAW_INDEXED_ARGUMENTS draw;

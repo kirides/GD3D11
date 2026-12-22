@@ -11,8 +11,10 @@
 #include "BaseGraphicsEngine.h"
 #include "GfxTexture.h"
 #include "zCTexture.h"
+#include "D3D7/MyDirectDrawSurface7.h"
 #include "zFILE_VDFS.h"
 
+#include <bit>
 #include <shared_mutex>
 #include <thread>
 #include <condition_variable>
@@ -37,6 +39,7 @@ namespace {
         }();
         return dim;
     }
+    constexpr uint32_t kItemKeepFrames = 1800;     // an inventory copy goes away this long after its last use
     constexpr size_t kScratchRetainBytes = 24ull * 1024 * 1024;
     constexpr char kCompiledDir[] = R"(\_WORK\DATA\TEXTURES\_COMPILED\)";
 
@@ -72,6 +75,9 @@ namespace {
         bool LowQueued = false;
         bool FullQueued = false;
         bool HasAlpha = false;
+        bool Item = false;          // inventory copy (s_ItemEntries): Full only, no maps, not in the budget
+        uint32_t AskedDim = 0;      // Item: size of the last load queued
+        float DimPerTexel = 1.0f;   // Item: larger side / sqrt( width * height )
 
         // Load priority (TextureLoadPriority key: squared camera distance), the smallest of the frame's requests.
         // Written by the main thread, read by the workers when they pick their next job.
@@ -146,6 +152,8 @@ namespace {
     // Map: written by the main thread only, under the unique lock; Peek reads under the shared lock.
     std::shared_mutex s_MapMutex;
     std::unordered_map<std::string, EntryPtr, NameHash, std::equal_to<>> s_Entries;
+
+    std::unordered_map<std::string, EntryPtr, NameHash, std::equal_to<>> s_ItemEntries;   // main thread only
 
     std::mutex s_QueueMutex;
     std::condition_variable s_QueueCv;
@@ -452,10 +460,12 @@ namespace {
     }
 
     void EnsureWorkers() {
-        if ( !s_Workers.empty() ) return;
-        const int n = std::clamp( Settings().TextureStreamingThreads, 1, 8 );
-        s_Stop = false;
-        for ( int i = 0; i < n; ++i ) s_Workers.emplace_back( WorkerMain, i );
+        // Inventory copies alone get by with one worker.
+        const int n = Settings().TextureStreaming ? std::clamp( Settings().TextureStreamingThreads, 1, 8 ) : 1;
+        const int have = static_cast<int>( s_Workers.size() );
+        if ( have >= n ) return;
+        if ( !have ) s_Stop = false;
+        for ( int i = have; i < n; ++i ) s_Workers.emplace_back( WorkerMain, i );
         Logging::Inf( "TextureStreamer: started {} worker threads", n );
     }
 
@@ -475,14 +485,15 @@ namespace {
         EnsureWorkers();
         Job job{ e, s_Generation.load(), kind, maxDim ? maxDim : QualityCap() };
         job.CapDim = QualityCap();
-        job.Tiles = Settings().TextureStreamingTiles;
+        job.Tiles = Settings().TextureStreamingTiles && !e->Item;
         if ( kind == JobKind::Full && e->Full && e->Full->IsTiled() ) {
             job.Target = e->Full;
             job.TileBase = e->TileBase;
             job.Maps = !e->Maps.Empty() || !e->PendingMaps.Empty();   // a texture without maps never gains any by growing
         }
         if ( kind == JobKind::Full ) {
-            job.MapCtx = AdditionalTextures::CaptureContext();
+            if ( e->Item ) job.MapCtx.AllowNormalmaps = false;
+            else job.MapCtx = AdditionalTextures::CaptureContext();
             job.Need = HasRecentNeed( *e ) ? static_cast<uint8_t>( e->NeedLog2 + 1 ) : 0;
         }
         {
@@ -679,6 +690,65 @@ Result Peek( zCTexture* tex, Resident& out ) {
     return it == s_Entries.end() ? Result::Pending : Fill( *it->second, out );
 }
 
+Result RequestItem( zCTexture* tex, float texels, GfxTexture*& out ) {
+    out = nullptr;
+    if ( s_ShutDown || !Engine::GAPI || !Engine::IsModernBackend() ) return Result::NotStreamed;
+    const std::string_view key = KeyOf( tex );
+    if ( key.empty() ) return Result::NotStreamed;
+
+    // ZENGIN already has it: no second copy.
+    if ( tex->GetCacheState() == zRES_CACHED_IN ) {
+        MyDirectDrawSurface7* surface = tex->GetSurface();
+        if ( surface && surface->IsSurfaceReady() && surface->GetEngineTexture() ) {
+            out = surface->GetEngineTexture();
+            return Result::Ready;
+        }
+    }
+
+    auto it = s_ItemEntries.find( key );
+    if ( it == s_ItemEntries.end() ) {
+        EntryPtr e = std::make_shared<Entry>();
+        e->Name = std::string( key );
+        e->Item = true;
+        const TextureHeaders::Info info = TextureHeaders::Get( key );
+        e->SrcDim = std::max( info.Width, info.Height );
+        const bool valid = info.Valid && info.Width && info.Height;
+        if ( valid ) e->DimPerTexel = e->SrcDim / std::sqrt( static_cast<float>( info.Width ) * info.Height );
+        e->Key.store( 0.0f, std::memory_order_relaxed );
+        e->St.store( valid ? State::Known : State::Unsupported, std::memory_order_release );
+        it = s_ItemEntries.emplace( e->Name, std::move( e ) ).first;
+    }
+    const EntryPtr& e = it->second;
+    if ( !e->Full ) e->LastUsedFrame = s_Frame;   // only a copy that isn't drawn may go
+    if ( e->St.load( std::memory_order_relaxed ) == State::Unsupported ) return Result::NotStreamed;
+
+    const uint32_t cap = std::min( QualityCap(), e->SrcDim );
+    const float dim = texels * e->DimPerTexel;
+    const uint32_t want = dim < static_cast<float>( cap ) ? std::min( cap, std::bit_ceil( std::max( kLowMaxDim, static_cast<uint32_t>( std::ceil( dim ) ) ) ) ) : cap;
+
+    // The world's copy will do if its next larger mip exceeds `want`. Not a request, which would keep it alive.
+    GfxTexture* fallback = nullptr;
+    if ( auto world = s_Entries.find( key ); IsActive() && world != s_Entries.end() ) {
+        const Entry& w = *world->second;
+        if ( w.Full && w.FullDim * 2 > want ) {
+            out = w.Full.get();
+            return Result::Ready;
+        }
+        fallback = w.Full ? w.Full.get() : w.Low.get();
+    }
+
+    e->LastUsedFrame = s_Frame;
+    e->KeyFrame.store( s_Frame, std::memory_order_relaxed );
+
+    if ( !e->FullQueued && want > e->AskedDim ) {   // only ever grows
+        e->AskedDim = want;
+        e->FullQueued = true;
+        Enqueue( e, JobKind::Full, want );
+    }
+    out = e->Full ? e->Full.get() : fallback;
+    return out ? Result::Ready : Result::Pending;
+}
+
 void OnBeginFrame() {
     if ( s_ShutDown ) return;
     ZoneScopedN( "TextureStreamer::OnBeginFrame" );
@@ -719,6 +789,18 @@ void OnBeginFrame() {
     for ( JobResult& r : done ) {
         if ( r.Generation != gen ) continue;   // flushed: the texture dies here, nothing references it
         Entry& e = *r.E;
+        if ( e.Item ) {
+            e.FullQueued = false;
+            if ( r.Texture ) {
+                Bury( std::move( e.Full ) );
+                e.Full = std::move( r.Texture );
+                e.FullDim = r.Dim;
+                e.FullBytes = r.Bytes;
+            } else if ( !e.Full ) {
+                e.St.store( State::Unsupported, std::memory_order_release );   // ZENGIN's CacheIn takes over
+            }
+            continue;
+        }
         if ( r.Queued == JobKind::Map ) {
             OnMapLoaded( e, r.Map, r.MapEntry );
             continue;
@@ -766,6 +848,26 @@ void OnBeginFrame() {
         }
         e.Publish();
         e.St.store( State::Known, std::memory_order_release );
+    }
+
+    std::erase_if( s_ItemEntries, []( auto& item ) {
+        Entry& e = *item.second;
+        if ( e.FullQueued || s_Frame - e.LastUsedFrame <= kItemKeepFrames ) return false;
+        Bury( std::move( e.Full ) );
+        return true;
+        } );
+    static size_t s_LastItemCount = 0;
+    if ( s_Frame % 600 == 0 && s_ItemEntries.size() != s_LastItemCount ) {
+        s_LastItemCount = s_ItemEntries.size();
+        uint64_t bytes = 0, full = 0;
+        size_t copies = 0;
+        for ( const auto& [name, e] : s_ItemEntries ) {
+            copies += e->Full != nullptr;
+            bytes += e->FullBytes;
+            const uint64_t ratio = e->FullDim ? std::max( 1u, std::min( QualityCap(), e->SrcDim ) / e->FullDim ) : 0;
+            full += e->FullBytes * ratio * ratio;
+        }
+        Logging::Inf( "TextureStreamer: {} inventory textures, {:.1f} MB instead of {:.1f} MB", copies, bytes / 1048576.0, full / 1048576.0 );
     }
 
     // Activity summary every ~10 s while textures load, for logs from automated runs.
@@ -860,6 +962,8 @@ void Flush() {
         Bury( std::move( e->Low ) );
         Bury( std::move( e->Full ), std::move( e->Maps ) );
     }
+    for ( auto& [name, e] : s_ItemEntries ) Bury( std::move( e->Full ) );
+    s_ItemEntries.clear();
     s_FullBytes = 0;
     if ( !old.empty() ) Logging::Inf( "TextureStreamer: flushed {} textures", old.size() );
 }

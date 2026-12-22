@@ -13,6 +13,95 @@
 #include "zCVisual.h"
 #include "zCVob.h"
 #include "SkeletalNodeAttachments.h"
+#include "TextureStreamer.h"
+#include "WorldObjects.h"
+
+#include <DirectXPackedVector.h>
+
+namespace {
+    /** Texels (square root of the texture's texel count) per slot pixel for one texel per pixel: the mesh's surface to
+        UV area ratio relative to its size. Shared atlases give a high value, so they stay sharp. 0 = unknown. */
+    template <typename Mesh, typename PositionOf>
+    float TexelsPerSlotPixel( const Mesh& mesh, PositionOf positionOf ) {
+        if ( mesh.Vertices.empty() || mesh.Indices.size() < 3 ) return 0.0f;
+        double area = 0.0, uvArea = 0.0;
+        XMVECTOR lo = XMVectorReplicate( FLT_MAX ), hi = XMVectorReplicate( -FLT_MAX );
+        for ( size_t i = 0; i + 2 < mesh.Indices.size(); i += 3 ) {
+            const size_t a = mesh.Indices[i], b = mesh.Indices[i + 1], c = mesh.Indices[i + 2];
+            if ( std::max( { a, b, c } ) >= mesh.Vertices.size() ) return 0.0f;
+            const auto& va = mesh.Vertices[a];
+            const auto& vb = mesh.Vertices[b];
+            const auto& vc = mesh.Vertices[c];
+            const XMVECTOR p0 = positionOf( va ), p1 = positionOf( vb ), p2 = positionOf( vc );
+            lo = XMVectorMin( lo, XMVectorMin( p0, XMVectorMin( p1, p2 ) ) );
+            hi = XMVectorMax( hi, XMVectorMax( p0, XMVectorMax( p1, p2 ) ) );
+            area += XMVectorGetX( XMVector3Length( XMVector3Cross( XMVectorSubtract( p1, p0 ), XMVectorSubtract( p2, p0 ) ) ) );
+            const float u1 = vb.TexCoord.x - va.TexCoord.x, v1 = vb.TexCoord.y - va.TexCoord.y;
+            const float u2 = vc.TexCoord.x - va.TexCoord.x, v2 = vc.TexCoord.y - va.TexCoord.y;
+            uvArea += std::abs( u1 * v2 - u2 * v1 );
+        }
+        XMFLOAT3 size;
+        XMStoreFloat3( &size, XMVectorSubtract( hi, lo ) );
+        const float extent = std::max( { size.x, size.y, size.z } );
+        if ( !( extent > 0.0f && area > 0.0 && uvArea > 1e-9 ) ) return 0.0f;
+        return static_cast<float>( std::sqrt( area / uvArea ) ) / extent;
+    }
+
+    /** As the item shaders skin it. */
+    XMVECTOR SkinnedPosition( const ExSkelVertexStruct& v, std::span<const XMFLOAT4X4> bones ) {
+        XMVECTOR sum = XMVectorZero();
+        for ( int i = 0; i < 4; ++i ) {
+            const float weight = PackedVector::XMConvertHalfToFloat( v.weights[i] );
+            if ( weight <= 0.0f || v.boneIndices[i] >= bones.size() ) continue;
+            const XMVECTOR local = XMVectorSet( PackedVector::XMConvertHalfToFloat( v.Position[i][0] ),
+                PackedVector::XMConvertHalfToFloat( v.Position[i][1] ), PackedVector::XMConvertHalfToFloat( v.Position[i][2] ), 1.0f );
+            sum = XMVectorAdd( sum, XMVectorScale( XMVector4Transform( local, XMMatrixTranspose( XMLoadFloat4x4( &bones[v.boneIndices[i]] ) ) ), weight ) );
+        }
+        return sum;
+    }
+
+    template <typename Mesh, typename PositionOf>
+    float CachedTexelsPerSlotPixel( const Mesh& mesh, PositionOf positionOf ) {
+        // A reused address with the same counts only costs a wrong texture size.
+        struct Entry { size_t Indices, Vertices; float Value; };
+        static std::unordered_map<const Mesh*, Entry> s_Cache;   // main thread only
+        if ( s_Cache.size() > 4096 ) s_Cache.clear();
+        auto [it, added] = s_Cache.try_emplace( &mesh );
+        Entry& e = it->second;
+        if ( added || e.Indices != mesh.Indices.size() || e.Vertices != mesh.Vertices.size() )
+            e = { mesh.Indices.size(), mesh.Vertices.size(), TexelsPerSlotPixel( mesh, positionOf ) };
+        return e.Value;
+    }
+
+    template <typename Mesh, typename PositionOf>
+    GfxTexture* ResolveItemTexture( zCMaterial* material, const std::vector<std::unique_ptr<Mesh>>& meshes, float slotPixels, PositionOf positionOf ) {
+        zCTexture* texture = material ? material->GetAniTexture() : nullptr;
+        if ( !texture ) return nullptr;
+
+        constexpr float kFullSize = 65536.0f;
+        float texels = 0.0f;
+        for ( auto const& mesh : meshes ) {
+            if ( !mesh || mesh->Indices.empty() ) continue;
+            const float ratio = CachedTexelsPerSlotPixel( *mesh, positionOf );
+            texels = std::max( texels, ratio > 0.0f ? ratio * slotPixels * 1.25f : kFullSize );   // headroom for uneven unwraps
+        }
+
+        GfxTexture* out = nullptr;
+        if ( TextureStreamer::RequestItem( texture, texels, out ) != TextureStreamer::Result::NotStreamed ) return out;
+        if ( texture->CacheIn( 0.6f ) != zRES_CACHED_IN ) return nullptr;
+        MyDirectDrawSurface7* surface = texture->GetSurface();
+        return surface ? surface->GetEngineTexture() : nullptr;
+    }
+}
+
+GfxTexture* InventoryRenderer::ItemTexture( zCMaterial* material, const std::vector<std::unique_ptr<MeshInfo>>& meshes, float slotPixels ) {
+    return ResolveItemTexture( material, meshes, slotPixels, []( const ExVertexStruct& v ) { return XMLoadFloat3( &v.Position ); } );
+}
+
+GfxTexture* InventoryRenderer::ItemTexture( zCMaterial* material, const std::vector<std::unique_ptr<SkeletalMeshInfo>>& meshes,
+    std::span<const XMFLOAT4X4> bones, float slotPixels ) {
+    return ResolveItemTexture( material, meshes, slotPixels, [bones]( const ExSkelVertexStruct& v ) { return SkinnedPosition( v, bones ); } );
+}
 
 #if GD3D11_INVENTORY_RENDERER
 namespace {
@@ -151,13 +240,6 @@ namespace {
         return EItemVisual::Unsupported;
     }
 
-    GfxTexture* ResolveTexture( zCMaterial* material ) {
-        zCTexture* texture = material ? material->GetAniTexture() : nullptr;
-        if ( !texture || texture->CacheIn( 0.6f ) != zRES_CACHED_IN ) return nullptr;
-        MyDirectDrawSurface7* surface = texture->GetSurface();
-        return surface ? surface->GetEngineTexture() : nullptr;
-    }
-
     XMFLOAT4X4 StoreMatrix( FXMMATRIX m ) {
         XMFLOAT4X4 out;
         XMStoreFloat4x4( &out, m );
@@ -165,13 +247,13 @@ namespace {
     }
 
     /** Every drawable sub-mesh of a static visual under one instance, created on the first draw. */
-    void RecordMeshVisual( UIRenderer2D& ui, MeshVisualInfo* visual, FXMMATRIX clipFromObject ) {
+    void RecordMeshVisual( UIRenderer2D& ui, MeshVisualInfo* visual, FXMMATRIX clipFromObject, float slotPixels ) {
         if ( !visual || !visual->GetIsReady() ) return;
         Engine::GraphicsEngine->OnInventoryVisualUsed( visual );
 
         uint32_t instance = UINT32_MAX;
         for ( auto const& [material, meshes] : visual->Meshes ) {
-            GfxTexture* texture = ResolveTexture( material );
+            GfxTexture* texture = InventoryRenderer::ItemTexture( material, meshes, slotPixels );
             if ( !texture ) continue;
 
             for ( auto const& mesh : meshes ) {
@@ -191,7 +273,7 @@ namespace {
     }
 
     /** Skinned base meshes plus node attachments, mirroring DrawVobSingle( SkeletalVobInfo* ). */
-    void RecordModel( UIRenderer2D& ui, SkeletalVobInfo* vob, FXMMATRIX clipFromWorld, CXMMATRIX world ) {
+    void RecordModel( UIRenderer2D& ui, SkeletalVobInfo* vob, FXMMATRIX clipFromWorld, CXMMATRIX world, float slotPixels ) {
         SkeletalMeshVisualInfo* visualInfo = static_cast<SkeletalMeshVisualInfo*>( vob->VisualInfo );
         if ( !visualInfo || !visualInfo->GetIsReady() ) return;
         zCModel* model = static_cast<zCModel*>( vob->Vob->GetVisual() );
@@ -208,7 +290,7 @@ namespace {
             uint32_t instance = UINT32_MAX;
             uint32_t boneOffset = 0;
             for ( auto const& [material, meshes] : visualInfo->SkeletalMeshes ) {
-                GfxTexture* texture = ResolveTexture( material );
+                GfxTexture* texture = InventoryRenderer::ItemTexture( material, meshes, bones, slotPixels );
                 if ( !texture ) continue;
 
                 for ( auto const& mesh : meshes ) {
@@ -252,7 +334,7 @@ namespace {
             const XMMATRIX nodeClipFromObject = XMMatrixMultiply( clipFromObject, XMLoadFloat4x4( &bones[i] ) );
             for ( MeshVisualInfo* mvi : attachment->second ) {
                 if ( !mvi || !mvi->Visual ) continue;
-                RecordMeshVisual( ui, mvi, nodeClipFromObject );
+                RecordMeshVisual( ui, mvi, nodeClipFromObject, slotPixels );
             }
         }
     }
@@ -300,14 +382,16 @@ bool InventoryRenderer::RenderItem( void* item, void* viewItem, float addon ) {
         static_cast<float>( viewport.xDim ), static_cast<float>( viewport.yDim ) );
 
     const XMMATRIX world = vob->GetWorldMatrixXM();
+    const float slotPixels = std::max( viewport.xDim, viewport.yDim )
+        * std::max( 0.001f, Engine::GAPI->GetRendererState().RendererSettings.GothicUIScale );
     if ( kind == EItemVisual::Mesh || kind == EItemVisual::MorphMesh ) {
         RecordMeshVisual( ui, Engine::GAPI->GetOrCreateProgMeshVisual( visual, kind == EItemVisual::MorphMesh ),
-            XMMatrixMultiply( clipFromWorld, world ) );
+            XMMatrixMultiply( clipFromWorld, world ), slotPixels );
     } else if ( static_cast<zCModel*>( visual )->GetMeshSoftSkinList()->NumInArray == 0 ) {
         // Without a softskin, GothicAPI::LoadzCModelData would never become ready (see GInventory).
-        RecordMeshVisual( ui, Engine::GAPI->GetOrCreateFlattenedModelVisual( visual ), XMMatrixMultiply( clipFromWorld, world ) );
+        RecordMeshVisual( ui, Engine::GAPI->GetOrCreateFlattenedModelVisual( visual ), XMMatrixMultiply( clipFromWorld, world ), slotPixels );
     } else if ( SkeletalVobInfo* skeletal = Engine::GAPI->GetInventory()->GetOrCreateSkeletal( vob ) ) {
-        RecordModel( ui, skeletal, clipFromWorld, world );
+        RecordModel( ui, skeletal, clipFromWorld, world, slotPixels );
     }
 
     ui.EndItemPreview();
