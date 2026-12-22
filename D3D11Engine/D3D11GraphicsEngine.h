@@ -926,6 +926,8 @@ private:
     bool m_FrameOpen = false;               // true between OnBeginFrame and OnEndFrame
     bool m_OffFrame = false;                // a capture runs between two frames
     bool m_WorldImageUpscaled = false;      // the finished HDR scene is in UpscaledHDRBuffer, not HDRBackBuffer
+    bool m_WorldImageSharpened = false;     // ... and the upscaler sharpened it already
+    void ResolveWorldImage( bool adaptLuminance );
 
     bool m_flipWithTearing;
     bool m_swapchainflip;

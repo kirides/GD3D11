@@ -9,6 +9,7 @@
 #include "fpslimiter.h"
 #include "zCInput.h"
 #include "AutomationInput.h"
+#include "oCGame.h"
 
 BaseGraphicsEngine::BaseGraphicsEngine() :
     m_UIRenderer2D( std::make_unique<UIRenderer2D>( *this ) ),
@@ -18,6 +19,22 @@ BaseGraphicsEngine::BaseGraphicsEngine() :
 BaseGraphicsEngine::~BaseGraphicsEngine() = default;
 
 void BaseGraphicsEngine::FlushUI2D() { m_UIRenderer2D->Flush(); }
+
+bool BaseGraphicsEngine::IsWorldDrawSkipped() const {
+    return m_WorldImageReady && Engine::GAPI->IsSaveScreenOpen();
+}
+
+bool BaseGraphicsEngine::IsWorldFrozen() {
+    // A load started from an in-game menu stays paused, so load_screen has to veto both.
+    oCGame* game = oCGame::GetGame();
+    return game && !game->load_screen && (game->GetSingleStep() || game->save_screen);
+}
+
+void BaseGraphicsEngine::ExpireWorldImage() {
+    const bool frozen = IsWorldFrozen();
+    if ( !frozen && !m_WorldWasFrozen ) m_WorldImageReady = false;
+    m_WorldWasFrozen = frozen;
+}
 
 void BaseGraphicsEngine::CaptureWorldImage( bool thumbnail, byte** data, INT2& buffersize, int& pixelsize ) {
     BeginOffFrameRender();

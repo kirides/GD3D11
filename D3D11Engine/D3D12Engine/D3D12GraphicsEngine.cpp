@@ -1880,7 +1880,7 @@ void D3D12GraphicsEngine::FinishDisplayChain( D3D12CmdList& cmdList ) {
 }
 
 
-void D3D12GraphicsEngine::ResolveSceneToBackBuffer( bool displayChain ) {
+void D3D12GraphicsEngine::ResolveSceneToBackBuffer() {
 	// Tonemap the finished HDR scene onto the display target, then leave it bound so the 2D UI (drawn after
 	// OnStartWorldRendering) composites on top. If HDR is unavailable, no-op (nothing to show).
 	if ( !m_SceneColor || !m_Pipelines.Tonemap.PSO || !m_Pipelines.Tonemap.RootSig || !m_CmdList ) return;
@@ -1896,7 +1896,7 @@ void D3D12GraphicsEngine::ResolveSceneToBackBuffer( bool displayChain ) {
 	}
 
 	// Decides whether this lands in the real display target or opens the display chain in scratch 0.
-	if ( displayChain ) PlanDisplayChain();
+	PlanDisplayChain();
 
 	D3D12_CPU_DESCRIPTOR_HANDLE rtv = GetDisplayRtv();
 	m_CmdList->OMSetRenderTargets( 1, &rtv, FALSE, nullptr );   // no depth for the fullscreen resolve
@@ -2481,7 +2481,7 @@ XRESULT D3D12GraphicsEngine::OnBeginFrame() {
     // A quicksave from inside the frame: the save's progress screen begins its own. Keep drawing into the open one,
     // whose allocator can't be reset while its list records.
     if ( m_FrameOpen ) return XR_SUCCESS;
-    m_WorldImageReady = false;
+    ExpireWorldImage();
     m_VertexPullWorld = false;   // re-latched in OnStartWorldRendering; a frame without a world skips the world-family passes
     m_WorldTessActive = false;
 
@@ -2662,9 +2662,11 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
 
     m_CmdList->OMSetRenderTargets( 1, &rtv, FALSE, bindDepth ? &dsv : nullptr );
     m_ColorTargetIsHDR = false;
-    // Menu/pause/save frames never render the world; show a backdrop captured on entry (D3D11's persistent backbuffer).
+    // Save frames never render the world, other menu frames may not: show a backdrop captured on entry.
     const bool menuFrame = Engine::GAPI->IsIngameMenuPaused() || Engine::GAPI->IsInSavingLoadingState();
-    if ( !menuFrame ) m_MenuBackdropValid = m_MenuBackdropTried = false;   // next pause recaptures
+    // The next pause recaptures, and so does the save screen when the menu before it drew the world again.
+    if ( !menuFrame || ( m_MenuBackdropWorld != m_WorldDraws && IsWorldDrawSkipped() ) )
+        m_MenuBackdropValid = m_MenuBackdropTried = false;
     if ( menuFrame && m_MenuBackdropValid && m_MenuBackdrop ) {
         Rhi::Resource* dst = RealDisplayTarget();
         m_CmdList->TransitionBarrier( dst, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST );
@@ -2745,21 +2747,21 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     m_SkelArena->Flush( this );
     m_AttachArena->Flush( this );
 
-    // First menu frame without a backdrop: render the world once into it. Never on load screens (world may be torn down).
+    // First menu frame without a backdrop: keep the last world image in it, or render the world once when there is none.
     if ( menuFrame && !m_MenuBackdropValid && !m_MenuBackdropTried && m_SceneEnabled && !m_OffFrame ) {
-        oCGame* game = oCGame::GetGame();
-        // A load started from an in-game menu stays paused, so load_screen must veto both branches.
-        const bool wantCapture = game && !game->load_screen && ( Engine::GAPI->IsIngameMenuPaused() || game->save_screen );
-        if ( wantCapture && game && Engine::GAPI->GetLoadedWorldInfo() && Engine::GAPI->GetLoadedWorldInfo()->MainWorld
+        if ( IsWorldFrozen() && Engine::GAPI->GetLoadedWorldInfo() && Engine::GAPI->GetLoadedWorldInfo()->MainWorld
             && EnsureMenuBackdrop() ) {
             m_MenuBackdropTried = true;   // once per pause, even if the render bails out
             m_MenuBackdropCapture = true;
-            m_PresentPending = false;
-            {
+            if ( m_WorldImageReady ) {
+                ShowWorldImage();
+            } else {
+                m_PresentPending = false;
                 ZenGinVobToggleScope vobToggles;
                 OnStartWorldRendering();
             }
             m_MenuBackdropCapture = false;
+            m_MenuBackdropWorld = m_WorldDraws;
         }
     }
     return XR_SUCCESS;
@@ -2806,7 +2808,7 @@ void D3D12GraphicsEngine::BeginOffFrameRender() {
     if ( !m_SwapChainReady || m_FrameOpen ) return;
     m_OffFrame = SUCCEEDED( OpenFrame() ) && m_FrameOpen;
     // No world pass will run for this capture, but EndOffFrameRender presents: put the image back on the cleared target.
-    if ( m_OffFrame && m_WorldImageReady ) ResolveSceneToBackBuffer( false );
+    if ( m_OffFrame && m_WorldImageReady ) ShowWorldImage();
 }
 
 void D3D12GraphicsEngine::EndOffFrameRender() {

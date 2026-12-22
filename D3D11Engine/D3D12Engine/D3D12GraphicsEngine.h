@@ -377,9 +377,9 @@ private:
     uint32_t ImportSceneColor( class D3D12RenderGraph& graph );   // RGResourceHandle tracked by m_SceneColorState
     uint32_t ImportSceneDepth( class D3D12RenderGraph& graph );   // tracked by m_DepthState, reads widen to m_DepthReadState
     D3D12_CPU_DESCRIPTOR_HANDLE SceneDsv() const;   // the read-only view while the depth is in a read state
-    // Tonemaps the HDR scene onto the display target, then rebinds it for the 2D UI. displayChain = false when no
-    // post-tonemap pass follows.
-    void ResolveSceneToBackBuffer( bool displayChain = true );
+    void ResolveSceneToBackBuffer();  // tonemap the HDR scene onto the display target, then rebind it for the 2D UI
+    void RecordDisplayResolve( class D3D12RenderGraph& graph, bool newImage );
+    void ShowWorldImage();
 
     // --- Render-resolution scaling (RendererSettings.ResolutionScalePercent) ---------------------------------
     static INT2 ComputeRenderResolution( INT2 backbufferSize );        // backbuffer * ResolutionScalePercent
@@ -1763,6 +1763,7 @@ private:
     bool m_MenuBackdropValid = false;
     bool m_MenuBackdropCapture = false;       // a forced capture render is in flight
     bool m_MenuBackdropTried = false;         // capture attempted during this pause
+    uint32_t m_MenuBackdropWorld = 0;         // GetWorldDraws of the image it shows
     bool EnsureMenuBackdrop();                // lazily creates m_MenuBackdrop (once per resize)
 
     // Where the finished display image currently lives: -1 = the real display target, 0/1 = that scratch.

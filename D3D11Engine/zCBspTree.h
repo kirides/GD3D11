@@ -207,6 +207,7 @@ public:
         // Spacer.NET renders while a world loads (geometry in, vobs not collected yet). Our world state is
         // half reset then: skip the world for that frame, the next one after OnWorldLoaded draws it.
         if ( !Engine::GAPI->IsBspMirrorBuilt() ) return;
+        if ( Engine::GraphicsEngine->IsWorldDrawSkipped() ) return;   // the save screen
         ZenGinVobToggleScope vobToggles;
         Engine::GraphicsEngine->OnStartWorldRendering();
     }

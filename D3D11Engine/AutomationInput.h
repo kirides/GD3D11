@@ -33,6 +33,9 @@ namespace AutomationInput {
     /** Main thread, from EndScene with the frame still open and all its 2D UI drawn: serves a queued "quicksave". */
     void BeforeEndFrame();
 
+    /** Main thread, from Gothic's main loop between two frames, before it pumps messages: serves a queued "openmenu". */
+    void BetweenFrames();
+
     /** Marks zCWorld::Render (main world and inventory) on the stack, so work that must run between frames - the
         "loadsave" command's savegame load - is never started from inside a render. */
     struct WorldRenderScope {

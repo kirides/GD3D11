@@ -2944,6 +2944,82 @@ namespace {
 	}
 }
 
+/** The passes from the finished linear HDR scene to the display target: upscale, tonemap, AA, sharpen, underwater tint.
+	newImage = false shows a scene that already went through them once more (ShowWorldImage). */
+void D3D12GraphicsEngine::RecordDisplayResolve( D3D12RenderGraph& graph, bool newImage ) {
+	// FSR 1 in AMD's order (D3D12, SDR): tonemap + SMAA at render res, EASU/RCAS on the LDR image, then the display
+	// chain (RecordFsr1Late). Otherwise, as before:
+	//   FSR 1/2/3 upscale on the linear HDR scene, after bloom/luminance and before the tonemap resolve, which then
+	//   samples its display-res output 1:1 (see D3D12Fsr.cpp). No-op, and the resolve upscales bilinearly, otherwise.
+	m_Fsr1LateFrame = UseFsr1Late();
+	if ( m_Fsr1LateFrame ) {
+		RecordFsr1Late( graph );
+	} else {
+		// A repeated resolve samples the upscaled image again: the temporal upscalers must not see a frame twice.
+		if ( newImage ) {
+			graph.AddPass( RG_PASS_NAME( "FSR Upscale" ), [&]( D3D12RGBuilder&, D3D12RenderPass& pass ) {
+				pass.m_executeCallback = [this]( const D3D12RenderGraph&, D3D12CmdList& ) { RenderFsrUpscale(); };
+				} );
+		}
+
+		// Phase 3 HDR: the 3D scene is complete — tonemap the HDR target into the swapchain and rebind the backbuffer
+		// so Gothic's subsequent 2D UI/HUD draws (and the ImGui overlay in Present) composite on top in LDR.
+		graph.AddPass( RG_PASS_NAME( "Resolve Scene To BackBuffer" ), [&]( D3D12RGBuilder&, D3D12RenderPass& pass ) {
+			pass.m_executeCallback = [this]( const D3D12RenderGraph&, D3D12CmdList& ) { ResolveSceneToBackBuffer(); };
+			} );
+
+		// SMAA anti-aliasing (opt-in, RendererSettings.AntiAliasingMode == AA_SMAA): runs on the tonemapped LDR
+		// swapchain image, before Gothic's 2D UI/HUD composites on top so the HUD stays crisp. No-ops if disabled
+		// or resources unavailable. Mirrors D3D11's SMAA placement (post-tonemap, pre-sharpen/UI).
+		RenderSMAA( graph );
+	}
+
+	// Post-tonemap sharpening (SHARPEN_CAS by default — this one is ON for a stock config, unlike SMAA).
+	// D3D11's "Sharpen" pass sits in the same place: after AA, on the LDR backbuffer, before the 2D UI.
+	graph.AddPass( RG_PASS_NAME( "Sharpen" ), [&]( D3D12RGBuilder&, D3D12RenderPass& pass ) {
+		pass.m_executeCallback = [this]( const D3D12RenderGraph&, D3D12CmdList& ) { RenderSharpen(); };
+		} );
+
+	// Underwater screen effect (blue-tinted blur + animated UV distortion), only while the camera is below a
+	// water surface. D3D11 adds its "Draw UnderwaterFX" pass in exactly this slot: after the AA/sharpen passes,
+	// on the finished image, and before Gothic's own 2D UI/HUD phase — the HUD must stay sharp and untinted.
+	DrawUnderwaterEffects( graph );
+
+	// Closes the post-tonemap display chain: copies the frame back if a counted pass did not run, so the 2D
+	// UI/HUD, ImGui and the gamma pass find it where they expect. The 2D UI phase relies on the rebind.
+	graph.AddPass( RG_PASS_NAME( "Display Chain Finish" ), [&]( D3D12RGBuilder&, D3D12RenderPass& pass ) {
+		pass.m_executeCallback = [this]( const D3D12RenderGraph&, D3D12CmdList& cmdList ) {
+			FinishDisplayChain( cmdList );
+			if ( m_MenuBackdropCapture && m_MenuBackdrop ) {
+				Rhi::Resource* src = RealDisplayTarget();
+				cmdList.TransitionBarriers( {
+					{ src, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE },
+					{ m_MenuBackdrop.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST },
+					} );
+				cmdList.CopyResource( m_MenuBackdrop.Get(), src );
+				cmdList.TransitionBarriers( {
+					{ src, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET },
+					{ m_MenuBackdrop.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE },
+					} );
+				m_MenuBackdropValid = true;
+			}
+			const D3D12_CPU_DESCRIPTOR_HANDLE rtv = GetDisplayRtv();
+			cmdList.OMSetRenderTargets( 1, &rtv, FALSE, nullptr );
+			};
+		} );
+}
+
+
+/** Puts the last world image back on the display target without drawing any geometry. */
+void D3D12GraphicsEngine::ShowWorldImage() {
+	DX_ZONE( m_CmdList.Get(), "Show world image" );
+	D3D12RenderGraph graph( &m_AliasArena );
+	RecordDisplayResolve( graph, false );
+	graph.Compile();
+	graph.Execute( m_CmdList );
+}
+
+
 XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 
 	// m_PresentPending prevents inventory-world from rendering the whole game scenery for every inventory tile.
@@ -3492,63 +3568,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		pass.m_executeCallback = [this]( const D3D12RenderGraph&, D3D12CmdList& ) { RenderLuminanceAdapt(); };
 		} );
 
-	// FSR 1 in AMD's order (D3D12, SDR): tonemap + SMAA at render res, EASU/RCAS on the LDR image, then the display
-	// chain (RecordFsr1Late). Otherwise, as before:
-	//   FSR 1/2/3 upscale on the linear HDR scene, after bloom/luminance and before the tonemap resolve, which then
-	//   samples its display-res output 1:1 (see D3D12Fsr.cpp). No-op, and the resolve upscales bilinearly, otherwise.
-	m_Fsr1LateFrame = UseFsr1Late();
-	if ( m_Fsr1LateFrame ) {
-		RecordFsr1Late( postFxGraph );
-	} else {
-		postFxGraph.AddPass( RG_PASS_NAME( "FSR Upscale" ), [&]( D3D12RGBuilder&, D3D12RenderPass& pass ) {
-			pass.m_executeCallback = [this]( const D3D12RenderGraph&, D3D12CmdList& ) { RenderFsrUpscale(); };
-			} );
-
-		// Phase 3 HDR: the 3D scene is complete — tonemap the HDR target into the swapchain and rebind the backbuffer
-		// so Gothic's subsequent 2D UI/HUD draws (and the ImGui overlay in Present) composite on top in LDR.
-		postFxGraph.AddPass( RG_PASS_NAME( "Resolve Scene To BackBuffer" ), [&]( D3D12RGBuilder&, D3D12RenderPass& pass ) {
-			pass.m_executeCallback = [this]( const D3D12RenderGraph&, D3D12CmdList& ) { ResolveSceneToBackBuffer(); };
-			} );
-
-		// SMAA anti-aliasing (opt-in, RendererSettings.AntiAliasingMode == AA_SMAA): runs on the tonemapped LDR
-		// swapchain image, before Gothic's 2D UI/HUD composites on top so the HUD stays crisp. No-ops if disabled
-		// or resources unavailable. Mirrors D3D11's SMAA placement (post-tonemap, pre-sharpen/UI).
-		RenderSMAA( postFxGraph );
-	}
-
-	// Post-tonemap sharpening (SHARPEN_CAS by default — this one is ON for a stock config, unlike SMAA).
-	// D3D11's "Sharpen" pass sits in the same place: after AA, on the LDR backbuffer, before the 2D UI.
-	postFxGraph.AddPass( RG_PASS_NAME( "Sharpen" ), [&]( D3D12RGBuilder&, D3D12RenderPass& pass ) {
-		pass.m_executeCallback = [this]( const D3D12RenderGraph&, D3D12CmdList& ) { RenderSharpen(); };
-		} );
-
-	// Underwater screen effect (blue-tinted blur + animated UV distortion), only while the camera is below a
-	// water surface. D3D11 adds its "Draw UnderwaterFX" pass in exactly this slot: after the AA/sharpen passes,
-	// on the finished image, and before Gothic's own 2D UI/HUD phase — the HUD must stay sharp and untinted.
-	DrawUnderwaterEffects( postFxGraph );
-
-	// Closes the post-tonemap display chain: copies the frame back if a counted pass did not run, so the 2D
-	// UI/HUD, ImGui and the gamma pass find it where they expect. The 2D UI phase relies on the rebind.
-	postFxGraph.AddPass( RG_PASS_NAME( "Display Chain Finish" ), [&]( D3D12RGBuilder&, D3D12RenderPass& pass ) {
-		pass.m_executeCallback = [this]( const D3D12RenderGraph&, D3D12CmdList& cmdList ) {
-			FinishDisplayChain( cmdList );
-			if ( m_MenuBackdropCapture && m_MenuBackdrop ) {
-				Rhi::Resource* src = RealDisplayTarget();
-				cmdList.TransitionBarriers( {
-					{ src, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE },
-					{ m_MenuBackdrop.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST },
-					} );
-				cmdList.CopyResource( m_MenuBackdrop.Get(), src );
-				cmdList.TransitionBarriers( {
-					{ src, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET },
-					{ m_MenuBackdrop.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE },
-					} );
-				m_MenuBackdropValid = true;
-			}
-			const D3D12_CPU_DESCRIPTOR_HANDLE rtv = GetDisplayRtv();
-			cmdList.OMSetRenderTargets( 1, &rtv, FALSE, nullptr );
-			};
-		} );
+	RecordDisplayResolve( postFxGraph, true );
 
 	// Developer view of the motion-vector / normal G-buffer, over the finished image (before Gothic's 2D UI and
 	// the ImGui overlay composite, so both stay readable on top of it). No-op unless one of the shared
@@ -3581,7 +3601,8 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// Do any remaining dx12 stuff BEFORE setting PresentPending
 
 	m_PresentPending = true;
-	m_WorldImageReady = m_FrameOpen;   // the scene targets hold this frame's image until the next OnBeginFrame
+	m_WorldImageReady = m_FrameOpen;   // the scene targets hold this image until ExpireWorldImage drops it
+	++m_WorldDraws;
     Engine::GAPI->GetRendererState().RendererInfo.RenderStage = RenderStage::STAGE_DRAW_UNKNOWN;
 
     // ...and back to native size for the 2D/UI phase, which draws onto the already-upscaled display target.

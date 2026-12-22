@@ -82,7 +82,10 @@ through `System\auto_cmd.txt` / `auto_result.txt`; any of them as a step: `cmd:T
 (parameterless Daedalus function), `frametimes`, `uploadpeaks`, `skelinst|vismatloop on|off|default`, `applyini [reload]`,
 `rdoccapture` / `rdocstatus` (with `-RENDERDOCLOAD`), `loadsave` (lifetime stress),
 `quicksave SLOT [REQUESTS] [frame|between|menu]` (a save like a quicksave mod's: REQUESTS backbuffer captures to
-`System\auto_capture_<i>.bmp`, then the menu's save with its thumbnail; overwrites the slot, test copies only).
+`System\auto_capture_<i>.bmp`, then the menu's save with its thumbnail; overwrites the slot, test copies only,
+`openmenu` (Gothic's real in-game main menu, "save game" selected) and `menukey DIK [READS]` (a key for it: `0x1C` Enter,
+`0xD0`/`0xC8` down/up, `0x01` Esc; READS 2 for a slot's name field). Save to slot 2: `cmd:openmenu;wait:1;cmd:menukey 0x1C;
+wait:1;cmd:menukey 0xD0;wait:1;cmd:menukey 0x1C;wait:1;cmd:menukey 0x1C 2`. `state` reports `worlds=N`, the world draws so far.
 
 ## Gothic 1
 
@@ -99,7 +102,7 @@ G1 1.08k (not 1.12f, not Spacer).
   another instance has them loaded, so a copy whose `Data` is a junction to the original fails too. Gothic's own
   `Lock_Gothic II` single-instance check (exit code 1) is renamed per process by the DLL under `-GAUTOMATION`.
 - Runs sharing one folder overwrite `ddraw.dll`, ini files and the command files: one run per folder.
-- Under `-GAUTOMATION` Tab/Esc open no in-game menus (the window is never active). With `-nomenu`, Esc **quits** Gothic.
+- Under `-GAUTOMATION` Tab/Esc open no in-game menus (the window is never active); use `openmenu`. With `-nomenu`, Esc **quits** Gothic.
 - The tool ends a run by terminating the process. A normal G2 2.6 exit (to test shutdown code) needs `exitGame` set:
   write 1 to `[*(0x8C2958)+0x14]` with WriteProcessMemory; WM_CLOSE and `script` on the `ExitGame` external don't work.
 - `Log.txt` is in `System\` (not `GD3D11\`), flushed lazily, and truncated on launch; a killed game loses the tail.

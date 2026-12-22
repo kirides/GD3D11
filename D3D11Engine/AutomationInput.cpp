@@ -45,6 +45,9 @@ namespace AutomationInput {
         int g_PendingQuickSave = -1;          // "quicksave N ...": slot to write with thumbnail, -1 = none
         int g_QuickSaveRequests = 0;          // backbuffer captures requested before that save, as mods do
         bool g_QuickSaveBetweenFrames = false;
+        WORD g_MenuKey = 0;                   // "menukey DIK": the next key Gothic's menu reads
+        int g_MenuKeyReads = 0;
+        bool g_PendingMenu = false;           // "openmenu": Gothic's in-game main menu, opened by BetweenFrames
         bool g_QuickSaveAfterMenu = false;    // between frames, after a frame without a world
         int g_PendingSaveWrite = -1;          // "savegame N": slot to write at the next safe point, -1 = none
         bool g_InSaveLoad = false;
@@ -498,7 +501,7 @@ namespace AutomationInput {
 #endif
 
         std::string StateText() {
-            return std::format( "OK frame={} ", Engine::GAPI->GetFrameNumber() ) + StateFields();
+            return std::format( "OK frame={} worlds={} ", Engine::GAPI->GetFrameNumber(), Engine::GraphicsEngine->GetWorldDraws() ) + StateFields();
         }
 
         /** Every frame: appends "frame=N <fields>" to auto_events.txt whenever the state fields change, so the driver
@@ -704,6 +707,31 @@ namespace AutomationInput {
                 g_QuickSaveBetweenFrames = g_QuickSaveAfterMenu || std::string_view( when ) == "between";
                 g_PendingQuickSave = slot;
                 return std::format( "OK queued slot {}", slot );
+            }
+            if ( cmd == "openmenu" ) {
+                // The menu Esc opens (it can't under -GAUTOMATION); "menukey" drives it. With -nomenu it would quit the game,
+                // so the parameter name it looks up (nothing else uses that string) is changed first.
+                if ( !oCGame::GetGame() ) return "ERR no game";
+                PatchAddr( GothicMemoryLocations::CGameManager::MenuNoMenuParm, "-" );
+                g_PendingMenu = true;
+                return "OK queued";
+            }
+            if ( cmd == "menukey" ) {
+                // A key (DIK code) for the open menu, which doesn't take the synthetic keyboard: the next READS calls of
+                // zCInput::GetKey return it. 1 (default) for the menu, 2 for its text field, which reads second.
+                int key = 0, reads = 1;
+                if ( sscanf_s( arg.c_str(), "%i %d", &key, &reads ) < 1 || key <= 0 || key > 255 || reads < 1 )
+                    return "ERR usage: menukey DIK [READS]";
+                using GetKeyFn = WORD( __fastcall* )( void*, void*, int, int );
+                static GetKeyFn orig = nullptr;
+                if ( !orig ) PatchVtable( **reinterpret_cast<void****>(GothicMemoryLocations::GlobalObjects::zCInput),
+                    GothicMemoryLocations::zCInput::GetKey_Offset / sizeof( void* ),
+                    static_cast<GetKeyFn>([]( void* input, void* edx, int repeat, int delayed ) -> WORD {
+                        return g_MenuKeyReads > 0 ? ( --g_MenuKeyReads, g_MenuKey ) : orig( input, edx, repeat, delayed );
+                    }), orig );
+                g_MenuKey = static_cast<WORD>(key);
+                g_MenuKeyReads = reads;
+                return "OK";
             }
             if ( cmd == "savegame" ) {
                 // Save timing: writes the running game into that slot at the next safe point (as "loadsave").
@@ -1104,6 +1132,17 @@ namespace AutomationInput {
             g_OrigLoadGame = reinterpret_cast<LoadGameFn>(GothicMemoryLocations::oCGame::LoadGame);
             DetourAttachTyped( &g_OrigLoadGame, HookedLoadGame );
         }
+#endif
+    }
+
+    void BetweenFrames() {
+#ifdef AUTOMATION_HAS_BEAM
+        if ( !g_PendingMenu || g_InSaveLoad || !oCGame::GetPlayer() || Engine::GAPI->IsInSavingLoadingState() ) return;
+        g_PendingMenu = false;
+        void* gameMan = *reinterpret_cast<void**>(GothicMemoryLocations::CGameManager::Global);
+        Logging::Inf( "Automation: opening the in-game menu, {} world draws so far", Engine::GraphicsEngine->GetWorldDraws() );
+        reinterpret_cast<void( __fastcall* )( void*, void*, int )>(GothicMemoryLocations::CGameManager::Menu)( gameMan, nullptr, 1 );
+        Logging::Inf( "Automation: the in-game menu closed, {} world draws so far", Engine::GraphicsEngine->GetWorldDraws() );
 #endif
     }
 

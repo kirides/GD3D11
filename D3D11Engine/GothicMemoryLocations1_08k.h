@@ -24,9 +24,16 @@ struct GothicMemoryLocations {
         static const unsigned int zCParser = 0x008dce08;
     };
 
+    struct zCMenu {
+        static const unsigned int GetActive = 0x004D0ED0; // static zCMenu* __cdecl (): the open menu, null without one
+        static const unsigned int Offset_Name = 0xC28; // zSTRING
+    };
+
     struct CGameManager {
         static const unsigned int Global = 0x0085E9E4;         // CGameManager* gameMan
         static const unsigned int Read_Savegame = 0x00428B50;  // void __thiscall (int slot), the menu's load path
+        static const unsigned int Menu = 0x004279F0;           // void __thiscall (int savingEnabled), blocks until closed
+        static const unsigned int MenuNoMenuParm = 0x0082C614; // "NOMENU", referenced only by Menu
         static const unsigned int Write_Savegame = 0x00428790; // void __thiscall (int slot), the menu's save path
 
         // CALL sysEvent inside CGameManager::Run()'s ingame do-while loop - the single

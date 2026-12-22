@@ -812,6 +812,10 @@ public:
     /** Checks if a game is being saved or loaded now */
     bool IsInSavingLoadingState();
 
+    /** Returns true while the save screen is up: the savegame slots of the in-game menu, or the box with the progress
+        bar while the game is written. */
+    bool IsSaveScreenOpen();
+
     /** Returns total time */
     float GetTotalTime();
 

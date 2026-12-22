@@ -4898,6 +4898,21 @@ bool GothicAPI::IsInSavingLoadingState() {
     return (game->save_screen || game->load_screen);
 }
 
+/** Returns true while the save screen is up */
+bool GothicAPI::IsSaveScreenOpen() {
+    // A load started from an in-game menu stays paused, so load_screen has to veto both.
+    oCGame* game = oCGame::GetGame();
+    if ( !game || game->load_screen )
+        return false;
+    if ( game->save_screen )
+        return true;
+    if ( !game->GetSingleStep() || !GothicMemoryLocations::zCMenu::GetActive )
+        return false;
+
+    const BYTE* menu = reinterpret_cast<const BYTE* ( __cdecl* )()>(GothicMemoryLocations::zCMenu::GetActive)();
+    return menu && reinterpret_cast<const zSTRING*>(menu + GothicMemoryLocations::zCMenu::Offset_Name)->ToView() == "MENU_SAVEGAME_SAVE";
+}
+
 /** Returns true if the game is overwriting the fog color with a fog-zone */
 float GothicAPI::GetFogOverride() {
     zCSkyController_Outdoor* sc = GetSessionOutdoorSky();

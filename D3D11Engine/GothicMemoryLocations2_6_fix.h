@@ -105,10 +105,17 @@ struct GothicMemoryLocations {
         static const unsigned int CloseVideo_Vtable = 0x0082F04C;
     };
 
+    struct zCMenu {
+        static const unsigned int GetActive = 0x004DDD60; // static zCMenu* __cdecl (): the open menu, null without one
+        static const unsigned int Offset_Name = 0xC28; // zSTRING
+    };
+
     struct CGameManager {
         static const unsigned int ExitGame = 0x00425780;
         static const unsigned int Global = 0x008C2958;         // CGameManager* gameMan
         static const unsigned int Read_Savegame = 0x0042A040;  // void __thiscall (int slot), the menu's load path
+        static const unsigned int Menu = 0x004292D0;           // void __thiscall (int savingEnabled), blocks until closed
+        static const unsigned int MenuNoMenuParm = 0x00890898; // "NOMENU", referenced only by Menu
         static const unsigned int Write_Savegame = 0x0042A2D0; // void __thiscall (int slot), the menu's save path
 
         // CGameManager::Done() - the final exit. Unless ZNOFASTEXIT is set it calls exit(0) right away, so the

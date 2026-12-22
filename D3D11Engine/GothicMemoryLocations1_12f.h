@@ -483,6 +483,11 @@ struct GothicMemoryLocations {
         static const unsigned int RemoveRes = 0;
     };
 
+    struct zCMenu {
+        static const unsigned int GetActive = 0; // not located in this binary
+        static const unsigned int Offset_Name = 0xC28; // zSTRING
+    };
+
     struct CGameManager {
         static const unsigned int Done = 0x0; // not located in this binary yet
         static const unsigned int RunLoopSysEventCallSite = 0x0;

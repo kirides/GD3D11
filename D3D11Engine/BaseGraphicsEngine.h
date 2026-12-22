@@ -383,9 +383,16 @@ public:
 
     /** The picture Gothic or a mod asks for when it locks the backbuffer (savegame thumbnail, screenshot): the
         finished 3D frame without Gothic's 2D UI and ImGui, read back synchronously. The world is drawn at most once
-        per frame: every request after that reads the scene targets again. *data is new[]'d top-down BGRA8, or null
+        per frame, and not at all for a save from the menu: requests read the scene targets again. *data is new[]'d
+        top-down BGRA8, or null
         when the capture failed. */
     void CaptureWorldImage( bool thumbnail, byte** data, INT2& buffersize, int& pixelsize );
+
+    /** Gothic redraws the whole world for every frame of an in-game menu. The save screen gets the last world image as
+        its backdrop instead (the backends put it there in OnBeginFrame), the one the thumbnail will show. */
+    bool IsWorldDrawSkipped() const;
+
+    uint32_t GetWorldDraws() const { return m_WorldDraws; }
 
     /** Brackets a capture made outside Begin/EndFrame; no-ops while a frame is open. */
     virtual void BeginOffFrameRender() {}
@@ -574,9 +581,20 @@ protected:
 
     std::unique_ptr<UIRenderer2D> m_UIRenderer2D;
 
-    /** The scene targets hold the finished world image of the last frame begun. Backends set it at the end of a world
-        render and clear it in OnBeginFrame and when they recreate those targets. */
+    /** A frame of an in-game menu or of a save: the world stands still, so its last image stays valid. Never on load
+        screens, where the world may already be torn down. */
+    static bool IsWorldFrozen();
+
+    /** Drops the world image at the start of a frame, unless the world stood still since. That includes the first frame
+        after a menu: nothing moved yet, and Gothic takes the thumbnail there when saving from the menu. */
+    void ExpireWorldImage();
+
+    /** The scene targets hold the finished image of the last world render, and it is still what the game shows. Backends
+        set it at the end of a world render, clear it when they recreate those targets, and call ExpireWorldImage in
+        OnBeginFrame. */
     bool m_WorldImageReady = false;
+    bool m_WorldWasFrozen = false;   // IsWorldFrozen at the last ExpireWorldImage
+    uint32_t m_WorldDraws = 0;   // world renders that finished, for the automation "state"
     int m_UI2DScopeDepth = 0;
 
     HWND m_OutputWindow = nullptr;

@@ -1606,7 +1606,7 @@ static const char* beginFrameEventName = "Frame";
 /** Called when the game wants to render a new frame */
 XRESULT D3D11GraphicsEngine::OnBeginFrame() {
     m_FrameOpen = true;
-    m_WorldImageReady = false;
+    ExpireWorldImage();
     auto& rendererState = Engine::GAPI->GetRendererState();
     static WindowModes lastWindowMode = ImGuiShim::InterpretWindowMode(rendererState.RendererSettings);
     WindowModes currentWindowMode = (WindowModes)rendererState.RendererSettings.ChangeWindowPreset;
@@ -1721,6 +1721,9 @@ XRESULT D3D11GraphicsEngine::OnBeginFrame() {
 
     // Notify the shader manager
     ShaderManager->OnFrameStart();
+
+    // The save screen's backdrop, which also covers the previous frame's 2D UI
+    if ( IsWorldDrawSkipped() ) ResolveWorldImage( false );
 
     // Disable culling for ui rendering(Sprite from LeGo needs it since it use CCW instead of CW order)
     SetDefaultStates();
@@ -4878,83 +4881,22 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
             } );
         }
 
-        // Two-step display chain: sharpening can't read and write the same texture, so the resolve renders
-        // into a temp the sharpen reads. The move-only handle must outlive both lambdas, hence the shared_ptr.
-        bool willSharpen = !isUpscaling
-            && rendererState.RendererSettings.SharpenFactor > 0.0f
-            && ( rendererState.RendererSettings.SharpeningMode == GothicRendererSettings::SHARPEN_SIMPLE
-                || ( rendererState.RendererSettings.SharpeningMode == GothicRendererSettings::SHARPEN_CAS
-                    && !FeatureLevel10Compatibility ) );
-        auto sharpenSrc = std::make_shared<TextureHandle>(
-            willSharpen ? GetPfxRenderer()->GetBackbufferTempBuffer() : TextureHandle{} );
-        // No temp means no chain: resolve straight into the backbuffer and skip sharpening.
-        if ( willSharpen && !*sharpenSrc ) willSharpen = false;
-        RenderToTextureBuffer* ldrTarget = willSharpen ? sharpenSrc->get() : Backbuffer.get();
+        m_WorldImageUpscaled = sceneIsUpscaled;
+        m_WorldImageSharpened = isUpscaling;   // the upscaler ran its own RCAS
+        graph.AddPass( RG_PASS_NAME("Resolve to backbuffer"), [&]( RGBuilder& builder, RenderPass& pass ) {
+            builder.Read( backBufferHandle );
+            builder.Write( backBufferHandle );
 
-        // HDR/Tonemapping resolves the HDR scene into the LDR target. With HDR disabled we still
-        // convert the HDR scene into the LDR target with a plain copy.
-        if ( rendererState.RendererSettings.EnableHDR ) {
-            graph.AddPass( RG_PASS_NAME("Render HDR"), [&]( RGBuilder& builder, RenderPass& pass ) {
-                builder.Read( backBufferHandle );
-                builder.Write( backBufferHandle );
-
-                pass.m_executeCallback = [this, sceneHDRAt, ldrTarget, sharpenSrc](const RenderGraph&) {
-                    TracyD3D11ZoneCGX( "D3D11GraphicsEngine::Render HDR" );
-                    RenderToTextureBuffer* sceneHDR = sceneHDRAt();
-                    PfxRenderer->RenderHDR( ldrTarget->GetRenderTargetView().Get(), sceneHDR->GetShaderResView().Get(), GetBackbufferResolution() );
-                };
-            } );
-        } else {
-            graph.AddPass( RG_PASS_NAME("Copy HDR into native-size backbuffer"), [&]( RGBuilder& builder, RenderPass& pass ) {
-                builder.Read( backBufferHandle );
-                builder.Write( backBufferHandle );
-
-                pass.m_executeCallback = [this, sceneHDRAt, ldrTarget, sharpenSrc](const RenderGraph&) {
-                    // Opaque copy like RenderHDR: the sharpen temp is never cleared, so a leaked blend state smears frames.
-                    SetDefaultStates();
-                    PfxRenderer->CopyTextureToRTV( sceneHDRAt()->GetShaderResView(), ldrTarget->GetRenderTargetView(), GetBackbufferResolution() );
-                };
-            } );
-        }
-
-        // Second display-chain step: reads the resolve's temp, writes the backbuffer. willSharpen carries
-        // every condition (incl. FSR doing its own RCAS), so the two passes can't disagree on the target.
-        if ( willSharpen ) {
-            graph.AddPass( RG_PASS_NAME("Sharpen"), [&]( RGBuilder& builder, RenderPass& pass ) {
-                builder.Read( backBufferHandle );
-                builder.Write( backBufferHandle );
-
-                pass.m_executeCallback = [this, &rendererState, ldrTarget, sharpenSrc](const RenderGraph&) {
-                    TracyD3D11ZoneCGX( "D3D11GraphicsEngine::Sharpen" );
-                    GetContext()->PSSetSamplers( 0, 1, LinearSamplerState.GetAddressOf() );
-
-                    switch ( rendererState.RendererSettings.SharpeningMode ) {
-                    case GothicRendererSettings::SHARPEN_SIMPLE:
-                        {
-                            // Backbuffer is the destination because it owns the UAV this writes through.
-                            auto _ = RecordGraphicsEvent( GE_NAME( "ApplySimpleSharpen" ) );
-                            PfxRenderer->RenderSimpleSharpen( ldrTarget->GetShaderResView(), GetBackbufferResolution(), Backbuffer.get(), GetBackbufferResolution() );
-                        }
-                        break;
-
-                    case GothicRendererSettings::SHARPEN_CAS:
-                        {
-                            auto _ = RecordGraphicsEvent( GE_NAME( "ApplyCAS" ) );
-                            PfxRenderer->RenderCAS( ldrTarget->GetShaderResView(), GetBackbufferResolution(), Backbuffer->GetRenderTargetView(), GetBackbufferResolution() );
-                        }
-                        break;
-                    }
-                };
-            } );
-        }
+            pass.m_executeCallback = [this](const RenderGraph&) { ResolveWorldImage( true ); };
+        } );
 
         graph.Compile();
         graph.Execute();
 
         // Store view-projection matrix only after the rendergraph, or else parts after geometry have wrong motion vectors
         StorePrevViewProjMatrix();
-        m_WorldImageUpscaled = sceneIsUpscaled;
         m_WorldImageReady = true;
+        ++m_WorldDraws;
         
         GetContext()->ClearDepthStencilView( DepthStencilBuffer->GetDepthStencilView().Get(), D3D11_CLEAR_DEPTH, 0, 0 );
         GetContext()->ClearDepthStencilView( m_SwapchainDepthStencilBuffer->GetDepthStencilView().Get(), D3D11_CLEAR_DEPTH, 0, 0 );
@@ -9000,6 +8942,45 @@ void D3D11GraphicsEngine::DrawVobSingle( SkeletalVobInfo* vob, zCCamera& camera 
     Engine::GAPI->GetRendererState().RasterizerState.CullMode = GothicRasterizerStateInfo::CM_CULL_NONE;
     Engine::GAPI->GetRendererState().RasterizerState.SetDirty();
     GetContext()->PSSetSamplers( 0, 1, ClampSamplerState.GetAddressOf() );
+}
+
+/** Resolves the finished HDR scene into the native-size backbuffer: tonemap (a plain copy with HDR disabled), then
+    sharpening. adaptLuminance = false repeats it for an image that already went through here. */
+void D3D11GraphicsEngine::ResolveWorldImage( bool adaptLuminance ) {
+    const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+    RenderToTextureBuffer* scene = m_WorldImageUpscaled ? UpscaledHDRBuffer.get() : HDRBackBuffer.get();
+
+    // Sharpening can't read and write the same texture, so the resolve renders into a temp the sharpen reads.
+    TextureHandle sharpenSrc;
+    if ( !m_WorldImageSharpened && settings.SharpenFactor > 0.0f
+        && ( settings.SharpeningMode == GothicRendererSettings::SHARPEN_SIMPLE
+            || ( settings.SharpeningMode == GothicRendererSettings::SHARPEN_CAS && !FeatureLevel10Compatibility ) ) ) {
+        sharpenSrc = PfxRenderer->GetBackbufferTempBuffer();
+    }
+    // No temp means no chain: resolve straight into the backbuffer and skip sharpening.
+    RenderToTextureBuffer* ldrTarget = sharpenSrc ? sharpenSrc.get() : Backbuffer.get();
+
+    if ( settings.EnableHDR ) {
+        TracyD3D11ZoneCGX( "D3D11GraphicsEngine::Render HDR" );
+        auto _ = RecordGraphicsEvent( GE_NAME( "Render HDR" ) );
+        PfxRenderer->RenderHDR( ldrTarget->GetRenderTargetView().Get(), scene->GetShaderResView().Get(), GetBackbufferResolution(), adaptLuminance );
+    } else {
+        // Opaque copy like RenderHDR: the sharpen temp is never cleared, so a leaked blend state smears frames.
+        SetDefaultStates();
+        PfxRenderer->CopyTextureToRTV( scene->GetShaderResView(), ldrTarget->GetRenderTargetView(), GetBackbufferResolution() );
+    }
+    if ( !sharpenSrc ) return;
+
+    TracyD3D11ZoneCGX( "D3D11GraphicsEngine::Sharpen" );
+    GetContext()->PSSetSamplers( 0, 1, LinearSamplerState.GetAddressOf() );
+    if ( settings.SharpeningMode == GothicRendererSettings::SHARPEN_SIMPLE ) {
+        // Backbuffer is the destination because it owns the UAV this writes through.
+        auto _ = RecordGraphicsEvent( GE_NAME( "ApplySimpleSharpen" ) );
+        PfxRenderer->RenderSimpleSharpen( ldrTarget->GetShaderResView(), GetBackbufferResolution(), Backbuffer.get(), GetBackbufferResolution() );
+    } else {
+        auto _ = RecordGraphicsEvent( GE_NAME( "ApplyCAS" ) );
+        PfxRenderer->RenderCAS( ldrTarget->GetShaderResView(), GetBackbufferResolution(), Backbuffer->GetRenderTargetView(), GetBackbufferResolution() );
+    }
 }
 
 void D3D11GraphicsEngine::BeginOffFrameRender() {

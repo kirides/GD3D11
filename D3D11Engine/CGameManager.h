@@ -4,6 +4,7 @@
 #include "Engine.h"
 #include "GothicAPI.h"
 #include "BaseGraphicsEngine.h"
+#include "AutomationInput.h"
 
 extern bool CreatingThumbnail;
 
@@ -29,6 +30,7 @@ static void __cdecl CGameManagerRunLoop_PaceFrame() {
         Engine::GraphicsEngine->WaitForFrameLatencyWaitable();
         Engine::GraphicsEngine->FrameLimiterBeginFrame();
         FrameMark;
+        AutomationInput::BetweenFrames();
     }
 }
 

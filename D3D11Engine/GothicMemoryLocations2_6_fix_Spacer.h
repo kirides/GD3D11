@@ -43,6 +43,11 @@ struct GothicMemoryLocations {
         static const unsigned int Offset_VideoHandle = 0x30;
     };
 
+    struct zCMenu {
+        static const unsigned int GetActive = 0; // not located in this binary
+        static const unsigned int Offset_Name = 0xC28; // zSTRING
+    };
+
     struct CGameManager {
         static const unsigned int ExitGame = 0x004899E0;
         static const unsigned int Done = 0x0; // the Spacer has no game manager exit path to hook
