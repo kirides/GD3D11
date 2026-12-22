@@ -35,6 +35,7 @@ namespace {
         &Fixes::UnpackQuatSSE,
         &Fixes::WaypointLookup,
         &Fixes::VobNameLookup,
+        &Fixes::RayCacheRemove,
     };
 
     bool g_active[std::size( kFixes )] = {};

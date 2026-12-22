@@ -26,4 +26,5 @@ namespace Gdx::Fixes {
     extern const FixDef UnpackQuatSSE;
     extern const FixDef WaypointLookup;
     extern const FixDef VobNameLookup;
+    extern const FixDef RayCacheRemove;
 }

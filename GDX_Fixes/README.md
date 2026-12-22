@@ -45,6 +45,7 @@ SaveWriteBuffer=0
 | `UnpackQuatSSE` | G2, G1 | Off by default. Animation: packed bone rotations decoded on SSE2 (1: bit-exact, 2/fast: rsqrt, <=2e-7 error). Measured gain ~1.4 ns per call, too small to matter. `-GUNPACKQUATVERIFY` compares every call. |
 | `WaypointLookup` | G2, G1 | `zCWayNet::GetWaypoint` from a hash index (gtl flat map, CIStringID key) instead of a binary search over a linked list: ~21 us -> ~0.3 us per call, exact (rebuilt after every waynet change, engine code if the list is not strictly sorted). `-GWAYPOINTVERIFY` compares every call. |
 | `VobNameLookup` | G2, G1 | `oCWorld::SearchVobByName` misses answered from a hash index instead of walking all vobs: ~100-180 us -> ~1 us per call, exact (inserted/removed/renamed vobs walk until the next rebuild). `-GVOBNAMEVERIFY` compares every call. |
+| `RayCacheRemove` | G2, G1 | Ray caches of collision objects leave their global list by a hash index instead of a walk over the whole list for each. `-GRAYCACHEVERIFY` compares with the walk. |
 
 Values in `GDX_Fixes.ini`: `0`/`off`/`false`, `1`/`on`/`true`, and `2`/`fast` for the fixes that offer an
 approximating variant (a fix without one runs `2` as `1`).
