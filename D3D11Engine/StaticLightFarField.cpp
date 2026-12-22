@@ -10,13 +10,17 @@
 #include "zCVobLight.h"
 #include "zCMaterial.h"
 #include "zCTexture.h"
+#include "CacheKey.h"
+#include "SqliteBlobStore.h"
+#include "ZstdChunks.h"
 #include <mutex>
 #include <condition_variable>
 #include <array>
 
 namespace {
     constexpr uint32_t kCacheMagic = 0x46464C53;   // 'SLFF'
-    constexpr uint32_t kCacheVersion = 8;   // bump with every change to what the bake computes
+    constexpr uint32_t kMaxCacheEntries = 8u << 20;   // sanity cap against a corrupted record
+    constexpr uint32_t kCacheVersion = 9;   // bump with every change to what the bake computes
     constexpr float kLightFactor = 1.2f;           // BuildFrameLightBuffer / CullLights RGB scale
     constexpr uint32_t kWorldOwner = UINT32_MAX;     // Tri::Owner of world-mesh triangles (VOBs: their index)
     constexpr uint32_t kSkipNone = UINT32_MAX - 1;   // Occluded(): no owner is skipped
@@ -101,8 +105,26 @@ namespace {
         return Mix( Mix( static_cast<uint32_t>( e.X ) ) ^ yz ) ^ Mix( e.Tag );
     }
 
-    /** Fills `values` (indexed like `keys`) from a sorted cache table; returns how many keys found no entry. */
-    size_t MatchEntries( const std::vector<CacheEntry>& keys, const std::vector<CacheEntry>& table, std::vector<uint32_t>& values ) {
+    /** The entry at the same position whose normal is closest, or null: welding can round a normal differently
+        from launch to launch. `t` is the lower bound of `k` in `table`. */
+    const CacheEntry* NearestNormal( const CacheEntry& k, const std::vector<CacheEntry>& table, size_t t ) {
+        auto samePos = [&]( const CacheEntry& e ) { return e.X == k.X && e.Y == k.Y && e.Z == k.Z; };
+        while ( t > 0 && samePos( table[t - 1] ) ) --t;
+        const XMFLOAT3 n = DecodeOct( k.Tag );
+        const CacheEntry* best = nullptr;
+        float bestDot = 0.99f;
+        for ( ; t < table.size() && samePos( table[t] ); ++t ) {
+            const XMFLOAT3 e = DecodeOct( table[t].Tag );
+            const float dot = n.x * e.x + n.y * e.y + n.z * e.z;
+            if ( dot > bestDot ) { bestDot = dot; best = &table[t]; }
+        }
+        return best;
+    }
+
+    /** Fills `values` (indexed like `keys`) from a sorted cache table; returns how many keys found no entry.
+        `normals`: the tags are normals, a nearly equal one matches too. `missed` collects the unmatched keys. */
+    size_t MatchEntries( const std::vector<CacheEntry>& keys, const std::vector<CacheEntry>& table, std::vector<uint32_t>& values,
+        bool normals, std::vector<uint32_t>* missed = nullptr ) {
         // Sort copies that carry their index in Value: sorting an index array through `keys` missed the cache
         std::vector<CacheEntry> sorted( keys );
         for ( uint32_t i = 0; i < sorted.size(); ++i ) sorted[i].Value = i;
@@ -112,7 +134,11 @@ namespace {
         for ( const CacheEntry& k : sorted ) {
             while ( t < table.size() && EntryLess( table[t], k ) ) ++t;
             if ( t < table.size() && EntrySame( table[t], k ) ) values[k.Value] = table[t].Value;
-            else ++missing;
+            else if ( const CacheEntry* e = normals ? NearestNormal( k, table, t ) : nullptr ) values[k.Value] = e->Value;
+            else {
+                ++missing;
+                if ( missed ) missed->push_back( k.Value );
+            }
         }
         return missing;
     }
@@ -120,6 +146,60 @@ namespace {
     std::string SanitizeFileName( std::string s ) {
         for ( char& c : s ) if ( !std::isalnum( static_cast<unsigned char>( c ) ) && c != '-' ) c = '_';
         return s;
+    }
+
+    /** One database per mod (cache\farfield_<game>.db); every state of a world's lights and occluders is a row.
+        Record: magic, version, check half of the key, then both entry tables packed by ZstdChunks. */
+    SqliteBlobStore& GetStore() {
+        static SqliteBlobStore s_store( Engine::GAPI->GetStartDirectory() + "\\system\\GD3D11\\cache\\farfield_"
+            + SanitizeFileName( Engine::GAPI->GetGameName() ) + ".db" );
+        return s_store;
+    }
+
+    void StoreTables( const CacheKey& key, std::vector<CacheEntry> vertices, std::vector<CacheEntry> vobs ) {
+        const uint32_t counts[2] = { static_cast<uint32_t>( vertices.size() ), static_cast<uint32_t>( vobs.size() ) };
+        std::vector<uint8_t> payload( sizeof( counts ) + ( vertices.size() + vobs.size() ) * sizeof( CacheEntry ) );
+        memcpy( payload.data(), counts, sizeof( counts ) );
+        uint8_t* p = payload.data() + sizeof( counts );
+        if ( !vertices.empty() ) memcpy( p, vertices.data(), vertices.size() * sizeof( CacheEntry ) );
+        if ( !vobs.empty() ) memcpy( p + vertices.size() * sizeof( CacheEntry ), vobs.data(), vobs.size() * sizeof( CacheEntry ) );
+        vertices = {};   // ~15 MB in Khorinis, not needed next to the compressed copy
+        vobs = {};
+        std::vector<uint8_t> blob( 16 );
+        memcpy( blob.data(), &kCacheMagic, 4 );
+        memcpy( blob.data() + 4, &kCacheVersion, 4 );
+        memcpy( blob.data() + 8, &key.Check, 8 );
+        if ( !ZstdChunks::Pack( payload, blob ) ) return;
+        GetStore().Put( key.Row, blob.data(), blob.size() );
+        GetStore().FlushUsage();   // the load's own flush is over by now
+    }
+
+    /** False on a miss or a damaged record; `result` says which. */
+    bool LoadTables( const CacheKey& key, std::vector<CacheEntry>& vertices, std::vector<CacheEntry>& vobs, std::string& result ) {
+        std::vector<uint8_t> blob, payload;
+        if ( !GetStore().TryGet( key.Row, blob ) ) return false;
+        result = "damaged cache record";
+        uint32_t head[2] = {}, counts[2] = {};
+        uint64_t check = 0;
+        if ( blob.size() < 16 ) return false;
+        memcpy( head, blob.data(), 8 );
+        memcpy( &check, blob.data() + 8, 8 );
+        if ( head[0] != kCacheMagic || head[1] != kCacheVersion || check != key.Check
+            || !ZstdChunks::Unpack( blob.data() + 16, blob.data() + blob.size(), payload, kMaxCacheEntries * sizeof( CacheEntry ) )
+            || payload.size() < sizeof( counts ) ) return false;
+        memcpy( counts, payload.data(), sizeof( counts ) );
+        if ( payload.size() != sizeof( counts ) + ( static_cast<uint64_t>( counts[0] ) + counts[1] ) * sizeof( CacheEntry ) ) return false;
+        const CacheEntry* e = reinterpret_cast<const CacheEntry*>( payload.data() + sizeof( counts ) );
+        vertices.assign( e, e + counts[0] );
+        vobs.assign( e + counts[0], e + counts[0] + counts[1] );
+        return true;
+    }
+
+    /** Order-independent within a triangle (rotated indices) and exact: welding never moves a position. */
+    uint64_t PositionHash( const XMFLOAT3& p ) {
+        uint32_t b[3];
+        memcpy( b, &p, sizeof( b ) );
+        return Mix( ( static_cast<uint64_t>( b[0] ) << 32 | b[1] ) ^ Mix( b[2] ) );
     }
 
     struct Aabb {
@@ -297,6 +377,7 @@ namespace {
         Aabb Bounds;
         XMFLOAT3 Center;
         float Diagonal;
+        bool Moving;
         bool Occluder;
         std::vector<const MeshInfo*> Meshes;   // opaque sub-meshes, only for occluders
     };
@@ -449,11 +530,12 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
     }
 
     // World clusters, in GPU vertex order terms (mesh base vertex + local index). Alongside: every vertex's cache
-    // key, and the geometry hash - triangle totals only, since vertex welding varies between launches
+    // key, and the geometry hash - over the triangles' positions, since vertex welding varies between launches
     // (keys and clusters only when the result isn't kept from the last load)
     std::vector<ClusterRef> clusters;
     std::vector<CacheEntry> vertexKeys;
     uint64_t geometryHash = 0;
+    std::vector<uint64_t> positionHashes;
     auto scanWorld = [&]( bool full ) {
         if ( full ) vertexKeys.assign( m->Normals.size(), CacheEntry{} );
         for ( auto& [x, row] : Engine::GAPI->GetWorldSections() ) {
@@ -462,7 +544,14 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
                     if ( !mesh || mesh->Indices.empty() || mesh->CpuVertices.empty() ) continue;
                     const bool occluder = IsOccluderMaterial( key );
                     if ( !full ) {
-                        geometryHash += mesh->Indices.size() + ( occluder ? static_cast<uint64_t>( mesh->Indices.size() ) << 32 : 0ull );
+                        positionHashes.resize( mesh->CpuVertices.size() );
+                        for ( size_t i = 0; i < positionHashes.size(); ++i ) positionHashes[i] = PositionHash( mesh->CpuVertices[i].Position );
+                        for ( size_t i = 0; i + 2 < mesh->Indices.size(); i += 3 ) {
+                            uint64_t t = occluder ? 1 : 0;
+                            for ( size_t k = 0; k < 3; ++k )
+                                if ( mesh->Indices[i + k] < positionHashes.size() ) t += positionHashes[mesh->Indices[i + k]];
+                            geometryHash += Mix( t );
+                        }
                         continue;
                     }
                     for ( size_t i = 0; i < mesh->CpuVertices.size(); ++i ) {
@@ -500,8 +589,12 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
         const float diag = XMVectorGetX( XMVector3Length( XMVectorSubtract( XMLoadFloat3( &bb.Max ), XMLoadFloat3( &bb.Min ) ) ) );
         auto* visual = static_cast<MeshVisualInfo*>( vi->VisualInfo );
         r.Diagonal = diag;
-        // In a BSP leaf = placed in the level; Gothic's staticVob flag isn't reliable on buildings
-        r.Occluder = visual && diag >= kMinOccluderVobSize && ( !vi->ParentBSPNodes.empty() || vi->Vob->GetFlags().StaticVob )
+        const bool item = vi->Vob->GetVobType() == zVOB_TYPE_ITEM;
+        r.Moving = !item && vi->Vob->GetSleepingMode() != 0;   // awake: rocking boats, windmill sails, a door just opening
+        // In a BSP leaf = placed in the level; Gothic's staticVob flag isn't reliable on buildings.
+        // What moves or can be taken casts nothing: its pose differs on every load, and so would the cache key.
+        r.Occluder = visual && diag >= kMinOccluderVobSize && !r.Moving && !item
+            && ( !vi->ParentBSPNodes.empty() || vi->Vob->GetFlags().StaticVob )
             && !visual->MorphMeshVisual;
         if ( r.Occluder ) {
             // Extraction was queued during the vob traversal; it finishes on the worker pool shortly
@@ -543,67 +636,60 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
         hash += Mix( EntryHash( vobKeys.back() ) ^ Mix( tris ) ^ Mix( rot ) );
     }
 
-    // One file per mod and world, so two mods with a NEWWORLD don't evict each other
     const WorldInfo* world = Engine::GAPI->GetLoadedWorldInfo();
-    const std::string cacheDir = std::string( ENGINE_BASE_DIR ) + "cache";
-    const std::string cachePath = cacheDir + "\\FarField_" + SanitizeFileName( Engine::GAPI->GetGameName() ) + "_"
-        + SanitizeFileName( world ? world->WorldName : std::string( "unknown" ) ) + ".bin";
-    // Pre-v8 caches had no mod name in the file name
-    DeleteFileA( ( cacheDir + "\\FarField_" + ( world ? world->WorldName : std::string( "unknown" ) ) + ".bin" ).c_str() );
+    const std::string worldName = world ? world->WorldName : std::string( "unknown" );
+    CacheKeyHasher keyHasher( kCacheVersion );
+    keyHasher.Add( worldName.data(), worldName.size() );
+    keyHasher.AddPod( hash );
+    const CacheKey cacheKey = keyHasher.Finish();
+    // The one-file-per-world caches before the database
+    DeleteFileA( ( std::string( ENGINE_BASE_DIR ) + "cache\\FarField_" + SanitizeFileName( Engine::GAPI->GetGameName() ) + "_"
+        + SanitizeFileName( worldName ) + ".bin" ).c_str() );
     const uint32_t vertexCount = static_cast<uint32_t>( m->Normals.size() );
     const uint32_t vobCount = static_cast<uint32_t>( vobRefs.size() );
 
     std::vector<uint32_t> vobPacked( vobCount, 0 );
+    std::vector<uint32_t> missedVobs;
     bool fromCache = false;
     const bool ignoreCache = m->ForceRebake;
     m->ForceRebake = false;
-    std::string cacheResult = ignoreCache ? "rebake requested" : "no cache file";
+    std::string cacheResult = ignoreCache ? "rebake requested" : "not in the cache";
     const bool kept = !ignoreCache && hash == m->KeptHash && keptIrradiance.size() == vertexCount;
     if ( kept ) {
         // Same world and lights as the last bake (a savegame load without a world change)
         m_VertexIrradiance.swap( keptIrradiance );
-        MatchEntries( vobKeys, m->KeptVobTable, vobPacked );
+        MatchEntries( vobKeys, m->KeptVobTable, vobPacked, false, &missedVobs );
         fromCache = true;
         cacheResult = "kept from the last load";
-    } else {
-        scanWorld( true );
-    }
-    if ( FILE* f = ( kept || ignoreCache ) ? nullptr : fopen( cachePath.c_str(), "rb" ) ) {
-        uint32_t hdr[4] = {};
-        uint64_t fileHash = 0;
-        if ( fread( hdr, sizeof( hdr ), 1, f ) != 1 || fread( &fileHash, sizeof( fileHash ), 1, f ) != 1 || hdr[0] != kCacheMagic ) {
-            cacheResult = "unreadable cache file";
-        } else if ( hdr[1] != kCacheVersion ) {
-            cacheResult = "bake version changed";
-        } else if ( fileHash != hash ) {
-            cacheResult = "lights or geometry changed";
-        } else {
-            std::vector<CacheEntry> vertexTable( hdr[2] ), vobTable( hdr[3] );
-            if ( fread( vertexTable.data(), sizeof( CacheEntry ), vertexTable.size(), f ) != vertexTable.size()
-                || fread( vobTable.data(), sizeof( CacheEntry ), vobTable.size(), f ) != vobTable.size() ) {
-                cacheResult = "truncated cache file";
+    } else if ( !ignoreCache ) {
+        std::vector<CacheEntry> vertexTable, vobTable;
+        if ( LoadTables( cacheKey, vertexTable, vobTable, cacheResult ) ) {
+            scanWorld( true );
+            const size_t missing = MatchEntries( vertexKeys, vertexTable, m_VertexIrradiance, true );
+            if ( missing > kMaxUnmatchedVertices ) {
+                cacheResult = std::format( "{} vertices not in the cache", missing );
+                m_VertexIrradiance.clear();
             } else {
-                const size_t missing = MatchEntries( vertexKeys, vertexTable, m_VertexIrradiance );
-                if ( missing > kMaxUnmatchedVertices ) {
-                    cacheResult = std::format( "{} vertices not in the cache", missing );
-                    m_VertexIrradiance.clear();
-                } else {
-                    MatchEntries( vobKeys, vobTable, vobPacked );   // unmatched VOBs keep no far field
-                    fromCache = true;
-                    cacheResult = "cache hit";
-                    m->KeptVobTable = std::move( vobTable );
-                }
+                MatchEntries( vobKeys, vobTable, vobPacked, false, &missedVobs );
+                fromCache = true;
+                cacheResult = "cache hit";
+                m->KeptVobTable = std::move( vobTable );
             }
         }
-        fclose( f );
     }
-
-    if ( !fromCache ) {
+    // VOBs the cached bake didn't have (dropped items, script inserts) are baked alone, except moving ones:
+    // OnVobMoved clears theirs anyway
+    std::vector<uint8_t> bakeVob( vobCount, fromCache ? 0 : 1 );
+    size_t newVobs = 0;
+    for ( uint32_t i : missedVobs )
+        if ( fromCache && vobRefs[i].Info->VisualInfo && !vobRefs[i].Moving ) { bakeVob[i] = 1; ++newVobs; }
+    if ( !fromCache || newVobs ) {
+        if ( clusters.empty() ) scanWorld( true );
         Grid clusterGrid, vobGrid;
         for ( uint32_t i = 0; i < clusters.size(); ++i ) clusterGrid.Insert( clusters[i].Bounds, i );
         for ( uint32_t i = 0; i < vobRefs.size(); ++i ) vobGrid.Insert( vobRefs[i].Bounds, i );
 
-        std::vector<XMFLOAT3> vertexAccum( vertexCount, XMFLOAT3( 0, 0, 0 ) );
+        std::vector<XMFLOAT3> vertexAccum( fromCache ? 0 : vertexCount, XMFLOAT3( 0, 0, 0 ) );
         std::vector<XMFLOAT3> vobAccum( vobCount, XMFLOAT3( 0, 0, 0 ) );
         std::mutex accumMutex;
         BakeMemoryBudget memoryBudget( kBakeMemoryBudget );
@@ -618,6 +704,13 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
                 const float dx = p.x - L.Pos.x, dy = p.y - L.Pos.y, dz = p.z - L.Pos.z;
                 return dx * dx + dy * dy + dz * dz < rangeSq;
             };
+
+            if ( fromCache ) {   // only lights that may reach a new VOB
+                bool any = false;
+                vobGrid.Query( sphereBox, scratch );
+                for ( uint32_t vi : scratch ) any = any || ( bakeVob[vi] && vobRefs[vi].Bounds.Overlaps( sphereBox ) );
+                if ( !any ) return;
+            }
 
             std::vector<Tri> tris;
             // One sample per triangle corner, pulled into that triangle: a vertex on a wall seam is shared by
@@ -648,6 +741,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
                                 XMFLOAT3( p2.x - p0.x, p2.y - p0.y, p2.z - p0.z ), kWorldOwner } );
                             else ++triCount;
                         }
+                        if ( fromCache ) continue;
                         const XMFLOAT3 centroid( ( p0.x + p1.x + p2.x ) / 3.0f, ( p0.y + p1.y + p2.y ) / 3.0f, ( p0.z + p1.z + p2.z ) / 3.0f );
                         for ( int k = 0; k < 3; ++k ) {
                             const XMFLOAT3& p = verts[idx[i + k]].Position;
@@ -664,7 +758,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
                 for ( uint32_t vi : scratch ) {
                     const VobRef& r = vobRefs[vi];
                     if ( !r.Bounds.Overlaps( sphereBox ) ) continue;
-                    if ( r.Diagonal > kLargeVobSize || inRange( r.Center ) ) {
+                    if ( bakeVob[vi] && ( r.Diagonal > kLargeVobSize || inRange( r.Center ) ) ) {
                         if ( emit ) vobTargets.push_back( vi );
                         else ++vobTargetCount;
                     }
@@ -840,31 +934,25 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
         }
         for ( auto& f : futures ) if ( f.valid() ) f.wait();
 
-        m_VertexIrradiance.resize( vertexCount );
-        for ( uint32_t i = 0; i < vertexCount; ++i )
-            m_VertexIrradiance[i] = PackRGB9E5( vertexAccum[i].x, vertexAccum[i].y, vertexAccum[i].z );
-        for ( uint32_t i = 0; i < vobCount; ++i ) vobPacked[i] = PackVob( vobAccum[i] );
+        for ( uint32_t i = 0; i < vobCount; ++i ) if ( bakeVob[i] ) vobPacked[i] = PackVob( vobAccum[i] );
+        if ( !fromCache ) {
+            m_VertexIrradiance.resize( vertexCount );
+            for ( uint32_t i = 0; i < vertexCount; ++i )
+                m_VertexIrradiance[i] = PackRGB9E5( vertexAccum[i].x, vertexAccum[i].y, vertexAccum[i].z );
+            vertexAccum = {};
 
-        // Sorted content-keyed tables, written aside and renamed so a crash can't leave half a file
-        std::vector<CacheEntry> vertexTable = vertexKeys, vobTable = vobKeys;
-        for ( uint32_t i = 0; i < vertexCount; ++i ) vertexTable[i].Value = m_VertexIrradiance[i];
-        for ( uint32_t i = 0; i < vobCount; ++i ) vobTable[i].Value = vobPacked[i];
-        std::sort( vertexTable.begin(), vertexTable.end(), EntryLess );
-        std::sort( vobTable.begin(), vobTable.end(), EntryLess );
-        m->KeptVobTable = vobTable;
-        CreateDirectoryA( cacheDir.c_str(), nullptr );
-        const std::string tmpPath = cachePath + ".tmp";
-        bool written = false;
-        if ( FILE* f = fopen( tmpPath.c_str(), "wb" ) ) {
-            const uint32_t hdr[4] = { kCacheMagic, kCacheVersion, static_cast<uint32_t>( vertexTable.size() ), static_cast<uint32_t>( vobTable.size() ) };
-            written = fwrite( hdr, sizeof( hdr ), 1, f ) == 1 && fwrite( &hash, sizeof( hash ), 1, f ) == 1
-                && fwrite( vertexTable.data(), sizeof( CacheEntry ), vertexTable.size(), f ) == vertexTable.size()
-                && fwrite( vobTable.data(), sizeof( CacheEntry ), vobTable.size(), f ) == vobTable.size();
-            written = fclose( f ) == 0 && written;
-            written = written && MoveFileExA( tmpPath.c_str(), cachePath.c_str(), MOVEFILE_REPLACE_EXISTING );
-            if ( !written ) DeleteFileA( tmpPath.c_str() );
+            // Sorted content-keyed tables
+            std::vector<CacheEntry> vobTable = vobKeys;
+            for ( uint32_t i = 0; i < vertexCount; ++i ) vertexKeys[i].Value = m_VertexIrradiance[i];
+            for ( uint32_t i = 0; i < vobCount; ++i ) vobTable[i].Value = vobPacked[i];
+            std::sort( vertexKeys.begin(), vertexKeys.end(), EntryLess );
+            std::sort( vobTable.begin(), vobTable.end(), EntryLess );
+            m->KeptVobTable = vobTable;
+            // Compressing takes ~0.2 s in Khorinis
+            Engine::WorkerThreadPool->enqueue( [cacheKey, vertices = std::move( vertexKeys ), vobTable = std::move( vobTable )]( const std::stop_token& ) mutable {
+                StoreTables( cacheKey, std::move( vertices ), std::move( vobTable ) );
+                } );
         }
-        if ( !written ) Logging::Wrn( "StaticLightFarField: could not write {}", cachePath );
     }
 
     for ( uint32_t i = 0; i < vobCount; ++i ) vobRefs[i].Info->FarFieldColor = vobPacked[i];
@@ -874,8 +962,8 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs ) {
     ++m_Version;
 
     const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
-    Logging::Inf( "StaticLightFarField: {} lights, {} vertices, {} vobs {} in {:.0f} ms ({})",
-        m->Lights.size(), vertexCount, vobCount, fromCache ? "loaded from cache" : "baked", ms, cacheResult );
+    Logging::Inf( "StaticLightFarField: {} lights, {} vertices, {} vobs {} in {:.0f} ms ({}, {} new vobs baked)",
+        m->Lights.size(), vertexCount, vobCount, fromCache ? "loaded from cache" : "baked", ms, cacheResult, newVobs );
 }
 
 void StaticLightFarField::RequestRebake() {
