@@ -179,9 +179,6 @@ void HookedFunctionInfo::InitHooks() {
         PatchAddr( 0x007D0104, GetProcAddressHndl );
     }
 
-    Logging::Inf( "Patching: Decouple barrier from sky" );
-    PatchAddr( 0x00632146, "\x90\x90\x90\x90\x90" );
-
     // Show DirectX11 as currently used graphic device
     {
         PatchAddr( 0x0071F8DF, "\x55\x56\xBE\x00\x00\x00\x00\x90\x90\x90\x90" );

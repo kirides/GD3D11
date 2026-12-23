@@ -8329,17 +8329,10 @@ XRESULT D3D11GraphicsEngine::DrawSky() {
         rendererState.RasterizerState.SetDirty();
         UpdateRenderStates();
 
-#if defined(BUILD_GOTHIC_1_CLASSIC)
-        // Draw sky first
-        reinterpret_cast<void( __fastcall* )(zCSkyController_Outdoor*)>(0x5C0900)(Engine::GAPI->GetLoadedWorldInfo()->MainWorld->GetSkyControllerOutdoor());
-
-        // Draw barrier second
-        reinterpret_cast<void( __fastcall* )(zCSkyController_Outdoor*)>(0x632140)(Engine::GAPI->GetLoadedWorldInfo()->MainWorld->GetSkyControllerOutdoor());
-#else
+        // Gothic 1's and 2's barrier controllers both draw the stock sky first, then the barrier
         Engine::GAPI->GetLoadedWorldInfo()
             ->MainWorld->GetSkyControllerOutdoor()
             ->RenderSkyPre();
-#endif
         Engine::GAPI->SetFarPlane(
             rendererState.RendererSettings.SectionDrawRadius *
             WORLD_SECTION_SIZE );
