@@ -69,7 +69,7 @@ namespace {
 
                 // zCCamera::GetFOV returns ( horizontal, vertical ); FFX wants the vertical angle.
                 float fovX, fovY;
-                auto cam = ((zCCamera*)oCGame::GetGame()->_zCSession_camera);
+                auto cam = Engine::GAPI->GetWorldCamera();
                 cam->GetFOV( fovX, fovY );
 
                 // With ENABLE_DEPTH_INVERTED | ENABLE_DEPTH_INFINITE flags,

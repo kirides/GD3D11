@@ -669,12 +669,10 @@ namespace
     }
     
     zCCamera* GetSceneCamera() {
-        if ( !oCGame::GetGame()->_zCSession_camVob )
-            return zCCamera::GetCamera();
-        
-        if (auto cam = static_cast<zCCamera*>(oCGame::GetGame()->_zCSession_camera); cam) {
-            return cam;
-        }
+        // Without a session: ZenGin's active camera
+        if ( Engine::GAPI->GetWorldCameraVob() )
+            if ( zCCamera* cam = Engine::GAPI->GetWorldCamera() )
+                return cam;
         return zCCamera::GetCamera();
     }
 }
@@ -1049,7 +1047,7 @@ void GothicAPI::OnWorldUpdate() {
     if ( GetStaticLightFarField().NeedsRebake() ) BakeStaticLightFarField();
 
     // Fog zones a script inserted, removed or changed since the last check
-    if ( zCWorld* world = oCGame::GetGame() ? oCGame::GetGame()->_zCSession_world : nullptr )
+    if ( zCWorld* world = GetSceneWorld() )
         FogZones::Update( world->GetGlobalVobTree(), State->WorldSections );
 
     RendererState.RendererInfo.Reset();
@@ -1062,8 +1060,7 @@ void GothicAPI::OnWorldUpdate() {
         // The wind wanders up to ~55 degrees around WaterWindAngle over the game days; eased, so day wraps and sleeping don't snap it
         float driftTarget = 0.0f;
         float weatherSeaTarget = 0.0f;
-        zCWorld* gameWorld = oCGame::GetGame() ? oCGame::GetGame()->_zCSession_world : nullptr;
-        if ( zCSkyController_Outdoor* sky = gameWorld ? gameWorld->GetSkyControllerOutdoor() : nullptr ) {
+        if ( zCSkyController_Outdoor* sky = GetSceneSkyController() ) {
             if ( rs.WaterWindDrift ) {
                 const float days = sky->GetDayCounter() + sky->GetMasterTime();
                 driftTarget = 0.6f * std::sin( 6.2831853f * days * 0.9f + 1.3f ) + 0.35f * std::sin( 6.2831853f * days * 0.37f + 4.1f );
@@ -1114,7 +1111,7 @@ void GothicAPI::OnWorldUpdate() {
 
     // Apply the hints for the sound system to fix voices in indoor locations being quiet
     // This was originally done in zCBspTree::Render
-    zCWorld* world = oCGame::GetGame()->_zCSession_world;
+    zCWorld* world = GetSceneWorld();
     if ( !GMPModeActive ) {
         if ( IsCameraIndoor() ) {
             // Set mode to 2, which means we are indoors, but can see the outside
@@ -1136,7 +1133,7 @@ void GothicAPI::OnWorldUpdate() {
     // Do rain-effects
     zCSkyController_Outdoor* skyController;
 
-    if ( world && (skyController = world->GetSkyControllerOutdoor()) != nullptr && _canRain ) {
+    if ( world && LoadedWorldInfo->BspTree && (skyController = world->GetSkyControllerOutdoor()) != nullptr && _canRain ) {
         bool outdoor = (LoadedWorldInfo->BspTree->GetBspTreeMode() == zBSP_MODE_OUTDOOR);
         if ( RendererState.RendererSettings.AtmosphericScattering && outdoor ) {
             float lastMasterTime = skyController->GetLastMasterTime();
@@ -1188,6 +1185,18 @@ void GothicAPI::OnWorldUpdate() {
     CleanFutures();
 }
 
+#ifndef BUILD_SPACER
+void zCWorld::ReleaseActiveSkyController() {
+    auto& active = *reinterpret_cast<zCSkyController**>( GothicMemoryLocations::zCSkyController_Outdoor::OBJ_ActivezCSkyController );
+    // skyControlerIndoor is the member before skyControlerOutdoor
+    auto** own = reinterpret_cast<zCSkyController**>( THISPTR_OFFSET( GothicMemoryLocations::zCWorld::Offset_SkyControllerOutdoor ) );
+    if ( !active || ( active != own[0] && active != own[-1] ) ) return;
+
+    zCWorld* session = oCGame::GetGame() ? oCGame::GetGame()->_zCSession_world : nullptr;
+    active = session && session != this ? session->GetSkyControllerOutdoor() : nullptr;
+}
+#endif
+
 /** Returns gothics fps-counter */
 int GothicAPI::GetFramesPerSecond() {
     return ((vidGetFPSRate)GothicMemoryLocations::Functions::vidGetFPSRate)();
@@ -1195,11 +1204,11 @@ int GothicAPI::GetFramesPerSecond() {
 
 /** Returns wether the camera is indoor or not */
 bool GothicAPI::IsCameraIndoor() {
-    oCGame* ogame = oCGame::GetGame();
-    if ( !ogame || !ogame->_zCSession_camVob || !ogame->_zCSession_camVob->GetGroundPoly() )
+    zCVob* camVob = GetWorldCameraVob();
+    if ( !camVob || !camVob->GetGroundPoly() )
         return false;
 
-    return ogame->_zCSession_camVob->GetGroundPoly()->GetLightmap() != nullptr;
+    return camVob->GetGroundPoly()->GetLightmap() != nullptr;
 }
 
 /** Alpha of ZenGin's env-map overlay stage: envMapStrength * skyFogIntensity
@@ -1217,9 +1226,7 @@ float GothicAPI::GetSkyLightIntensity( bool indoor ) {
     float lumaFog = 100.0f * (0.299f + 0.587f + 0.114f);   // the in-sector zCOLOR(100,100,100)
 
     if ( !indoor ) {
-        oCGame* ogame = oCGame::GetGame();
-        zCSkyController_Outdoor* sc = ogame && ogame->_zCSession_world
-            ? ogame->_zCSession_world->GetSkyControllerOutdoor() : nullptr;
+        zCSkyController_Outdoor* sc = GetSceneSkyController();
         // Not resultFogColor: ZenGin fills it in its own sky pass, which never runs here
         if ( const zCSkyState* state = sc ? sc->GetMasterState() : nullptr ) {
             const XMFLOAT3& fog = state->FogColor;   // 0..255
@@ -1231,9 +1238,7 @@ float GothicAPI::GetSkyLightIntensity( bool indoor ) {
 }
 
 float GothicAPI::GetSkyPolyLight() {
-    oCGame* ogame = oCGame::GetGame();
-    zCSkyController_Outdoor* sc = ogame && ogame->_zCSession_world
-        ? ogame->_zCSession_world->GetSkyControllerOutdoor() : nullptr;
+    zCSkyController_Outdoor* sc = GetSceneSkyController();
     const zCSkyState* state = sc ? sc->GetMasterState() : nullptr;
     if ( !state ) return 1.0f;
 
@@ -1677,7 +1682,8 @@ void GothicAPI::OnWorldLoaded() {
         s_firstLoad = false;
     }
 
-    LoadedWorldInfo->BspTree = oCGame::GetGame()->_zCSession_world->GetBspTree();
+    zCWorld* const sceneWorld = GetSceneWorld();
+    LoadedWorldInfo->BspTree = sceneWorld->GetBspTree();
 
     // Know which world textures have alpha before any of them is loaded (see TextureHeaders.h). Vob textures are
     // read on demand as their visuals are converted.
@@ -1698,7 +1704,7 @@ void GothicAPI::OnWorldLoaded() {
     }
 
     // Get all VOBs
-    zCTree<zCVob>* vobTree = oCGame::GetGame()->_zCSession_world->GetGlobalVobTree();
+    zCTree<zCVob>* vobTree = sceneWorld->GetGlobalVobTree();
     {
         LoadProfiler::Scope p( "ours:   TraverseVobTree" );
         TraverseVobTree( vobTree );
@@ -1973,7 +1979,7 @@ void GothicAPI::TraverseVobTree( zCTree<zCVob>* tree ) {
     // Add the vob if it exists and has a visual
     if ( tree->Data ) {
         if ( tree->Data->GetVisual() )
-            OnAddVob( tree->Data, oCGame::GetGame()->_zCSession_world );
+            OnAddVob( tree->Data, GetSceneWorld() );
     }
 }
 
@@ -2471,7 +2477,7 @@ void GothicAPI::GetVisibleParticleEffectsList( std::vector<zCVob*>& pfxList ) {
     if ( RendererState.RendererSettings.DrawParticleEffects ) {
         XMVECTOR camPos = GetCameraPositionXM();
 
-        auto sceneCam = reinterpret_cast<zCCamera*>(oCGame::GetGame()->_zCSession_camera);
+        zCCamera* sceneCam = GetWorldCamera();
         if ( !sceneCam ) {
             // No camera??
             return;
@@ -3196,7 +3202,7 @@ MeshVisualInfo* GothicAPI::GetOrCreateFlattenedModelVisual( zCVisual* model ) {
 
 /** Called on a SetVisual-Call of a vob */
 void GothicAPI::OnSetVisual( zCVob* vob ) {
-    if ( !oCGame::GetGame() || !oCGame::GetGame()->_zCSession_world || !vob->GetHomeWorld() )
+    if ( !GetSceneWorld() || !vob->GetHomeWorld() )
         return;
 
     // Add the vob to the set
@@ -3248,7 +3254,8 @@ void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
     }
 
     if ( !world )
-        world = oCGame::GetGame()->_zCSession_world;
+        world = GetSceneWorld();
+    const bool isMainWorld = world == GetSceneWorld();   // else an inventory world, or a plugin's own
 
     if ( strcmp( className, "zCPolyStrip" ) == 0 ) {
         State->PolyStripVisuals.insert( reinterpret_cast<zCPolyStrip*>(vob->GetVisual()) );
@@ -3268,7 +3275,7 @@ void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
             vi->VisualInfo = visualInfo;
 
             // Check for mainworld
-            if ( world == oCGame::GetGame()->_zCSession_world ) {
+            if ( isMainWorld ) {
                 State->VobMap[vob] = vi;
 
                 vi->VobSection = &State->WorldSections[section.x][section.y];
@@ -3303,7 +3310,7 @@ void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
 
             break;
         } else if ( ext == ".MDS" || ext == ".ASC" ) {
-            const bool isInventory = world != oCGame::GetGame()->_zCSession_world;
+            const bool isInventory = !isMainWorld;
 
             // Some mods use MDS/ASC models for inventory. A model without a skinned mesh is flattened
             // into one static mesh (node attachments baked at their bind transform); one that has a
@@ -3348,7 +3355,7 @@ void GothicAPI::OnAddVob( zCVob* vob, zCWorld* world ) {
             XMStoreFloat4x4( &vi->WorldMatrix, vob->GetWorldMatrixXM() );
 
             // Check for mainworld
-            if ( world == oCGame::GetGame()->_zCSession_world ) {
+            if ( isMainWorld ) {
                 SkeletalMeshVobs.push_back( vi );
                 State->SkeletalVobMap[vob] = vi;
                 if ( vob->GetVobType() == zVOB_TYPE_NSC ) NpcSkeletalVobs.push_back( vi );
@@ -4700,29 +4707,29 @@ XMVECTOR GothicAPI::UnprojectCursorXM() {
 /** Returns the current cameraposition */
 XMFLOAT3 GothicAPI::GetCameraPosition() {
     // No game object before zCEngine::Init has created one (the renderer opens frames during Vid_SetMode)
-    oCGame* game = oCGame::GetGame();
-    if ( !game || !game->_zCSession_camVob )
+    zCVob* camVob = GetWorldCameraVob();
+    if ( !camVob )
         return XMFLOAT3( 0, 0, 0 );
 
     if ( CameraReplacementPtr )
         return CameraReplacementPtr->PositionReplacement;
 
-    return game->_zCSession_camVob->GetPositionWorld();
+    return camVob->GetPositionWorld();
 }
 /** Returns the current cameraposition */
 XMVECTOR GothicAPI::GetCameraPositionXM() {
-    oCGame* game = oCGame::GetGame();
-    if ( !game || !game->_zCSession_camVob )
+    zCVob* camVob = GetWorldCameraVob();
+    if ( !camVob )
         return g_XMZero;
 
     if ( CameraReplacementPtr )
         return XMLoadFloat3( &CameraReplacementPtr->PositionReplacement );
 
-    return game->_zCSession_camVob->GetPositionWorldXM();
+    return camVob->GetPositionWorldXM();
 }
 
 zTCam_ClipType GothicAPI::GetCameraBBox3DInFrustum( const zTBBox3D& box, int clipFlags ) {
-    if ( !oCGame::GetGame()->_zCSession_camVob )
+    if ( !GetWorldCameraVob() )
         return zTCam_ClipType::ZTCAM_CLIPTYPE_IN;
 
     if ( CameraReplacementPtr ) {
@@ -4733,7 +4740,7 @@ zTCam_ClipType GothicAPI::GetCameraBBox3DInFrustum( const zTBBox3D& box, int cli
             return zTCam_ClipType::ZTCAM_CLIPTYPE_CROSSING;
         return zTCam_ClipType::ZTCAM_CLIPTYPE_IN;
     }
-    if (auto cam = static_cast<zCCamera*>(oCGame::GetGame()->_zCSession_camera); cam) {
+    if (auto cam = GetSceneCamera(); cam) {
         return cam->BBox3DInFrustum(box, clipFlags);
     }
     
@@ -4806,19 +4813,67 @@ GInventory* GothicAPI::GetInventory() {
     return Inventory.get();
 }
 
-namespace {
-    /** The session world's outdoor sky controller, or nullptr when there is no game/world yet or the
-        world has none (indoor levels, loading screens). */
-    zCSkyController_Outdoor* GetSessionOutdoorSky() {
-        oCGame* game = oCGame::GetGame();
-        zCWorld* world = game ? game->_zCSession_world : nullptr;
-        return world ? world->GetSkyControllerOutdoor() : nullptr;
+zCWorld* GothicAPI::GetSceneWorld() const {
+    if ( LoadedWorldInfo->MainWorld ) return LoadedWorldInfo->MainWorld;
+    oCGame* game = oCGame::GetGame();
+    return game ? game->_zCSession_world : nullptr;
+}
+
+zCSkyController_Outdoor* GothicAPI::GetSceneSkyController() const {
+    zCWorld* world = GetSceneWorld();
+    return world ? world->GetSkyControllerOutdoor() : nullptr;
+}
+
+zCCamera* GothicAPI::GetWorldCamera() const {
+    if ( PluginSceneCamera ) return PluginSceneCamera;
+    oCGame* game = oCGame::GetGame();
+    return game ? static_cast<zCCamera*>(game->_zCSession_camera) : nullptr;
+}
+
+zCVob* GothicAPI::GetWorldCameraVob() const {
+    if ( PluginSceneCamera ) return PluginSceneCamera->GetVob();
+    oCGame* game = oCGame::GetGame();
+    return game ? game->_zCSession_camVob : nullptr;
+}
+
+bool GothicAPI::IsPluginWorld() const {
+    oCGame* game = oCGame::GetGame();
+    return LoadedWorldInfo->MainWorld && !( game && game->_zCSession_world == LoadedWorldInfo->MainWorld );
+}
+
+bool GothicAPI::IsLoadBesideSession( zCWorld* world ) const {
+    oCGame* game = oCGame::GetGame();
+    return game && game->_zCSession_world && world != game->_zCSession_world
+        && LoadedWorldInfo->MainWorld == game->_zCSession_world
+        && LoadedWorldInfo->BspTree && LoadedWorldInfo->BspTree->GetRootNode();
+}
+
+bool GothicAPI::IsSceneBspTree( const zCBspTree* tree ) const {
+    return !LoadedWorldInfo->MainWorld || LoadedWorldInfo->MainWorld->GetBspTree() == tree;
+}
+
+bool GothicAPI::IsLevelWorld( zCWorld* world ) {
+    return world->GetBspTree()->GetNumPolys() != 0;
+}
+
+void GothicAPI::SetMainWorld( zCWorld* world ) {
+    if ( LoadedWorldInfo->MainWorld == world ) return;
+    if ( LoadedWorldInfo->MainWorld ) {
+        ResetWorld();   // the old one may live on, but its vobs and polygons are no longer ours
+        if ( Engine::GraphicsEngine ) Engine::GraphicsEngine->OnLoadWorld();   // not every load mode gets there
+        LoadedWorldInfo->BspTree = nullptr;
     }
+    LoadedWorldInfo->MainWorld = world;
+}
+
+void GothicAPI::EnsurePluginWorldCollected() {
+    if ( !IsPluginWorld() || IsBspMirrorBuilt() ) return;
+    if ( LoadedWorldInfo->BspTree && LoadedWorldInfo->BspTree->GetRootNode() ) OnWorldLoaded();
 }
 
 /** Returns the far Z */
 float GothicAPI::GetFarZ() {
-    if ( zCSkyController_Outdoor* sc = GetSessionOutdoorSky() )
+    if ( zCSkyController_Outdoor* sc = GetSceneSkyController() )
         return sc->GetFarZ();
 
     // No outdoor sky: callers divide by this (fog density), so never hand out 0.
@@ -4828,7 +4883,7 @@ float GothicAPI::GetFarZ() {
 
 /** Returns the fog-color */
 XMVECTOR GothicAPI::GetFogColor() {
-    zCSkyController_Outdoor* sc = GetSessionOutdoorSky();
+    zCSkyController_Outdoor* sc = GetSceneSkyController();
 
     XMVECTOR FogColorMod = XMLoadFloat3( &RendererState.RendererSettings.FogColorMod );
 
@@ -4908,7 +4963,7 @@ bool GothicAPI::IsSaveScreenOpen() {
 
 /** Returns true if the game is overwriting the fog color with a fog-zone */
 float GothicAPI::GetFogOverride() {
-    zCSkyController_Outdoor* sc = GetSessionOutdoorSky();
+    zCSkyController_Outdoor* sc = GetSceneSkyController();
 
     // Catch invalid controller
     if ( !sc )
@@ -5176,7 +5231,7 @@ void GothicAPI::DrawHelperVisuals() {
     HelperVisualVobs.erase( std::unique( HelperVisualVobs.begin(), HelperVisualVobs.end() ), HelperVisualVobs.end() );
 
     BaseLineRenderer* lineRenderer = Engine::GraphicsEngine->GetLineRenderer();
-    const zCVob* camVob = oCGame::GetGame()->_zCSession_camVob;
+    const zCVob* camVob = GetWorldCameraVob();
     for ( zCVob* vob : HelperVisualVobs ) {
         if ( !vob || vob == camVob || !vob->GetHomeWorld() || vob->GetMainVisual() )
             continue;
@@ -5306,8 +5361,7 @@ void GothicAPI::CollectVisibleVobs(
     // applies: shadow passes need casters from rooms the player cannot see into.
     if ( haveCameraMatrices && State->PortalCuller.IsActive() ) {
         ZoneScopedN( "CVV: portal solve" )
-        oCGame* game = oCGame::GetGame();
-        State->PortalCuller.Solve( worldToClip, ctx.cameraPosition, game ? game->_zCSession_camVob : nullptr, GetPlayerVob() );
+        State->PortalCuller.Solve( worldToClip, ctx.cameraPosition, GetWorldCameraVob(), GetPlayerVob() );
         ctx.portalCuller = &State->PortalCuller;
     }
 
@@ -5720,7 +5774,7 @@ void GothicAPI::CollectVisibleSections( std::vector<WorldMeshSectionInfo*>& sect
         const Frustum* activeFrustum = queryFrustum;
 
         if ( !activeFrustum ) {
-            if ( auto cam = (zCCamera*)oCGame::GetGame()->_zCSession_camera ) {
+            if ( auto cam = GetWorldCamera() ) {
                 const auto& view = cam->trafoView; // Column-Major, needs Transpose for DxMath
                 const auto& proj = cam->trafoProjection; // Row-Major, does not need transpose.
 
@@ -6439,7 +6493,7 @@ bool GothicAPI::IsInTextureTestBindMode( std::string& currentBoundTexture ) {
 
 /** Lets Gothic draw its sky */
 void GothicAPI::DrawSkyGothicOriginal() {
-    HookedFunctions::OriginalFunctions.original_zCWorldRender( oCGame::GetGame()->_zCSession_world, *GetSceneCamera() );
+    HookedFunctions::OriginalFunctions.original_zCWorldRender( GetSceneWorld(), *GetSceneCamera() );
 }
 
 /** Reset's the material info that were previously gathered */
@@ -7956,7 +8010,9 @@ void GothicAPI::FlushPendingVobRemovals() {
     for ( zCVob* vob : pending ) {
         // Our reference keeps it alive; it may have left the world on its own since.
         zCWorld* world = vob->GetHomeWorld();
-        if ( world && world == LoadedWorldInfo->MainWorld ) {
+        // A plugin's world may be a plain zCWorld, which has no object lists
+        const bool isOCWorld = world && strcmp( reinterpret_cast<zCObject*>(world)->_GetClassDef()->className.ToChar(), "oCWorld" ) == 0;
+        if ( isOCWorld && world == LoadedWorldInfo->MainWorld ) {
             world->RemoveVobLikeEngine( vob );
         } else if ( world ) {
             world->RemoveVob( vob );
@@ -7972,15 +8028,8 @@ void GothicAPI::AddThunderPolyStrip( zCPolyStrip* polyStrip ) {
 
 /** Returns wether the camera is underwater or not */
 bool GothicAPI::IsUnderWater() {
-    if ( oCGame* ogame = oCGame::GetGame() ) {
-        if ( zCWorld* world = ogame->_zCSession_world ) {
-            if ( zCSkyController_Outdoor* skyController = world->GetSkyControllerOutdoor() ) {
-                return skyController->GetUnderwaterFX() != 0;
-            }
-        }
-    }
-
-    return false;
+    zCSkyController_Outdoor* skyController = GetSceneSkyController();
+    return skyController && skyController->GetUnderwaterFX() != 0;
 }
 
 /** Returns if the given vob is registered in the world */
@@ -8248,14 +8297,10 @@ float GothicAPI::GetRainFXWeight() {
     float myRainFxWeight = RendererState.RendererSettings.RainSceneWettness;
     float gRainFxWeight = 0.0f;
 
-    if ( oCGame* ogame = oCGame::GetGame() ) {
-        if ( zCWorld* world = ogame->_zCSession_world ) {
-            if ( zCSkyController_Outdoor* skyController = world->GetSkyControllerOutdoor() ) {
-                if ( skyController->GetWeatherType() == zTWeather::zTWEATHER_RAIN
-                    || skyController->GetWeatherType() == zTWeather::zTWEATHER_SNOW ) {
-                    gRainFxWeight = skyController->GetRainFXWeight();
-                }
-            }
+    if ( zCSkyController_Outdoor* skyController = GetSceneSkyController() ) {
+        if ( skyController->GetWeatherType() == zTWeather::zTWEATHER_RAIN
+            || skyController->GetWeatherType() == zTWeather::zTWEATHER_SNOW ) {
+            gRainFxWeight = skyController->GetRainFXWeight();
         }
     }
 
@@ -8268,14 +8313,8 @@ float GothicAPI::GetRainFXWeight() {
 
 /** Returns true if gothic's current outdoor weather is snow */
 bool GothicAPI::IsSnowingWeather() {
-    if ( oCGame* ogame = oCGame::GetGame() ) {
-        if ( zCWorld* world = ogame->_zCSession_world ) {
-            if ( zCSkyController_Outdoor* skyController = world->GetSkyControllerOutdoor() ) {
-                return skyController->GetWeatherType() == zTWeather::zTWEATHER_SNOW;
-            }
-        }
-    }
-    return false;
+    zCSkyController_Outdoor* skyController = GetSceneSkyController();
+    return skyController && skyController->GetWeatherType() == zTWeather::zTWEATHER_SNOW;
 }
 
 /** Returns the wetness of the scene. Lasts longer than RainFXWeight */
@@ -8354,8 +8393,7 @@ float GothicAPI::GetSnowCover() {
         return SnowCover = rs.GroundSnowDebugCover;
     }
 
-    zCWorld* world = oCGame::GetGame() ? oCGame::GetGame()->_zCSession_world : nullptr;
-    zCSkyController_Outdoor* sky = world ? world->GetSkyControllerOutdoor() : nullptr;
+    zCSkyController_Outdoor* sky = GetSceneSkyController();
     if ( !sky || IsIndoorWorld() ) {
         ResetSnowCover();
         SnowCoverFrame = FrameNumber;

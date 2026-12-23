@@ -4097,8 +4097,8 @@ namespace {
     // Used to notify the zEngine that we changed the viewport
     // used at the start of world rendering and when transitioning to HUD rendering to update the viewport of the zEngine's camera
     void UpdateZEngineViewport() {
-        if ( auto game = oCGame::GetGame(); game && game->_zCSession_camera ) {
-            ((zCCamera*)game->_zCSession_camera)->UpdateViewport();
+        if ( zCCamera* camera = Engine::GAPI->GetWorldCamera() ) {
+            camera->UpdateViewport();
         }
     }
 
@@ -5545,7 +5545,7 @@ XRESULT D3D11GraphicsEngine::DrawWorldMesh( bool noTextures ) {
     if ( !m_FrameGeometryCache.worldMeshBuilt ) {
         // CollectVisibleMeshRanges has no "current camera" fallback, so build the frustum explicitly.
         Frustum mainFrustum = Frustum::AlwaysContainingFrustum();
-        if ( auto cam = (zCCamera*)oCGame::GetGame()->_zCSession_camera ) {
+        if ( auto cam = Engine::GAPI->GetWorldCamera() ) {
             const auto& camView = cam->trafoView; // Column-Major, needs Transpose for DxMath
             const auto& camProj = cam->trafoProjection; // Row-Major, does not need transpose.
             mainFrustum.BuildPerspective(

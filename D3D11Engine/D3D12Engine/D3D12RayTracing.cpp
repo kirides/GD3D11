@@ -901,7 +901,7 @@ struct D3D12RayTracing::Impl {
         RndCullContext ctx;
         ctx.queue = &queue;
         ctx.frustum = Frustum::AlwaysContainingFrustum();
-        if ( auto cam = (zCCamera*)oCGame::GetGame()->_zCSession_camera ) {
+        if ( auto cam = Engine::GAPI->GetWorldCamera() ) {
             ctx.frustum.BuildPerspective( XMMatrixTranspose( XMLoadFloat4x4( &cam->trafoView ) ), XMLoadFloat4x4( &cam->trafoProjection ) );
         }
         ctx.cameraPosition = Engine::GAPI->GetCameraPosition();

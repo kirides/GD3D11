@@ -247,9 +247,7 @@ void D3D12GraphicsEngine::RenderSkyIBL() {
     // tracks time of day and weather; it is the fallback for every colour below.
     XMFLOAT3 fogColor = gs.FF_FogColor;
 
-    zCSkyController_Outdoor* sc = nullptr;
-    if ( oCGame::GetGame() && oCGame::GetGame()->_zCSession_world )
-        sc = oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor();
+    zCSkyController_Outdoor* sc = Engine::GAPI->GetSceneSkyController();
 
     // Sun: the same values the CSM sampling CB feeds the direct term, so the IBL's sun lobe and the direct
     // highlight agree about where the sun is and how bright it is. Resolved BEFORE the sky colours because the

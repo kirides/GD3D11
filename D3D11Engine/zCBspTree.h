@@ -268,6 +268,9 @@ public:
 
     /** Called on level load. */
     static int __fastcall hooked_LoadBIN( void* thisptr, void* unknwn, zCFileBIN& file, int skip ) {
+        if ( !Engine::GAPI->IsSceneBspTree( static_cast<zCBspTree*>(thisptr) ) )   // see GothicAPI::IsLoadBesideSession
+            return HookedFunctions::OriginalFunctions.original_zCBspTreeLoadBIN( thisptr, file, skip );
+
         Logging::Inf( "Loading world!" );
 
         // Make sure worker thread don't work on any point light

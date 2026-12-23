@@ -86,6 +86,7 @@ D3D11Engine/GothicAPI.h: std::vector<zCVob*> HelperVisualVobs;
 D3D11Engine/GothicAPI.h: std::vector<zCVob*> PendingVobRemovals;
 D3D11Engine/GothicAPI.h: zCBspBase* OriginalNode;
 D3D11Engine/GothicAPI.h: zCCamera* CurrentCamera;
+D3D11Engine/GothicAPI.h: zCCamera* PluginSceneCamera = nullptr;
 D3D11Engine/GothicAPI.h: zCMaterial* material;
 D3D11Engine/GothicAPI.h: zCTexture* Previous;
 D3D11Engine/GothicAPI.h: zCVob* vob;

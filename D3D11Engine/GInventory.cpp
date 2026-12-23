@@ -12,7 +12,10 @@ GInventory::~GInventory() {}
 
 /** Called when a VOB got added to the BSP-Tree or the world */
 void GInventory::OnAddVob( VobInfo* vob, zCWorld* world ) {
-    StaticVobs[world].reset( vob );
+    std::unique_ptr<VobInfo>& slot = StaticVobs[world];
+    // A plugin's own world can hold several vobs, an inventory world has one at a time
+    if ( slot && slot->Vob != vob->Vob ) Engine::GAPI->EraseFromVobsByVisual( slot->Vob );
+    slot.reset( vob );
     CurrentVobs[world] = { vob, false };
 }
 
@@ -64,15 +67,16 @@ SkeletalVobInfo* GInventory::GetOrCreateSkeletal( zCVob* vob ) {
 
 /** Called when a VOB got removed from the world */
 bool GInventory::OnRemovedVob( zCVob* vob, zCWorld* world ) {
+    // By vob: a plugin's own world can hold more than the one its slot remembers
     auto it = CurrentVobs.find( world );
-    if ( it == CurrentVobs.end() )
-        return false;
+    const bool current = it != CurrentVobs.end() && it->second.Info && it->second.Info->Vob == vob;
 
     // The skeletal info itself stays in the cache for the next add (see FindSkeletal); only its
     // "this slot is showing an item" state goes away.
-    CurrentVobs.erase( it );
-    StaticVobs.erase( world );
-    return true;
+    if ( current ) CurrentVobs.erase( it );
+    if ( auto slot = StaticVobs.find( world ); slot != StaticVobs.end() && slot->second && slot->second->Vob == vob )
+        StaticVobs.erase( slot );
+    return current;
 }
 
 /** Drops every entry built from this visual - Gothic frees it once we return */
@@ -146,6 +150,7 @@ void GInventory::TrimSkeletalCache() {
             break; // Everything in there is live
 
         Engine::GraphicsEngine->FlushUI2D();
+        Engine::GAPI->EraseFromVobsByVisual( oldest->first );   // still filed if it stands in a plugin's own world
         SkeletalVobs.erase( oldest );
     }
 }

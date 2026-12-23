@@ -469,7 +469,7 @@ XRESULT D3D11ShadowMap::PrepareRender()
         }
     }
 
-    zCCamera* camera = (zCCamera*)oCGame::GetGame()->_zCSession_camera;
+    zCCamera* camera = Engine::GAPI->GetWorldCamera();
     if ( !camera ) {
         return XR_SUCCESS;
     }
@@ -665,7 +665,7 @@ XRESULT D3D11ShadowMap::PrepareRender()
         bool lazyCascadeUpdate = settings.DebugSettings.ShadowCascades.LazyCascadeUpdate;
 
         Frustum playerFrustum = Frustum::AlwaysContainingFrustum();
-        if ( auto cam = (zCCamera*)oCGame::GetGame()->_zCSession_camera ) {
+        if ( auto cam = Engine::GAPI->GetWorldCamera() ) {
             const auto& view = cam->trafoView; // Column-Major, needs Transpose for DxMath
             const auto& proj = cam->trafoProjection; // Row-Major, does not need transpose.
             playerFrustum.BuildPerspective(
@@ -1529,10 +1529,7 @@ XRESULT D3D11ShadowMap::DrawWorldLights( ID3D11ShaderResourceView* aoMaskSRV )
     XMMATRIX viewRaw = Engine::GAPI->GetViewMatrixXM();
     XMMATRIX view = XMMatrixTranspose( viewRaw );
 
-    bool isSnow = oCGame::GetGame()
-        && oCGame::GetGame()->_zCSession_world
-        && oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor()
-        && oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor()->GetWeatherType() == zTWEATHER_SNOW;
+    bool isSnow = Engine::GAPI->IsSnowingWeather();
 
     // Switch global light shader when raining
     if ( wetness > 0.0f && !isSnow ) {

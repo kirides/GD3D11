@@ -40,6 +40,9 @@ public:
         DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCWorldVobAddedToWorld, hooked_VobAddedToWorld  );
 
         DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCWorldLoadWorld, hooked_LoadWorld  );
+#ifndef BUILD_SPACER
+        DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCWorldDestructor, hooked_Destructor  );
+#endif
         DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCWorldVobRemovedFromWorld, hooked_zCWorldVobRemovedFromWorld  );
         //DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCWorldDisposeWorld, hooked_zCWorldDisposeWorld  );
         DetourAttachTyped( &HookedFunctions::OriginalFunctions.original_zCWorldDisposeVobs, hooked_zCWorldDisposeVobs  );
@@ -158,9 +161,27 @@ public:
         HookedFunctions::OriginalFunctions.original_zCWorldVobRemovedFromWorld( thisptr, vob );
     }
 
+#ifndef BUILD_SPACER
+    static void __fastcall hooked_Destructor( zCWorld* thisptr, void* unknwn ) {
+        // The address may be reused for an inventory world, and the converted world holds this one's materials
+        if ( thisptr == Engine::GAPI->GetLoadedWorldInfo()->MainWorld )
+            Engine::GAPI->SetMainWorld( nullptr );
+        thisptr->ReleaseActiveSkyController();
+        HookedFunctions::OriginalFunctions.original_zCWorldDestructor( thisptr );
+    }
+#endif
+
     static int __fastcall hooked_LoadWorld( zCWorld* thisptr, void* unknwn, const zSTRING& fileName, const int loadMode ) {
         ZoneScoped;
         VdfsLock::Install();   // before extraction workers read VDFS beside the loading main thread
+#if !defined(BUILD_SPACER) && !defined(BUILD_SPACER_NET)
+        if ( Engine::GAPI->IsLoadBesideSession( thisptr ) ) {
+            Logging::Wrn( "A plugin loads {} beside the running game's world. It won't be drawn.", fileName.ToChar() );
+            return HookedFunctions::OriginalFunctions.original_zCWorldLoadWorld( thisptr, fileName, loadMode );
+        }
+#endif
+        // Before the load: OnAddVob and DisposeVobs have to know whose vobs these are
+        Engine::GAPI->SetMainWorld( thisptr );
         {
             LoadProfiler::Scope p( "ours: OnLoadWorld" );
             Engine::GAPI->OnLoadWorld( fileName.ToChar(), loadMode );
@@ -169,10 +190,7 @@ public:
         static const char* const kModeNames[] = { "game: zCWorld::LoadWorld STARTUP", "game: zCWorld::LoadWorld SAVED_DYN",
             "game: zCWorld::LoadWorld SAVED_STAT", "game: zCWorld::LoadWorld mode 3", "game: zCWorld::LoadWorld mode 4" };
         LoadProfiler::Scope p( kModeNames[std::clamp( loadMode, 0, 4 )] );
-        const int loaded = HookedFunctions::OriginalFunctions.original_zCWorldLoadWorld( thisptr, fileName, loadMode );
-
-        Engine::GAPI->GetLoadedWorldInfo()->MainWorld = thisptr;
-        return loaded; // zBOOL, oCWorld::LoadWorld passes it on
+        return HookedFunctions::OriginalFunctions.original_zCWorldLoadWorld( thisptr, fileName, loadMode ); // zBOOL, oCWorld::LoadWorld passes it on
     }
 
     static void __fastcall hooked_VobAddedToWorld( zCWorld* thisptr, void* unknwn, zCVob* vob ) {
@@ -218,6 +236,7 @@ public:
 
         //HookedFunctions::OriginalFunctions.original_zCWorldRender(thisptr, camera);
         if ( thisptr == Engine::GAPI->GetLoadedWorldInfo()->MainWorld ) {
+            Engine::GAPI->EnsurePluginWorldCollected();
             Engine::GAPI->OnWorldUpdate();
         } else {
             // Inventory
@@ -232,6 +251,9 @@ public:
         auto& camera = *cam;
 
         if ( thisptr != Engine::GAPI->GetLoadedWorldInfo()->MainWorld ) {
+            // A plugin's level beside the game's (GothicAPI::IsLoadBesideSession), not an item preview
+            if ( GothicAPI::IsLevelWorld( thisptr ) ) return;
+
             // Inventory. ZenGin draws every single item slot by spinning up a throwaway pseudo-world and running
             // a *full* zCWorld::Render on it (oCItem::RenderItem: zNEW camvob -> AddVob -> Render -> RemoveVobSubtree),
             // once per slot per frame. We draw the item ourselves in DrawVobSingle below, so all that world render
@@ -253,6 +275,9 @@ public:
             }
         }
 
+        const bool pluginWorld = thisptr == Engine::GAPI->GetLoadedWorldInfo()->MainWorld && Engine::GAPI->IsPluginWorld();
+        if ( pluginWorld ) Engine::GAPI->SetPluginSceneCamera( cam );
+
         hook_infunc
             Do_hooked_Render( thisptr, camera );
         hook_outfunc
@@ -269,6 +294,7 @@ public:
             // updated.
             Engine::GAPI->FlushPendingVobRemovals();
         }
+        if ( pluginWorld ) Engine::GAPI->SetPluginSceneCamera( nullptr );
     }
 
     zCTree<zCVob>* GetGlobalVobTree() {
@@ -278,6 +304,10 @@ public:
     void Render( zCCamera& camera ) {
         reinterpret_cast<void( __fastcall* )( zCWorld*, int, zCCamera& )>( GothicMemoryLocations::zCWorld::Render )( this, 0, camera );
     }
+
+    /** zCWorld::Render makes its sky controller the engine's active one and nothing takes that back, so
+        CGameManager::ApplySomeSettings (closing a menu) would call into a deleted controller. */
+    void ReleaseActiveSkyController();
 
     zCSkyController_Outdoor* GetSkyControllerOutdoor() {
         return *reinterpret_cast<zCSkyController_Outdoor**>(THISPTR_OFFSET( GothicMemoryLocations::zCWorld::Offset_SkyControllerOutdoor ));

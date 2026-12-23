@@ -108,10 +108,7 @@ XRESULT D3D11Effect::DrawRain() {
     auto particleAdvanceVS = e->GetShaderManager().GetVShader( VShaderID::VS_AdvanceRain );
     auto particleVS = e->GetShaderManager().GetVShader( VShaderID::VS_ParticlePointShaded );
     
-    bool isSnow = oCGame::GetGame()
-        && oCGame::GetGame()->_zCSession_world
-        && oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor()
-        && oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor()->GetWeatherType() == zTWEATHER_SNOW;
+    bool isSnow = Engine::GAPI->IsSnowingWeather();
 
     // The weight ramps up from 0, so the async texture load hides behind the fade-in.
     if ( !EnsureRainTextures( isSnow ) ) return XR_SUCCESS;
@@ -302,10 +299,7 @@ XRESULT D3D11Effect::DrawRain_CS() {
     auto advanceRainCS = e->GetShaderManager().GetCShader( CShaderID::CS_AdvanceRain );
     auto particleVS = e->GetShaderManager().GetVShader( VShaderID::VS_ParticlePointShaded );
 
-    bool isSnow = oCGame::GetGame()
-        && oCGame::GetGame()->_zCSession_world
-        && oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor()
-        && oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor()->GetWeatherType() == zTWEATHER_SNOW;
+    bool isSnow = Engine::GAPI->IsSnowingWeather();
     
     if ( !EnsureRainTextures( isSnow ) ) return XR_SUCCESS;
 

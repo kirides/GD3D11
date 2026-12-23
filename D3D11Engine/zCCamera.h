@@ -182,6 +182,11 @@ public:
         return *reinterpret_cast<zCCamera**>(GothicMemoryLocations::GlobalObjects::zCCamera);
     }
 
+    /** The vob this camera looks from */
+    zCVob* GetVob() {
+        return *reinterpret_cast<zCVob**>(THISPTR_OFFSET( GothicMemoryLocations::zCCamera::Offset_ConnectedVob ));
+    }
+
     /** Frustum Planes in world space */
     zTPlane FrustumPlanes[6];
     byte SignBits[6];

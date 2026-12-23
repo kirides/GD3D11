@@ -396,6 +396,7 @@ class ShoreField;
 class zCMorphMesh;
 class zCProgMeshProto;
 class zCDecal;
+class zCSkyController_Outdoor;
 struct GothicAPIState;
 
 class GothicAPI {
@@ -763,6 +764,29 @@ public:
 
     /** Returns the midpoint of the current world */
     WorldInfo* GetLoadedWorldInfo() { return LoadedWorldInfo.get(); }
+
+    /** The world we draw: the one loaded last (the session's, or one a plugin created and loaded while there is no
+        game, e.g. behind the main menu), before that the session's still empty one. nullptr when there is none. */
+    zCWorld* GetSceneWorld() const;
+    /** Its outdoor sky controller, nullptr without a world or in an indoor level. */
+    zCSkyController_Outdoor* GetSceneSkyController() const;
+    /** The camera it is drawn with and that camera's vob: the session's, or the plugin's own while it renders its
+        world. nullptr without one. */
+    zCCamera* GetWorldCamera() const;
+    zCVob* GetWorldCameraVob() const;
+    /** The loaded world belongs to a plugin, not to the game session. */
+    bool IsPluginWorld() const;
+    /** A plugin loads 'world' beside the running game's. We hold one world, so the game keeps it. */
+    bool IsLoadBesideSession( zCWorld* world ) const;
+    /** The tree of the world we draw, or there is no world yet. */
+    bool IsSceneBspTree( const zCBspTree* tree ) const;
+    /** 'world' holds level geometry, so it is not an item preview. */
+    static bool IsLevelWorld( zCWorld* world );
+    /** Makes 'world' the one we draw and drops everything of the previous one. nullptr: that one is being destroyed. */
+    void SetMainWorld( zCWorld* world );
+    /** Collects the vobs of a plugin's world before its first frame; the game does it in oCGame::EnterWorld. */
+    void EnsurePluginWorldCollected();
+    void SetPluginSceneCamera( zCCamera* camera ) { PluginSceneCamera = camera; }
 
     [[nodiscard]] std::string GetLoadedWorldSettingsPath(bool createPath = false) const;
 
@@ -1326,6 +1350,9 @@ private:
 
     /** Vobs whose effect died this frame, each holding one reference (QueueVobRemoval). */
     std::vector<zCVob*> PendingVobRemovals;
+
+    /** A plugin's camera, only set while its world renders (hooked_Render), so it can't outlive that. */
+    zCCamera* PluginSceneCamera = nullptr;
 
     /** Bumped once per OnWorldUpdate. See GetFrameNumber(). */
     size_t FrameNumber = 0;

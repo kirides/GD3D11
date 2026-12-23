@@ -328,7 +328,7 @@ namespace {
     /** The mesh emitter's shape (its local box under the emitter vob's world matrix) against the scene camera's
         frustum. True when unknown: no camera, or a box the extraction never filled. */
     bool ParticleMeshInFrustum( zCVob* vob, const MeshVisualInfo& mesh ) {
-        zCCamera* cam = oCGame::GetGame() ? reinterpret_cast<zCCamera*>( oCGame::GetGame()->_zCSession_camera ) : nullptr;
+        zCCamera* cam = Engine::GAPI->GetWorldCamera();
         if ( !cam ) return true;
         const XMVECTOR bmin = XMLoadFloat3( &mesh.BBox.Min ), bmax = XMLoadFloat3( &mesh.BBox.Max );
         if ( !XMVector3Less( bmin, bmax ) ) return true;   // degenerate or never filled

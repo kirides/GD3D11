@@ -364,6 +364,7 @@ struct GothicMemoryLocations {
         static const unsigned int Var_FreeLook = 0x009A1C0C;
         static const unsigned int SetFOV = 0x006D6050;
         static const unsigned int GetFOV_f2 = 0x006D5FE0;
+        static const unsigned int Offset_ConnectedVob = 0x920;
     };
 
     struct zCProgMeshProto {

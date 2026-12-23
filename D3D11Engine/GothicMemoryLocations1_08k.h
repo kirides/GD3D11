@@ -176,7 +176,7 @@ struct GothicMemoryLocations {
     };
 
     struct zCSkyController_Outdoor {
-        static const unsigned int OBJ_ActivezCSkyController = 0x0099AC8C;
+        static const unsigned int OBJ_ActivezCSkyController = 0x008CEBB8;
 
         // Stock zCSkyControler_Outdoor::RenderSkyPre. Never called - only compared against the live
         // controller's vtable slot to detect a derived controller. See HasDerivedRenderSkyPre().
@@ -595,6 +595,7 @@ struct GothicMemoryLocations {
 
     struct zCWorld {
         static const unsigned int Render = 0x005F3EC0;
+        static const unsigned int Destructor = 0x005F2A10;
         static const unsigned int LoadWorld = 0x005F8A00;
         static const unsigned int VobRemovedFromWorld = 0x005F64C0;
         static const unsigned int VobAddedToWorld = 0x005F6360;

@@ -234,7 +234,7 @@ namespace {
             return XMLoadFloat3( &rs.GraphicsState.FF_FogColor );
         }
 
-        zCSkyController_Outdoor* sc = oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor();
+        zCSkyController_Outdoor* sc = Engine::GAPI->GetSceneSkyController();
 
         XMVECTOR FogColorMod = XMLoadFloat3( &fogColorBase );
 
@@ -2799,7 +2799,7 @@ void D3D12GraphicsEngine::DrawVegetationDepthPrepass( bool beyondRange ) {
 	XMStoreFloat4x4( &viewProj, XMMatrixMultiply( XMLoadFloat4x4( &projM ), XMLoadFloat4x4( &viewM ) ) );
 
 	Frustum playerFrustum = Frustum::AlwaysContainingFrustum();
-	if ( auto cam = (zCCamera*)oCGame::GetGame()->_zCSession_camera ) {
+	if ( auto cam = Engine::GAPI->GetWorldCamera() ) {
 		const auto& camView = cam->trafoView;
 		const auto& camProj = cam->trafoProjection;
 		playerFrustum.BuildPerspective( XMMatrixTranspose( XMLoadFloat4x4( &camView ) ), XMLoadFloat4x4( &camProj ) );
@@ -2906,7 +2906,7 @@ void D3D12GraphicsEngine::DrawVegetation() {
 	// Same frustum construction as BuildWorldDrawCommands — the player's real camera, not the cascade/light
 	// frustums used elsewhere in this file.
 	Frustum playerFrustum = Frustum::AlwaysContainingFrustum();
-	if ( auto cam = (zCCamera*)oCGame::GetGame()->_zCSession_camera ) {
+	if ( auto cam = Engine::GAPI->GetWorldCamera() ) {
 		const auto& camView = cam->trafoView;
 		const auto& camProj = cam->trafoProjection;
 		playerFrustum.BuildPerspective( XMMatrixTranspose( XMLoadFloat4x4( &camView ) ), XMLoadFloat4x4( &camProj ) );
@@ -3002,8 +3002,8 @@ bool D3D12GraphicsEngine::CreateSkeletalConstantBuffers() {
 namespace {
 	// Used to notify the zEngine that we changed the viewport (same helper D3D11GraphicsEngine keeps).
 	void UpdateZEngineViewport() {
-		if ( auto game = oCGame::GetGame(); game && game->_zCSession_camera ) {
-			((zCCamera*)game->_zCSession_camera)->UpdateViewport();
+		if ( zCCamera* camera = Engine::GAPI->GetWorldCamera() ) {
+			camera->UpdateViewport();
 		}
 	}
 }
@@ -3953,7 +3953,7 @@ namespace {
         view.MainPhase = phase;
         view.Cones = cones;
         view.ConeEye = Engine::GAPI->GetCameraPosition();
-        if ( auto cam = (zCCamera*)oCGame::GetGame()->_zCSession_camera ) {
+        if ( auto cam = Engine::GAPI->GetWorldCamera() ) {
             const XMMATRIX viewProj = XMMatrixMultiply( XMMatrixTranspose( XMLoadFloat4x4( &cam->trafoView ) ),
                 XMLoadFloat4x4( &cam->trafoProjection ) );
             XMStoreFloat4x4( &view.CullViewProj, XMMatrixTranspose( viewProj ) );
@@ -4112,7 +4112,7 @@ void D3D12GraphicsEngine::BuildWorldDrawCommands() {
     WetNormalFallback( wetSlot, wetStrength );
     
     Frustum playerFrustum = Frustum::AlwaysContainingFrustum();
-    if ( auto cam = (zCCamera*)oCGame::GetGame()->_zCSession_camera ) {
+    if ( auto cam = Engine::GAPI->GetWorldCamera() ) {
         const auto& view = cam->trafoView; // Column-Major, needs Transpose for DxMath
         const auto& proj = cam->trafoProjection; // Row-Major, does not need transpose.
         playerFrustum.BuildPerspective(

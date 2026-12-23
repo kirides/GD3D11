@@ -262,7 +262,7 @@ XRESULT GSky::RenderSky() {
     if ( Engine::GAPI->GetRendererState().RendererSettings.ReplaceSunDirection ) {
         LightDir = Atmosphere.LightDirection;
     } else {
-        zCSkyController_Outdoor* sc = oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor();
+        zCSkyController_Outdoor* sc = Engine::GAPI->GetSceneSkyController();
         if ( sc ) {
             LightDir = sc->GetSunWorldPosition( Atmosphere.SkyTimeScale );
             Atmosphere.LightDirection = LightDir;
@@ -341,7 +341,6 @@ GMesh* GSky::GetSkyDome() {
 
 /** Returns the current sky-light color */
 float4 GSky::GetSkylightColor() {
-    zCSkyController_Outdoor* sc = oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor();
     return float4( 1, 1, 1, 1 );
 }
 
@@ -491,8 +490,7 @@ MoonLightInfo GSky::GetMoonLight() {
     constexpr XMFLOAT3 kNightFillColor = { 0.34f * 0.035f, 0.40f * 0.035f, 0.52f * 0.035f };
 
     MoonLightInfo out;
-    zCSkyController_Outdoor* sc = ( oCGame::GetGame() && oCGame::GetGame()->_zCSession_world )
-        ? oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor() : nullptr;
+    zCSkyController_Outdoor* sc = Engine::GAPI->GetSceneSkyController();
     if ( !sc ) return out;
 
     const XMFLOAT3 moonWS = sc->GetMoonWorldPosition( Atmosphere.SkyTimeScale );
@@ -596,8 +594,7 @@ void GSky::FillLowCloudConstants( LowCloudConstantBuffer& cb ) {
     cb.LC_NightFogBrightness = 1.0f;
 
     // Sun and moon take turns by game hour (sun 04:30-19:30), each fading over 15 minutes
-    zCSkyController_Outdoor* sc = ( oCGame::GetGame() && oCGame::GetGame()->_zCSession_world )
-        ? oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor() : nullptr;
+    zCSkyController_Outdoor* sc = Engine::GAPI->GetSceneSkyController();
     float sunTime = AtmosphereCB.AC_LightPos.y > 0.0f ? 1.0f : 0.0f;
     float moonTime = 1.0f - sunTime;
     if ( sc ) {
@@ -844,8 +841,7 @@ void GSky::UpdateTimeOfDayGrade() {
     const float h = AtmosphereCB.AC_LightPos.y;
     g.SunHeight = h;
 
-    zCSkyController_Outdoor* sc = ( oCGame::GetGame() && oCGame::GetGame()->_zCSession_world )
-        ? oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor() : nullptr;
+    zCSkyController_Outdoor* sc = Engine::GAPI->GetSceneSkyController();
     // The scattering sky drives the rest of the scene only where it is the sky actually drawn.
     SkyCouplingWeight = ( Engine::IsModernBackend() && sc && !Engine::GAPI->IsIndoorWorld() && settings.AtmosphericScattering )
         ? std::clamp( settings.SkyCoupling, 0.0f, 1.0f ) : 0.0f;
@@ -1308,8 +1304,7 @@ void GSky::UpdateWeather() {
     SetWeatherEnabled( settings.DynamicWeather );
     SetWeatherVariety( settings.WeatherVariety );
     SetWeatherBias( settings.WeatherBias );
-    zCSkyController_Outdoor* sc = ( oCGame::GetGame() && oCGame::GetGame()->_zCSession_world )
-        ? oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor() : nullptr;
+    zCSkyController_Outdoor* sc = Engine::GAPI->GetSceneSkyController();
     auto* worldInfo = Engine::GAPI->GetLoadedWorldInfo();
     const bool outdoor = worldInfo && worldInfo->BspTree && worldInfo->BspTree->GetBspTreeMode() == zBSP_MODE_OUTDOOR;
 

@@ -39,10 +39,7 @@ namespace {
     constexpr float kSnowSpeedFactor = 0.15f;
 
     bool IsSnowWeather() {
-        return oCGame::GetGame()
-            && oCGame::GetGame()->_zCSession_world
-            && oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor()
-            && oCGame::GetGame()->_zCSession_world->GetSkyControllerOutdoor()->GetWeatherType() == zTWEATHER_SNOW;
+        return Engine::GAPI->IsSnowingWeather();
     }
 
     // Same generation as D3D11Effect::FillRandomRaindropData (D3D11Effect.cpp:53-96) — duplicated rather
