@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Drive a real Gothic process running GD3D11: launch, navigate menus, change settings, take screenshots.
+"""Drive a real Gothic process (GD3D11, or the game's own DirectX 7 renderer): launch, load a save, move, change settings,
+take screenshots.
 
-Runs in the background: the game is launched with -GAUTOMATION, which makes GD3D11 keep its window behind
-everything, never activate it or take focus, never touch the real keyboard and mouse (keys go straight into
-Gothic's DirectInput through <System>/auto_keys.bin) and keep the game silent (-znosound -znomusic as well, unless
---sound) and skip every Bink video (startup logos, the new-game intro; --videos plays them). Window messages
-(engine hotkeys, clicks) are posted, screenshots are taken from the window itself (PrintWindow), so nothing here needs focus or moves your mouse. Without the DLL's key block it falls back to SendInput,
-which does need the foreground. Settings are applied by editing UserSettings.ini before launch (and restored
-afterwards, Gothic.ini too), so a launch-only setting change = one relaunch.
+Runs in the background: the game is launched with -GAUTOMATION, for which GothicAutomation.dll (loaded by GD3D11's
+ddraw.dll, or by Union with --api DX7) keeps its window behind everything, never activates it or takes focus, never
+touches the real keyboard and mouse (keys go straight into Gothic's DirectInput through <System>/auto_keys.bin), keeps
+the game silent (-znosound -znomusic as well, unless --sound) and skips every Bink video (startup logos, the new-game
+intro; --videos plays them). Window messages (engine hotkeys, clicks) are posted, screenshots are taken from the window
+itself (PrintWindow), so nothing here needs focus or moves your mouse. Settings are applied by editing
+UserSettings.ini before launch (and restored afterwards, Gothic.ini too), so a launch-only setting change = one relaunch.
+
+--api DX7 runs without GD3D11: ddraw.dll is moved aside and GothicAutomation.dll is added to Union's PluginList in
+System/SystemPack.ini until the run ends. Everything but GD3D11's own steps works (set, reload, matlayers, cmd:pick, eshot, wmkey).
 
 Examples (from the repo root):
   python tools/gothic_auto.py run --api D3D12 --wait 40 --steps "shot:menu"
   python tools/gothic_auto.py run --api Vulkan --set Display.VSync=0 --steps "key:enter;wait:5;shot:ingame"
+  python tools/gothic_auto.py sweep --api DX7,D3D11 --load-save 1 --steps "hold:w:2;shot:walked;exit"
   python tools/gothic_auto.py sweep --api D3D11,D3D12 --set-each "Shadows.EnableShadows=0|Shadows.EnableShadows=1" --steps "shot:x"
 
 Fast start: --load-save N (-nomenu -GLOADSAVE:N; the DLL turns the new-game start into loading savegame slot N, which
@@ -20,14 +25,14 @@ starts a new game (its intro videos are skipped). Either way the run waits for t
 
 Runtime changes, no restart, nothing saved (the game only writes migrated defaults to UserSettings.ini, at start; the tool loads a separate ini):
   set:Sec.Key=V[,Sec.Key=V]  (apply + reload shaders)  setfast:... (no reload)  reset (back to the launch settings)  reload (shaders)
-Free camera (Gothic free-look, hero asleep; needs a loaded world):
+Free camera (hero asleep; needs a loaded world):
   freecam:on|off  freecam_pos:x,y,z[,yawDeg,pitchDeg]  freecam_lookat:x,y,z[,dist]|NAME[,dist] (NAME = alias/waypoint/hero)  camget
   lookat only aims unless dist is given: then the camera flies along its line of sight to dist units (cm) from the target.
 
 Step language (";" separated): beam:NAME|tp:ALIAS (teleport player to waypoint, then park him)  park:on|off  pos  waypoints (dump)
 The hero is immortal while -GAUTOMATION runs; a beam parks him (asleep: no AI or physics, hits don't move him), park:off undoes it.
   wait:SEC  key:NAME[+NAME] (game input)  wmkey:NAME (GD3D11 hotkey: f11, num0)  hold:NAME:SEC  text:STR  click:X,Y  shot:LABEL (window capture, png)  eshot:LABEL (engine NUMPAD7 jpg)
-  log:SUBSTRING (wait until Log.txt contains it, 120 s)  state (print the game state)  cmd:TEXT (any DLL command, e.g. frametimes)  quit
+  log:SUBSTRING (wait until Log.txt contains it, 120 s)  state (print the game state)  cmd:TEXT (any DLL command, e.g. frametimes)  exit (Gothic's normal exit)  quit (kill)
   console:TEXT (Gothic's marvin console, F2: insert PC_Itemfeller, cheat full, set time 12 0, kill, ...; prints its answer)
     console: (without TEXT: writes all its commands to console.txt)  console:close (closes an "edit ..." console)
   npcfocus[:NAME] (show the hero's focused NPC, or focus NAME)  takeover[:NAME] (marvin's O key: the focused NPC, or the
@@ -63,40 +68,10 @@ SC = {'esc': 1, 'enter': 0x1C, 'space': 0x39, 'tab': 0x0F, 'ctrl': 0x1D, 'shift'
       'num0': 0x52, 'num1': 0x4F, 'num2': 0x50, 'num3': 0x51, 'num4': 0x4B, 'num5': 0x4C, 'num6': 0x4D,
       'num7': 0x47, 'num8': 0x48, 'num9': 0x49}
 EXT = {'up', 'down', 'left', 'right'}
-WM_AUTOMATION = 0x8000 + 0x3D1  # WM_APP + 0x3D1, AutomationInput::WM_AUTOMATION
+WM_AUTOMATION = 0x8000 + 0x3D1  # WM_APP + 0x3D1, GOTHIC_AUTOMATION_WM
 VK_NUM7 = 0x67
 VK = {'f1': 0x70, 'f11': 0x7A, 'esc': 0x1B, 'enter': 0x0D, 'num7': 0x67, 'num0': 0x60, 'space': 0x20}
 VK.update({f'f{i}': 0x6F + i for i in range(1, 13)})
-
-
-class _KI(ctypes.Structure):
-    _fields_ = [('wVk', wt.WORD), ('wScan', wt.WORD), ('dwFlags', wt.DWORD), ('time', wt.DWORD),
-                ('dwExtraInfo', ctypes.c_size_t)]
-
-
-class _MI(ctypes.Structure):
-    _fields_ = [('dx', wt.LONG), ('dy', wt.LONG), ('mouseData', wt.DWORD), ('dwFlags', wt.DWORD),
-                ('time', wt.DWORD), ('dwExtraInfo', ctypes.c_size_t)]
-
-
-class _U(ctypes.Union):
-    _fields_ = [('ki', _KI), ('mi', _MI)]
-
-
-class INPUT(ctypes.Structure):
-    _anonymous_ = ('u',)
-    _fields_ = [('type', wt.DWORD), ('u', _U)]
-
-
-def _send(inp):
-    u32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
-
-
-def _key(name, up):
-    i = INPUT(type=1)
-    i.ki.wScan = SC[name]
-    i.ki.dwFlags = 8 | (2 if up else 0) | (1 if name in EXT else 0)  # SCANCODE | KEYUP | EXTENDEDKEY
-    _send(i)
 
 
 def _ini_set(path, sec, key, val):
@@ -149,6 +124,7 @@ API_LIGHT_DEFAULTS = {
 # Engine error boxes (zERROR "Error-Message" and similar) fail a run instead of being clicked away.
 ERROR_BOX = re.compile(r'error|fault|fatal|not present|exception', re.I)
 # make_instance_folder.ps1 writes this into every copy; the automation refuses other folders unless allowed.
+DX7_KEPT = '.auto-kept'  # suffix of the files a DX7 run moves aside until it ends
 INSTANCE_MARKER = '.gd3d11-instance'
 ALLOW_REAL_INSTALL = os.environ.get('GOTHIC_AUTO_ALLOW_REAL_INSTALL') == '1'
 
@@ -180,11 +156,41 @@ class Game:
         self._rt_overrides = {}
         self.error_box = None
         self.title = title or default_title()
+        self.dx7 = False
 
     # ---- settings -------------------------------------------------------------------------------------------
+    def _dx7_restore(self):
+        """Puts back what _dx7_prepare moved, also after a driver that was killed."""
+        for name in ('ddraw.dll', 'SystemPack.ini'):
+            kept = self.system / (name + DX7_KEPT)
+            if kept.exists():
+                os.replace(kept, self.system / name)
+
+    def _dx7_prepare(self):
+        """Gothic's own DirectX 7 renderer: ddraw.dll steps aside and Union loads GothicAutomation.dll as a plugin."""
+        plugin, pack, ddraw = (self.system / n for n in ('GothicAutomation.dll', 'SystemPack.ini', 'ddraw.dll'))
+        for f in (plugin, pack):
+            if not f.exists():
+                raise RuntimeError(f'{f} is missing: --api DX7 needs Union 1.0m and GothicAutomation.dll (any GD3D11 build deploys it)')
+        shutil.copy2(pack, self.system / (pack.name + DX7_KEPT))
+        buf = ctypes.create_unicode_buffer(4096)
+        k32.GetPrivateProfileStringW('PLUGINS', 'PluginList', '', buf, 4096, str(pack))
+        if plugin.name.lower() not in buf.value.lower():  # "**" = loaded in Union's earliest phase, before WinMain
+            _ini_set(pack, 'PLUGINS', 'PluginList', ', '.join(filter(None, [buf.value.strip(), plugin.name + '**'])))
+        if ddraw.exists():
+            os.replace(ddraw, self.system / (ddraw.name + DX7_KEPT))
+        for key, v in (('zVidResFullscreenX', 1600), ('zVidResFullscreenY', 900), ('zStartupWindowed', 1)):
+            _ini_set(self.gothic_ini, 'VIDEO', key, v)
+
     def apply_settings(self, api, overrides):
+        self._dx7_restore()
         self._ini_backup = self.ini.read_bytes() if self.ini.exists() else None
         self._gothic_ini_backup = self.gothic_ini.read_bytes() if self.gothic_ini.exists() else None
+        self.dx7 = api.upper() == 'DX7'
+        if self.dx7:
+            if overrides:
+                print('  --set is for GD3D11 only, ignored with DX7')
+            return self._dx7_prepare()
         _ini_set(self.ini, 'General', 'AllowNumpadKeys', 1)
         if api:
             _ini_set(self.ini, 'Display', 'GraphicsAPI', api)
@@ -199,6 +205,7 @@ class Game:
             _ini_set(self.ini, sec, key, v)
 
     def restore_settings(self):
+        self._dx7_restore()
         if self._ini_backup is not None:
             self.ini.write_bytes(self._ini_backup)
             self._ini_backup = None
@@ -212,6 +219,9 @@ class Game:
         si = subprocess.STARTUPINFO()
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         si.wShowWindow = 4  # SW_SHOWNOACTIVATE: not even Gothic's first window takes the foreground
+        if self.dx7:
+            self._log_offset = 0  # auto_log.txt starts anew with every run
+            args = ['-zwindow', *args]
         quiet = [] if self.sound else ['-znosound', '-znomusic']
         (self.system / 'auto_events.txt').unlink(missing_ok=True)  # the previous run's log; the DLL starts a new one
         env = dict(os.environ, GD3D11_AUTOMATION_TITLE=self.title)  # the DLL keeps "[<title>" on the window
@@ -222,7 +232,8 @@ class Game:
         t0 = time.time()
         while time.time() - t0 < timeout:
             if self.proc.poll() is not None:
-                raise RuntimeError(f'game exited early (code {self.proc.returncode})' + (f', error box {self.error_box!r}' if self.error_box else ''))
+                missing = ': GothicAutomation.dll is missing or not usable, see Log.txt' if self.proc.returncode == 3 else ''
+                raise RuntimeError(f'game exited early (code {self.proc.returncode}){missing}' + (f', error box {self.error_box!r}' if self.error_box else ''))
             self._accept_dialogs()
             self.hwnd = self._find_window()
             if self.hwnd:
@@ -232,7 +243,7 @@ class Game:
             time.sleep(0.5)
         raise TimeoutError('no game window')
 
-    def _attach_keys(self, timeout=30):
+    def _attach_keys(self, timeout=60):
         """Map <System>/auto_keys.bin, the DLL's DirectInput key block (-GAUTOMATION); index = DIK code."""
         path = self.system / 'auto_keys.bin'
         if not path.exists() or path.stat().st_size < 256:
@@ -240,12 +251,11 @@ class Game:
         self._keyfile = open(path, 'r+b')
         self.keys = mmap.mmap(self._keyfile.fileno(), 256)
         t0 = time.time()
-        while time.time() - t0 < timeout:  
-            if self.keys[0] == 0xA5:  # handshake written by AutomationInput::Init
+        while time.time() - t0 < timeout:
+            if self.keys[0] == 0xA5:  # handshake written by GothicAutomation.dll
                 return
             time.sleep(0.5)
-        print('  (DLL key block not confirmed; falling back to SendInput)')
-        self.keys = None
+        raise RuntimeError('GothicAutomation.dll did not answer (is it in the System folder?)')
 
     def _boxes(self):
         """Visible message boxes (class #32770) of our process: [(hwnd, text, [(control id, label)])]."""
@@ -330,25 +340,16 @@ class Game:
         # The largest visible window, not the cached one: launch() may have caught Union's splash, which stays open.
         self.hwnd = self._find_window() or (self.hwnd if u32.IsWindow(self.hwnd) else 0)
 
-    def focus(self):
-        for _ in range(5):
-            self.refresh_window()
-            u32.ShowWindow(self.hwnd, 9)
-            u32.keybd_event(0x12, 0, 0, 0)  # an ALT press unlocks SetForegroundWindow
-            u32.SetForegroundWindow(self.hwnd)
-            u32.keybd_event(0x12, 0, 2, 0)
-            time.sleep(0.25)
-            if u32.GetForegroundWindow() == self.hwnd:
-                return
-        print('  warning: could not bring the game to the foreground')
-
-    def focus_if_needed(self):
-        self.refresh_window()
-        if u32.GetForegroundWindow() != self.hwnd:
-            self.focus()
-
     def alive(self):
         return self.proc is not None and self.proc.poll() is None
+
+    def exit_game(self, timeout=60):
+        """Gothic's normal exit (its shutdown code runs), unlike quit, which kills the process."""
+        r = self.cmd('exit')
+        try:
+            return f'{r}, exit code {self.proc.wait(timeout)}' if r.startswith('OK') else r
+        except subprocess.TimeoutExpired:
+            return f'ERR still running after {timeout} s'
 
     def quit(self):
         if self.alive():
@@ -361,7 +362,7 @@ class Game:
     # ---- log ------------------------------------------------------------------------------------------------
     @property
     def log_path(self):
-        return self.system / 'Log.txt'
+        return self.system / ('auto_log.txt' if self.dx7 else 'Log.txt')
 
     def log_text(self):
         if not self.log_path.exists():
@@ -395,14 +396,9 @@ class Game:
         self._press(name, False)
 
     def _press(self, name, down):
-        if down and self.keys is None:
-            self.focus_if_needed()  # SendInput fallback: DirectInput reads the real keyboard in the foreground only
-        if self.keys is not None:  # DirectInput code: scancode, +0x80 for extended keys
-            self.keys[SC[name] | (0x80 if name in EXT else 0)] = 0x80 if down else 0  # mmap item assignment
-        else:
-            _key(name, not down)
+        self.keys[SC[name] | (0x80 if name in EXT else 0)] = 0x80 if down else 0  # DirectInput code: +0x80 = extended
 
-    # ---- commands served by the DLL on the game's main thread (AutomationInput::Tick) --------------------------
+    # ---- commands served by the DLL on the game's main thread (GothicAutomation_Tick) --------------------------
     def cmd(self, text, timeout=15):
         """Send '<command> [args]' via auto_cmd.txt; returns the DLL's answer ('OK ...' / 'ERR ...')."""
         self._cmd_id = getattr(self, '_cmd_id', 0) + 1
@@ -533,7 +529,7 @@ class Game:
         print(f'  reload shaders: {r}')
         return r.startswith('OK')
 
-    # ---- free camera (Gothic free-look + hero asleep; use freecam:off to give the game back) -----------------
+    # ---- free camera (hero asleep; use freecam:off to give the game back) -----------------
     def freecam(self, on):
         r = self.cmd('freecam on' if on else 'freecam off')
         print(f'  freecam {"on" if on else "off"}: {r}')
@@ -575,22 +571,10 @@ class Game:
             self.key('space' if c == ' ' else c) if (c == ' ' or c in SC) else None
 
     def click(self, x, y):
-        if self.keys is not None:  # automation DLL: post the click, the real cursor stays where it is
-            self.refresh_window()
-            lp = (y & 0xFFFF) << 16 | (x & 0xFFFF)
-            for msg, wp in ((0x200, 0), (0x201, 1), (0x202, 0)):  # WM_MOUSEMOVE, WM_LBUTTONDOWN (MK_LBUTTON), WM_LBUTTONUP
-                u32.PostMessageW(self.hwnd, msg, wp, lp)
-                time.sleep(0.05)
-            return
-        self.focus_if_needed()
-        pt = wt.POINT(x, y)
-        u32.ClientToScreen(self.hwnd, ctypes.byref(pt))
-        u32.SetCursorPos(pt.x, pt.y)
-        time.sleep(0.1)
-        for f in (2, 4):  # LEFTDOWN, LEFTUP
-            i = INPUT(type=0)
-            i.mi.dwFlags = f
-            _send(i)
+        self.refresh_window()   # posted: the real cursor stays where it is
+        lp = (y & 0xFFFF) << 16 | (x & 0xFFFF)
+        for msg, wp in ((0x200, 0), (0x201, 1), (0x202, 0)):  # WM_MOUSEMOVE, WM_LBUTTONDOWN (MK_LBUTTON), WM_LBUTTONUP
+            u32.PostMessageW(self.hwnd, msg, wp, lp)
             time.sleep(0.05)
 
     # ---- screenshots ----------------------------------------------------------------------------------------
@@ -598,6 +582,17 @@ class Game:
         """Capture the presented client area (what the player sees, ImGui included) from the window itself, even
         while other windows cover it (PrintWindow, PW_RENDERFULLCONTENT). Falls back to the engine screenshot."""
         from PIL import Image
+        if self.dx7:  # a covered DirectX 7 window captures black: the DLL saves the game's back buffer instead
+            r = self.cmd('capture')
+            if not r.startswith('OK'):
+                print(f'  shot {label}: {r}')
+                return None
+            dst = self.out / f'{label}.png'
+            with Image.open(self.system / 'auto_capture.bmp') as img:
+                img.convert('RGB').save(dst)
+            (self.system / 'auto_capture.bmp').unlink()
+            print(f'  shot -> {dst}')
+            return dst
         self.refresh_window()
         g32 = ctypes.windll.gdi32
         r = wt.RECT()
@@ -656,7 +651,7 @@ class Game:
     def steps(self, script):
         for raw in filter(None, (s.strip() for s in script.split(';'))):
             cmd, _, arg = raw.partition(':')
-            if not self.alive() and cmd != 'quit':
+            if not self.alive() and cmd not in ('quit', 'exit'):
                 raise RuntimeError(f'game died before step "{raw}"' + (f' (error box {self.error_box!r})' if getattr(self, 'error_box', None) else ''))
             print(f'> {raw}')
             self.set_title(raw)
@@ -696,6 +691,7 @@ class Game:
                 t0 = time.time()
                 s = self.waitfor(c.strip(), float(t) if t else 120.0)
                 print(f'  {c}: ' + (f'after {time.time() - t0:.1f} s  ' + ' '.join(f'{k}={v}' for k, v in s.items()) if s else 'TIMEOUT'))
+            elif cmd == 'exit': print('  ' + self.exit_game())
             elif cmd == 'quit': break
             else: sys.exit(f'unknown step {raw}')
 
@@ -748,7 +744,7 @@ def main():
     p.add_argument('--game', default='g2', choices=['g1', 'g2'])
     p.add_argument('--allow-real-install', action='store_true',
                    help='run even if the game folder has no .gd3d11-instance marker (a real install, not a copy)')
-    p.add_argument('--api', default='', help='D3D11|D3D12|Vulkan (comma list in sweep mode)')
+    p.add_argument('--api', default='', help='D3D11|D3D12|Vulkan|DX7 (comma list in sweep mode); DX7 = the game without GD3D11')
     p.add_argument('--set', action='append', default=[], help='Section.Key=Value for UserSettings.ini (repeatable)')
     p.add_argument('--set-each', default='', help='sweep: variants "A=1|A=2"; a variant may hold ","-joined sets')
     p.add_argument('--args', default='', help='extra Gothic command line, e.g. "-nomenu -zwindow"')

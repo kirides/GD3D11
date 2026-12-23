@@ -71,6 +71,9 @@ a `BaseGraphicsEngine*`), `Engine::GAPI` (`GothicAPI` — the scene/state model 
 `Engine::ImGuiHandle`, and two `ThreadPool`s (`RenderingThreadPool`, `WorkerThreadPool`).
 `Engine::CreateGraphicsEngine()` picks and instantiates the backend.
 
+**Test automation (`GothicAutomation/`).** A renderer-independent DLL that drives the game under `-GAUTOMATION`, also with
+the original DirectX 7 renderer; other DLLs register step callbacks. `AutomationInput.cpp` is GD3D11's client.
+
 **Backend abstraction.** `BaseGraphicsEngine` ([BaseGraphicsEngine.h](D3D11Engine/BaseGraphicsEngine.h)) is the
 neutral interface every renderer implements. Scene code (`GothicAPI`, the D3D7 wrappers, editor primitives) stays
 backend-agnostic by routing through `BaseGraphicsEngine` virtuals, the abstract resource bases `GfxVertexBuffer` /

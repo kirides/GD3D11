@@ -1,6 +1,6 @@
 ---
 name: game-automation
-description: Launch real Gothic with GD3D11 in the background, load a save, teleport, move a free camera, change settings live, take screenshots and read Log.txt with tools/gothic_auto.py. Use to verify a rendering change at runtime instead of only compile-checking, to compare D3D11/D3D12/Vulkan, to A/B a setting, or to measure GPU timers.
+description: Launch real Gothic (GD3D11, or the original DirectX 7 renderer) in the background, load a save, teleport, move a free camera, change settings live, take screenshots and read Log.txt with tools/gothic_auto.py. Use to verify a rendering change at runtime instead of only compile-checking, to compare D3D11/D3D12/Vulkan/DX7, to A/B a setting, or to measure GPU timers.
 ---
 
 # Running the game yourself
@@ -8,6 +8,11 @@ description: Launch real Gothic with GD3D11 in the background, load a save, tele
 `python tools/gothic_auto.py run|sweep ...` (needs `G2_SYSTEM_PATH`; `--game g1` uses `G1_SYSTEM_PATH`). The
 `Release_NoOpt` build deploys `ddraw.dll` + shaders into that folder, so **build first, then run**. The script's
 docstring is the full reference; this page is the working summary.
+
+The game side is `GothicAutomation.dll` (`GothicAutomation/`, README there): a renderer-independent DLL that any other DLL
+can add steps to. GD3D11 loads it under `-GAUTOMATION` and registers its own steps in `D3D11Engine/AutomationInput.cpp`
+(settings, reload, pick, RenderDoc, ...). A step that needs no renderer belongs in `GothicAutomation/Steps.cpp`. The builds
+deploy it next to `ddraw.dll`; without it a `-GAUTOMATION` run ends with exit code 3.
 
 **Background only.** The tool always launches with `-GAUTOMATION`: the window stays behind everything and never takes
 focus, keys go straight into Gothic's DirectInput through `System\auto_keys.bin`, screenshots come from the window
@@ -27,6 +32,10 @@ python tools/gothic_auto.py sweep --api D3D11,D3D12,Vulkan --load-save 1 --steps
 python tools/gothic_auto.py sweep --api D3D12 --set-each "Shadows.EnableShadows=0|Shadows.EnableShadows=1" --load-save 1 --steps "shot:x"
 ```
 
+- **`--api DX7`:** the game without GD3D11, e.g. as the reference picture or to test a Union plugin. For the length of the
+  run `ddraw.dll` is moved aside and `GothicAutomation.dll**` is added to the PluginList in `System\SystemPack.ini`; needs
+  Union 1.0m. Every step works except GD3D11's own (`set:`, `reload`, `eshot`, `wmkey`, `pick X Y`, ...). `shot:` reads
+  the game's back buffer, since a covered DirectX 7 window captures black. The log is `System\auto_log.txt`.
 - **Start:** `--load-save N` (`-nomenu -GLOADSAVE:N`: the new-game start loads savegame slot N, ~10 s) or
   `--new-game [--world NewWorld\NewWorld.zen] [--time 12:00]`. Both wait for the game state `ingame` instead of `--wait`.
   Without them the run starts in the main menu (use `--wait`, ~25-45 s with a cold shader cache).
@@ -58,7 +67,8 @@ python tools/gothic_auto.py sweep --api D3D12 --set-each "Shadows.EnableShadows=
 | `console:TEXT` | a line for Gothic's marvin console (F2), e.g. `console:insert PC_Itemfeller`, `console:set time 12 0`; prints the console's answer. Without TEXT it writes all commands to `console.txt` |
 | `npcfocus[:NAME]`, `takeover[:NAME]` | show or set the hero's focused NPC; marvin's O key: the focused NPC (or the nearest one called NAME) becomes the hero, `takeover:PC_HERO` goes back |
 | `inventory:open|close|state|select N [CATEGORY]` | the hero's inventory, also in the background; unparks him. `select` marks item N (from 0) and scrolls its row to the top, for the same page in two builds; CATEGORY (0..8) in Gothic 1 only. Answers `item= count= top= page=` |
-| `quit` | end the run |
+| `exit` | Gothic's normal exit, waits for it and prints the exit code (to test shutdown code) |
+| `quit` | end the run (kills the game) |
 
 - `set:` writes a separate `GD3D11\auto_settings.ini` that the DLL loads over the live settings; the real ini is never
   touched and the game never saves. Key names are the ini ones (`GothicAPI.cpp` Load/SaveMenuSettings). The
@@ -110,8 +120,8 @@ G1 1.08k (not 1.12f, not Spacer).
   `Lock_Gothic II` single-instance check (exit code 1) is renamed per process by the DLL under `-GAUTOMATION`.
 - Runs sharing one folder overwrite `ddraw.dll`, ini files and the command files: one run per folder.
 - Under `-GAUTOMATION` Tab/Esc open no in-game menus (the window is never active); use `openmenu` and `inventory:open`. With `-nomenu`, Esc **quits** Gothic.
-- The tool ends a run by terminating the process. A normal G2 2.6 exit (to test shutdown code) needs `exitGame` set:
-  write 1 to `[*(0x8C2958)+0x14]` with WriteProcessMemory; WM_CLOSE and `script` on the `ExitGame` external don't work.
+- The tool ends a run by terminating the process unless the last step is `exit`; WM_CLOSE and `script` on the `ExitGame`
+  external don't work.
 - `Log.txt` is in `System\` (not `GD3D11\`), flushed lazily, and truncated on launch; a killed game loses the tail.
 - The first start of a game exe path (any new copy) shows Union's modal "First start!" box ("Game system settings have
   been updated ... Please restart the game!") unless the exe already has AppCompat layers in
