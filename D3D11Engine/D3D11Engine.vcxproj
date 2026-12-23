@@ -1851,6 +1851,8 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ProjectReference Include="..\GothicAutomation\GothicAutomation.vcxproj">
       <Project>{3E9A7B54-61C8-4D2F-8B17-94C5D0E2A6F3}</Project>
       <SetConfiguration>Configuration=Release</SetConfiguration>
+      <!-- The CI passes these for the renderer DLL; the reference must not write to the same g2a.dll. -->
+      <GlobalPropertiesToRemove>OutDir;TargetName</GlobalPropertiesToRemove>
       <LinkLibraryDependencies>false</LinkLibraryDependencies>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
