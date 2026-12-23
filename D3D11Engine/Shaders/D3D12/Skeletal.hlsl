@@ -204,7 +204,7 @@ float4 ShadeSkeletal( VS_OUT i, SurfGrad g )
     rgb *= mad(wet.wetness, 0.8 - 1.0, 1.0);
     rgb = ApplyWetCoat( rgb, wet, i.wpos, shadow, vertLighting, orm.r, ssao );
     if ( FarFieldIsAllLight() ) rgb = FarFieldDiffuse( albedo, 0.0, i.col.rgb * EngineVobShade( (uint)( frac( i.col.a ) * 1024.0 ), N ) );   // indoor world: the light on the ground below
-    rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask );   // dynamic point lights on top (PBR)
+    rgb += PointLightsOverDark( AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask ) );   // dynamic point lights on top (PBR)
     // Opaque-surface SSR (temporal, D3D12 only) — see World.hlsl's PSMain for the full explanation. The
     // weight MUST be PBR_FresnelSchlick, not an ad hoc curve (see EvaluateOpaqueSSR's header comment).
     {

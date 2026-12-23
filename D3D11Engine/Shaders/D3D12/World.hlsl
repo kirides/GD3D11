@@ -328,7 +328,7 @@ float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest, bool feedback = true )
     const float farFieldLum = dot( farFieldLit, kGiLuma );
     if ( FarFieldIsAllLight() ) rgb *= 1.0 - farFieldWeight;   // indoor world: the bake is all the static light, darkness included
     rgb += farFieldLit;
-    rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask, farFieldWeight );
+    rgb += PointLightsOverDark( AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask, farFieldWeight ) );
     g_BakedPointLight += farFieldLum;
     // Opaque-surface SSR (temporal, D3D12 only) — additive, physically-weighted reflection sheen; 0
     // confidence on any miss reproduces today's output exactly. The weight MUST be PBR_FresnelSchlick, not
@@ -470,7 +470,7 @@ float4 ShadeSnowField( VS_SNOW i )
     const float ssao = SampleScreenSpaceAO( i.clip.xy );
     float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, i.light, shadow, orm.g, orm.b, orm.r, ssao );
     g_PointShadowSink = max( i.wpos.y - ground.y, 0.0 );   // the point-light cubes hold the ground, not the sheet
-    rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, uint2( 0, 0 ) );
+    rgb += PointLightsOverDark( AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, uint2( 0, 0 ) ) );
     g_PointShadowSink = 0.0;
     rgb = ApplyWetCoat( rgb, wet, i.wpos, shadow, i.light, orm.r, ssao );   // the snow's wrap, scatter and glints
     const float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );

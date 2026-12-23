@@ -196,7 +196,7 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
     rgb *= mad(wet.wetness, 0.8 - 1.0, 1.0);
     rgb = ApplyWetCoat( rgb, wet, i.wpos, shadow, vertLighting, orm.r, ssao );
     rgb *= i.light;   // the original renderer's ambient level (EngineLightScale); point lights below stay per pixel
-    rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask );
+    rgb += PointLightsOverDark( AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask ) );
     // Opaque-surface SSR (temporal, D3D12 only) — see World.hlsl's PSMain for the full explanation. The
     // weight MUST be PBR_FresnelSchlick, not an ad hoc curve (see EvaluateOpaqueSSR's header comment).
     {
@@ -387,7 +387,7 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     const float farFieldLum = dot( farFieldLit, kGiLuma );
     if ( FarFieldIsAllLight() ) rgb *= 1.0 - farFieldWeight;   // indoor world: the bake is all the static light, darkness included
     rgb += farFieldLit;
-    rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask, farFieldWeight );
+    rgb += PointLightsOverDark( AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask, farFieldWeight ) );
     g_BakedPointLight += farFieldLum;
     // Opaque-surface SSR (temporal, D3D12 only) — see World.hlsl's PSMain for the full explanation. The
     // weight MUST be PBR_FresnelSchlick, not an ad hoc curve (see EvaluateOpaqueSSR's header comment).
@@ -473,7 +473,7 @@ float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
     float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, VobGroundLight( i.col ), shadow, orm.g, orm.b, orm.r, ssao );
     rgb *= i.light;   // the original renderer's ambient level (EngineLightScale); point lights below stay per pixel
     if ( FarFieldIsAllLight() ) rgb = FarFieldDiffuse( albedo, 0.0, DecodeVobFarField( i.col ).rgb * EngineVobShade( (uint)round( i.col.g * 255.0 ), N ) );
-    rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b );
+    rgb += PointLightsOverDark( AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b ) );
     rgb = ApplyOverlay( rgb, overlay );
     // ZenGin blend alpha = material color alpha x texture alpha; i.col is ground light, not an alpha.
     float a = t.a * MatAlpha;

@@ -88,6 +88,15 @@ float3 FarFieldDiffuse( float3 albedo, float metallic, float3 irradiance )
     return albedo * ( 1.0 - saturate( metallic ) ) * irradiance * ( 0.96 / PBR_PI );
 }
 
+// Real lights in an indoor world: the sRGB toe swallows the dark channels of a product of linear colors
+// (torches turned dark hair and clothes red). Same brightness, with the hue of the original's product of stored colors.
+float3 PointLightsOverDark( float3 lit )
+{
+    if ( !FarFieldIsAllLight() ) return lit;
+    const float3 stored = SrgbToLinear( pow( max( lit, 0.0 ), 1.0 / 2.2 ) );
+    return stored * ( max( lit.r, max( lit.g, lit.b ) ) / max( max( stored.r, max( stored.g, stored.b ) ), 1e-7 ) );
+}
+
 // In a dark indoor world a faint blend must stay as faint as the original's, which blended stored colors, not linear ones
 float BlendAlphaOverDark( float a ) { return FarFieldIsAllLight() ? pow( a, 2.2 ) : a; }
 
