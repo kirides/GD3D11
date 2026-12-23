@@ -78,8 +78,15 @@ float3 DdgiSample( DdgiVolume vol, float3 wpos, float3 N, float3 V, float3 R, bo
     const int3 originStorage = DdgiStorage( vol.origin, vol.counts );
 
     // Rolled: unrolled, the 8 probes' overlapping fetches set the register peak of every lit shader.
+#if RT_SUN_INLINE
+    // A bound the driver cannot see: next to an inline sun ray, AMD's compiler unrolls 8 anyway and takes twice the
+    // address space (blended VOBs 550 -> 300 MB).
+    const uint probes = min( 8u, uint( vol.counts.x ) * 8u );
+#else
+    const uint probes = 8u;
+#endif
     [loop]
-    for ( uint i = 0; i < 8u; ++i )
+    for ( uint i = 0; i < probes; ++i )
     {
         int3 offset = int3( i & 1u, ( i >> 1 ) & 1u, i >> 2 );
         int3 s = DdgiStorageLocal( originStorage, base + offset, vol.counts );

@@ -167,10 +167,12 @@ uint CandidateMaterial( uint instanceId, uint geometry )
 // Distance to a blocker, -1 when nothing is in the way. The first accepted hit, not necessarily the nearest.
 // Swaying instances are non-opaque: their rest pose next to the drawn surface would shadow it, so hits closer
 // than SwayReach are skipped (RtShadows.hlsl's contact march covers that range from the real depth).
-float TraceBlocker( RayDesc ray, uint mask, float coneWidth )
+// rayFlags: RAY_FLAG_FORCE_OPAQUE at run time turns the alpha test and SwayReach off without a second trace in the
+// shader (each inlined trace costs AMD's compiler roughly 80 MB of address space).
+float TraceBlocker( RayDesc ray, uint mask, float coneWidth, uint rayFlags = RAY_FLAG_NONE )
 {
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline( Scene, RAY_FLAG_NONE, mask, ray );
+    q.TraceRayInline( Scene, rayFlags, mask, ray );
     while ( q.Proceed() )
     {
         if ( q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE ) continue;

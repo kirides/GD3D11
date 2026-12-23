@@ -102,25 +102,9 @@ Hit TraceReflection( float3 origin, float3 dir, float coneSpread, float coneBase
     ray.TMin = 1.0;
     ray.TMax = MaxDistance;
 
-    [branch] if ( ( Flags & kFlagTextured ) == 0u )
-    {
-        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-        q.TraceRayInline( Scene, RAY_FLAG_NONE, 0xFF, ray );
-        q.Proceed();
-        if ( q.CommittedStatus() != COMMITTED_TRIANGLE_HIT ) return h;
-        h.valid = true;
-        h.t = q.CommittedRayT();
-        h.instanceId = q.CommittedInstanceID();
-        h.instanceIndex = q.CommittedInstanceIndex();
-        h.geometry = q.CommittedGeometryIndex();
-        h.primitive = q.CommittedPrimitiveIndex();
-        h.bary = q.CommittedTriangleBarycentrics();
-        h.objectToWorld = q.CommittedObjectToWorld3x4();
-        return h;
-    }
-
+    // One trace for both modes: the driver inlines the traversal at each, which took AMD's compiler 890 MB here
     RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline( Scene, RAY_FLAG_NONE, 0xFF, ray );
+    q.TraceRayInline( Scene, ( Flags & kFlagTextured ) == 0u ? RAY_FLAG_FORCE_OPAQUE : RAY_FLAG_NONE, 0xFF, ray );
     while ( q.Proceed() )
     {
         if ( q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE ) continue;
@@ -148,7 +132,7 @@ float TraceSunShadow( float3 origin, float3 dir )
     ray.Direction = dir;
     ray.TMin = 2.0;
     ray.TMax = 60000.0;
-    return TraceVisibility( ray, 0xFF, ( Flags & kFlagAlphaShadows ) != 0u, 8.0 );
+    return TraceBlocker( ray, 0xFF, 8.0, ( Flags & kFlagAlphaShadows ) != 0u ? RAY_FLAG_NONE : RAY_FLAG_FORCE_OPAQUE ) < 0.0 ? 1.0 : 0.0;
 }
 
 // --- Shading ---
@@ -318,28 +302,17 @@ void CSMain( uint3 id : SV_DispatchThreadID )
     int2 base = int2( id.xy * Scale );
     int2 maxPx = int2( UnpackSize( FullSize ) ) - 1;
 
-    [branch] if ( SampleMode == 2u )
+    // Full res: four rotated-grid sub-pixel rays. Half res: the 2x2 block's water pixels; one of them, or every one.
+    static const float2 kJitter[4] = { float2( 0.375, 0.125 ), float2( 0.875, 0.375 ), float2( 0.625, 0.875 ), float2( 0.125, 0.625 ) };
+    static const int2 kOrder[4] = { int2( 0, 0 ), int2( 1, 1 ), int2( 1, 0 ), int2( 0, 1 ) };
+    const bool subPixel = SampleMode == 2u;
+    [loop] for ( uint s = 0; s < 4u; ++s )
     {
-        // Full res: four rotated-grid sub-pixel rays
-        static const float2 kJitter[4] = { float2( 0.375, 0.125 ), float2( 0.875, 0.375 ), float2( 0.625, 0.875 ), float2( 0.125, 0.625 ) };
-        if ( IsWater( base ) )
-        {
-            [loop] for ( uint s = 0; s < 4u; ++s ) TraceSample( base, s, kJitter[s], color, distance );
-            samples = 4.0;
-        }
-    }
-    else
-    {
-        // Half res: the 2x2 block's water pixels; one of them, or every one of them
-        static const int2 kOrder[4] = { int2( 0, 0 ), int2( 1, 1 ), int2( 1, 0 ), int2( 0, 1 ) };
-        [loop] for ( uint s = 0; s < 4u; ++s )
-        {
-            int2 px = min( base + kOrder[s], maxPx );
-            if ( !IsWater( px ) ) continue;
-            TraceSample( px, s, float2( 0.5, 0.5 ), color, distance );
-            samples += 1.0;
-            if ( SampleMode == 0u ) break;
-        }
+        int2 px = subPixel ? base : min( base + kOrder[s], maxPx );
+        if ( !IsWater( px ) ) continue;
+        TraceSample( px, s, subPixel ? kJitter[s] : float2( 0.5, 0.5 ), color, distance );
+        samples += 1.0;
+        if ( SampleMode == 0u ) break;
     }
 
     float inv = samples > 0.0 ? 1.0 / samples : 0.0;

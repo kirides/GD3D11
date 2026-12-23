@@ -154,19 +154,13 @@ static const uint kDebugOpaque = 1u, kDebugShortSun = 2u, kDebugNoTileSkip = 4u,
 // N.L), so its ray is skipped; the margin leaves room for normal maps leaning toward the light.
 static const float kPointBackfaceCos = -0.15;
 
-// TraceBlocker, or with kDebugOpaque the first hit of any kind
+// TraceBlocker, or with kDebugOpaque the first hit of any kind. The driver inlines the traversal at every call, so
+// the sun and the point lights each keep to one call, whatever the filter and the ray count: ten of them took
+// AMD's compiler 790 MB of the game's address space.
 float ShadowBlocker( RayDesc ray, uint mask, float cone )
 {
-    [branch] if ( DebugFlags & kDebugOpaque )
-    {
-        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-        q.TraceRayInline( Scene, RAY_FLAG_NONE, mask, ray );
-        q.Proceed();
-        return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? q.CommittedRayT() : -1.0;
-    }
-    return TraceBlocker( ray, mask, cone );
+    return TraceBlocker( ray, mask, cone, ( DebugFlags & kDebugOpaque ) ? RAY_FLAG_FORCE_OPAQUE : RAY_FLAG_NONE );
 }
-float ShadowVisibility( RayDesc ray, uint mask, float cone ) { return ShadowBlocker( ray, mask, cone ) < 0.0 ? 1.0 : 0.0; }
 float SunRayLength() { return ( DebugFlags & kDebugShortSun ) ? SunDistance : kSunRayLength; }
 
 // Nearer of a ray's blocker distance and the contact march's; -1 when both are clear
@@ -176,45 +170,43 @@ float NearestBlocker( float rayT, float contactT )
     return contactT < 0.0 ? rayT : min( rayT, contactT );
 }
 
-float SunVisibility( float3 origin, float rot, float jitter, float cone )
+// Mean visibility over `rays` sun rays (one: straight at the sun); lastT = the last ray's blocker distance, -1 = clear
+float SunVisibility( float3 origin, uint rays, float rot, float jitter, float cone, out float lastT )
 {
     RayDesc ray;
     ray.Origin = origin;
     ray.TMin = 0.0;
     ray.TMax = SunRayLength();
-    if ( SunRays <= 1u )
-    {
-        ray.Direction = SunDirWS;
-        return ShadowVisibility( ray, 0xFF, cone );
-    }
     float3 t, b;
     Basis( SunDirWS, t, b );
     float vis = 0.0;
-    [loop] for ( uint i = 0; i < SunRays; ++i )
+    lastT = -1.0;
+    [loop] for ( uint i = 0; i < rays; ++i )
     {
-        float2 d = DiskSample( i, SunRays, rot, jitter ) * SunConeTan;
-        ray.Direction = normalize( SunDirWS + t * d.x + b * d.y );
-        vis += ShadowVisibility( ray, 0xFF, cone );
+        ray.Direction = SunDirWS;
+        if ( rays > 1u )
+        {
+            float2 d = DiskSample( i, rays, rot, jitter ) * SunConeTan;
+            ray.Direction = normalize( SunDirWS + t * d.x + b * d.y );
+        }
+        lastT = ShadowBlocker( ray, 0xFF, cone );
+        vis += lastT < 0.0 ? 1.0 : 0.0;
     }
-    return vis / float( SunRays );
+    return vis / float( rays );
 }
 
 // The sun's 8 mask bits: a visibility, or a penumbra code when filtered. `contact` = also march from originRel.
 uint SunBits( float3 origin, float3 originRel, float3 N, bool contact, float rot, float jitter, float cone, float footprint )
 {
     if ( SunIntensity <= 0.0 ) return 255u;
-    [branch] if ( Filter & kFilterSun )
+    const bool filtered = ( Filter & kFilterSun ) != 0u;
+    float t;
+    float vis = SunVisibility( origin, filtered ? 1u : max( SunRays, 1u ), rot, jitter, cone, t );
+    [branch] if ( filtered )
     {
-        RayDesc ray;
-        ray.Origin = origin;
-        ray.Direction = SunDirWS;
-        ray.TMin = 0.0;
-        ray.TMax = SunRayLength();
-        float t = ShadowBlocker( ray, 0xFF, cone );
         if ( contact ) t = NearestBlocker( t, ContactBlocker( originRel, N, SunDirWS, kContactSunLength, kContactSunSteps, jitter ) );
         return t < 0.0 ? 255u : min( PenumbraCode( SunConeTan * t, footprint, kSunCodes ), 254u );
     }
-    float vis = SunVisibility( origin, rot, jitter, cone );
     [branch] if ( contact && vis > 0.0 )
     {
         if ( ContactBlocker( originRel, N, SunDirWS, kContactSunLength, kContactSunSteps, jitter ) >= 0.0 ) vis = 0.0;
@@ -231,13 +223,13 @@ float PointContact( float3 lightPos, float3 origin, float3 originRel, float3 N, 
     return contactLength > 0.0 ? ContactBlocker( originRel, N, toLight / len, contactLength, kContactPointSteps, jitter ) : -1.0;
 }
 
-float PointVisibility( float3 lightPos, uint mask, float3 origin, float rot, float jitter, float cone )
+// As SunVisibility, toward a light of PointSourceRadius
+float PointVisibility( float3 toLight, uint mask, float3 origin, uint rays, float rot, float jitter, float cone, out float lastT )
 {
-    float3 toLight = lightPos - origin;
     float3 t, b;
     Basis( normalize( toLight ), t, b );
-    uint rays = max( PointRays, 1u );
     float vis = 0.0;
+    lastT = -1.0;
     [loop] for ( uint i = 0; i < rays; ++i )
     {
         float2 d = rays > 1u ? DiskSample( i, rays, rot, jitter ) * PointSourceRadius : float2( 0.0, 0.0 );
@@ -248,7 +240,9 @@ float PointVisibility( float3 lightPos, uint mask, float3 origin, float rot, flo
         ray.Direction = dir / len;
         ray.TMin = 0.0;
         ray.TMax = max( len - kLightNearClip, 0.0 );
-        vis += ray.TMax > 0.0 ? ShadowVisibility( ray, mask, cone ) : 1.0;
+        lastT = -1.0;
+        if ( ray.TMax > 0.0 ) lastT = ShadowBlocker( ray, mask, cone );
+        vis += lastT < 0.0 ? 1.0 : 0.0;
     }
     return vis / float( rays );
 }
@@ -261,19 +255,15 @@ uint PointBits( float3 lightPos, uint mask, float3 origin, float3 originRel, flo
     float3 dir = toLight / len;
     float contactLength = min( kContactPointLength, len - kLightNearClip );
     contact = contact && contactLength > 0.0;
-    [branch] if ( Filter & kFilterPoints )
+    const bool filtered = ( Filter & kFilterPoints ) != 0u;
+    float t;
+    float vis = saturate( PointVisibility( toLight, mask, origin, filtered ? 1u : max( PointRays, 1u ), rot, jitter, cone, t ) );
+    [branch] if ( filtered )
     {
-        RayDesc ray;
-        ray.Origin = origin;
-        ray.Direction = dir;
-        ray.TMin = 0.0;
-        ray.TMax = max( len - kLightNearClip, 0.0 );
-        float t = ray.TMax > 0.0 ? ShadowBlocker( ray, mask, cone ) : -1.0;
         if ( contact ) t = NearestBlocker( t, ContactBlocker( originRel, N, dir, contactLength, kContactPointSteps, jitter ) );
         // Similar triangles: a source of PointSourceRadius, a blocker t from the receiver, the light len away
         return t < 0.0 ? 7u : min( PenumbraCode( PointSourceRadius * t / max( len - t, 1.0 ), footprint, kPointCodes ), 6u );
     }
-    float vis = saturate( PointVisibility( lightPos, mask, origin, rot, jitter, cone ) );
     [branch] if ( contact && vis > 0.0 )
     {
         if ( ContactBlocker( originRel, N, dir, contactLength, kContactPointSteps, jitter ) >= 0.0 ) vis = 0.0;
