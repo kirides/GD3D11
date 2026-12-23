@@ -1023,6 +1023,9 @@
     <ClInclude Include="RHI\PipelineCompileGate.h">
       <Filter>Engine\RHI</Filter>
     </ClInclude>
+    <ClInclude Include="DriverCache.h">
+      <Filter>Engine</Filter>
+    </ClInclude>
     <ClInclude Include="D3D12Engine\D3D12Device.h">
       <Filter>Engine\D3D12</Filter>
     </ClInclude>
@@ -1522,6 +1525,9 @@
       <Filter>Engine\D3D12</Filter>
     </ClCompile>
     <ClCompile Include="TextureMipCache.cpp">
+      <Filter>Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="DriverCache.cpp">
       <Filter>Engine</Filter>
     </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12Device.cpp">

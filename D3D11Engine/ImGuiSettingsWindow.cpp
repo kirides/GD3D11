@@ -8,7 +8,10 @@
 #include "ConstantBufferStructs.h"
 #include "InventoryRenderer.h"
 #include "Toolbox.h"
+#include "AddressSpace.h"
+#include "DriverCache.h"
 
+#include <shellapi.h>
 #include <bit>
 #include <sstream>
 
@@ -1116,6 +1119,34 @@ void RenderSystemTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
     ImGui::EndTabItem();
 }
 
+/** A bright box above the tabs while the graphics driver's shader cache takes a large part of the game's 4 GB. */
+void RenderDriverCacheWarning() {
+    static DriverCache::Usage usage;
+    if ( ImGui::IsWindowAppearing() ) usage = DriverCache::Query();
+    if ( usage.MappedBytes < DriverCache::kLargeBytes ) return;
+
+    ImGui::PushStyleColor( ImGuiCol_ChildBg, IM_COL32( 120, 45, 0, 255 ) );
+    ImGui::PushStyleColor( ImGuiCol_Border, IM_COL32( 255, 170, 0, 255 ) );
+    ImGui::PushStyleVar( ImGuiStyleVar_ChildBorderSize, 2.0f );
+    if ( ImGui::BeginChild( "##DriverCacheWarning", ImVec2( 0, 0 ), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY ) ) {
+        ImGui::PushStyleColor( ImGuiCol_Text, IM_COL32( 255, 215, 90, 255 ) );
+        ImGui::TextWrapped( "The %s driver's shader cache takes %u MB of the game's memory", usage.Vendor, AddressSpace::Mib( usage.MappedBytes ) );
+        ImGui::PopStyleColor();
+        const std::string files = usage.FilePrefix.empty() ? "the files in its folder" : "the files starting with \"" + usage.FilePrefix + "\"";
+        ImGui::TextWrapped( "Gothic can only use 4 GB in total, so this can lead to crashes. To free it, quit the game and delete %s. "
+            "The driver creates them again; the next start takes longer once.", files.c_str() );
+        if ( !usage.Folder.empty() ) {
+            if ( ImGui::Button( "Open Cache Folder" ) ) {
+                ShellExecuteW( nullptr, L"open", usage.Folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL );
+            }
+            ImGui::SetItemTooltip( "%s", reinterpret_cast<const char*>( usage.Folder.u8string().c_str() ) );
+        }
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor( 2 );
+}
+
 /** Preset combo + save button, drawn above the tabs so they apply to whatever tab is open. */
 void RenderHeader( GothicRendererSettings& settings ) {
     constexpr ListItem<GothicRendererSettings::E_GraphicsPreset> graphicsPresets[] = {
@@ -1195,6 +1226,7 @@ void ImGuiSettings::RenderWindow( ImGuiShim& shim ) {
         FixupSettings( settings );
 
         ImGui::PushFont( nullptr, 18 );
+        RenderDriverCacheWarning();
         RenderHeader( settings );
 
         if ( ImGui::BeginTabBar( "##SettingsTabs" ) ) {

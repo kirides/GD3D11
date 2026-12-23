@@ -6,6 +6,7 @@
 #include "GothicAPI.h"
 #include "FogZones.h"
 #include "AddressSpace.h"
+#include "DriverCache.h"
 #include "GothicAPIState.h"
 #include "FloatingVobs.h"
 #include "OceanSpectrum.h"
@@ -1773,6 +1774,7 @@ void GothicAPI::OnWorldLoaded() {
     const AddressSpace::Usage space = AddressSpace::Query();
     Logging::Inf( "Address space after the world load: {} MiB free, largest free block {} MiB (of {} MiB).",
         AddressSpace::Mib( space.FreeBytes ), AddressSpace::Mib( space.LargestFree ), AddressSpace::Mib( space.TotalBytes ) );
+    DriverCache::Log( "after the world load" );
 }
 
 void GothicAPI::BakeStaticLightFarField() {
