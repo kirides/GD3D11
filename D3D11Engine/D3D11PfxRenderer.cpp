@@ -496,6 +496,10 @@ XRESULT D3D11PfxRenderer::RenderLowCloudLayer( ID3D11RenderTargetView* cloudRTV,
     context->OMSetRenderTargets( 3, rtvs, nullptr );
     context->PSSetShaderResources( 0, 1, &sceneDepth );
 
+    // The sky's last draw leaves its own culling behind, which drops the fullscreen triangle
+    Engine::GAPI->GetRendererState().RasterizerState.SetDefault();
+    Engine::GAPI->GetRendererState().RasterizerState.CullMode = GothicRasterizerStateInfo::CM_CULL_NONE;
+    Engine::GAPI->GetRendererState().RasterizerState.SetDirty();
     Engine::GAPI->GetRendererState().BlendState.SetDefault();
     Engine::GAPI->GetRendererState().BlendState.SetDirty();
     auto& depthState = Engine::GAPI->GetRendererState().DepthState;
@@ -598,6 +602,10 @@ XRESULT D3D11PfxRenderer::RenderFogZoneLayer( ID3D11RenderTargetView* layerRTV, 
     context->OMSetRenderTargets( 2, rtvs, nullptr );
     context->PSSetShaderResources( 0, 1, &sceneDepth );
 
+    // The sky's last draw leaves its own culling behind, which drops the fullscreen triangle
+    Engine::GAPI->GetRendererState().RasterizerState.SetDefault();
+    Engine::GAPI->GetRendererState().RasterizerState.CullMode = GothicRasterizerStateInfo::CM_CULL_NONE;
+    Engine::GAPI->GetRendererState().RasterizerState.SetDirty();
     Engine::GAPI->GetRendererState().BlendState.SetDefault();
     Engine::GAPI->GetRendererState().BlendState.SetDirty();
     auto& depthState = Engine::GAPI->GetRendererState().DepthState;
