@@ -983,7 +983,8 @@ private:
     /** Compiles a DepthPrepass.hlsl entry with WORLD_CMD_STREAM (+ VISBUFFER when `vis`); false (blob reset) on failure. */
     bool CompileWorldStream( const char* entry, const char* model, bool vis, Microsoft::WRL::ComPtr<ID3DBlob>& out, D3D12_SHADER_VISIBILITY visibility,
                              bool vob = false,   // vob: a Vob.hlsl entry with VOB_CMD_STREAM
-                             const char* file = nullptr );   // another world shader than DepthPrepass.hlsl (World.hlsl)
+                             const char* file = nullptr,   // another world shader than DepthPrepass.hlsl (World.hlsl)
+                             const D3D_SHADER_MACRO* definesOverride = nullptr );   // instead of the stream defines
     /** Optional opaque twin of a G-buffer prepass PSO: `desc` with pixel shader `ps`. A failure only leaves `out`
         null (the clipping PSO then draws the opaque prefix). */
     void CreateOpaqueGBufTwin( Rhi::GraphicsPipelineStateDesc desc, ID3DBlob* ps, Rhi::PipelineState** out, const char* what );

@@ -88,6 +88,8 @@ static const D3D12_INPUT_ELEMENT_DESC kWorldCmdStreamLayout[] = {
     { "WORLDCMD", 1, DXGI_FORMAT_R32_UINT,          1, 16, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },   // draw key
 };
 static const D3D_SHADER_MACRO kVobStreamDefines[] = { { "VERTEX_PULL", "1" }, { "VOB_CMD_STREAM", "1" }, { nullptr, nullptr } };
+// The alpha rim shades like the lit pass, without its ray-traced metal reflection (Vob.hlsl)
+static const D3D_SHADER_MACRO kVobStreamRimDefines[] = { { "VERTEX_PULL", "1" }, { "VOB_CMD_STREAM", "1" }, { "VOB_ALPHA_RIM", "1" }, { nullptr, nullptr } };
 static const D3D_SHADER_MACRO kVisBufferVobStreamDefines[] = { { "VISBUFFER", "1" }, { "VERTEX_PULL", "1" }, { "VOB_CMD_STREAM", "1" }, { nullptr, nullptr } };
 // VOB_CMD_STREAM: the VobDrawCommand at StartInstanceLocation of vertex slot 2, one element for the whole draw (step rate
 // UINT_MAX; the Vulkan RHI turns it into a zero divisor). Layout in include/VobCmdStream.hlsl.
@@ -139,9 +141,10 @@ static void SetGBufTargets( Rhi::GraphicsPipelineStateDesc& pso, bool visBuffer,
 }
 
 bool D3D12PipelineState::CompileWorldStream( const char* entry, const char* model, bool vis, Microsoft::WRL::ComPtr<ID3DBlob>& out,
-                                             D3D12_SHADER_VISIBILITY visibility, bool vob, const char* fileOverride ) {
+                                             D3D12_SHADER_VISIBILITY visibility, bool vob, const char* fileOverride, const D3D_SHADER_MACRO* definesOverride ) {
     const char* file = fileOverride ? fileOverride : vob ? "Vob.hlsl" : "DepthPrepass.hlsl";
-    const D3D_SHADER_MACRO* defines = vob ? ( vis ? kVisBufferVobStreamDefines : kVobStreamDefines )
+    const D3D_SHADER_MACRO* defines = definesOverride ? definesOverride
+                                    : vob ? ( vis ? kVisBufferVobStreamDefines : kVobStreamDefines )
                                           : ( vis ? kVisBufferWorldStreamDefines : kWorldStreamDefines );
     if ( !m_Shaders->CompileFromFile( file, entry, model, out.ReleaseAndGetAddressOf(), defines ) ) {
         Logging::Wrn( "D3D12: {} {} ({}) failed to compile; it keeps its per-draw constants.", file, entry, vob ? "VOB_CMD_STREAM" : "WORLD_CMD_STREAM" );
@@ -1648,7 +1651,7 @@ bool D3D12PipelineState::CreateVob() {
     if ( CompileWorldStream( "PSMainBindless", Shadermodel_PS, false, World.VobStreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true ) ) {
         if ( CompileWorldStream( "VSMain", Shadermodel_VS, false, World.VobStreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) )
             CreateWorldStreamTwin( pso, World.VobStreamLitVsBlob.Get(), World.VobStreamLitPsBlob.Get(), World.VobIndirectPSOStream.ReleaseAndGetAddressOf(), "VOB lit", true );
-        if ( SampleCount == 1 && World.VobStreamLitVsBlob && CompileWorldStream( "PSAlphaRimBindless", Shadermodel_PS, false, World.VobStreamRimPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true ) ) {
+        if ( SampleCount == 1 && World.VobStreamLitVsBlob && CompileWorldStream( "PSAlphaRimBindless", Shadermodel_PS, false, World.VobStreamRimPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true, nullptr, kVobStreamRimDefines ) ) {
             Rhi::GraphicsPipelineStateDesc rim = pso;
             SetAlphaRimState( rim );
             CreateWorldStreamTwin( rim, World.VobStreamLitVsBlob.Get(), World.VobStreamRimPsBlob.Get(), World.VobRimPSOStream.ReleaseAndGetAddressOf(), "VOB alpha rim", true );

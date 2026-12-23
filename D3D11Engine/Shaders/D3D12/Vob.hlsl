@@ -12,6 +12,12 @@
 #define WORLD_FIELDS_SCENEADD( F, S ) F( S, uint, TransparencyFrameAdd )
 #include "include/RootLayout_World.hlsli"
 #include "include/VobCmdStream.hlsl"
+// The alpha rim (PSAlphaRimBindless) reflects the sky and last frame's screen only: up to 20 rays per pixel are not
+// worth a blended edge, and its second draw has the overdraw of all foliage.
+#if VOB_ALPHA_RIM
+#undef METAL_REFLECT_RT
+#define METAL_REFLECT_RT 0
+#endif
 WORLD_CBUFFER( VIEWPROJ, WorldCB )   // default column-major packing (see world shader)
 WORLD_CBUFFER( FOG, FogCB )
 // Wind sway for instanced VOBs (flags/foliage). Mirrors D3D11's WindParams cbuffer (VS_ExInstancedObj.hlsl);
