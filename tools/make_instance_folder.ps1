@@ -24,7 +24,7 @@ Layout of the copy (same volume as the source, hard links need that; otherwise s
   root files            copied (uninstallers skipped)
 
 Never write through a hard-linked file: replacing it with a copy (Copy-Item over it) writes into the source too.
-Delete the link first, then copy. Files that builds deploy (ddraw.dll, GD3D11\*) are copied, not linked.
+Delete the link first, then copy. Files that builds deploy (ddraw.*, GDX_Fixes.*, GothicAutomation.*, GD3D11\*) are copied, not linked.
 
 .EXAMPLE
   powershell -File tools\make_instance_folder.ps1 -Dest B:\DevDrive\sacred-work\inst-a
@@ -142,7 +142,7 @@ foreach ($e in Get-ChildItem -LiteralPath $sys -Force) {
         if ($e.Name -ieq 'GD3D11') { Copy-Dir $e.FullName $t -junctionNames 'cache' -emptyNames 'Crashes' -linkNames 'Textures', 'Meshes' }
         elseif ($e.Name -ieq 'Autorun') { Copy-Dir $e.FullName $t }
         else { New-Junction $e.FullName $t }
-    } elseif ($e.Length -gt $LinkAboveMB * 1MB -and $e.Name -notmatch '^ddraw') { New-Link $e.FullName $t }
+    } elseif ($e.Length -gt $LinkAboveMB * 1MB -and $e.Name -notmatch '^(ddraw|GDX_Fixes|GothicAutomation)\.') { New-Link $e.FullName $t }
     else { Copy-One $e.FullName $t }
 }
 
