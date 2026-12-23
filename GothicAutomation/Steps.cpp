@@ -419,6 +419,72 @@ namespace {
         return std::format( "OK {} {:.2f}", snow ? "snow" : "rain", strength );
     }
 
+    // ---- game clock -----------------------------------------------------------------------------------------------
+    // Everything that moves (animations, particles, AI, day time, sky, water, wind) reads zCTimer, which ResetTimer
+    // advances once per frame. Held there, frames still render, so temporal effects settle on a still picture.
+    using ResetTimerFn = void( __fastcall* )( void* );
+    ResetTimerFn g_OrigResetTimer = nullptr;   // hooked by the first "clock" step
+    bool g_ClockHeld = false;
+    float g_ClockMs = 0;       // the held total time
+    float g_ClockLeft = 0;     // "clock step": game time still to run...
+    float g_ClockFrame = 0;    // ...in frames of this length
+
+    struct TimerFields {
+        float &frameMs, &totalMs;
+        DWORD &frame, &total;
+        float *frameSec, *totalSec;
+    };
+    TimerFields Timer() {
+        void* t = &Global<BYTE>( g_Engine->Timer );
+        const unsigned s = g_Engine->TimerHasSeconds ? 8 : 0;
+        return { At<float>( t, 0x04 ), At<float>( t, 0x08 ), At<DWORD>( t, 0x10 + s ), At<DWORD>( t, 0x14 + s ),
+            s ? &At<float>( t, 0x0C ) : nullptr, s ? &At<float>( t, 0x10 ) : nullptr };
+    }
+
+    void __fastcall HookedResetTimer( void* timer ) {
+        g_OrigResetTimer( timer );
+        if ( !g_ClockHeld || timer != &Global<BYTE>( g_Engine->Timer ) ) return;
+        const float dt = std::min( g_ClockLeft, g_ClockFrame );
+        g_ClockLeft -= dt;
+        g_ClockMs += dt;
+        const TimerFields t = Timer();
+        t.frameMs = dt;
+        t.totalMs = g_ClockMs;
+        t.frame = static_cast<DWORD>( dt );
+        t.total = static_cast<DWORD>( g_ClockMs );
+        if ( t.frameSec ) { *t.frameSec = dt / 1000.0f; *t.totalSec = g_ClockMs / 1000.0f; }
+    }
+
+    const char* ClockState() { return !g_ClockHeld ? "run" : g_ClockLeft > 0 ? "step" : "held"; }
+
+    /** "clock hold [TOTAL_MS]": game time stands still, at that total time if given (the same water, wind and cloud phase
+        in every run). "clock step MS [FRAME_MS]": runs MS of game time in frames of FRAME_MS (default 33, at most 100,
+        Gothic's own limit), as fast as frames render, then holds again. "clock run": back to normal. */
+    std::string ExecuteClock( const std::string& arg ) {
+        const auto t = Split( arg );
+        float v[2] = { 0, 33 };
+        for ( size_t i = 1; i < t.size() && i < 3; i++ ) if ( !ToFloat( t[i], v[i - 1] ) || v[i - 1] < 0 ) return "ERR bad number " + t[i];
+        if ( !t.empty() && t[0] != "run" && !g_OrigResetTimer ) {
+            g_OrigResetTimer = reinterpret_cast<ResetTimerFn>( static_cast<uintptr_t>( g_Engine->ResetTimer ) );
+            BeginHooks();
+            Attach( g_OrigResetTimer, &HookedResetTimer );
+            if ( !CommitHooks() ) { g_OrigResetTimer = nullptr; return "ERR zCTimer hook failed"; }
+        }
+        if ( t.size() == 1 && t[0] == "run" ) g_ClockHeld = false;
+        else if ( !t.empty() && t.size() <= 2 && t[0] == "hold" ) {
+            if ( t.size() == 2 ) g_ClockMs = v[0];
+            else if ( !g_ClockHeld ) g_ClockMs = Timer().totalMs;
+            g_ClockLeft = 0;
+            g_ClockHeld = true;
+        } else if ( ( t.size() == 2 || t.size() == 3 ) && t[0] == "step" ) {
+            if ( !g_ClockHeld ) g_ClockMs = Timer().totalMs;
+            g_ClockLeft = v[0];
+            g_ClockFrame = std::clamp( v[1], 1.0f, 100.0f );
+            g_ClockHeld = true;
+        } else if ( !t.empty() ) return "ERR usage: clock hold [TOTAL_MS]|step MS [FRAME_MS]|run";
+        return std::format( "OK {} total={:.0f}", ClockState(), g_ClockHeld ? g_ClockMs : Timer().totalMs );
+    }
+
     // ---- savegames ------------------------------------------------------------------------------------------------
     using LoadGameFn = void( __fastcall* )( void*, void*, int, const zSTRING& );
     LoadGameFn g_OrigLoadGame = nullptr;
@@ -500,12 +566,12 @@ void Steps::InstallLoadSave() {
     Attach( g_OrigLoadGame, &HookedLoadGame );
 }
 
-/** key=value pairs the driver waits on (gothic_auto.py waitfor:): game (session), world (zen name or -), player, loading
+/** key=value pairs the driver waits on (gothic_auto.py waitfor:): clock (run, held, step), game (session), world (zen name or -), player, loading
     (load/save screen), paused (in-game menu) and the dialog: open, mode (0 important, 1 info, 2 choice, 3 trade), select
     (waiting for the player to pick), choices, sel (highlighted one), npc, list (changes with the set of options). */
 std::string Steps::StateFields() {
     oCGame* game = Game();
-    std::string out = std::format( "game={} world={} player={} loading={} paused={}", game ? 1 : 0, Token( WorldName() ), Player() ? 1 : 0,
+    std::string out = std::format( "clock={} game={} world={} player={} loading={} paused={}", ClockState(), game ? 1 : 0, Token( WorldName() ), Player() ? 1 : 0,
         SavingOrLoading() ? 1 : 0, game && game->Paused() ? 1 : 0 );
     void* im = game ? InformationManager() : nullptr;   // the first call creates it, which needs the renderer
     const bool open = game && At<int>( im, 0x2C ) == 0;
@@ -534,6 +600,7 @@ bool Steps::Queue( const std::string& id, const std::string& line, const std::st
 
 std::string Steps::Execute( const std::string& cmd, const std::string& arg ) {
     if ( cmd == "frametimes" ) return FrameTimes();
+    if ( cmd == "clock" ) return ExecuteClock( arg );
     if ( cmd == "freecam" || cmd == "campos" || cmd == "lookat" || cmd == "camget" ) return ExecuteCamera( cmd, arg );
     if ( cmd == "dlgkey" || cmd == "dlgpick" ) return ExecuteDialogKeys( cmd, arg );
     if ( cmd == "loadsave" ) return QueueSlot( g_PendingLoad, cmd, arg );

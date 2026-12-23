@@ -233,7 +233,8 @@ void D3D12GraphicsEngine::AdvanceRain() {
         m_RainDynamicInReadState = false;
     }
 
-    if ( !(state.RendererSettings.RainMoveParticles && !Engine::GAPI->IsGamePaused()) ) return;
+    // The step below goes by the frame rate, so game time standing still (GothicAutomation's clock step) needs its own check.
+    if ( !(state.RendererSettings.RainMoveParticles && !Engine::GAPI->IsGamePaused() && Engine::GAPI->GetDeltaTime() > 0.0f) ) return;
 
     auto velocity = state.RendererSettings.RainGlobalVelocity;
     if ( IsSnowWeather() ) {

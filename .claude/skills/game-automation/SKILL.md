@@ -67,6 +67,7 @@ python tools/gothic_auto.py sweep --api D3D12 --set-each "Shadows.EnableShadows=
 | `console:TEXT` | a line for Gothic's marvin console (F2), e.g. `console:insert PC_Itemfeller`, `console:set time 12 0`; prints the console's answer. Without TEXT it writes all commands to `console.txt` |
 | `npcfocus[:NAME]`, `takeover[:NAME]` | show or set the hero's focused NPC; marvin's O key: the focused NPC (or the nearest one called NAME) becomes the hero, `takeover:PC_HERO` goes back |
 | `inventory:open|close|state|select N [CATEGORY]` | the hero's inventory, also in the background; unparks him. `select` marks item N (from 0) and scrolls its row to the top, for the same page in two builds; CATEGORY (0..8) in Gothic 1 only. Answers `item= count= top= page=` |
+| `cmd:clock hold [TOTAL_MS]`, `cmd:clock step MS [FRAME_MS]`, `cmd:clock run` | game time stands still (animations, water, wind, clouds, rain, day time) while frames go on, at the same total time in every run if given; let MS pass and hold again (100 ms frames pass time fast); back to normal. `waitfor:clock=held` after a step |
 | `exit` | Gothic's normal exit, waits for it and prints the exit code (to test shutdown code) |
 | `quit` | end the run (kills the game) |
 
@@ -102,7 +103,8 @@ through `System\auto_cmd.txt` / `auto_result.txt`; any of them as a step: `cmd:T
 `System\auto_capture_<i>.bmp`, then the menu's save with its thumbnail; overwrites the slot, test copies only,
 `openmenu` (Gothic's real in-game main menu, "save game" selected) and `menukey DIK [READS]` (a key for it: `0x1C` Enter,
 `0xD0`/`0xC8` down/up, `0x01` Esc; READS 2 for a slot's name field). Save to slot 2: `cmd:openmenu;wait:1;cmd:menukey 0x1C;
-wait:1;cmd:menukey 0xD0;wait:1;cmd:menukey 0x1C;wait:1;cmd:menukey 0x1C 2`. `state` reports `worlds=N`, the world draws so far.
+wait:1;cmd:menukey 0xD0;wait:1;cmd:menukey 0x1C;wait:1;cmd:menukey 0x1C 2`. `state` reports `worlds=N`, the world draws so far,
+and `compiling=1` while shaders or pipelines are still being built: an effect can be missing from the picture until it is 0.
 
 ## Gothic 1
 

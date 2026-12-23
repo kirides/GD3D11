@@ -185,7 +185,7 @@ XRESULT D3D11Effect::DrawRain() {
     e->GetConstantBufferPool()->BindVS(advRainBuf, rainBufAllocation);
     e->GetConstantBufferPool()->BindPS(1, rainBufAllocation);
 
-    if ( firstFrame || (state.RendererSettings.RainMoveParticles && !Engine::GAPI->IsGamePaused()) ) {
+    if ( firstFrame || (state.RendererSettings.RainMoveParticles && !Engine::GAPI->IsGamePaused() && Engine::GAPI->GetDeltaTime() > 0.0f) ) {
 
         // Use initial-data if we don't have something in the stream-buffers yet
         D3D11VertexBuffer* b = D3D11VertexBuffer::From(firstFrame
@@ -371,7 +371,7 @@ XRESULT D3D11Effect::DrawRain_CS() {
     e->GetConstantBufferPool()->BindCS(advRainBuf, rainBufAllocation);
     e->GetConstantBufferPool()->BindPS(1, rainBufAllocation);
 
-    if ( state.RendererSettings.RainMoveParticles && !Engine::GAPI->IsGamePaused() ) {
+    if ( state.RendererSettings.RainMoveParticles && !Engine::GAPI->IsGamePaused() && Engine::GAPI->GetDeltaTime() > 0.0f ) {
         advanceRainCS->Apply();
 
         e->GetContext()->CSSetShaderResources( 0, 1, D3D11VertexBuffer::From( RainBufferStatic.get() )->GetShaderResourceView().GetAddressOf() );

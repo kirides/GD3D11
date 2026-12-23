@@ -36,7 +36,7 @@ Every GD3D11 build copies the DLL to `System\`.
 
 ## Built-in steps
 
-`state`, `frametimes`, `pos`, `beam`, `park`, `waypoints`, `freecam`, `campos`, `lookat`, `camget`, `dlgkey`, `dlgpick`,
+`state`, `frametimes`, `clock` (stop, step or restart the game time), `pos`, `beam`, `park`, `waypoints`, `freecam`, `campos`, `lookat`, `camget`, `dlgkey`, `dlgpick`,
 `loadsave`, `savegame`, `openmenu`, `menukey`, `console`, `npcfocus`, `takeover`, `inventory`, `script`, `weather`,
 `startrain`, `zstartsnow` (Gothic 2), `capture` (DirectX 7), `exit` (Gothic's normal exit).
 `.claude/skills/game-automation/SKILL.md` describes them.

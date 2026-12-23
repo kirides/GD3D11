@@ -33,6 +33,8 @@ struct EngineAddresses {
     // other
     unsigned CameraActivate, InformationManager, ParserGetIndex, ParserCallFunc, SetRainFXWeight, RainFXWeight, MasterTime;
     unsigned OptionReadBool, OptionReadReal, OpenVideo;
+    // zCTimer: the global one, its ResetTimer (once per frame) and the seconds fields Gothic 1 lacks
+    unsigned Timer, ResetTimer; bool TimerHasSeconds;
     unsigned StringFromChars, StringDestructor;
 };
 

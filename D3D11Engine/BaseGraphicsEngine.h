@@ -394,6 +394,9 @@ public:
 
     uint32_t GetWorldDraws() const { return m_WorldDraws; }
 
+    /** Pipelines for changed settings are built on a thread; frames go on with the old ones until then. */
+    virtual bool IsBuildingPipelines() const { return false; }
+
     /** Brackets a capture made outside Begin/EndFrame; no-ops while a frame is open. */
     virtual void BeginOffFrameRender() {}
     virtual void EndOffFrameRender() {}

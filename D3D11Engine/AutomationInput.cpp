@@ -10,6 +10,7 @@
 #include "GothicAPI.h"
 #include "BaseGraphicsEngine.h"
 #include "RHI/GpuDebug.h"
+#include "D3D12Engine/D3D12ShaderBackend.h"
 #include "D3D12Engine/UploadPeaks.h"
 #include "D3D12Engine/GpuMemoryReport.h"
 #include "vendor/renderdoc_app.h"
@@ -362,11 +363,14 @@ namespace AutomationInput {
             return 1;
         }
 
-        /** indoors: camera and player are in a room; worlds: world draws so far. */
+        /** indoors: camera and player are in a room; compiling: shaders or pipelines are built in the background, effects
+            that wait for them are missing; worlds: world draws so far. */
         void __cdecl OnState( void*, int changeLog, char* fields, unsigned fieldsSize ) {
             const int indoors = Engine::GAPI->GetPortalCuller().IsViewerIndoors() ? 1 : 0;
-            if ( changeLog ) sprintf_s( fields, fieldsSize, "indoors=%d", indoors );
-            else sprintf_s( fields, fieldsSize, "indoors=%d worlds=%u", indoors, Engine::GraphicsEngine->GetWorldDraws() );
+            const int compiling = D3D12ShaderBackend::GetPrecompileStatus().Active || D3D12ShaderBackend::GetPipelineBuildStatus().Active
+                || Engine::GraphicsEngine->IsBuildingPipelines() ? 1 : 0;
+            if ( changeLog ) sprintf_s( fields, fieldsSize, "indoors=%d compiling=%d", indoors, compiling );
+            else sprintf_s( fields, fieldsSize, "indoors=%d compiling=%d worlds=%u", indoors, compiling, Engine::GraphicsEngine->GetWorldDraws() );
         }
 
         int __cdecl OnEvent( void*, int event, int value ) {
@@ -452,6 +456,8 @@ namespace AutomationInput {
     }
 
     bool FilterWindowMessage( unsigned msg, long& result ) {
+        // The real cursor is elsewhere, so each posted mouse move is followed by a "left the window", which would undo it
+        if ( msg == WM_MOUSELEAVE ) { result = 0; return true; }
         if ( msg != WM_MOUSEACTIVATE ) return false;
         result = MA_NOACTIVATE;  // a click on the window doesn't bring it forward or take focus
         return true;

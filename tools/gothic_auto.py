@@ -407,16 +407,27 @@ class Game:
         res.unlink(missing_ok=True)
         tmp = self.system / 'auto_cmd.tmp'
         tmp.write_text(f'{cid} {text}' + chr(10))
-        os.replace(tmp, self.system / 'auto_cmd.txt')  # atomic: the DLL never sees a half-written file
+        for attempt in range(50):
+            try:
+                os.replace(tmp, self.system / 'auto_cmd.txt')  # atomic: the DLL never sees a half-written file
+                break
+            except PermissionError:  # the DLL is still reading or deleting the previous command
+                if attempt == 49:
+                    raise
+                time.sleep(0.02)
         self.refresh_window()
         u32.PostMessageW(self.hwnd, WM_AUTOMATION, 0, 0)  # serve it now on the main thread (works in menus too)
         t0 = time.time()
         while time.time() - t0 < timeout:
-            if res.exists():
+            try:
                 line = res.read_text(errors='replace').strip()
                 if line.split(' ', 1)[0] == cid:
                     return line.split(' ', 1)[1] if ' ' in line else ''
-            time.sleep(0.1)
+            except (FileNotFoundError, PermissionError):  # not answered yet, or still being written
+                pass
+            if self.proc is not None and not self.alive():
+                return 'ERR the game is gone (see Log.txt)'
+            time.sleep(0.02)
         return 'ERR timeout (world not loaded? the tick runs in-game only)'
 
     # ---- game state: wait on it instead of sleeping ---------------------------------------------------------------

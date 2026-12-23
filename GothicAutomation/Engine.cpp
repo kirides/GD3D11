@@ -25,6 +25,7 @@ namespace {
         .CameraActivate = 0x0054A700, .InformationManager = 0x0065F790, .ParserGetIndex = 0x00793470, .ParserCallFunc = 0x007929F0,
         .SetRainFXWeight = 0x005EB230, .RainFXWeight = 0x69C, .MasterTime = 0x80,
         .OptionReadBool = 0x00462160, .OptionReadReal = 0x00462650, .OpenVideo = 0x0043E0F0,
+        .Timer = 0x0099B3D4, .ResetTimer = 0x005F96B0, .TimerHasSeconds = true,
         .StringFromChars = 0x004010C0, .StringDestructor = 0x00401160,
     };
 
@@ -50,6 +51,7 @@ namespace {
         .CameraActivate = 0x005364C0, .InformationManager = 0x0072ABD0, .ParserGetIndex = 0x006EA0C0, .ParserCallFunc = 0x006E9690,
         .SetRainFXWeight = 0x005C1090, .RainFXWeight = 0x66C, .MasterTime = 0x6C,
         .OptionReadBool = 0x0045CB80, .OptionReadReal = 0x0045CF90, .OpenVideo = 0x0043A660,
+        .Timer = 0x008CF1E8, .ResetTimer = 0x005CE550, .TimerHasSeconds = false,
         .StringFromChars = 0x004013A0, .StringDestructor = 0x00401260,
     };
 
