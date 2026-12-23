@@ -273,7 +273,9 @@ namespace {
         DirectX::XMStoreFloat3( &fc, GetSceneFogColorXM() );
         fog.FogColor[0] = fc.x; fog.FogColor[1] = fc.y; fog.FogColor[2] = fc.z;
 
-        if ( g_HeightFogActive ) {
+        // Indoor worlds have no fog: Gothic never enables it there, FF_FogNear/Far only hold its start-up 4-16 m,
+        // which would paint everything beyond 16 m black.
+        if ( g_HeightFogActive || Engine::GAPI->IsIndoorWorld() ) {
             // Push the ramp past any reachable view distance instead of adding a shader permutation: the PS
             // lerp weight is then 0 everywhere. Never near == far — that would divide by zero.
             fog.FogNear = 1.0e9f;
