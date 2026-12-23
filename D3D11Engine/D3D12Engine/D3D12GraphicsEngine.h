@@ -129,6 +129,9 @@ public:
     explicit D3D12GraphicsEngine( Rhi::Backend api = Rhi::Backend::D3D12 );
     ~D3D12GraphicsEngine() override;
 
+    /** Ends the background shader compiles; they read the settings, so call it before GAPI is deleted. */
+    void FinishPipelineBuilds();
+
     EGraphicsEngineBackend GetBackendAPI() const override {
         return m_Api == Rhi::Backend::Vulkan ? EGraphicsEngineBackend::Vulkan : EGraphicsEngineBackend::D3D12;
     }

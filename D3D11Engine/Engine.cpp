@@ -241,6 +241,9 @@ namespace Engine {
         TextureStreamer::Shutdown();
         TextureZstdLoader::LogSummary( "shutdown" );
 
+        // Shader compiles read the settings from GAPI
+        if ( GraphicsEngine && IsModernBackend() ) static_cast<D3D12GraphicsEngine*>( GraphicsEngine )->FinishPipelineBuilds();
+
         // The ImGui DX12/Vulkan backends destroy their pipelines immediately; the last frame may still use them.
         if ( GraphicsEngine ) GraphicsEngine->WaitForGpuIdle();
         SAFE_DELETE( ImGuiHandle );

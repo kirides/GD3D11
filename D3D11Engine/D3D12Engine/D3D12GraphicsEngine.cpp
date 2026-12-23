@@ -157,15 +157,19 @@ void D3D12GraphicsEngine::OnMeshVisualInfoDestroyed( MeshVisualInfo* visual ) {
     if ( m_VisPick ) m_VisPick->Invalidate();
 }
 
+void D3D12GraphicsEngine::FinishPipelineBuilds() {
+    D3D12ShaderBackend::CancelPrecompile();
+    if ( m_PipelineBuildThread.joinable() ) m_PipelineBuildThread.join();
+    if ( m_MsaaBuildThread.joinable() ) m_MsaaBuildThread.join();
+}
+
 D3D12GraphicsEngine::~D3D12GraphicsEngine() {
     // Before anything the listeners reach goes away. Infos freed from here on (the engine's own teardown, the
     // world reset that follows) have no D3D12 cache left to drop.
     for ( uint64_t id : m_LifetimeSubs ) EngineLifetime::Unsubscribe( id );
     m_LifetimeSubs.clear();
     D3D12DirectStorage::Shutdown();   // waits for .ZTX loads in flight
-    D3D12ShaderBackend::CancelPrecompile();   // join the shader workers before anything they could touch goes away
-    if ( m_PipelineBuildThread.joinable() ) m_PipelineBuildThread.join();
-    if ( m_MsaaBuildThread.joinable() ) m_MsaaBuildThread.join();
+    FinishPipelineBuilds();   // before anything the shader workers could touch goes away
     // Pooled/transient render targets queue their releases, and both containers outlive the cleanup queue.
     m_TexturePool.Clear();
     m_AliasArena.Clear();
