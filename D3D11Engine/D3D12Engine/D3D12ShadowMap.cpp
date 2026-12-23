@@ -100,7 +100,7 @@ namespace {
     CasterRadii GetCasterRadii( UINT cascade ) {
         const auto& rs = Engine::GAPI->GetRendererState().RendererSettings;
         const float shadowDistance = 8000 + (12000.0f * std::max( 0.1f, rs.WorldShadowRangeScale ));
-        // The last cascade gets no small casters.
+        // The third cascade gets no small casters. With fewer cascades the last one starts too close to drop them.
         return { std::max( 20000.0f, shadowDistance ), cascade == 2 ? 0.0f : std::max( 18000.0f, shadowDistance ) };
     }
 }
@@ -584,11 +584,18 @@ void D3D12ShadowMap::ComputeCascadeMatrices() {
     }
     Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.ShadowCascades.Lambda = lambda;
 
+	const UINT numCascades = static_cast<UINT>( std::clamp( shadowDirSettings.NumShadowCascades, 1, static_cast<int>( kShadowCascades ) ) );
+	if ( numCascades != m_NumCascades ) {
+		m_NumCascades = numCascades;
+		m_CascadeMatricesValid = false;   // every slice moves: nothing may stay frozen this frame
+	}
+	const UINT lastCascade = numCascades - 1;
+
 	float splits[kShadowCascades + 1];
 	splits[0] = shadowNear;
-	splits[kShadowCascades] = shadowFar;
-	for ( UINT i = 1; i < kShadowCascades; ++i ) {
-		float p = static_cast<float>( i ) / static_cast<float>( kShadowCascades );
+	for ( UINT i = numCascades; i <= kShadowCascades; ++i ) splits[i] = shadowFar;
+	for ( UINT i = 1; i < numCascades; ++i ) {
+		float p = static_cast<float>( i ) / static_cast<float>( numCascades );
 		float logS = shadowNear * powf( shadowFar / shadowNear, p );
 		float uniS = shadowNear + (shadowFar - shadowNear) * p;
 		splits[i] = uniS + lambda * (logS - uniS);
@@ -612,9 +619,9 @@ void D3D12ShadowMap::ComputeCascadeMatrices() {
 	const bool lazyUpdate = shadowDirSettings.DebugSettings.ShadowCascades.LazyCascadeUpdate && m_CascadeMatricesValid;
 	for ( UINT c = 0; c < kShadowCascades; ++c ) m_ShouldUpdateCascade[c] = true;
 	// A cascade skipped last frame holds stale depth, so it may not be frozen
-	if ( lazyUpdate && kShadowCascades > 1 && !m_CascadeHasAnimatedCaster[kShadowCascades - 1]
-		&& !m_CascadeSkipped[kShadowCascades - 1] )
-		m_ShouldUpdateCascade[kShadowCascades - 1] = (m_LazyFrameCounter % kLazyLastCascadeInterval) == 0;
+	if ( lazyUpdate && lastCascade >= kSkeletalShadowCascades && !m_CascadeHasAnimatedCaster[lastCascade]
+		&& !m_CascadeSkipped[lastCascade] )
+		m_ShouldUpdateCascade[lastCascade] = (m_LazyFrameCounter % kLazyLastCascadeInterval) == 0;
 	m_CascadeMatricesValid = true;
 
 	// Skip the cascades whose whole slice lies within the ray-traced sun's own range. A pixel at view depth d is
@@ -622,11 +629,12 @@ void D3D12ShadowMap::ComputeCascadeMatrices() {
 	const float rtSunOnly = m_E->RtSunOnlyRadius();
 	const float cornerScale = sqrtf( 1.0f + 1.0f / (projXScale * projXScale) + 1.0f / (projYScale * projYScale) );
 	for ( UINT c = 0; c < kShadowCascades; ++c ) {
-		m_CascadeSkipped[c] = rtSunOnly > 0.0f && splits[c + 1] * cornerScale <= rtSunOnly;
+		m_CascadeSkipped[c] = c >= numCascades || ( rtSunOnly > 0.0f && splits[c + 1] * cornerScale <= rtSunOnly );
 		if ( m_CascadeSkipped[c] ) m_ShouldUpdateCascade[c] = false;
 	}
 
-	for ( UINT c = 0; c < kShadowCascades; ++c ) {
+	for ( UINT c = numCascades; c < kShadowCascades; ++c ) m_CascadeTexelWorld[c] = 0.0f;   // tells the lit passes which is the last
+	for ( UINT c = 0; c < numCascades; ++c ) {
 		// Frozen: keep m_CascadeViewProj/m_CascadeFrustum/m_CascadeTexelWorld. Skipped ones still get fresh matrices.
 		if ( !m_ShouldUpdateCascade[c] && !m_CascadeSkipped[c] ) continue;
 
@@ -950,7 +958,7 @@ if ( !m_E->m_FrameOpen || !m_Map || !m_CasterWorldPSO || !m_DsvHeap || !m_E->m_P
 		}
 	}
 	if ( haveWorld && castersNeeded && !m_WorldGpu ) {
-		const Frustum& unionShadowFrustum = m_CascadeFrustum[kShadowCascades - 1];
+		const Frustum& unionShadowFrustum = m_CascadeFrustum[m_NumCascades - 1];
 		static std::vector<WorldMeshSectionInfo*> shadowSections;
 		shadowSections.clear();
 		Engine::GAPI->CollectVisibleSections( shadowSections, &unionShadowFrustum, false );

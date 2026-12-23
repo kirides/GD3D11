@@ -244,7 +244,7 @@ namespace AutomationInput {
         }
 
         std::string SetFreeCam( bool on ) {
-            if ( !CamVob() ) return "ERR no world loaded";
+            if ( !CamVob() || !zCCamera::GetCamera() ) return "ERR no world loaded";   // no active camera before the first world frame
             if ( Engine::ImGuiHandle && Engine::ImGuiHandle->GetIsEditorVisible() ) return "ERR close the editor panel first";
             if ( on == g_FreeCam ) return "OK";
             if ( on ) {
@@ -286,7 +286,7 @@ namespace AutomationInput {
         /** campos x y z [yawDeg pitchDeg]  |  lookat x y z|@name [dist]  |  camget  |  freecam on|off */
         std::string ExecuteCamera( const std::string& cmd, const std::string& arg ) {
             if ( cmd == "freecam" ) return SetFreeCam( arg == "on" || arg == "1" );
-            if ( !CamVob() ) return "ERR no world loaded";
+            if ( !CamVob() || !zCCamera::GetCamera() ) return "ERR no world loaded";
             if ( cmd == "camget" ) {
                 if ( !g_FreeCam ) ReadCameraAngles();
                 return PoseText();

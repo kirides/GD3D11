@@ -305,11 +305,13 @@ float ComputeSunShadow( float3 wpos, float3 N, float vertLighting )
     // Project into every cascade first (cheap ALU), then run the PCF kernel at most twice: one copy of it in the
     // shader instead of one per cascade and per blend target.
     int sel = -1, nxt = -1;
+    int lastCascade = 0;   // NumShadowCascades may leave the far slots unused: their texel size is 0
     float3 selUvz = 0.0, nxtUvz = 0.0;
     float selTexel = 0.0, nxtTexel = 0.0;
     [unroll]
     for ( int c = 0; c < NUM_CSM_CASCADES; ++c )
     {
+        if ( CascadeTexelWorld[c] > 0.0 ) lastCascade = c;
         float3 biased = wpos + N * ( slopeScale * CascadeTexelWorld[c] );   // normal bias, slope- and texel-scaled
         float3 sp = mul( float4( biased, 1.0 ), CascadeViewProj[c] ).xyz;
         float2 uv = sp.xy * float2( 0.5, -0.5 ) + 0.5;
@@ -325,7 +327,7 @@ float ComputeSunShadow( float3 wpos, float3 N, float vertLighting )
     // past the last one into the baked vertLighting, so the shadow range does not end on a ring.
     float2 toBorder = min( selUvz.xy, 1.0 - selUvz.xy );
     float  blend = saturate( 1.0 - min( toBorder.x, toBorder.y ) / kCascadeBlendBand );
-    const bool last = sel == NUM_CSM_CASCADES - 1;
+    const bool last = sel == lastCascade;
     const bool useNext = blend > 0.0 && nxt >= 0;
 
     float sh = 0.0;

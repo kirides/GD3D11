@@ -40,8 +40,8 @@ class D3D12GraphicsEngine;
 class GVegetationBox;
 class zCTexture;
 
-// Cascade count. Free-standing (not a class member) because the shared skeletal collector in D3D12Scene.cpp
-// sizes its multi-cascade mode against it.
+// The most cascades there can be ([Shadows] NumShadowCascades picks 1..3, see m_NumCascades). Free-standing (not a class
+// member) because the shared skeletal collector in D3D12Scene.cpp sizes its multi-cascade mode against it.
 inline constexpr UINT kShadowCascades = 3;
 
 // How many of the NEAR cascades get skeletal (NPC/monster) casters. The skeletal caster walk is the one part
@@ -269,8 +269,11 @@ private:
     // longer draws. Latched one frame late: written by the cascade's own job, read after WaitCascadeJobs.
     bool m_CascadeHasAnimatedCaster[kShadowCascades] = {};
     bool m_CascadeMatricesValid = false;                // first frame (and after a Resize) nothing may be frozen
-    // Every pixel this cascade would shade takes the ray-traced sun alone: it is not rendered, and the lit passes
-    // get a matrix that never selects it. Implies !m_ShouldUpdateCascade.
+    // [Shadows] NumShadowCascades, clamped to kShadowCascades. Slots 0..m_NumCascades-1 are in use, the last of them
+    // reaches the full shadow distance.
+    UINT m_NumCascades = kShadowCascades;
+    // Beyond m_NumCascades, or every pixel this cascade would shade takes the ray-traced sun alone: it is not rendered,
+    // and the lit passes get a matrix that never selects it. Implies !m_ShouldUpdateCascade.
     bool m_CascadeSkipped[kShadowCascades] = {};
     // [Shadows] EnableShadows is off: no cascade is drawn and the lit passes get matrices that never select one, so
     // they fall back to the baked vertex light (D3D11's SHD_ENABLE=0).
