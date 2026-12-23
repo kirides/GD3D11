@@ -366,12 +366,9 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     // Reflection overlay, applied after the lighting: see SurfaceOverlay
     float3 rDx, rDy;
     ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
-    SurfaceOverlay overlay;
-    [branch]
-    if ( MetalStrength > 0.0 && fx.EnvStrength > 0.0 )
-        overlay = SampleMetalReflection( i.wpos, N, geomN, V, albedo, fx.EnvStrength, VobGroundLight( i.col ), orm.r * ssao );
-    else
-        overlay = SampleEnvMap( N, geomN, V, rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, envLight, smp );
+#if !METAL_REFLECT_RT
+    SurfaceOverlay overlay = SampleObjectOverlay( fx, i.wpos, N, geomN, V, rDx, rDy, albedo, VobGroundLight( i.col ), envLight, orm.r * ssao );
+#endif
     float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, vertLighting, shadow, orm.g, orm.b, orm.r, ssao, WetBaseSpecularScale( wet ),
                                         BacklitClassOf( MatOrmIndex ) );
     rgb += albedo * ( ( 1.0 - orm.b ) * orm.r * ssao ) * SampleScreenSpaceGI( i.clip.xyz );   // screen-space GI bounce
@@ -398,6 +395,9 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
         float3 ssrFresnel = PBR_FresnelSchlick( saturate( dot( N, V ) ), ssrF0 );
         rgb += ssrColor * ssrConfidence * ssrFresnel * i.light;
     }
+#if METAL_REFLECT_RT   // after the lighting, so little of it is live across the rays
+    SurfaceOverlay overlay = SampleObjectOverlay( fx, i.wpos, N, geomN, V, rDx, rDy, albedo, VobGroundLight( i.col ), envLight, orm.r * ssao );
+#endif
     rgb = ApplyOverlay( rgb, overlay );
     rgb *= ( i.gpSlot >> 31u ) ? 2.0f : 1.0f;   // focus highlight
     float f = saturate( ( i.fogDist - FogNear ) / max( 1.0, FogFar - FogNear ) );

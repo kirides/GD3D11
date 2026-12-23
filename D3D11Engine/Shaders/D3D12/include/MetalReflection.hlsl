@@ -1,5 +1,5 @@
 // Real reflections for environmentalMapping objects (MetalReflections setting) instead of ZenGin's fixed cube: the live
-// sky cube, last frame's screen (EvaluateOpaqueSSR) and, with METAL_REFLECT_RT, one ray into the ray-traced scene.
+// sky cube, last frame's screen (EvaluateOpaqueSSR) and, with METAL_REFLECT_RT, rays into the ray-traced scene.
 #ifndef D3D12_METALREFLECTION_HLSL
 #define D3D12_METALREFLECTION_HLSL
 
@@ -32,88 +32,141 @@ static const float METAL_RT_LIGHT_GAIN = 12.0;  // as WaterRayTracingLightGain
 static const float METAL_RT_SPREAD = 0.09;      // brushed-metal cone, tangent of its half angle
 static const uint  METAL_RT_MAX_LIGHTS = 3u;    // shadow rays per hit
 
-// Reduced ComputeSunLightingPBR at a hit, as WaterRT.hlsl's LightSurface
-float3 MetalLightHit( float3 albedo, float3 N, float3 wpos, float light )
+// Reduced ComputeSunLightingPBR at a hit without the sun, as WaterRT.hlsl's LightSurface
+float3 MetalAmbientHit( float3 albedo, float3 N, float light )
 {
-    const float3 sunCol = SrgbToLinear( SunColor );
     const float worldAO = lerp( 1.0, light, WorldAOStrength );
     const float shadowAO = lerp( 1.0, light, ShadowAOStrength );
-
-    float3 ambient = albedo * AmbientStrength * dot( sunCol, 0.3333 ) * shadowAO;
+    float3 ambient = albedo * AmbientStrength * dot( SrgbToLinear( SunColor ), 0.3333 ) * shadowAO;
     [branch] if ( SkyIrradianceIndex != 0xFFFFFFFFu )
     {
         TextureCube irr = GD_HEAP( SkyIrradianceIndex );
         ambient = lerp( ambient, irr.SampleLevel( smp, N, 0 ).rgb * albedo * shadowAO * SkyIblIntensity, lerp( 1.0, light, SkyOccStrength ) );
     }
-    float3 lit = ambient + albedo * SrgbToLinear( NightFill ) * worldAO;
-
-    const float3 origin = wpos + N * 4.0;
-    const float NdotL = saturate( dot( N, SunDirWS ) );
-    [branch] if ( NdotL > 0.0 && SunIntensity > 0.0 )
-    {
-        RayDesc sunRay;
-        sunRay.Origin = origin;
-        sunRay.Direction = SunDirWS;
-        sunRay.TMin = 1.0;
-        sunRay.TMax = 60000.0;
-        lit += albedo * ( 1.0 / PBR_PI ) * sunCol * ( SunIntensity * NdotL * worldAO * TraceVisibility( sunRay, 0xFF, false, 8.0 ) );
-    }
-
-    const uint count = MetalRtLights >> 20;
-    [branch] if ( count != 0u )
-    {
-        StructuredBuffer<GPULight> lights = GD_HEAP( MetalRtLights & 0xFFFFFu );
-        uint traced = 0u;
-        [loop] for ( uint k = 0; k < count && traced < METAL_RT_MAX_LIGHTS; ++k )
-        {
-            GPULight L = lights[k];
-            float3 l;
-            float dist;
-            const float w = RtLightWeight( L, wpos, N, l, dist );
-            if ( w <= 0.0 ) continue;
-            ++traced;
-            lit += albedo * L.Color.rgb * ( METAL_RT_LIGHT_GAIN / PBR_PI * w * TraceVisibility( RtLightShadowRay( origin, l, dist ), kRtLightTraceMask, false, 8.0 ) );
-        }
-    }
-    return lit;
+    return ambient + albedo * SrgbToLinear( NightFill ) * worldAO;
 }
 
-float3 TraceMetalReflection( float3 wpos, float3 geomN, float3 dir )
+// Ray k of a fixed ring: softens silhouettes without noise, which would need a temporal resolve
+float3 MetalRingDir( float3 R, uint k )
 {
-    const float viewDistance = length( CamPosWS - wpos );
-    RayDesc ray;
-    ray.Origin = wpos + geomN * 2.0;
-    ray.Direction = dir;
-    ray.TMin = 6.0;   // past the low-poly facets around the start point
-    ray.TMax = METAL_RT_DISTANCE;
-    RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline( RtsScene(), RAY_FLAG_NONE, 0xFF, ray );
-    while ( q.Proceed() )
-    {
-        if ( q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE ) continue;
-        Tri t = FetchTri( q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex() );
-        if ( PassesAlpha( t, q.CandidateTriangleBarycentrics(), METAL_RT_CONE * ( viewDistance + q.CandidateTriangleRayT() ), 0.0 ) )
-            q.CommitNonOpaqueTriangleHit();
-    }
-    if ( q.CommittedStatus() != COMMITTED_TRIANGLE_HIT ) return MetalSky( dir );
+    static const float2 kRing[4] = { float2( 0.35, 0.94 ), float2( -0.94, 0.35 ), float2( -0.35, -0.94 ), float2( 0.94, -0.35 ) };
+    const float3 T = normalize( cross( R, abs( R.y ) < 0.9 ? float3( 0, 1, 0 ) : float3( 1, 0, 0 ) ) );
+    return normalize( R + ( T * kRing[k].x + cross( R, T ) * kRing[k].y ) * METAL_RT_SPREAD );
+}
 
-    const float dist = q.CommittedRayT();
-    const float2 bary = q.CommittedTriangleBarycentrics();
-    const float3 hitPos = ray.Origin + dir * dist;
-    Tri tri = FetchTri( q.CommittedInstanceID(), q.CommittedInstanceIndex(), q.CommittedGeometryIndex(), q.CommittedPrimitiveIndex() );
-    float3 N = normalize( mul( (float3x3)q.CommittedObjectToWorld3x4(), cross( tri.p[1] - tri.p[0], tri.p[2] - tri.p[0] ) ) );
-    if ( dot( N, dir ) > 0.0 ) N = -N;
-    const float light = tri.light[0] + bary.x * ( tri.light[1] - tri.light[0] ) + bary.y * ( tri.light[2] - tri.light[0] );
+// The ring rays and the shadow rays of their hits share one loop around a single ray query. A driver inlines the traversal
+// at every TraceRayInline and unrolls loops of a fixed length; written that way, AMD's compiler took 1.2 GB of address
+// space per lit pipeline (100 MB like this), more than the 32-bit game has left, and CreateGraphicsPipelineState failed.
+// What lives across the traversal is kept small: it costs every pixel of the shader registers.
+float3 TraceMetalRays( float3 wpos, float3 geomN, float3 R )
+{
+    const uint lightCount = MetalRtLights >> 20;
+    lf_t3 sum = 0.0;
+    uint k = 0u;
+    // The ray: a ring ray, or while `next` is not 0 the shadow ray of the hit being lit
+    float3 origin = wpos + geomN * 2.0;
+    float3 rayDir = MetalRingDir( R, 0u );
+    float tMax = METAL_RT_DISTANCE;
+    uint next = 0u, traced = 0u;   // the hit's next light; 1 is the sun
+    lf_t3 N = 0.0, albedo = 0.0, lit = 0.0, pending = 0.0;
+    lf_t ao = 1.0, skyPart = 0.0;
 
-    float3 albedo = float3( 0.10, 0.075, 0.05 );
-    [branch] if ( ( tri.material & kMatNoTexture ) == 0u )
+    [loop] while ( k < 4u )
     {
-        Texture2D tex = GD_HEAP_NONUNIFORM( tri.material & kMatSlotMask );
-        const float lod = max( TextureLod( tri, METAL_RT_CONE * ( viewDistance + dist ), abs( dot( N, dir ) ) ), 0.0 );
-        albedo = DelightDiffuse( SrgbToLinear( tex.SampleLevel( smp, InterpUV( tri, bary ), lod ).rgb ) );
+        RayDesc ray;
+        ray.Origin = origin;
+        ray.Direction = rayDir;
+        ray.TMin = next != 0u ? 1.0 : 6.0;   // ring rays: past the low-poly facets around the start point
+        ray.TMax = tMax;
+        RayQuery<RAY_FLAG_NONE> q;
+        q.TraceRayInline( RtsScene(), next != 0u ? ( RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH ) : RAY_FLAG_NONE,
+                          next > 2u ? kRtLightTraceMask : 0xFFu, ray );
+        while ( q.Proceed() )
+        {
+            if ( q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE ) continue;
+            Tri t = FetchTri( q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex() );
+            if ( PassesAlpha( t, q.CandidateTriangleBarycentrics(), METAL_RT_CONE * ( length( CamPosWS - wpos ) + q.CandidateTriangleRayT() ), 0.0 ) )
+                q.CommitNonOpaqueTriangleHit();
+        }
+        const bool hit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+        [branch] if ( next != 0u )
+        {
+            if ( !hit ) lit += pending;
+        }
+        else if ( hit )
+        {
+            const float dist = q.CommittedRayT();
+            const float2 bary = q.CommittedTriangleBarycentrics();
+            Tri tri = FetchTri( q.CommittedInstanceID(), q.CommittedInstanceIndex(), q.CommittedGeometryIndex(), q.CommittedPrimitiveIndex() );
+            float3 n = normalize( mul( (float3x3)q.CommittedObjectToWorld3x4(), cross( tri.p[1] - tri.p[0], tri.p[2] - tri.p[0] ) ) );
+            if ( dot( n, rayDir ) > 0.0 ) n = -n;
+            const float light = tri.light[0] + bary.x * ( tri.light[1] - tri.light[0] ) + bary.y * ( tri.light[2] - tri.light[0] );
+            float3 a = float3( 0.10, 0.075, 0.05 );
+            [branch] if ( ( tri.material & kMatNoTexture ) == 0u )
+            {
+                Texture2D tex = GD_HEAP_NONUNIFORM( tri.material & kMatSlotMask );
+                const float lod = max( TextureLod( tri, METAL_RT_CONE * ( length( CamPosWS - wpos ) + dist ), abs( dot( n, rayDir ) ) ), 0.0 );
+                a = DelightDiffuse( SrgbToLinear( tex.SampleLevel( smp, InterpUV( tri, bary ), lod ).rgb ) );
+            }
+            lit = lf_t3( MetalAmbientHit( a, n, light ) );
+            ao = lf_t( lerp( 1.0, light, WorldAOStrength ) );
+            skyPart = lf_t( smoothstep( METAL_RT_DISTANCE * 0.8, METAL_RT_DISTANCE, dist ) );
+            origin += rayDir * dist + n * 4.0;
+            N = lf_t3( n );
+            albedo = lf_t3( a );
+            next = 1u;
+            traced = 0u;
+        }
+        else
+        {
+            lit = 0.0;
+            skyPart = 1.0;
+        }
+
+        bool done = true;
+        [branch] if ( next != 0u )
+        {
+            const float3 hitPos = origin - N * 4.0;
+            // The next light that reaches the hit
+            [loop] while ( next <= lightCount + 1u && traced < METAL_RT_MAX_LIGHTS )
+            {
+                const uint l = next++;
+                if ( l == 1u )
+                {
+                    const float NdotL = saturate( dot( N, SunDirWS ) );
+                    if ( NdotL <= 0.0 || SunIntensity <= 0.0 ) continue;
+                    pending = lf_t3( albedo * ( 1.0 / PBR_PI ) * SrgbToLinear( SunColor ) * ( SunIntensity * NdotL * ao ) );
+                    rayDir = SunDirWS;
+                    tMax = 60000.0;
+                }
+                else
+                {
+                    StructuredBuffer<GPULight> lights = GD_HEAP( MetalRtLights & 0xFFFFFu );
+                    GPULight L = lights[l - 2u];
+                    float3 toLight;
+                    float dist;
+                    const float w = RtLightWeight( L, hitPos, N, toLight, dist );
+                    if ( w <= 0.0 ) continue;
+                    ++traced;
+                    pending = lf_t3( albedo * L.Color.rgb * ( METAL_RT_LIGHT_GAIN / PBR_PI * w ) );
+                    rayDir = toLight;
+                    tMax = max( dist - kRtLightNearClip, 1.0 );
+                }
+                done = false;
+                break;
+            }
+        }
+        [branch] if ( done )
+        {
+            sum += lf_t3( lerp( lit, MetalSky( MetalRingDir( R, k ) ), skyPart ) );
+            next = 0u;
+            ++k;
+            origin = wpos + geomN * 2.0;
+            rayDir = MetalRingDir( R, k & 3u );
+            tMax = METAL_RT_DISTANCE;
+        }
     }
-    const float fade = smoothstep( METAL_RT_DISTANCE * 0.8, METAL_RT_DISTANCE, dist );
-    return lerp( MetalLightHit( albedo, N, hitPos, light ), MetalSky( dir ), fade );
+    return sum * 0.25;
 }
 #endif
 
@@ -131,13 +184,7 @@ SurfaceOverlay SampleMetalReflection( float3 wpos, float3 N, float3 geomN, float
 #if METAL_REFLECT_RT
     [branch] if ( RtSunSceneIndex != 0u )
     {
-        // A fixed ring of rays: softens silhouettes without noise, which would need a temporal resolve
-        static const float2 kRing[4] = { float2( 0.35, 0.94 ), float2( -0.94, 0.35 ), float2( -0.35, -0.94 ), float2( 0.94, -0.35 ) };
-        const float3 T = normalize( cross( R, abs( R.y ) < 0.9 ? float3( 0, 1, 0 ) : float3( 1, 0, 0 ) ) );
-        const float3 B = cross( R, T );
-        reflected = 0.0;
-        [loop] for ( uint k = 0; k < 4u; ++k )
-            reflected += 0.25 * TraceMetalReflection( wpos, geomN, normalize( R + ( T * kRing[k].x + B * kRing[k].y ) * METAL_RT_SPREAD ) );
+        reflected = TraceMetalRays( wpos, geomN, R );
         known = 1.0;
         traced = true;
     }
@@ -162,6 +209,18 @@ SurfaceOverlay SampleMetalReflection( float3 wpos, float3 N, float3 geomN, float
     o.keep = 1.0 - weight * known;
     o.gammaSpace = false;
     return o;
+}
+
+// An object's reflection: the one above, or ZenGin's env texture (envLight: its light, GetVobEnvLight)
+SurfaceOverlay SampleObjectOverlay( MaterialFxEntry fx, float3 wpos, float3 N, float3 geomN, float3 V, float3 rDx, float3 rDy,
+                                    float3 albedo, float objectLight, float envLight, float ao )
+{
+    SurfaceOverlay overlay;
+    [branch] if ( MetalStrength > 0.0 && fx.EnvStrength > 0.0 )
+        overlay = SampleMetalReflection( wpos, N, geomN, V, albedo, fx.EnvStrength, objectLight, ao );
+    else
+        overlay = SampleEnvMap( N, geomN, V, rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, envLight, smp );
+    return overlay;
 }
 
 #endif // D3D12_METALREFLECTION_HLSL
