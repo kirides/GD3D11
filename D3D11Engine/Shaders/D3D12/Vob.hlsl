@@ -329,7 +329,6 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     Texture2D difTex = GD_HEAP_MAT( DiffuseSlot( MatDiffuseIndex ) );
     float4 t = difTex.SampleGrad( smp, i.uv, g.uvDx, g.uvDy );
 #endif
-    MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );
 #ifndef SHADE_VOB_NO_CLIP
     CutoutClip( t.a );
 #endif
@@ -347,12 +346,12 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
 #if VIS_MATERIAL_LOOP
     N = BendFoliageNormalTexel( N, BacklitClassOf( MatOrmIndex ), mt.diffuseAvg );
     float3 orm = DecodeOrm( MatOrmIndex, mt.orm );
-    ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm );
+    ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm, false );
     float3 albedo = SrgbToLinear( ApplyDetailTexel( t.rgb, fx, mt.detail ) );
 #else
     N = BendFoliageNormal( N, BacklitClassOf( MatOrmIndex ), difTex, smp );
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );
-    ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm );
+    ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm, false );
     float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, g, fx, smp ) );
 #endif
     if ( !FarFieldIsAllLight() ) albedo = DelightDiffuse( albedo );
@@ -366,6 +365,8 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     // Reflection overlay, applied after the lighting: see SurfaceOverlay
     float3 rDx, rDy;
     ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
+    MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );   // after the last ddx/ddy: DXC warns about derivatives behind wave ops
+    MaterialLayerFeedback( fx, g );
 #if !METAL_REFLECT_RT
     SurfaceOverlay overlay = SampleObjectOverlay( fx, i.wpos, N, geomN, V, rDx, rDy, albedo, VobGroundLight( i.col ), envLight, orm.r * ssao );
 #endif
@@ -462,13 +463,14 @@ float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
         N = PerturbNormal( N, g, nrmTex, i.uv, smp );
     }
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );
-    ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm );
+    ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm, false );
     float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, g, fx, smp ) );
     if ( !FarFieldIsAllLight() ) albedo = DelightDiffuse( albedo );
     float shadow = ComputeSunShadowTraced( i.wpos, geomN, VobGroundLight( i.col ) );
     float ssao = SampleScreenSpaceAO( i.clip.xy );
     float3 rDx, rDy;
     ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
+    MaterialLayerFeedback( fx, g );
     const SurfaceOverlay overlay = SampleEnvMap( N, geomN, normalize( CamPosWS - i.wpos ), rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, envLight, smp );
     float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, VobGroundLight( i.col ), shadow, orm.g, orm.b, orm.r, ssao );
     rgb *= i.light;   // the original renderer's ambient level (EngineLightScale); point lights below stay per pixel

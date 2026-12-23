@@ -151,7 +151,6 @@ float4 ShadeSkeletal( VS_OUT i, SurfGrad g )
 #else
     float4 t = SampleSkelDiffuse( i.uv, g );
 #endif
-    MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );
 #if !defined( SHADE_SKEL_NO_CLIP ) && !defined( GD_MSAA )
     clip( t.a - 0.5 );
 #endif
@@ -168,11 +167,11 @@ float4 ShadeSkeletal( VS_OUT i, SurfGrad g )
     }
 #if VIS_MATERIAL_LOOP
     float3 orm = DecodeOrm( MatOrmIndex, mt.orm );
-    ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm );
+    ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm, false );
     float3 albedo = SrgbToLinear( ApplyDetailTexel( t.rgb, fx, mt.detail ) );
 #else
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );   // AO/Roughness/Metallic, decoded per the material's FxMap layout
-    ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm );
+    ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm, false );
     float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, g, fx, smp ) );
 #endif
     if ( !FarFieldIsAllLight() ) albedo = DelightDiffuse( albedo );
@@ -193,6 +192,8 @@ float4 ShadeSkeletal( VS_OUT i, SurfGrad g )
     // Reflection overlay, applied after the lighting: see SurfaceOverlay
     float3 rDx, rDy;
     ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
+    MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );   // after the last ddx/ddy: DXC warns about derivatives behind wave ops
+    MaterialLayerFeedback( fx, g );
 #if !METAL_REFLECT_RT
     SurfaceOverlay overlay = SampleObjectOverlay( fx, i.wpos, N, geomN, V, rDx, rDy, albedo, i.col.g, i.col.r /* GetVobEnvLight */, orm.r * ssao );
 #endif
