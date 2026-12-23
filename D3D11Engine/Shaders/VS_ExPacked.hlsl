@@ -87,6 +87,6 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	Output.vPrevClipPos = mul(float4(positionRest + wavePrevOffset, 1.0), frame.M_PrevViewProj);
 
 	// Reads 0 while the bake is off (nothing bound); the lighting passes ignore it then
-	Output.vFarField = float4( FF_DecodeRGB9E5( FF_VertexIrradiance[Input.vertexId] ), 1.0f );
+	Output.vFarField = FF_DecodeVertex( FF_VertexIrradiance[Input.vertexId] );
 	return Output;
 }

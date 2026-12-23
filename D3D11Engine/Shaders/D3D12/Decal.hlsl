@@ -56,7 +56,7 @@ struct VS_IN
     // Per-instance model matrix (world*offset*scale), applied as mul(M, v). row_major so element k is row k in
     // both DXIL and SPIR-V: DXC's SPIR-V ignores column_major on stage inputs.
     row_major float4x4 iworld : INSTANCE_WORLD_MATRIX;
-    float4   icolor : INSTANCE_COLOR;          // .a = ghost alpha, .r = shade-lit flag, .g = asuint SRV heap slot of the texture, .b unused
+    float4   icolor : INSTANCE_COLOR;          // .a = ghost alpha, .r = shade mode (0 unlit, 1 lit, 2 unlit indoors), .g = asuint SRV heap slot of the texture, .b unused
 };
 // Vertex pulling: the shared 20 B quad ({pos, uv}, 6 verts) and the frame's 80 B DecalInstanceInfo ring ({row_major world, color}) are root
 // SRVs bound at offset 0; b8 = the draw's instance element (SV_InstanceID excludes StartInstanceLocation).
@@ -161,6 +161,7 @@ float4 PSMainBlend( VS_OUT i ) : SV_TARGET // transparent — the PSO blend stat
     // Deliberately NOT fogged: this one PS is shared by all the blend modes, where lerping toward the fog
     // colour would brighten (ADD) or darken (MUL) the surface instead of fading it into the distance.
     float3 rgb = albedo;
+    if ( i.lit > 1.5 ) return float4( albedo, pow( t.a * i.alpha, 2.2 ) );   // dark indoor world, see BlendAlphaOverDark
     [branch] if ( i.lit != 0.0 ) rgb = ShadeDecal( albedo, i.wpos, i.wnrm, i.clip.xyz, uint2( 0, 0 ) );
     return float4( rgb, t.a * i.alpha );
 }

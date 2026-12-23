@@ -53,7 +53,7 @@ private:
         void* Reset;
         void* Append;
         long( __thiscall* Size )(zFILE_VDFS*);
-        void* Pos;
+        long( __thiscall* Pos )(zFILE_VDFS*);
         zERROR_ID( __thiscall* Seek )(zFILE_VDFS*, long);
         void* Eof;
         void* GetStats;
@@ -121,6 +121,10 @@ public:
 
     long Read( void* scr, long bytes ) {
         return vftable->Read( this, scr, bytes );
+    }
+
+    long Pos() {
+        return vftable->Pos( this );
     }
 
     long Size() {

@@ -8,6 +8,7 @@
 #include "../Engine.h"
 #include "../BspPortalCuller.h"
 #include "../GothicAPI.h"
+#include "../StaticLightFarField.h"
 #include "../WorldObjects.h"
 #include "../WorldConverter.h"
 #include "../VertexTypes.h"
@@ -813,6 +814,7 @@ void D3D12ShadowMap::UploadSamplingConstants( bool sunUp ) {
 	// fully tracks the baked light. We keep a non-zero ambient (D3D11 zeroes it for G2 -> torch-only) so
 	// interiors that already look fine don't go dark.
 	const bool indoor = Engine::GAPI->IsIndoorWorld();
+	const bool engineLight = indoor && GetStaticLightFarField().UsesEngineLight();
 
 	// Ambient/sky strength (SQ_ShadowStrength). Night is a bit brighter than before (0.3 -> 0.5, per user)
 	// so interiors aren't too dark after dusk; interiors also self-darken via baked vertLighting-as-AO.
@@ -823,7 +825,7 @@ void D3D12ShadowMap::UploadSamplingConstants( bool sunUp ) {
 	if ( indoor ) {
 		cb.SunColor = XMFLOAT3( 1.0f, 1.0f, 1.0f );
 		cb.SunIntensity = 0.0f;
-		cb.AmbientStrength = ambient;
+		cb.AmbientStrength = engineLight ? StaticLightFarField::EngineAmbient() : ambient;
 		cb.WorldAOStrength = 1.0f;
 	} else {
 		// Warm at dawn and dusk, neutral midday (GSky::UpdateTimeOfDayGrade); the sky IBL's sun lobe uses the same
@@ -849,7 +851,8 @@ void D3D12ShadowMap::UploadSamplingConstants( bool sunUp ) {
 	// Indoors worldAO already applies the baked vertLighting at full strength (above); shadowAO folds the
 	// SAME vertLighting in a second time (lerp(1, vertLighting, ShadowAOStrength) in PBRLighting.hlsl), which
 	// over-darkens interiors. Parity with D3D11's indoor override in D3D11ShadowMap.
-	cb.ShadowAOStrength = indoor ? 0.0f : set.ShadowAOStrength;
+	// With the world's compiled light, vertLighting is the light on the ground below (StaticLightFarField::GroundLevel).
+	cb.ShadowAOStrength = engineLight ? 1.0f : indoor ? 0.0f : set.ShadowAOStrength;
 	// Gates the sky-IBL ambient by the baked vertex light so interiors stop catching the open sky — see
 	// PBRLighting.hlsl ComputeSunLightingPBR. Only the IBL branch reads it; the flat fallback already carries
 	// vertLighting through shadowAO.

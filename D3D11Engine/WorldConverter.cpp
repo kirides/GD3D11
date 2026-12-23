@@ -67,6 +67,7 @@ namespace {
 #include "VertexPacking.h"
 #include "WorldMeshSection.h"
 #include "StaticLightFarField.h"
+#include "CompiledLightmaps.h"
 #include "WorldTessOverrides.h"
 #include "RHI/GpuDebug.h"
 #include <chrono>
@@ -1269,6 +1270,8 @@ static bool IsSunBlockerMaterial( std::string_view matName )
 HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPolygons, std::map<int, std::map<int, WorldMeshSectionInfo>>* outSections, WorldInfo* info, MeshInfo** outWrappedMesh, bool indoorLocation ) {
     ZoneScoped;
     
+    CompiledLightmaps::BeginWorld();
+
     // Go through every polygon and put it into its section
     std::vector<ExVertexStruct> polyVertices;
 
@@ -1487,12 +1490,14 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
             bbmax.y = bbmax.y < vertex->Position.y ? vertex->Position.y : bbmax.y;
             bbmax.z = bbmax.z < vertex->Position.z ? vertex->Position.z : bbmax.z;
 
-            if ( poly->GetLightmap() ) {
+            if ( indoorLocation && matGroup != zMAT_GROUP_WATER && CompiledLightmaps::GetUV( poly, t.Position, t.TexCoord2 ) ) {
+                // TexCoord2 names the layer too (StaticLightFarField::CaptureWorldVertices)
+            } else if ( poly->GetLightmap() ) {
                 t.TexCoord2 = poly->GetLightmap()->GetLightmapUV( t.Position );
-                t.Color = DEFAULT_LIGHTMAP_POLY_COLOR;
+                if ( !indoorLocation || matGroup == zMAT_GROUP_WATER ) t.Color = DEFAULT_LIGHTMAP_POLY_COLOR;
             } else if ( indoorLocation ) {
                 t.TexCoord2 = float2( 0.0f, 0.0f );
-                t.Color = DEFAULT_LIGHTMAP_POLY_COLOR;
+                if ( matGroup == zMAT_GROUP_WATER ) t.Color = DEFAULT_LIGHTMAP_POLY_COLOR;   // else lightStatic (StaticLightFarField)
             } else {
                 t.TexCoord2 = float2( 0.0f, 0.0f );
                 if ( matGroup == zMAT_GROUP_WATER ) {
@@ -1775,7 +1780,7 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
     }
 
     *outWrappedMesh = wmi;
-    GetStaticLightFarField().CaptureWorldVertices( wrappedVertices );
+    GetStaticLightFarField().CaptureWorldVertices( wrappedVertices, indoorLocation );
 
     // Everything that needed the full 60-byte vertices has run (section buffers uploaded, both
     // WrapVertexBuffers passes done); trade them for the 28-byte slim copy. See WorldVertexCPU.
@@ -3177,6 +3182,10 @@ struct CmpClass // class comparing vertices in the set
         if ( fabs( p1.first.Normal.z - p2.first.Normal.z ) > eps ) return p1.first.Normal.z < p2.first.Normal.z;
 
         if ( p1.first.Color != p2.first.Color ) return p1.first.Color < p2.first.Color;
+
+        // Lightmap coordinates: neighbouring polys can lie on different lightmaps
+        if ( fabs( p1.first.TexCoord2.x - p2.first.TexCoord2.x ) > eps ) return p1.first.TexCoord2.x < p2.first.TexCoord2.x;
+        if ( fabs( p1.first.TexCoord2.y - p2.first.TexCoord2.y ) > eps ) return p1.first.TexCoord2.y < p2.first.TexCoord2.y;
 
         return false;
     }

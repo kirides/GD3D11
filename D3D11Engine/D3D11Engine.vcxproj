@@ -1233,6 +1233,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="D3D11SnowTracks.h" />
     <ClInclude Include="D3D11SnowShell.h" />
     <ClInclude Include="D3D12Engine\D3D12SnowTracks.h" />
+    <ClInclude Include="CompiledLightmaps.h" />
     <ClInclude Include="StaticLightFarField.h" />
     <ClInclude Include="D3D12Engine\D3D12GeometryStreams.h" />
     <ClInclude Include="D3D12Engine\D3D12VertexPullSelfTest.h" />
@@ -1469,6 +1470,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
+    <ClCompile Include="CompiledLightmaps.cpp" />
     <ClCompile Include="StaticLightFarField.cpp" />
     <ClCompile Include="D3D12Engine\D3D12Cull.cpp" />
     <ClCompile Include="D3D12Engine\D3D12Fsr.cpp" />

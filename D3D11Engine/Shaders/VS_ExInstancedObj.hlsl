@@ -280,8 +280,11 @@ VS_OUTPUT VSMain( VS_INPUT Input )
     // The packed bytes themselves travel on in vFarField via FF_DecodeVob; .w gets the focus sentinel
     // below (2.0 = focused, else 1.0).
     Output.vDiffuse = float4( Input.InstanceColor.ggg, 0.0f );
-    Output.vFarField = FF_DecodeVob( Input.InstanceColor );   // static VOBs: the far field rides in the spare bytes
-    Output.vFarField = FF_EncodeEngineLight( Output.vFarField, Input.InstanceWindMetaIndex );   // indoor movers: the DX7 ambient level
+    Output.vFarField = FF_DecodeVob( Input.InstanceColor, normalize( mul( (float3x3)InstWorld(Input), objNormal ) ) );   // static VOBs: the far field rides in the spare bytes
+    if ( ( (uint)round( Input.InstanceColor.a * 255.0f ) >> 6 ) == 1u )
+        Output.vDiffuse.rgb = Output.vFarField.rgb;   // compiled light, also for the unlit consumers
+    else
+        Output.vFarField = FF_EncodeEngineLight( Output.vFarField, Input.InstanceWindMetaIndex );   // indoor movers: the DX7 ambient level
     // 2.0 = focused (PS tests > 1.5), else 1.0 — PS_Simple multiplies by it as alpha for blended VOBs.
     Output.vDiffuse.w = (Input.InstanceWindMetaIndex >> 31u) ? 2.0f : 1.0f;
     Output.vNormalVS = mul(mul((float3x3)InstWorld(Input), objNormal), (float3x3)frame.M_View);

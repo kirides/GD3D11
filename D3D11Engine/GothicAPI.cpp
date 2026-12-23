@@ -3687,7 +3687,10 @@ void GothicAPI::DrawSkeletalMeshVob( SkeletalVobInfo* vi, float distance, bool u
     }
 
     float4 modelColor;
-    if ( Engine::GAPI->GetRendererState().RendererSettings.EnableShadows ) {
+    if ( GetStaticLightFarField().UsesEngineLight() ) {
+        const float level = StaticLightFarField::GroundLevel( vi->Vob );
+        modelColor = float4( level, level, level, 1.0f );
+    } else if ( Engine::GAPI->GetRendererState().RendererSettings.EnableShadows ) {
         // Let shadows do the work
         modelColor = 0xFFFFFFFF;
     } else {
@@ -5399,8 +5402,9 @@ void GothicAPI::CollectVisibleVobs(
         lightWithDist.reserve( renderQueue.lights.size() );
 
         float lightPlayerDist;
+        const bool compiledLight = GetStaticLightFarField().UsesEngineLight();   // holds the baked lamps already
         for ( auto vi : renderQueue.lights ) {
-            if ( vi->Vob->IsEnabled() ) {
+            if ( vi->Vob->IsEnabled() && !( compiledLight && vi->FarFieldBaked ) ) {
                 XMStoreFloat( &lightPlayerDist, XMVector3LengthSq( playerPosition - vi->Vob->GetPositionWorldXM() ) ); 
                 lightWithDist.emplace_back( lightPlayerDist, vi );
             }

@@ -6,6 +6,8 @@
 #include "zCBspTree.h"
 #include "zCPolygon.h"
 #include "zCLightmap.h"
+#include "CompiledLightmaps.h"
+#include "zFILE_VDFS.h"
 #include "zCPathSearch.h"
 #include "zCWorld.h"
 #include "oCGame.h"
@@ -46,6 +48,27 @@ zTResourceCacheState ResourceManagerCacheIn( zCTexture* texture, float priority 
 }
 
 bool CreatingThumbnail = false;
+
+/** zCMesh::LoadMSH at a lightmap chunk (its zCFileBIN in ebx): reads it our way, then skips it like ZenGin skips
+    unknown chunks. */
+static void __fastcall OnLightmapChunk( zFILE_VDFS** fileBin ) {
+    CompiledLightmaps::OnMeshChunk( fileBin[3] );
+}
+
+static __declspec(naked) void LightmapChunk_Trampoline() {
+    __asm {
+        pushad
+        mov ecx, ebx
+        call OnLightmapChunk
+        popad
+#ifdef BUILD_GOTHIC_1_08k
+        push 0x005583E1
+#else
+        push 0x005711AD
+#endif
+        ret
+    }
+}
 
 /** Init all hooks here */
 void HookedFunctionInfo::InitHooks() {
@@ -120,15 +143,15 @@ void HookedFunctionInfo::InitHooks() {
     Logging::Inf( "Patching: Improve loading times by disabling some unnecessary features" );
     PatchAddr( 0x005A4FE0, "\xC3\x90\x90" );
     PatchAddr( 0x0055848A, "\xE9\xE2\x01\x00\x00\x90" );
-    PatchAddr( 0x00525BC4, "\xEB" );
     PatchAddr( 0x0051E425, "\x90\x90" );
     PatchAddr( 0x0051E5B5, "\xEB\x22" );
     
     // Skip loading lightmaps and make general purpose lightmap to be able to detect indoor vobs
     {
-        PatchAddr( 0x0055787E, "\xE9\x5E\x0B\x00\x00" );
-        PatchAddr( 0x00557A11, "\xE9\xCB\x09\x00\x00" );
-        PatchAddr( 0x005582C9, "\x8B\xCB\xE8\xA6\xEF\xFF\xFF\xEB\x2E\x90\x90" );
+        PatchJMP( 0x0055787E, reinterpret_cast<DWORD>(&LightmapChunk_Trampoline) );
+        PatchJMP( 0x00557A11, reinterpret_cast<DWORD>(&LightmapChunk_Trampoline) );
+        // movsx edx, ax (the lightmap index); mov ecx, ebx; call 0x557276; jmp 0x558300
+        PatchAddr( 0x005582C9, "\x0F\xBF\xD0\x8B\xCB\xE8\xA3\xEF\xFF\xFF\xEB\x2B" );
         PatchAddr( 0x00557276, "\xE9\x00\x00\x00\x00" );
         PatchJMP( 0x00557276, reinterpret_cast<DWORD>(&HookedFunctionInfo::hooked_SetLightmap) );
     }
@@ -223,9 +246,10 @@ void HookedFunctionInfo::InitHooks() {
 
     // Skip loading lightmaps and make general purpose lightmap to be able to detect indoor vobs
     {
-        PatchAddr( 0x00570746, "\xE9\x62\x0A\x00\x00" );
-        PatchAddr( 0x005708AC, "\xE9\xFC\x08\x00\x00" );
-        PatchAddr( 0x00571098, "\x8B\xCB\xE8\x13\x58\xFF\xFF\xEB\x2E\x90\x90" );
+        PatchJMP( 0x00570746, reinterpret_cast<DWORD>(&LightmapChunk_Trampoline) );
+        PatchJMP( 0x005708AC, reinterpret_cast<DWORD>(&LightmapChunk_Trampoline) );
+        // movsx edx, ax (the lightmap index); mov ecx, ebx; call 0x5668B2; jmp 0x5710CF
+        PatchAddr( 0x00571098, "\x0F\xBF\xD0\x8B\xCB\xE8\x10\x58\xFF\xFF\xEB\x2B" );
         PatchAddr( 0x005668B2, "\xE9\x00\x00\x00\x00" );
         PatchJMP( 0x005668B2, reinterpret_cast<DWORD>(&HookedFunctionInfo::hooked_SetLightmap) );
     }
@@ -313,7 +337,7 @@ int __cdecl HookedFunctionInfo::hooked_GetNumDevices() {
     return 1;
 }
 
-void __fastcall HookedFunctionInfo::hooked_SetLightmap( void* polygonPtr ) {
+void __fastcall HookedFunctionInfo::hooked_SetLightmap( void* polygonPtr, int lightmapIndex ) {
     static zCLightmap* lightmap = nullptr;
     if ( !lightmap ) {
         #ifdef BUILD_GOTHIC_1_08k
@@ -335,6 +359,7 @@ void __fastcall HookedFunctionInfo::hooked_SetLightmap( void* polygonPtr ) {
     zCPolygon* polygon = reinterpret_cast<zCPolygon*>(polygonPtr);
     polygon->SetLightmap( lightmap );
     zCObject_AddRef( lightmap ); // Make sure it won't get deleted
+    CompiledLightmaps::OnPolygon( polygon, lightmapIndex );
 }
 
 FARPROC WINAPI HookedFunctionInfo::hooked_GetProcAddress( HMODULE mod, const char* procName ) {

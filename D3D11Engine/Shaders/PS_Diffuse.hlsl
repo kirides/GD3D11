@@ -33,6 +33,7 @@ Texture2D	TX_Texture2 : register( t2 );
 TextureCube	TX_ReflectionCube : register( t4 );
 Texture2D	TX_DetailTexture : register( t20 );
 Texture2D	TX_EnvTexture : register( t29 );
+Texture2DArray	TX_CompiledLightmaps : register( t30 );
 
 #include <MaterialFx.h>
 #include <include/FarField.h>
@@ -137,6 +138,7 @@ float2 CalculateVelocity(float4 currClipPos, float4 prevClipPos)
 FORWARD_PLUS_PS_OUTPUT PSMain( PS_INPUT Input )
 {
 	FORWARD_PLUS_PS_OUTPUT output;
+	Input.vFarField = FF_ResolveLightmap(Input.vFarField, TX_CompiledLightmaps, SS_Linear);
 
 	float4 color = TX_Texture0.Sample(SS_Linear, Input.vTexcoord);
 	
@@ -230,6 +232,7 @@ FORWARD_PLUS_PS_OUTPUT PSMain( PS_INPUT Input )
 
 	// Point lights, only when close enough; baked static ones hand over to the far field with distance
 	const float farFieldWeight = FF_Weight(length(vsPosition), FP_FarFieldNear, FP_FarFieldInvFade, Input.vFarField.w);
+	if (SQ_FarField.z > 2.5f) litPixel *= 1.0f - farFieldWeight;   // indoor world: the bake is all the static light, darkness included
 	[branch]
 	if (pixelDistZ < 6000.0f) 
 	{
@@ -273,6 +276,7 @@ DEFERRED_PS_OUTPUT PSMain( PS_INPUT Input ) : SV_TARGET
 #endif
 {
 	DEFERRED_PS_OUTPUT output;
+	Input.vFarField = FF_ResolveLightmap(Input.vFarField, TX_CompiledLightmaps, SS_Linear);
 
 	float4 color = TX_Texture0.Sample(SS_Linear, Input.vTexcoord);
 	

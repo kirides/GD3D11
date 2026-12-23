@@ -609,6 +609,9 @@ struct GothicMemoryLocations {
         static const unsigned int DisposeVobs = 0x005F55F0;
         static const unsigned int Offset_BspTree = 0x198;
         static const unsigned int RemoveVob = 0x005F66C0;
+        // int __fastcall (zCWorld*, const zVEC3& start, const zVEC3& ray, const zCVob* ignore, int flags)
+        static const unsigned int TraceRayNearestHit = 0x005F46E0;
+        static const unsigned int Offset_TraceRayFoundVob = 0x3C;
     };
 
     struct oCWorld {

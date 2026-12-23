@@ -71,7 +71,7 @@ cbuffer FP_ScreenQuadConstantBuffer : register( b4 )
     float4 SQ_MoonDir;      // xyz = view-space moon direction, w = above-horizon fade
     float4 SQ_MoonLight;    // rgb = direct moonlight, w = 1 while the moon is the main light
     float4 SQ_NightFill;    // rgb = indirect night fill, 0 by day and indoors
-    float4 SQ_FarFieldUnused;
+    float4 SQ_FarField;           // z = 3: indoor world lit by its compiled light (PS_Diffuse)
     float4 SQ_FogSubCenterAmount[FOG_SUB_MAX];   // darkening fog zones (include/FogZoneSub.h)
     float4 SQ_FogSubInvRadiusInner[FOG_SUB_MAX];
 };

@@ -47,6 +47,7 @@ using Microsoft::WRL::ComPtr;
 #include "../TextureLoadPriority.h"
 #include "../RHI/GpuDebug.h"
 #include "../FogZones.h"
+#include "../StaticLightFarField.h"
 #include "D3D12MeshArena.h"
 #include "D3D12RayTracing.h"
 #include "D3D12GeometryStreams.h"
@@ -2009,6 +2010,8 @@ void D3D12GraphicsEngine::ResolveSceneToBackBuffer() {
 }
 
 
+static constexpr UINT kToneMapCompiledLight = 100;   // Tonemap.hlsl, outside E_HDRToneMap
+
 /** Fills Tonemap.hlsl's b0. `hdrOutput` selects the display path (highlight roll-off, extended-sRGB out)
 	over the SDR operators; GetBackbufferData passes false so screenshots always capture the SDR image.
 	`applyDisplayCorrection` folds brightness/contrast into the resolve — only the screenshot path wants that;
@@ -2028,6 +2031,12 @@ D3D12GraphicsEngine::TonemapRootConstants D3D12GraphicsEngine::MakeTonemapConsta
 	c.SubCamera = FogZones::SubLightAtCamera();
 	c.LumWhite = s.HDRLumWhite;
 	c.ToneMapMode = static_cast<UINT>( s.HDRToneMap );
+	if ( GetStaticLightFarField().UsesEngineLight() ) {
+		// The world's compiled light is meant for the display as it is: a film curve or an exposure that lifts dark
+		// scenes would lose the darkness it was authored with
+		c.ToneMapMode = kToneMapCompiledLight;
+		c.AutoExposureStrength = 0.0f;
+	}
 	c.HdrOutput = hdrOutput ? 1u : 0u;
 	// Headroom expressed in paper-white units: how many times brighter than diffuse white the panel can go.
 	// GetHdrPaperWhiteNits keeps this >= 1.25 by construction.

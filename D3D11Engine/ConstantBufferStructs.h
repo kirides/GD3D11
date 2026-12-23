@@ -77,10 +77,12 @@ inline DWORD PackNodeAttachColorFlags( const float4& color, bool focused ) {
         | ( focused ? kNodeAttachFocusFlag : 0u );
 }
 
-/** Puts a SkeletalVobInfo::FarFieldColor into the spare bytes: red, (ground light), blue, 6-bit green. */
+/** Puts a SkeletalVobInfo::FarFieldColor into the spare bytes: red, (ground light), blue, 5-bit green + compiled bit.
+    Compiled light (StaticLightFarField::MoverLight) replaces the ground light with its direction. */
 inline DWORD PackNodeAttachFarField( DWORD colorFlags, DWORD farField ) {
-    return ( colorFlags & ( kNodeAttachFocusFlag | 0x0000FF00u ) ) | kNodeAttachFarFieldFlag
-        | ( ( farField >> 16 ) & 0xFFu ) | ( ( farField & 0xFFu ) << 16 ) | ( farField & 0x3F000000u );
+    const bool compiled = ( farField >> 30 ) == 1u;
+    return ( colorFlags & kNodeAttachFocusFlag ) | ( ( compiled ? farField : colorFlags ) & 0x0000FF00u ) | kNodeAttachFarFieldFlag
+        | ( ( farField >> 16 ) & 0xFFu ) | ( ( farField & 0xFFu ) << 16 ) | ( farField & 0x3E000000u ) | ( compiled ? 0x01000000u : 0u );
 }
 
 inline constexpr size_t kNodeAttachmentStrideNoMotion = offsetof( NodeAttachmentInstanceData, PrevWorld );

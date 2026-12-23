@@ -81,6 +81,7 @@
 #include "D3D11SnowTracks.h"
 #include "D3D11SnowShell.h"
 #include "StaticLightFarField.h"
+#include "CompiledLightmaps.h"
 #include "SkeletalNodeAttachments.h"
 
 #ifdef BUILD_SPACER
@@ -3290,7 +3291,10 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
                 continue;
 
             float4 modelColor;
-            if ( enableShadows ) {
+            if ( GetStaticLightFarField().UsesEngineLight() ) {
+                const XMFLOAT4 c = StaticLightFarField::MoverLight( vi->Vob );
+                modelColor = float4( c.x, c.y, c.z, 2.0f + c.w );   // w: VS_ExSkeletal takes it as all the static light
+            } else if ( enableShadows ) {
                 // Let shadows do the work
                 modelColor = 0xFFFFFFFF;
             } else {
@@ -3339,7 +3343,7 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
 #endif
                     const auto transforms = m_SkeletalPoses->Bones( pose );
                     auto color = modelColor;
-                    color.x = Engine::GAPI->GetVobEnvLight( vi->Vob );   // PS_Diffuse's env overlay reads .x
+                    if ( !GetStaticLightFarField().UsesEngineLight() ) color.x = Engine::GAPI->GetVobEnvLight( vi->Vob );   // PS_Diffuse's env overlay reads .x
 
                     VS_ExConstantBuffer_PerInstanceSkeletal cb2;
                     cb2.World = world;
@@ -3620,7 +3624,7 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
 
                         VS_ExConstantBuffer_PerInstanceNode instanceInfo;
                         instanceInfo.Color = modelColor;
-                        instanceInfo.Color.w = getFocusColor( vi->Vob, playerFocusVob );
+                        instanceInfo.Color.w = getFocusColor( vi->Vob, playerFocusVob ) + ( GetStaticLightFarField().UsesEngineLight() ? 2.0f + modelColor.w : 0.0f );   // VS_ExNode
                         instanceInfo.Fatness = std::max<float>( 0.f, fatness * 0.35f );
                         instanceInfo.Scaling = fatness * 0.02f + 1.f;
                         instanceInfo.World = finalWorld;
@@ -3685,7 +3689,9 @@ void D3D11GraphicsEngine::DrawSkeletalMeshVobs(
                         PackAffine3x4( instData.World, finalWorld );
                         PackAffine3x4( instData.PrevWorld, finalPrevWorld );
                         instData.ColorFlags = PackNodeAttachColorFlags( modelColor, vi->Vob == playerFocusVob );
-                        if ( vi->FarFieldColor && IsFarFieldActive() )
+                        if ( GetStaticLightFarField().UsesEngineLight() )
+                            instData.ColorFlags = PackNodeAttachFarField( instData.ColorFlags, vi->FarFieldColor ? vi->FarFieldColor : StaticLightFarField::MoverFarField( vi->Vob ) );
+                        else if ( vi->FarFieldColor && IsFarFieldActive() )
                             instData.ColorFlags = PackNodeAttachFarField( instData.ColorFlags, vi->FarFieldColor );
 
                         // Any .MMS reaching here is out of morph range (the branch above took the rest),
@@ -8580,7 +8586,27 @@ bool D3D11GraphicsEngine::UpdateFarFieldBuffer() {
             }
         }
     }
+    if ( CompiledLightmaps::GetGeneration() != m_LightmapGeneration ) {
+        m_LightmapGeneration = CompiledLightmaps::GetGeneration();
+        m_LightmapSRV.Reset();
+        const std::vector<uint16_t> texels = CompiledLightmaps::TakeTexels();
+        if ( !texels.empty() ) {
+            constexpr UINT size = CompiledLightmaps::kLayerSize;
+            const CD3D11_TEXTURE2D_DESC desc( DXGI_FORMAT_B5G6R5_UNORM, size, size, CompiledLightmaps::GetNumLayers(), 1,
+                D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_IMMUTABLE );
+            std::vector<D3D11_SUBRESOURCE_DATA> init( desc.ArraySize );
+            for ( UINT i = 0; i < desc.ArraySize; ++i ) init[i] = { texels.data() + static_cast<size_t>( i ) * size * size, size * 2, 0 };
+            Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+            const CD3D11_SHADER_RESOURCE_VIEW_DESC srv( D3D11_SRV_DIMENSION_TEXTURE2DARRAY, desc.Format, 0, 1, 0, desc.ArraySize );
+            if ( FAILED( GetDevice()->CreateTexture2D( &desc, init.data(), texture.GetAddressOf() ) )
+                || FAILED( GetDevice()->CreateShaderResourceView( texture.Get(), &srv, m_LightmapSRV.ReleaseAndGetAddressOf() ) ) ) {
+                m_LightmapSRV.Reset();
+                Logging::Err( "D3D11: compiled lightmaps ({} layers) could not be created.", desc.ArraySize );
+            }
+        }
+    }
     m_FarFieldActive = farField.IsActive() && m_FarFieldVertexSRV;
+    GetContext()->PSSetShaderResources( kLightmapSlot, 1, m_LightmapSRV.GetAddressOf() );
     ID3D11ShaderResourceView* srv = m_FarFieldActive ? m_FarFieldVertexSRV.Get() : nullptr;
     GetContext()->VSSetShaderResources( kFarFieldSlot, 1, &srv );
     return m_FarFieldActive;
@@ -8984,7 +9010,7 @@ void D3D11GraphicsEngine::ResolveWorldImage( bool adaptLuminance ) {
     // No temp means no chain: resolve straight into the backbuffer and skip sharpening.
     RenderToTextureBuffer* ldrTarget = sharpenSrc ? sharpenSrc.get() : Backbuffer.get();
 
-    if ( settings.EnableHDR ) {
+    if ( settings.EnableHDR && !GetStaticLightFarField().UsesEngineLight() ) {   // compiled light is display-ready
         TracyD3D11ZoneCGX( "D3D11GraphicsEngine::Render HDR" );
         auto _ = RecordGraphicsEvent( GE_NAME( "Render HDR" ) );
         PfxRenderer->RenderHDR( ldrTarget->GetRenderTargetView().Get(), scene->GetShaderResView().Get(), GetBackbufferResolution(), adaptLuminance );
@@ -9043,7 +9069,7 @@ void D3D11GraphicsEngine::GetBackbufferData( bool thumbnail, byte** data, INT2& 
 
     // The same tonemap the frame went through, with the exposure it already settled on
     TextureHandle tonemapped;
-    if ( rs.RendererSettings.EnableHDR ) {
+    if ( rs.RendererSettings.EnableHDR && !GetStaticLightFarField().UsesEngineLight() ) {
         tonemapped = PfxRenderer->GetBackbufferTempBuffer();
         if ( tonemapped ) {
             PfxRenderer->RenderHDR( tonemapped->GetRenderTargetView().Get(), scene->GetShaderResView().Get(), GetBackbufferResolution(), false );

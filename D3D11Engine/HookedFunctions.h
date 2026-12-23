@@ -253,7 +253,7 @@ struct HookedFunctionInfo {
     static void __fastcall hooked_zCActiveSndAutoCalcObstruction( void* thisptr, void* unknwn, int i );
 
     static int __cdecl hooked_GetNumDevices();
-    static void __fastcall hooked_SetLightmap( void* polygonPtr );
+    static void __fastcall hooked_SetLightmap( void* polygonPtr, int lightmapIndex );
 
     static FARPROC WINAPI hooked_GetProcAddress( HMODULE mod, const char* procName );
 

@@ -4,6 +4,7 @@
 
 #include "Globals_VS_ExConstants.h"
 #include "MaterialFx.h"
+#include "include/FarField.h"
 
 cbuffer Matrices_PerFrame : register( b0 )
 {
@@ -68,6 +69,11 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	Output.vTangent = float4(0,0,0,0);
 
 	Output.vFarField = 0;
+	if (cbInstance.M_Color.w > 3.5f)   // indoor world: StaticLightFarField::MoverLight, 4 on top of the focus value
+	{
+		Output.vDiffuse.w -= 4.0f;
+		Output.vFarField = FF_EngineVobLight(cbInstance.M_Color, normalize(mul(Input.vNormal, (float3x3)cbInstance.M_World)));
+	}
 	return Output;
 }
 

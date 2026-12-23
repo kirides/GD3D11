@@ -78,8 +78,10 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	Output.vFarField = 0;
 	if (Input.InstanceColorFlags.a & 0x40)
 	{
-		Output.vDiffuse.rgb = Output.vDiffuse.ggg;
-		Output.vFarField = FF_DecodeVob(float4(Input.InstanceColorFlags.b, 0, Input.InstanceColorFlags.r, 0x80 | (Input.InstanceColorFlags.a & 63)) / 255.0);
+		const bool compiled = Input.InstanceColorFlags.a & 1;   // PackNodeAttachFarField
+		Output.vFarField = FF_DecodeVob(float4(Input.InstanceColorFlags.bgr, (compiled ? 0x40 : 0x80) | (Input.InstanceColorFlags.a & 62)) / 255.0,
+			normalize(mul((float3x3)nodeWorld, Input.vNormal)));
+		Output.vDiffuse.rgb = compiled ? Output.vFarField.rgb : Output.vDiffuse.ggg;
 	}
 	return Output;
 }

@@ -11,13 +11,49 @@ float3 FF_DecodeRGB9E5( uint v )
 	return float3( v & 511u, ( v >> 9 ) & 511u, ( v >> 18 ) & 511u ) * scale;
 }
 
-// Instance color's spare bytes (StaticLightFarField PackVob): .b = red, .r = blue, .a = 0b10 tag + 6-bit green
-float4 FF_DecodeVob( float4 c )
+// One wrapped world vertex of the bake: irradiance, or in an indoor world the place on a compiled lightmap
+// (CompiledLightmaps::PackVertex), as uv and w = 2 + layer: FF_ResolveLightmap turns it into irradiance per pixel.
+float4 FF_DecodeVertex( uint v )
+{
+	if ( ( v >> 30 ) == 3u )
+		return float4( float2( ( v >> 11 ) & 2047u, v & 2047u ) / 2047.0f, 0.0f, 2.0f + ( ( v >> 22 ) & 255u ) );
+	return float4( FF_DecodeRGB9E5( v ), 1.0f );
+}
+
+float4 FF_ResolveLightmap( float4 farField, Texture2DArray lightmaps, SamplerState samp )
+{
+	[branch] if ( farField.w > 1.5f )
+		return float4( lightmaps.SampleLevel( samp, float3( farField.xy, round( farField.w - 2.0f ) ), 0 ).rgb, 1.0f );
+	return farField;
+}
+
+// An indoor world's compiled light on a VOB (StaticLightFarField::MoverLight): ZenGin's one directional light plus ambient.
+// dir = octahedral 4+4 bits towards the light.
+float FF_EngineVobShade( uint dir, float3 worldNormal )
+{
+	float3 d;
+	d.xy = float2( dir & 15u, ( dir >> 4 ) & 15u ) / 7.5f - 1.0f;
+	d.z = 1.0f - abs( d.x ) - abs( d.y );
+	if ( d.z < 0.0f ) d.xy = ( 1.0f - abs( d.yx ) ) * ( d.xy >= 0.0f ? 1.0f : -1.0f );
+	return 0.4f + saturate( dot( worldNormal, normalize( d ) ) );
+}
+
+// Instance color's spare bytes (StaticLightFarField PackVob): .b = red, .r = blue, .a = 2-bit tag + 6-bit green.
+// Tag 2 = baked, 1 = compiled light with its direction in .g
+float4 FF_DecodeVob( float4 c, float3 worldNormal )
 {
 	const uint a = (uint)round( c.a * 255.0f );
-	if ( ( a & 0xC0u ) != 0x80u ) return 0.0f;
+	const uint tag = a >> 6;
+	if ( tag != 1u && tag != 2u ) return 0.0f;
 	const float3 s = float3( c.b, ( a & 63u ) / 63.0f, c.r );
-	return float4( s * s * kVobFarFieldMax, 1.0f );
+	const float shade = tag == 1u ? FF_EngineVobShade( (uint)round( c.g * 255.0f ), worldNormal ) : 1.0f;
+	return float4( s * s * kVobFarFieldMax * shade, 1.0f );
+}
+
+// The same light on a skinned model or a single attachment: a display color, w's fraction = direction / 1024
+float4 FF_EngineVobLight( float4 color, float3 worldNormal )
+{
+	return float4( color.rgb * FF_EngineVobShade( (uint)( frac( color.w ) * 1024.0f ), worldNormal ), 1.0f );
 }
 
 // 0 near the camera (real lights), 1 where only the bake lights the static point lights. invFade 0 = no bake.

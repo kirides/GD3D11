@@ -351,8 +351,11 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
     {
         const float3 baked = diffuse.rgb * farField.rgb;
         // Limited, a lamp only raises a pixel to its own brightness (MAX blend); the bake has to match or walls brighten with distance
-        const float3 lamps = SQ_FarField.z > 1.5f ? max(saturate(baked) - litPixel, 0.0f) : baked;
-        litPixel += lamps * FF_Weight(length(vsPosition), SQ_FarField.x, SQ_FarField.y, farField.w);
+        const float bakeWeight = FF_Weight(length(vsPosition), SQ_FarField.x, SQ_FarField.y, farField.w);
+        // Indoor world: the bake is all the static light there is, darkness included
+        if (SQ_FarField.z > 2.5f) litPixel *= 1.0f - bakeWeight;
+        const float3 lamps = SQ_FarField.z > 1.5f && SQ_FarField.z < 2.5f ? max(saturate(baked) - litPixel, 0.0f) : baked;
+        litPixel += lamps * bakeWeight;
     }
 
 	float focusBrightness = 1.0f + (focused ? 1.0f : 0.0f);

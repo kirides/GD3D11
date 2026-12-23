@@ -5,6 +5,7 @@
 #include "WorldMeshSection.h"
 #include "zCPolygon.h"
 #include "GothicAPI.h"
+#include "StaticLightFarField.h"
 #include "Engine.h"
 #include "BaseGraphicsEngine.h"
 #include "zCVob.h"
@@ -89,7 +90,11 @@ void VobInfo::UpdateState() {
     LastRenderBBox = Vob->GetBBox();
 
     // Colorize the vob according to the underlaying polygon
-    if ( IsIndoorVob ) {
+    if ( GetStaticLightFarField().UsesEngineLight() ) {
+        const float level = StaticLightFarField::GroundLevel( Vob );
+        GroundColor = float4( level, level, level, 1.0f ).ToDWORD();
+        if ( !FarFieldColor ) FarFieldColor = StaticLightFarField::VobFarField( Vob );   // new or moved: the bake has none
+    } else if ( IsIndoorVob ) {
         // All lightmapped polys have this color, so just use it
         GroundColor = DEFAULT_LIGHTMAP_POLY_COLOR;
     } else {

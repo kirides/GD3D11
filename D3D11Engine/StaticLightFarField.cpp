@@ -1,7 +1,9 @@
 #include "pch.h"
 #include "StaticLightFarField.h"
+#include "CompiledLightmaps.h"
 #include "Engine.h"
 #include "GothicAPI.h"
+#include "zCBspTree.h"
 #include "WorldObjects.h"
 #include "WorldMeshSection.h"
 #include "ThreadPool.h"
@@ -63,12 +65,13 @@ namespace {
     }
 
     /** Bytes of the instance color the D3D12 VOB shader decodes; green (byte 1) stays the ground light. */
-    uint32_t PackVob( const XMFLOAT3& e ) {
+    constexpr uint32_t kVobTagBaked = 0x80, kVobTagCompiled = 0x40;   // the latter: MoverLight, byte 1 = its direction
+    uint32_t PackVob( const XMFLOAT3& e, uint32_t tag = kVobTagBaked ) {
         auto enc = []( float v, float levels ) {
             return static_cast<uint32_t>( std::sqrt( std::clamp( v / kVobFarMax, 0.0f, 1.0f ) ) * levels + 0.5f );
         };
-        // byte 0 = blue, byte 2 = red, byte 3 = 0b10 tag + 6-bit green (a plain 0xFF alpha never decodes)
-        return enc( e.z, 255.0f ) | ( enc( e.x, 255.0f ) << 16 ) | ( ( 0x80u | enc( e.y, 63.0f ) ) << 24 );
+        // byte 0 = blue, byte 2 = red, byte 3 = 2-bit tag + 6-bit green (a plain 0xFF alpha never decodes)
+        return enc( e.z, 255.0f ) | ( enc( e.x, 255.0f ) << 16 ) | ( ( tag | enc( e.y, 63.0f ) ) << 24 );
     }
 
     XMFLOAT3 DecodeOct( uint32_t packed ) {
@@ -380,6 +383,7 @@ namespace {
 
     struct VobRef {
         DWORD* FarFieldColor;   // the VobInfo's or SkeletalVobInfo's
+        zCVob* Vob;
         XMFLOAT4X4 World;
         Aabb Bounds;
         XMFLOAT3 Center;
@@ -475,6 +479,7 @@ namespace {
 
 struct StaticLightFarField::Impl {
     std::vector<uint32_t> Normals;        // oct-encoded, wrapped vertex order
+    std::vector<uint32_t> EngineLight;    // indoor worlds: the compiled light in m_VertexIrradiance's format
     std::vector<LightSnap> Lights;        // what the current bake contains
     bool Baked = false;
     size_t LastCheckFrame = 0;
@@ -495,7 +500,156 @@ StaticLightFarField& GetStaticLightFarField() {
     return s_FarField;
 }
 
-void StaticLightFarField::CaptureWorldVertices( const std::vector<ExVertexStruct>& wrapped ) {
+static XMFLOAT3 VertexLight( uint32_t bgra ) {
+    constexpr float s = 1.0f / 255.0f;
+    return XMFLOAT3( ( ( bgra >> 16 ) & 0xFF ) * s, ( ( bgra >> 8 ) & 0xFF ) * s, ( bgra & 0xFF ) * s );
+}
+
+/** The compiled light on the ground polygon below a VOB, as displayed: its lightmap, else the light at its corners,
+    weighted by closeness. ZenGin's GetLightStatAtPos can't be used, it never got the lightmap. */
+static bool GroundLight( zCVob* vob, XMFLOAT3& light ) {
+    const zCPolygon* poly = vob ? vob->GetGroundPoly() : nullptr;
+    if ( !poly || poly->GetNumPolyVertices() < 3 ) return false;
+    const XMFLOAT3 pos = vob->GetPositionWorld();
+    if ( CompiledLightmaps::Sample( poly, pos, light ) ) return true;
+    light = XMFLOAT3( 0.0f, 0.0f, 0.0f );
+    float total = 0.0f;
+    for ( int v = 0; v < poly->GetNumPolyVertices(); ++v ) {
+        const float3& p = poly->getVertices()[v]->Position;
+        const float dx = p.x - pos.x, dz = p.z - pos.z;
+        const float w = 1.0f / ( dx * dx + dz * dz + 100.0f );
+        const XMFLOAT3 c = VertexLight( poly->getFeatures()[v]->lightStatic );
+        light.x += w * c.x;
+        light.y += w * c.y;
+        light.z += w * c.z;
+        total += w;
+    }
+    light = XMFLOAT3( light.x / total, light.y / total, light.z / total );
+    return true;
+}
+
+float StaticLightFarField::EngineAmbient() {
+    return Engine::IsModernBackend() ? 0.25f : 0.5f;   // GroundLevel saturates at a light of about 0.5
+}
+
+constexpr float kVobLightAverage = 0.65f;   // of EngineVobShade in the shaders, over a surface
+
+float StaticLightFarField::GroundLevel( zCVob* vob ) {
+    const XMFLOAT4 c = MoverLight( vob );
+    const float lum = kVobLightAverage * ( 0.299f * c.x + 0.587f * c.y + 0.114f * c.z );
+    return std::clamp( ( Engine::IsModernBackend() ? std::pow( lum, 2.2f ) : lum ) / EngineAmbient(), 0.0f, 1.0f );
+}
+
+/** Where a VOB's light comes from, octahedral in 4+4 bits: away from the light position ZenGin keeps per BSP leaf. */
+static uint32_t EngineLightDirection( zCVob* vob ) {
+    XMFLOAT3 d( -2.0f, 1.0f, 2.0f );   // ZenGin's default light
+#ifdef BUILD_GOTHIC_1_08k
+    const XMFLOAT3 pos = vob->GetPositionWorld();
+    zCBspTree* tree = Engine::GAPI->GetLoadedWorldInfo()->BspTree;
+    zCBspBase* base = tree ? tree->GetRootNode() : nullptr;
+    while ( base && base->IsNode() ) {
+        const zCBspNode* node = static_cast<zCBspNode*>( base );
+        const XMFLOAT3& n = node->Plane.Normal;
+        base = n.x * pos.x + n.y * pos.y + n.z * pos.z > node->Plane.Distance ? node->Front : node->Back;
+    }
+    if ( base ) {
+        const XMFLOAT3 light = *reinterpret_cast<const XMFLOAT3*>( reinterpret_cast<const char*>( base ) + 0x50 );
+        if ( light.x != -99.0f ) d = XMFLOAT3( light.x - pos.x, light.y - pos.y, light.z - pos.z );   // -99: none
+    }
+#endif
+    const float sum = std::abs( d.x ) + std::abs( d.y ) + std::abs( d.z );
+    if ( sum < 1e-3f ) d = XMFLOAT3( 0.0f, 1.0f, 0.0f );
+    float x = d.x / std::max( sum, 1e-3f ), y = d.y / std::max( sum, 1e-3f );
+    if ( d.z < 0.0f ) {
+        const float ox = x;
+        x = ( 1.0f - std::abs( y ) ) * ( ox >= 0.0f ? 1.0f : -1.0f );
+        y = ( 1.0f - std::abs( ox ) ) * ( y >= 0.0f ? 1.0f : -1.0f );
+    }
+    auto q = []( float v ) { return static_cast<uint32_t>( std::clamp( v * 0.5f + 0.5f, 0.0f, 1.0f ) * 15.0f + 0.5f ); };
+    return q( x ) | ( q( y ) << 4 );
+}
+
+#if defined(BUILD_GOTHIC_1_08k) && GD_HAVE_VOB_CALC_STATIC_LIGHT
+/** Over dark ground ZenGin takes the light of the VOB the mover stands on, such as a bridge. */
+struct FloorVobLight {
+    XMFLOAT3 Pos;
+    XMFLOAT3 Light;
+    bool Found;
+};
+static gtl::flat_hash_map<uintptr_t, FloorVobLight> s_FloorVobLights;   // by VOB address, never dereferenced
+
+static bool FloorLight( zCVob* vob, XMFLOAT3& light ) {
+    zCWorld* world = vob->GetHomeWorld();
+    if ( !world ) return false;
+    const XMFLOAT3 pos = vob->GetPositionWorld();
+    FloorVobLight& f = s_FloorVobLights.try_emplace( reinterpret_cast<uintptr_t>( vob ), FloorVobLight{ XMFLOAT3( FLT_MAX, 0, 0 ), {}, false } ).first->second;
+    if ( std::abs( f.Pos.x - pos.x ) + std::abs( f.Pos.y - pos.y ) + std::abs( f.Pos.z - pos.z ) > 20.0f ) {
+        const zTBBox3D box = vob->GetBBox();
+        const XMFLOAT3 start( ( box.Min.x + box.Max.x ) * 0.5f, ( box.Min.y + box.Max.y ) * 0.5f, ( box.Min.z + box.Max.z ) * 0.5f );
+        const XMFLOAT3 ray( 0.0f, -3000.0f, 0.0f );
+        using TraceFn = int( __fastcall* )( zCWorld*, const XMFLOAT3&, const XMFLOAT3&, const zCVob*, int );
+        const bool hit = reinterpret_cast<TraceFn>( GothicMemoryLocations::zCWorld::TraceRayNearestHit )( world, start, ray, vob, 0x10 ) != 0;
+        zCVob* floor = hit ? *reinterpret_cast<zCVob**>( reinterpret_cast<char*>( world ) + GothicMemoryLocations::zCWorld::Offset_TraceRayFoundVob ) : nullptr;
+        f = { pos, {}, floor && floor->IsStaticVob() };
+        if ( f.Found ) {
+            const float3 c = floor->CalcStaticLight();
+            f.Light = XMFLOAT3( c.x / 255.0f, c.y / 255.0f, c.z / 255.0f );
+        }
+    }
+    if ( f.Found ) light = f.Light;
+    return f.Found;
+}
+#endif
+
+XMFLOAT4 StaticLightFarField::MoverLight( zCVob* vob ) {
+    XMFLOAT3 c;
+    if ( GroundLight( vob, c ) ) {
+#if defined(BUILD_GOTHIC_1_08k) && GD_HAVE_VOB_CALC_STATIC_LIGHT
+        if ( 0.299f * c.x + 0.587f * c.y + 0.114f * c.z < 30.0f / 255.0f ) FloorLight( vob, c );
+#endif
+    } else c = XMFLOAT3( 160.0f / 255.0f, 160.0f / 255.0f, 160.0f / 255.0f );   // as CalcStaticLight
+    return XMFLOAT4( c.x, c.y, c.z, ( EngineLightDirection( vob ) + 0.5f ) / 1024.0f );
+}
+
+static uint32_t PackCompiled( const XMFLOAT4& light ) {
+    const uint32_t dir = static_cast<uint32_t>( light.w * 1024.0f );
+    return PackVob( XMFLOAT3( light.x, light.y, light.z ), kVobTagCompiled ) | ( dir << 8 );
+}
+
+uint32_t StaticLightFarField::MoverFarField( zCVob* vob ) {
+    return PackCompiled( MoverLight( vob ) );
+}
+
+uint32_t StaticLightFarField::VobFarField( zCVob* vob ) {
+#if GD_HAVE_VOB_CALC_STATIC_LIGHT
+    if ( vob->IsStaticVob() && vob->GetHomeWorld() ) {   // of a moving one it samples a lightmap that was never loaded
+        const float3 c = vob->CalcStaticLight();
+        constexpr float s = 1.0f / 255.0f;
+        return PackCompiled( XMFLOAT4( c.x * s, c.y * s, c.z * s, ( EngineLightDirection( vob ) + 0.5f ) / 1024.0f ) );
+    }
+#endif
+    return MoverFarField( vob );
+}
+
+void StaticLightFarField::CaptureWorldVertices( const std::vector<ExVertexStruct>& wrapped, bool indoorWorld ) {
+    // A world compiled without light is one flat color: nothing to use
+    m->EngineLight.clear();
+    if ( indoorWorld ) {
+        m->EngineLight.resize( wrapped.size() );
+        size_t lit = 0;
+        for ( size_t i = 0; i < wrapped.size(); ++i ) {
+            const uint32_t c = wrapped[i].Color & 0x00FFFFFFu;
+            const bool lightmapped = CompiledLightmaps::GetNumLayers() && wrapped[i].TexCoord2.x >= 1.0f;
+            if ( lightmapped ) {
+                m->EngineLight[i] = CompiledLightmaps::PackVertex( wrapped[i].TexCoord2 );
+            } else {
+                const XMFLOAT3 e = VertexLight( c );
+                m->EngineLight[i] = PackRGB9E5( e.x, e.y, e.z );
+            }
+            if ( lightmapped || ( c != 0 && c != 0x00FFFFFFu ) ) ++lit;
+        }
+        if ( lit * 10 < wrapped.size() ) m->EngineLight = {};
+    }
     m->Normals.resize( wrapped.size() );
     for ( size_t i = 0; i < wrapped.size(); ++i ) {
         float ox, oy;
@@ -515,6 +669,12 @@ void StaticLightFarField::Reset() {
     m->Lights.clear();
     m->Normals.clear();
     m->Normals.shrink_to_fit();
+    m->EngineLight = {};
+    CompiledLightmaps::Reset();
+#if defined(BUILD_GOTHIC_1_08k) && GD_HAVE_VOB_CALC_STATIC_LIGHT
+    s_FloorVobLights.clear();
+#endif
+    m_EngineLight = false;
     m->Baked = false;
     m->RebakePending = false;
     m->Attempted = false;
@@ -527,7 +687,7 @@ void StaticLightFarField::Reset() {
 
 void StaticLightFarField::Crossfade( bool active, float& nearRadius, float& invFade ) {
     const GothicRendererSettings& s = Engine::GAPI->GetRendererState().RendererSettings;
-    nearRadius = s.StaticLightBakedOnly ? -1.0e7f : s.StaticLightNearRadius;   // baked only: the bake everywhere
+    nearRadius = s.StaticLightBakedOnly || GetStaticLightFarField().UsesEngineLight() ? -1.0e7f : s.StaticLightNearRadius;   // baked only: the bake everywhere
     invFade = active ? 1.0f / std::max( 1.0f, s.StaticLightFadeWidth ) : 0.0f;
 }
 
@@ -548,6 +708,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs, const std::ve
     std::vector<uint32_t> keptIrradiance;
     if ( m->Baked ) keptIrradiance.swap( m_VertexIrradiance );
     m->Baked = false;
+    m_EngineLight = false;
     m_VertexIrradiance.clear();
     ++m_Version;
     if ( !Engine::GAPI->GetRendererState().RendererSettings.StaticLightFarField || m->Normals.empty() ) return;
@@ -624,6 +785,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs, const std::ve
         if ( !vi || !vi->Vob ) continue;
         VobRef r;
         r.FarFieldColor = &vi->FarFieldColor;
+        r.Vob = vi->Vob;
         r.World = *vi->Vob->GetWorldMatrixPtr();
         const zTBBox3D& bb = vi->Vob->GetBBox();
         r.Bounds.Min = bb.Min;
@@ -662,6 +824,7 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs, const std::ve
         const zCArray<zCModelNodeInst*>& nodes = *model->GetNodeList();
         VobRef r;
         r.FarFieldColor = &vi->FarFieldColor;
+        r.Vob = vi->Vob;
         r.World = *vi->Vob->GetWorldMatrixPtr();
         r.Moving = false;
         r.HasVisual = true;
@@ -1070,6 +1233,13 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs, const std::ve
         }
     }
 
+    if ( !m->EngineLight.empty() && m->EngineLight.size() == vertexCount ) {
+        // Indoor world: the light it was compiled with instead of our bake
+        m_VertexIrradiance = m->EngineLight;
+        for ( uint32_t i = 0; i < vobCount; ++i ) vobPacked[i] = VobFarField( vobRefs[i].Vob );
+        m_EngineLight = true;
+        hash = 0;   // m_VertexIrradiance is not the bake any more: nothing to keep for the next load
+    }
     for ( uint32_t i = 0; i < vobCount; ++i ) *vobRefs[i].FarFieldColor = vobPacked[i];
     for ( VobLightInfo* info : lightInfos ) info->FarFieldBaked = true;
     m->Baked = true;
@@ -1077,8 +1247,8 @@ void StaticLightFarField::Bake( const std::vector<VobInfo*>& vobs, const std::ve
     ++m_Version;
 
     const double ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
-    Logging::Inf( "StaticLightFarField: {} lights, {} vertices, {} vobs ({} models, {} cast) {} in {:.0f} ms ({}, {} new vobs baked)",
-        m->Lights.size(), vertexCount, vobCount, rigidModels.size(), occludingModels, fromCache ? "loaded from cache" : "baked", ms, cacheResult, newVobs );
+    Logging::Inf( "StaticLightFarField: {} lights, {} vertices, {} vobs ({} models, {} cast) {} in {:.0f} ms ({}, {} new vobs baked{})",
+        m->Lights.size(), vertexCount, vobCount, rigidModels.size(), occludingModels, fromCache ? "loaded from cache" : "baked", ms, cacheResult, newVobs, m_EngineLight ? ", indoor world: compiled light" : "" );
 }
 
 void StaticLightFarField::RequestRebake() {

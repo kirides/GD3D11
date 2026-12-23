@@ -1385,8 +1385,9 @@ namespace {
         const bool active = engine->IsFarFieldActive();
         float nearRadius, invFade;
         StaticLightFarField::Crossfade( active, nearRadius, invFade );
-        // z = 2: LimitLightIntensity, the lamps' own passes blend with MAX, so the bake must not add up either
-        const float mode = !active ? 0.0f : Engine::GAPI->GetRendererState().RendererSettings.LimitLightIntesity ? 2.0f : 1.0f;
+        // z = 2: LimitLightIntensity, the lamps' own passes blend with MAX, so the bake must not add up either; 3: UsesEngineLight, no ambient below it
+        const float mode = !active ? 0.0f : GetStaticLightFarField().UsesEngineLight() ? 3.0f
+            : Engine::GAPI->GetRendererState().RendererSettings.LimitLightIntesity ? 2.0f : 1.0f;
         scb.SQ_FarField = float4( nearRadius, invFade, mode, engine->HasEngineLitMovers() ? 1.0f : 0.0f );
     }
 
@@ -1493,6 +1494,10 @@ DS_ScreenQuadConstantBuffer D3D11ShadowMap::FillSunCSMConstantBuffer() const {
             // result, so keeping them both on darkens interiors twice over.
             scb.SQ_ShadowAOStrength = 0.0f;
             scb.SQ_LightColor = float4( 1, 1, 1, DEFAULT_INDOOR_VOB_AMBIENT.x );
+            if ( GetStaticLightFarField().UsesEngineLight() ) {   // vertLighting is the compiled light on the ground below
+                scb.SQ_ShadowStrength = StaticLightFarField::EngineAmbient();
+                scb.SQ_ShadowAOStrength = 1.0f;
+            }
         }
 
     FillMoonConstants( scb, sky, view );
@@ -1653,6 +1658,10 @@ XRESULT D3D11ShadowMap::DrawWorldLights( ID3D11ShaderResourceView* aoMaskSRV )
             scb.SQ_ShadowAOStrength = 0.0f;
             // Darken the lights
             scb.SQ_LightColor = float4( 1, 1, 1, DEFAULT_INDOOR_VOB_AMBIENT.x );
+            if ( GetStaticLightFarField().UsesEngineLight() ) {   // vertLighting is the compiled light on the ground below
+                scb.SQ_ShadowStrength = StaticLightFarField::EngineAmbient();
+                scb.SQ_ShadowAOStrength = 1.0f;
+            }
         }
 
     // Wet ground reflects the color the height fog fades distant geometry into (same formula as D3D11PfxRenderer).

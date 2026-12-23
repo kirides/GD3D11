@@ -933,6 +933,9 @@
     <ClInclude Include="D3D12Engine\D3D12SnowTracks.h">
       <Filter>Engine\Water</Filter>
     </ClInclude>
+    <ClInclude Include="CompiledLightmaps.h">
+      <Filter>Engine\GAPI</Filter>
+    </ClInclude>
     <ClInclude Include="StaticLightFarField.h">
       <Filter>Engine\GAPI</Filter>
     </ClInclude>
@@ -1421,6 +1424,9 @@
     </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12SnowTracks.cpp">
       <Filter>Engine\Water</Filter>
+    </ClCompile>
+    <ClCompile Include="CompiledLightmaps.cpp">
+      <Filter>Engine\GAPI</Filter>
     </ClCompile>
     <ClCompile Include="StaticLightFarField.cpp">
       <Filter>Engine\GAPI</Filter>

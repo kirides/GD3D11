@@ -290,6 +290,10 @@ public:
         return GetGroundPoly()->GetLightmap() != nullptr;
     }
 
+    bool IsStaticVob() const {
+        return reinterpret_cast<const zTVobFlags*>( THISPTR_OFFSET( GothicMemoryLocations::zCVob::Offset_Flags ) )->StaticVob;
+    }
+
 #if GD_HAVE_VOB_CALC_STATIC_LIGHT
     /** zCVob::CalcStaticLight: the static light (0..255 per channel) the original renderer lights this vob
         with. For a static vob or mover in a lightmapped room it sums the static zCVobLights that reach the

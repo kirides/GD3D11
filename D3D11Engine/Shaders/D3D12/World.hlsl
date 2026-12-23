@@ -304,7 +304,7 @@ float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest, bool feedback = true )
     }
     ApplyMaterialLayer( LoadMaterialFx( MatDiffuseIndex ), i.uv, g, geomN, i.wtan, t.rgb, N, orm, feedback );
     float3 albedo = SrgbToLinear( t.rgb );    // linearize for PBR (all HDR-buffer values are linear now)
-    albedo = DelightDiffuse( albedo );
+    if ( !FarFieldIsAllLight() ) albedo = DelightDiffuse( albedo );
     // Scene wetness (rain) and ground snow, after the cascade lookup like D3D11. Perturbs N/albedo/orm in place.
     float3 V = normalize( CamPosWS - i.wpos );
     WetSurface wet = ApplySceneWeather( i.wpos, geomN, N, albedo, orm, SNOW_SURFACE_GROUND );
@@ -321,11 +321,12 @@ float4 ShadeWorld( VS_OUT i, SurfGrad g, bool alphaTest, bool feedback = true )
         rgb *= mad(wet.wetness, 0.8 - 1.0, 1.0);   // D3D11 dims the SUN light color 20% where the surface is wet
         rgb = ApplyWetCoat( rgb, wet, i.wpos, shadow, vertLighting, orm.r, ssao );
     }
-    const float4 farField = WORLD_FAR_FIELD( i );
+    const float4 farField = ResolveLightmap( WORLD_FAR_FIELD( i ), smp );
     const float farFieldWeight = FarFieldWeight( i.wpos, farField.w );
     // The far field is a bake of the static lights. Added first, so only its luminance crosses the light loop
     const float3 farFieldLit = FarFieldDiffuse( albedo, orm.b, farField.rgb ) * farFieldWeight;
     const float farFieldLum = dot( farFieldLit, kGiLuma );
+    if ( FarFieldIsAllLight() ) rgb *= 1.0 - farFieldWeight;   // indoor world: the bake is all the static light, darkness included
     rgb += farFieldLit;
     rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask, farFieldWeight );
     g_BakedPointLight += farFieldLum;
@@ -535,7 +536,7 @@ float4 PSAlphaRim( VS_OUT i ) : SV_TARGET
     WORLD_CMD_PS_LOAD( i );
     g_AlphaRim = true;
     const float4 c = ShadeWorld( i, WorldQuadGrad( i ), true, false );
-    const float a = AlphaRimOpacity( c.a );
+    const float a = BlendAlphaOverDark( AlphaRimOpacity( c.a ) );
     float matched;
     const float4 mist = TransparencyMist( AlphaRimFrame - 1u, i.clip.xy, i.clip.z, matched );
     const float3 fogged = FinishTransparentColor( AlphaRimFrame - 1u, TF_MODE_BLEND, i.clip.xy, i.wpos, c.rgb, c.rgb, a );

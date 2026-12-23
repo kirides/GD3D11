@@ -182,8 +182,8 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
     N = BendFoliageNormal( N, BacklitClassOf( MatOrmIndex ), tx, smp );
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );
     float3 albedo = SrgbToLinear( t.rgb );
-    albedo = DelightDiffuse( albedo );
-    float vertLighting = i.col.g;
+    if ( !FarFieldIsAllLight() ) albedo = DelightDiffuse( albedo );
+    float vertLighting = VobGroundLight( i.col );
     uint2 rtMask = LoadRtShadowMask( i.clip.xy );
     float shadow = ComputeSunShadow( rtMask, i.wpos, geomN, vertLighting );
     // Scene wetness (rain) — see World.hlsl's PSMain for why this runs after the cascade lookup.
@@ -319,7 +319,7 @@ SurfGrad VobQuadGrad( VS_OUT i )
 float4 ShadeVob( VS_OUT i, SurfGrad g )
 {
     MaterialFxEntry fx = LoadMaterialFx( MatDiffuseIndex );
-    float envLight = i.col.g;
+    float envLight = VobGroundLight( i.col );
     ApplyItemEnv( i.gpSlot, fx, envLight );
     i.uv += fx.Scroll;
 #if VIS_MATERIAL_LOOP
@@ -355,8 +355,8 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm );
     float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, g, fx, smp ) );
 #endif
-    albedo = DelightDiffuse( albedo );
-    float vertLighting = i.col.g;
+    if ( !FarFieldIsAllLight() ) albedo = DelightDiffuse( albedo );
+    float vertLighting = VobGroundLight( i.col );
     uint2 rtMask = LoadRtShadowMask( i.clip.xy );
     float shadow = ComputeSunShadow( rtMask, i.wpos, geomN, vertLighting );
     // Scene wetness (rain) — see World.hlsl's PSMain for why this runs after the cascade lookup.
@@ -369,7 +369,7 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     SurfaceOverlay overlay;
     [branch]
     if ( MetalStrength > 0.0 && fx.EnvStrength > 0.0 )
-        overlay = SampleMetalReflection( i.wpos, N, geomN, V, albedo, fx.EnvStrength, i.col.g, orm.r * ssao );
+        overlay = SampleMetalReflection( i.wpos, N, geomN, V, albedo, fx.EnvStrength, VobGroundLight( i.col ), orm.r * ssao );
     else
         overlay = SampleEnvMap( N, geomN, V, rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, envLight, smp );
     float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, vertLighting, shadow, orm.g, orm.b, orm.r, ssao, WetBaseSpecularScale( wet ),
@@ -378,12 +378,14 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     rgb *= mad(wet.wetness, 0.8 - 1.0, 1.0);
     rgb = ApplyWetCoat( rgb, wet, i.wpos, shadow, vertLighting, orm.r, ssao );
     // Static VOB instances carry the static-light far field in their color's spare bytes
-    const float4 farField = DecodeVobFarField( i.col );
+    float4 farField = DecodeVobFarField( i.col );
+    if ( FarFieldIsAllLight() ) farField.rgb *= EngineVobShade( (uint)round( i.col.g * 255.0 ), N );
     const float farFieldWeight = FarFieldWeight( i.wpos, farField.w );
     rgb *= i.light;   // the original renderer's ambient level (EngineLightScale); point lights below stay per pixel
     // The far field is a bake of the static lights. Added first, so only its luminance crosses the light loop
     const float3 farFieldLit = FarFieldDiffuse( albedo, orm.b, farField.rgb ) * farFieldWeight;
     const float farFieldLum = dot( farFieldLit, kGiLuma );
+    if ( FarFieldIsAllLight() ) rgb *= 1.0 - farFieldWeight;   // indoor world: the bake is all the static light, darkness included
     rgb += farFieldLit;
     rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b, wet, rtMask, farFieldWeight );
     g_BakedPointLight += farFieldLum;
@@ -420,7 +422,7 @@ float4 PSAlphaRimBindless( VS_OUT i ) : SV_TARGET
     VOB_CMD_LIT_PS_LOAD( i );
     g_AlphaRim = true;
     const float3 rgb = ShadeVob( i, VobQuadGrad( i ) ).rgb;
-    const float a = AlphaRimOpacity( g_CutoutAlpha );
+    const float a = BlendAlphaOverDark( AlphaRimOpacity( g_CutoutAlpha ) );
     float matched;
     const float4 mist = TransparencyMist( TransparencyFrameAdd - 1u, i.clip.xy, i.clip.z, matched );
     const float3 fogged = FinishTransparentColor( TransparencyFrameAdd - 1u, TF_MODE_BLEND, i.clip.xy, i.wpos, rgb, rgb, a );
@@ -446,7 +448,7 @@ float4 PSAlphaRimBindless( VS_OUT i ) : SV_TARGET
 float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
 {
     MaterialFxEntry fx = LoadMaterialFx( MatDiffuseIndex );
-    float envLight = i.col.g;
+    float envLight = VobGroundLight( i.col );
     ApplyItemEnv( i.gpSlot, fx, envLight );
     i.uv += fx.Scroll;
     const SurfGrad g = SurfGradFromQuad( i.uv, i.wpos );
@@ -462,20 +464,22 @@ float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );
     ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm );
     float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, g, fx, smp ) );
-    albedo = DelightDiffuse( albedo );
-    float shadow = ComputeSunShadowTraced( i.wpos, geomN, i.col.g );
+    if ( !FarFieldIsAllLight() ) albedo = DelightDiffuse( albedo );
+    float shadow = ComputeSunShadowTraced( i.wpos, geomN, VobGroundLight( i.col ) );
     float ssao = SampleScreenSpaceAO( i.clip.xy );
     float3 rDx, rDy;
     ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
     const SurfaceOverlay overlay = SampleEnvMap( N, geomN, normalize( CamPosWS - i.wpos ), rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, envLight, smp );
-    float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, i.col.g, shadow, orm.g, orm.b, orm.r, ssao );
+    float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, VobGroundLight( i.col ), shadow, orm.g, orm.b, orm.r, ssao );
     rgb *= i.light;   // the original renderer's ambient level (EngineLightScale); point lights below stay per pixel
+    if ( FarFieldIsAllLight() ) rgb = FarFieldDiffuse( albedo, 0.0, DecodeVobFarField( i.col ).rgb * EngineVobShade( (uint)round( i.col.g * 255.0 ), N ) );
     rgb += AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b );
     rgb = ApplyOverlay( rgb, overlay );
     // ZenGin blend alpha = material color alpha x texture alpha; i.col is ground light, not an alpha.
     float a = t.a * MatAlpha;
     const uint frameIndex = ( TransparencyFrameAdd & 0x7FFFFFFFu ) - 1u;   // 0 wraps to 0xFFFFFFFF = none
     const uint mode = ( TransparencyFrameAdd >> 31 ) ? TF_MODE_ADD : TF_MODE_BLEND;
+    if ( mode == TF_MODE_BLEND ) a = BlendAlphaOverDark( a );
     return float4( FinishTransparentColor( frameIndex, mode, i.clip.xy, i.wpos,
         GSA_ToSrgb( max( rgb, 0.0 ) ), rgb, a ), a );
 }

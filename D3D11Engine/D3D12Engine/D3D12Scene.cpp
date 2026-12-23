@@ -75,6 +75,7 @@ using Microsoft::WRL::ComPtr;
 #include "D3D12MeshArena.h"
 #include "../TransparencyQueue.h"
 #include "../StaticLightFarField.h"
+#include "../CompiledLightmaps.h"
 #include "../WorldTessOverrides.h"
 #include "../SkeletalNodeAttachments.h"
 #include <DirectXPackedVector.h>
@@ -1468,14 +1469,55 @@ void D3D12GraphicsEngine::UpdateWorldWaveSources() {
 	m_WorldWaveSourceBuffer = std::move( buffer );
 }
 
+void D3D12GraphicsEngine::UpdateCompiledLightmaps() {
+	if ( CompiledLightmaps::GetGeneration() == m_LightmapGeneration ) return;
+	m_LightmapGeneration = CompiledLightmaps::GetGeneration();
+	// Frames in flight may still sample the old one
+	if ( m_LightmapArray ) QueueResourceForRelease( std::move( m_LightmapArray ) );
+	m_LightmapArray.Reset();
+	const std::vector<uint16_t> texels = CompiledLightmaps::TakeTexels();
+	if ( texels.empty() ) return;
+
+	constexpr UINT size = CompiledLightmaps::kLayerSize;
+	D3D12_RESOURCE_DESC desc = {};
+	desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+	desc.Width = size;
+	desc.Height = size;
+	desc.DepthOrArraySize = static_cast<UINT16>( CompiledLightmaps::GetNumLayers() );
+	desc.MipLevels = 1;
+	desc.Format = DXGI_FORMAT_B5G6R5_UNORM;
+	desc.SampleDesc.Count = 1;
+	Microsoft::WRL::ComPtr<Rhi::Resource> array;
+	std::vector<D3D12_SUBRESOURCE_DATA> layers( desc.DepthOrArraySize );
+	for ( size_t i = 0; i < layers.size(); ++i ) layers[i] = { texels.data() + i * size * size, size * 2, size * size * 2 };
+	if ( m_LightmapSrvSlot == UINT_MAX ) m_LightmapSrvSlot = AllocateSrvSlot();
+	if ( m_LightmapSrvSlot == UINT_MAX
+		|| FAILED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, array.ReleaseAndGetAddressOf() ) )
+		|| !UploadTextureSubresources( array.Get(), layers.data(), static_cast<UINT>( layers.size() ) ) ) {
+		Logging::Err( "D3D12: compiled lightmaps ({} layers) could not be created.", layers.size() );
+		return;
+	}
+	array->SetName( L"CompiledLightmaps" );
+	FlushTextureUploads();
+	D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+	srv.Format = desc.Format;
+	srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	srv.Texture2DArray.MipLevels = 1;
+	srv.Texture2DArray.ArraySize = desc.DepthOrArraySize;
+	m_Rhi->CreateShaderResourceView( array.Get(), &srv, GetSrvCpuHandle( m_LightmapSrvSlot ) );
+	m_LightmapArray = std::move( array );
+}
+
 void D3D12GraphicsEngine::UpdateFarField() {
+	UpdateCompiledLightmaps();
 	const StaticLightFarField& farField = GetStaticLightFarField();
 	const GothicRendererSettings& s = Engine::GAPI->GetRendererState().RendererSettings;
 	const bool active = farField.IsActive();
 	if ( uint8_t* mapped = m_ShadowCBMapped[m_FrameIndex] ) {
 		FarFieldCBData cb = {};
 		StaticLightFarField::Crossfade( active, cb.Near, cb.InvFade );
-		cb.Enabled = active ? 1u : 0u;
+		cb.Enabled = !active ? 0u : !farField.UsesEngineLight() ? 1u : m_LightmapArray ? 2u | m_LightmapSrvSlot << 2 : 2u;
 		cb.SsrGate = SsrGateReady() ? m_SsrGateUavSlot + 1u : 0u;
 		memcpy( mapped + kFarFieldCbOffset, &cb, sizeof( cb ) );
 	}
@@ -2300,7 +2342,10 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 		DecalInstanceInfo inst;
 		XMStoreFloat4x4( &inst.World, world * offset * scale );
 		const float ghostAlpha = lighting ? 1.0f : ((material->GetColor() >> 24) * (1.0f / 255.0f));
-		inst.Color = XMFLOAT4( shadeLit ? 1.0f : 0.0f, 1.0f, 1.0f, ghostAlpha );
+		// ZenGin draws blended decals at full texture brightness; 2 = that, blended as over stored colors
+		const bool plainBlend = !lighting && ( shadeLit || drawAlphaFunc == zMAT_ALPHA_FUNC_ADD ) && GetStaticLightFarField().UsesEngineLight();
+		const float shadeMode = plainBlend ? 2.0f : shadeLit ? 1.0f : 0.0f;
+		inst.Color = XMFLOAT4( shadeMode, 1.0f, 1.0f, ghostAlpha );
 		gpu.push_back( inst );
 		meta.push_back( { aniTex, drawAlphaFunc } );
 	}
@@ -6079,6 +6124,10 @@ void D3D12GraphicsEngine::DrawAlphaRims() {
 
 float4 D3D12GraphicsEngine::SkeletalGroundLight( zCVob* vob ) {
     // D3D11's DrawSkeletalMeshVobs modelColor; sampled per vob, not per vertex.
+    if ( GetStaticLightFarField().UsesEngineLight() ) {
+        const XMFLOAT4 c = StaticLightFarField::MoverLight( vob );
+        return float4( c.x, c.y, c.z, 1.0f + c.w );
+    }
     if ( vob->IsIndoorVob() ) return DEFAULT_LIGHTMAP_POLY_COLOR_F;
     if ( zCPolygon* groundPoly = vob->GetGroundPoly() ) {
         float3 pos = vob->GetPositionWorld();
@@ -6260,7 +6309,9 @@ void D3D12GraphicsEngine::PrepareFrameSkeletals( std::vector<SkeletalVobInfo*>& 
 
             // Once per vob per frame (one polygon lookup); it is what darkens skeletal meshes indoors (vertLighting).
             const float4 groundLight = SkeletalGroundLight( vi->Vob );
-            const float envLight = Engine::GAPI->GetVobEnvLight( vi->Vob );   // ModelColor.r: the env overlay's light
+            const uint32_t attachFarField = vi->FarFieldColor || !GetStaticLightFarField().UsesEngineLight() ? vi->FarFieldColor
+                : StaticLightFarField::MoverFarField( vi->Vob );
+            const float envLight = GetStaticLightFarField().UsesEngineLight() ? groundLight.x : Engine::GAPI->GetVobEnvLight( vi->Vob );   // ModelColor.r: the env overlay's light
 
             // First-person hands: when the player model is set to hands-only (Gothic's own first-person
             // view mode), the base skinned mesh (the whole body) must NOT draw, and node attachments are
@@ -6312,7 +6363,7 @@ void D3D12GraphicsEngine::PrepareFrameSkeletals( std::vector<SkeletalVobInfo*>& 
                 XMStoreFloat4x4( &inst.PrevWorld, vi->HasValidPrevTransforms
                     ? XMLoadFloat4x4( &vi->PrevWorldMatrix ) : xmWorld );
                 // ModelColor.w doubles as the focus-highlight sentinel — Skeletal.hlsl's PSMain reads it as i.col.a.
-                const float focusSentinel = ( playerFocusVob && playerFocusVob == vi->Vob ) ? 2.0f : groundLight.w;
+                const float focusSentinel = ( playerFocusVob && playerFocusVob == vi->Vob ) ? 2.0f + groundLight.w - std::floor( groundLight.w ) : groundLight.w;
                 inst.ModelColor = XMFLOAT4( envLight, groundLight.y, groundLight.z, focusSentinel );
                 inst.Fatness = model->GetModelFatness();
                 inst.BoneRow = boneOff / kSkeletalRowBytes;
@@ -6481,8 +6532,8 @@ void D3D12GraphicsEngine::PrepareFrameSkeletals( std::vector<SkeletalVobInfo*>& 
                             VobInstanceInfo vii = {};
                             PackAffine3x4( vii.world, attWorld );
                             PackAffine3x4( vii.prevWorld, attPrevWorld );
-                            vii.color = StaticLightFarField::ComposeInstanceColor( groundLight.ToDWORD(), vi->FarFieldColor,
-                                vi->FarFieldColor && GetStaticLightFarField().IsActive() );
+                            vii.color = StaticLightFarField::ComposeInstanceColor( groundLight.ToDWORD(), attachFarField,
+                                attachFarField && GetStaticLightFarField().IsActive() );
                             // Focus-highlight bit for node-attached MOBs (tree-saw trunks, beds) — mirrors Vob.hlsl's VSMainAttach.
                             vii.GP_Slot |= ( playerFocusVob && playerFocusVob == vi->Vob ) ? ( 1u << 31 ) : 0u;
                             vii.windStrenth = attFatness;             // reinterpreted as Fatness — see VSMainAttach

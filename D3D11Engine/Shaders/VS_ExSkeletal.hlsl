@@ -6,6 +6,7 @@ static const int NUM_MAX_BONES = 96;
 
 #include "Globals_VS_ExConstants.h"
 #include "MaterialFx.h"
+#include "include/FarField.h"
 #include <include/SnowSurface.hlsl>   // SkinSnowRestMask, shared with D3D12's SkinVertices.hlsl
 
 cbuffer Matrices_PerFrame : register( b0 )
@@ -183,5 +184,7 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	//Output.vWorldPosition = positionWorld;
 
 	Output.vFarField = 0;
+	if (cbInstance.PI_ModelColor.w > 1.5f)   // indoor world: StaticLightFarField::MoverLight
+		Output.vFarField = FF_EngineVobLight(cbInstance.PI_ModelColor, normalize(mul(normal, (float3x3)cbInstance.M_World)));
 	return Output;
 }

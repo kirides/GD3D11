@@ -519,6 +519,7 @@ public:
     void UpdateWorldWaveSources();
     static constexpr UINT kWaveSourceSlot = 22;
     static constexpr UINT kWaveTableSlot = 23;
+    static constexpr UINT kLightmapSlot = 30;   // PS: CompiledLightmaps
     static constexpr UINT kFarFieldSlot = 21;   // VS: per-vertex buffer; PS/CS: the far-field G-buffer
     // Ground snow (include/SnowD3D11.h): SnowCB, the rain map and the footprint map for PS_Diffuse and PS_Grass
     static constexpr UINT kSnowCbSlot = 9;
@@ -940,6 +941,8 @@ private:
 
     std::unique_ptr<RenderToTextureBuffer> VelocityBuffer;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_FarFieldVertexSRV;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_LightmapSRV;   // CompiledLightmaps' layers, null outside indoor worlds
+    uint32_t m_LightmapGeneration = 0;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_WaveSourceSRV;
     uint32_t m_WaveSourceVersion = UINT32_MAX;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_WaveTableBuffer;

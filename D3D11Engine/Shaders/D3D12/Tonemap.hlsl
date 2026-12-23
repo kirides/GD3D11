@@ -230,7 +230,8 @@ float4 PSTonemap( VS_OUT i ) : SV_TARGET
         return float4( LinearToSrgbExtended( ToneMapHDRDisplay( hdr, DisplayHeadroom ) ), 1.0 );
 
     float3 mapped;
-    if ( ToneMapMode == 0 )      mapped = ToneMap_jafEq4( hdr );
+    if ( ToneMapMode == 100 )    mapped = ToneMapHDRDisplay( hdr, 1.0 );   // kToneMapCompiledLight: unchanged up to the highlights
+    else if ( ToneMapMode == 0 ) mapped = ToneMap_jafEq4( hdr );
     else if ( ToneMapMode == 1 ) mapped = ToneMap_Uncharted2( hdr );
     else if ( ToneMapMode == 2 ) mapped = ToneMap_ACESFilm( hdr );
     else if ( ToneMapMode == 3 ) mapped = ToneMap_PerceptualQuantizer( hdr );

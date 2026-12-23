@@ -2841,6 +2841,11 @@ private:
     std::vector<std::pair<UINT, uint32_t>> m_MaterialMapsPending;   // (diffuse slot, height slot) resolved outside the lock
     bool m_MaterialMapsDirty = false;
     Microsoft::WRL::ComPtr<Rhi::Resource> m_MaterialMapsBuffer;
+    /** CompiledLightmaps' layers as a texture array, uploaded when they changed. */
+    void UpdateCompiledLightmaps();
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_LightmapArray;
+    UINT m_LightmapSrvSlot = UINT_MAX;   // allocated once, then reused
+    uint32_t m_LightmapGeneration = 0;
     /** Every frame with the light buffer: the bake's vertex buffer (heap slot kFarFieldVertexSlot) and CB block. */
     void UpdateFarField();
     Microsoft::WRL::ComPtr<Rhi::Resource> m_FarFieldVertexBuffer;
