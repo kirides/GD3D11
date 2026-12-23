@@ -1385,7 +1385,9 @@ namespace {
         const bool active = engine->IsFarFieldActive();
         float nearRadius, invFade;
         StaticLightFarField::Crossfade( active, nearRadius, invFade );
-        scb.SQ_FarField = float4( nearRadius, invFade, active ? 1.0f : 0.0f, engine->HasEngineLitMovers() ? 1.0f : 0.0f );
+        // z = 2: LimitLightIntensity, the lamps' own passes blend with MAX, so the bake must not add up either
+        const float mode = !active ? 0.0f : Engine::GAPI->GetRendererState().RendererSettings.LimitLightIntesity ? 2.0f : 1.0f;
+        scb.SQ_FarField = float4( nearRadius, invFade, mode, engine->HasEngineLitMovers() ? 1.0f : 0.0f );
     }
 
     /** _SUB fog zones near the camera: the sun pass and Forward+ take sun, sky and night light away in them. */
