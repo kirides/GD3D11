@@ -474,7 +474,8 @@ void D3D12GraphicsEngine::UploadWetnessConstants() {
     // GothicAPI::GetSceneWetness), while GetRainFXWeight() is "is it raining right now" — the ripple
     // animation and the sheen strength ride the latter, the darkening/roughness the former. Same split as
     // D3D11's AC_SceneWettness / AC_RainFXWeight.
-    cb.SceneWetness  = Engine::GAPI->GetSceneWetness();
+    // Rain Effects off: the ground stays dry, as in GSky.cpp.
+    cb.SceneWetness  = Engine::GAPI->GetRendererState().RendererSettings.EnableRainEffects ? Engine::GAPI->GetSceneWetness() : 0.0f;
     cb.RainFxWeight  = Engine::GAPI->GetRainFXWeight();
     cb.RainTime      = Engine::GAPI->GetTimeSeconds();   // same clock D3D11 feeds AC_Time (GSky.cpp)
     cb.RainShadowMapSize = static_cast<float>( kRainShadowMapSize );
