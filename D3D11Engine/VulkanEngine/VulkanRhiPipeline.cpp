@@ -5,6 +5,7 @@
 #include "../Logger.h"
 #include "../RHI/ShaderNames.h"
 #include "../RHI/GpuDebug.h"
+#include "../RHI/PipelineCompileGate.h"
 
 #include <algorithm>
 #include <bit>
@@ -1004,7 +1005,11 @@ namespace VulkanRhi {
             ci.pDynamicState = &dyn;
             ci.layout = rs->m_Layout;
             VkPipeline pipeline = VK_NULL_HANDLE;
-            const VkResult result = vkCreateGraphicsPipelines( Vk(), m_PipelineCache, 1, &ci, nullptr, &pipeline );
+            VkResult result;
+            {
+                const PipelineCompileGate::Turn turn( PipelineCompileGate::EstimateSpirv( { desc->VS, desc->HS, desc->DS, desc->GS, desc->PS } ) );
+                result = vkCreateGraphicsPipelines( Vk(), m_PipelineCache, 1, &ci, nullptr, &pipeline );
+            }
             cleanup();
             OnPipelineCreated();
             if ( CheckResult( result, "vkCreateGraphicsPipelines" ) ) return E_FAIL;
@@ -1047,7 +1052,11 @@ namespace VulkanRhi {
         pso->m_BindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
         pso->m_RootSig = rs;
         pso->m_UboFallback = uboFallback;
-        const VkResult result = vkCreateComputePipelines( Vk(), m_PipelineCache, 1, &ci, nullptr, &pso->m_Pipeline );
+        VkResult result;
+        {
+            const PipelineCompileGate::Turn turn( PipelineCompileGate::EstimateSpirv( { desc->CS } ) );
+            result = vkCreateComputePipelines( Vk(), m_PipelineCache, 1, &ci, nullptr, &pso->m_Pipeline );
+        }
         vkDestroyShaderModule( Vk(), module, nullptr );
         OnPipelineCreated();
         if ( CheckResult( result, "vkCreateComputePipelines" ) ) {

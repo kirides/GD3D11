@@ -1,6 +1,7 @@
 #include "../pch.h"
 #include "D3D12Rhi.h"
 #include "../AddressSpace.h"
+#include "../RHI/PipelineCompileGate.h"
 #include "D3D12Device.h"
 #include "D3D12Barrier.h"
 #include "D3D12ResourceCreate.h"
@@ -1177,7 +1178,11 @@ namespace {
             n.CachedPSO = desc->CachedPSO;
             n.Flags = desc->Flags;
             ComPtr<ID3D12PipelineState> pso;
-            const HRESULT hr = Native()->CreateGraphicsPipelineState( &n, IID_PPV_ARGS( pso.GetAddressOf() ) );
+            HRESULT hr;
+            {
+                const PipelineCompileGate::Turn turn( PipelineCompileGate::EstimateDxil( { n.VS, n.HS, n.DS, n.GS, n.PS } ) );
+                hr = Native()->CreateGraphicsPipelineState( &n, IID_PPV_ARGS( pso.GetAddressOf() ) );
+            }
             if ( FAILED( hr ) ) {
                 LogPipelineFailure( hr, ShaderNames::Describe( n.VS.pShaderBytecode, n.VS.BytecodeLength, n.PS.pShaderBytecode, n.PS.BytecodeLength ) );
                 return hr;
@@ -1195,7 +1200,11 @@ namespace {
             n.CachedPSO = desc->CachedPSO;
             n.Flags = desc->Flags;
             ComPtr<ID3D12PipelineState> pso;
-            const HRESULT hr = Native()->CreateComputePipelineState( &n, IID_PPV_ARGS( pso.GetAddressOf() ) );
+            HRESULT hr;
+            {
+                const PipelineCompileGate::Turn turn( PipelineCompileGate::EstimateDxil( { n.CS } ) );
+                hr = Native()->CreateComputePipelineState( &n, IID_PPV_ARGS( pso.GetAddressOf() ) );
+            }
             if ( FAILED( hr ) ) {
                 LogPipelineFailure( hr, ShaderNames::Lookup( n.CS.pShaderBytecode, n.CS.BytecodeLength ) );
                 return hr;

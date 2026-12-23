@@ -1263,6 +1263,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="D3D12Engine\D3D12SnowShell.h" />
     <ClInclude Include="VdfsLock.h" />
     <ClInclude Include="TextureMipCache.h" />
+    <ClInclude Include="RHI\PipelineCompileGate.h" />
     <ClInclude Include="D3D12Engine\D3D12Device.h" />
     <ClInclude Include="D3D12Engine\D3D12GraphicsEngine.h" />
     <ClInclude Include="D3D12Engine\D3D12EngineCommon.h" />
