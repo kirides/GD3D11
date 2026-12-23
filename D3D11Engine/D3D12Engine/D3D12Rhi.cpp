@@ -1,5 +1,6 @@
 #include "../pch.h"
 #include "D3D12Rhi.h"
+#include "../AddressSpace.h"
 #include "D3D12Device.h"
 #include "D3D12Barrier.h"
 #include "D3D12ResourceCreate.h"
@@ -1177,7 +1178,10 @@ namespace {
             n.Flags = desc->Flags;
             ComPtr<ID3D12PipelineState> pso;
             const HRESULT hr = Native()->CreateGraphicsPipelineState( &n, IID_PPV_ARGS( pso.GetAddressOf() ) );
-            if ( FAILED( hr ) ) return hr;
+            if ( FAILED( hr ) ) {
+                LogPipelineFailure( hr, ShaderNames::Describe( n.VS.pShaderBytecode, n.VS.BytecodeLength, n.PS.pShaderBytecode, n.PS.BytecodeLength ) );
+                return hr;
+            }
             if ( m_MemLog ) m_MemLog->OnPipeline();
             NameFromShaders( pso.Get(), ShaderNames::Describe( n.VS.pShaderBytecode, n.VS.BytecodeLength, n.PS.pShaderBytecode, n.PS.BytecodeLength ) );
             *outPso = new PipelineStateImpl( std::move( pso ), n.pRootSignature );
@@ -1192,11 +1196,22 @@ namespace {
             n.Flags = desc->Flags;
             ComPtr<ID3D12PipelineState> pso;
             const HRESULT hr = Native()->CreateComputePipelineState( &n, IID_PPV_ARGS( pso.GetAddressOf() ) );
-            if ( FAILED( hr ) ) return hr;
+            if ( FAILED( hr ) ) {
+                LogPipelineFailure( hr, ShaderNames::Lookup( n.CS.pShaderBytecode, n.CS.BytecodeLength ) );
+                return hr;
+            }
             if ( m_MemLog ) m_MemLog->OnPipeline();
             NameFromShaders( pso.Get(), ShaderNames::Lookup( n.CS.pShaderBytecode, n.CS.BytecodeLength ) );
             *outPso = new PipelineStateImpl( std::move( pso ), n.pRootSignature );
             return hr;
+        }
+        /** E_OUTOFMEMORY (the driver's shader compiler ran out of address space) and E_INVALIDARG (a rejected pipeline)
+         *  need different fixes, so the log says which one it was. */
+        void LogPipelineFailure( HRESULT hr, const std::string& name ) const {
+            const AddressSpace::Usage u = AddressSpace::Query();
+            Logging::Wrn( "D3D12: the driver refused pipeline '{}' (0x{:08X}, device removed reason 0x{:08X}); address space: {} MiB free, largest free block {} MiB.",
+                name, static_cast<uint32_t>( hr ), static_cast<uint32_t>( Native()->GetDeviceRemovedReason() ),
+                AddressSpace::Mib( u.FreeBytes ), AddressSpace::Mib( u.LargestFree ) );
         }
         /** Debug-layer, GBV and DRED messages then name the shaders (D3D12ShaderBackend registers them). */
         static void NameFromShaders( ID3D12PipelineState* pso, const std::string& name ) {
