@@ -1,6 +1,7 @@
 #include "../pch.h"
 #include "D3D12Barrier.h"
 #include "../Logger.h"
+#include "../RHI/GpuDebug.h"
 #include <d3dx12_barriers.h>
 #include <algorithm>
 #include <mutex>
@@ -136,6 +137,7 @@ namespace {
     D3D12_BARRIER_SYNC LegalSync( D3D12_BARRIER_SYNC tableSync, D3D12_BARRIER_SYNC hint, D3D12_BARRIER_ACCESS access ) {
         if ( access == D3D12_BARRIER_ACCESS_NO_ACCESS ) return tableSync;   // COMMON: SYNC_NONE, never hinted
         const D3D12_BARRIER_SYNC sync = hint != kBarrierSyncUnspecified ? hint : tableSync;
+        if ( access == D3D12_BARRIER_ACCESS_COMMON ) return sync;   // every access: fits any scope
         if ( SyncFitsAccess( sync, access ) ) return sync;
         LogWidenedSync( sync, access );
         return D3D12_BARRIER_SYNC_ALL;
@@ -180,6 +182,16 @@ namespace {
                       static_cast<UINT>( remaining ) );
 #endif
             return false;
+        }
+
+        // A GPU-written command list that is also its draws' vertex stream (VobCmdStream.hlsl): every stage waits and every
+        // read cache is refreshed, so both readers see the same list. -D3D12NARROWARGSYNC names just the two readers.
+        constexpr D3D12_RESOURCE_STATES kStreamedArgs = static_cast<D3D12_RESOURCE_STATES>(
+            D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER );
+        static const bool s_narrowArgSync = GpuDebug::CommandLineHas( "-D3D12NARROWARGSYNC" );
+        if ( ( state & kStreamedArgs ) == kStreamedArgs && !s_narrowArgSync ) {
+            outSync = D3D12_BARRIER_SYNC_ALL;
+            outAccess = D3D12_BARRIER_ACCESS_COMMON;
         }
 
         sync = outSync;

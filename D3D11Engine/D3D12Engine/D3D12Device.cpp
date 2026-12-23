@@ -191,6 +191,10 @@ namespace {
     }
 
     bool DeviceSupportsEnhancedBarriers( ID3D12Device* device, std::string* outReason ) {
+        if ( GpuDebug::CommandLineHas( "-D3D12LEGACYBARRIERS" ) ) {
+            if ( outReason ) *outReason = "-D3D12LEGACYBARRIERS turns them off";
+            return false;
+        }
         D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12 = {};
         if ( FAILED( D3D12CheckFeature( device, D3D12_FEATURE_D3D12_OPTIONS12, options12 ) )
             || !options12.EnhancedBarriersSupported ) {
