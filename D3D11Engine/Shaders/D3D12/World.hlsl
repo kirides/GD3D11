@@ -647,8 +647,8 @@ float4 PSTransparentEnv( VSTE_OUT i ) : SV_TARGET
 }
 
 // --- MT_WaterfallFoam (D3D11: PS_WaterfallFoam.hlsl) -------------------------------------------------
-// Foam sheets over waterfalls. Neither the vertex color nor the FF texture factor is read (D3D11's shader
-// samples the texture and applies its own day/night tint, nothing else) — ported line for line.
+// Foam sheets over waterfalls. The FF texture factor is not read (D3D11's shader
+// samples the texture and applies its own day/night tint and the vertex light) — ported line for line.
 float4 PSTransparentFoam( VST_OUT i ) : SV_TARGET
 {
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
@@ -664,6 +664,7 @@ float4 PSTransparentFoam( VST_OUT i ) : SV_TARGET
     } else {
         colour *= float4( colourRGB, colourRGB, colourRGB, 0.80 );
     }
+    colour.rgb *= i.col.bgr;   // compiled light of an indoor world, white elsewhere (WorldConverter)
     return float4( FinishTransparentColor( TransparencyFrameIndex, FogMode, i.clip.xy, i.wpos,
         colour.rgb, SrgbToLinear( colour.rgb ), colour.a ), colour.a );
 }

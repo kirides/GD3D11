@@ -126,7 +126,7 @@ struct VS_OUT
     float4 clip    : SV_POSITION;
     float2 uv      : TEXCOORD0;
     float2 vz      : TEXCOORD1;   // .x = view-space Z, .y = view-space distance (D3D11's vTexcoord2)
-    float4 col     : TEXCOORD2;
+    float3 light   : TEXCOORD2;   // WaterVertexLight
     float3 wnrm    : TEXCOORD3;   // geometric world normal — waterfall detection only
     float3 wpos    : TEXCOORD4;
     float2 oxz     : TEXCOORD5;   // undisplaced world xz (simulated ocean only; the FFT is sampled there)
@@ -142,7 +142,7 @@ VS_OUT VSMain( VS_ENTRY_IN e )
     float2 ani = i.scroll * RI_TotalTime;   // scroll delta (TexCoord2) * total time (ms), like VS_ExWater
     ani -= floor( ani );                    // wrap to [0,1) so the float stays precise over long sessions
     o.uv = i.uv + ani;
-    o.col = i.col;
+    o.light = WaterVertexLight( i.col );
     o.wnrm = DecodeOctNormal( i.nrm );      // already world-space
     o.wpos = pos;
     // mul(v, M) with a verbatim-uploaded Gothic matrix evaluates to M*v (see CLAUDE.md's column-major
@@ -552,6 +552,7 @@ float4 PSMain( VS_OUT Input ) : SV_TARGET
     px.oceanFoam = 0.0f;
     px.oceanActive = 0.0f;
     px.restXZ = Input.oxz;
+    px.light = Input.light;
     px.rippleSlope = WaterRippleSlope( Input.wpos.xz, max( fwidth( Input.wpos.x ), fwidth( Input.wpos.z ) ) );
     float2 oceanFootprint = abs( ddx( Input.oxz ) ) + abs( ddy( Input.oxz ) );
     [branch] if ( IsOcean != 0 && OceanDispIndex != 0xFFFFFFFFu )
@@ -670,7 +671,7 @@ VS_OUT DSOcean( PatchTess t, float3 bary : SV_DomainLocation, const OutputPatch<
         pos.y += WaterSurfAt( WaterShoreFromField( field ), o.oxz, RI_Time, OceanDirection.z, true, OceanDirection.y ).swellHeight;
     o.clip = mul( float4( pos, 1.0 ), ViewProj );
     o.uv = p[0].uv * bary.x + p[1].uv * bary.y + p[2].uv * bary.z;
-    o.col = p[0].col * bary.x + p[1].col * bary.y + p[2].col * bary.z;
+    o.light = 1.0f;
     o.wnrm = normalize( p[0].wnrm * bary.x + p[1].wnrm * bary.y + p[2].wnrm * bary.z );
     o.wpos = pos;
     o.vz.x = mul( float4( pos, 1.0 ), RI_View ).z;
@@ -738,7 +739,7 @@ VS_OUT DSWater( PatchTess t, float3 bary : SV_DomainLocation, const OutputPatch<
     o.oxz = rest.xz;
     o.clip = mul( float4( pos, 1.0 ), ViewProj );
     o.uv = p[0].uv * bary.x + p[1].uv * bary.y + p[2].uv * bary.z;
-    o.col = col;
+    o.light = WaterVertexLight( p[0].col ) * bary.x + WaterVertexLight( p[1].col ) * bary.y + WaterVertexLight( p[2].col ) * bary.z;
     o.wnrm = normalize( p[0].wnrm * bary.x + p[1].wnrm * bary.y + p[2].wnrm * bary.z );
     o.wpos = pos;
     o.vz.x = mul( float4( pos, 1.0 ), RI_View ).z;

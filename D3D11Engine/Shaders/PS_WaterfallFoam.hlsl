@@ -42,5 +42,7 @@ float4 PSMain(PS_INPUT Input) : SV_TARGET
 		colour *= float4(colourRGB, colourRGB, colourRGB, 0.80f);
 	}	
 
+	colour.rgb *= Input.vDiffuse.bgr;   // compiled light of an indoor world, white elsewhere (WorldConverter)
+
 	return float4(ApplyTransparencyFog(colour.rgb, Input.vViewPosition), colour.a);
 }

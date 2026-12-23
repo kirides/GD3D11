@@ -589,6 +589,7 @@ struct WaterPixel
     float  oceanFoam;         // FFT ocean whitecap coverage 0..1
     float  oceanActive;       // 1 on simulated ocean water, 0 elsewhere
     float2 restXZ;            // undisplaced world xz, where the domain shader read the shore swell
+    float3 light;             // compiled light of an indoor world, white elsewhere (WaterVertexLight)
     float2 rippleSlope;       // d height / d world xz of the wake ripples (D3D12 WaterRipples.hlsl); 0 = none (D3D11)
 };
 
@@ -671,7 +672,7 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
     bool ripplesOn = any( px.rippleSlope != 0.0f );
     [branch] if ( ripplesOn )
         distUV += px.rippleSlope * WATER_RIPPLE_REFRACTION * saturate( straightGap / 150.0f );
-    float3 diffuse = WaterDiffuse( px.texcoord + distortionSmall.xy * DIST_SMALL_AMOUNT * 0.5f );
+    float3 diffuse = WaterDiffuse( px.texcoord + distortionSmall.xy * DIST_SMALL_AMOUNT * 0.5f ) * px.light;
 
     // Pulled back where the distorted texel crosses a silhouette: in front of the water, much shallower (onto a
     // swimmer) or much deeper (off a swimmer onto the floor, which would show through un-tinted)
@@ -828,8 +829,8 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
     // Reflection sources
     // viewDirection is the incident ray (camera -> surface), so reflect( viewDirection, N ) is the reflected ray, as for
     // skyDir above. reflect( -viewDirection, N ) is its negation and read the cube behind the camera / below the horizon.
-    float3 cube = WaterCube( reflect( viewDirection, wavesFres ) );
-    float3 fallback = WaterReflectionFallback( cube, rain, night, isOcean );
+    float3 cube = WaterCube( reflect( viewDirection, wavesFres ) ) * px.light;
+    float3 fallback = WaterReflectionFallback( cube, rain, night, isOcean ) * px.light;
 
     float hitConfidence = 0.0f;
     float hitDistance = 0.0f;
@@ -886,7 +887,7 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
         float3 smallReflect = reflect( -viewDirection, wavesSmall );
         float sunSpot = WaterGlintLobe( dot( smallReflect, -AC_LightPos.xyz ), 500.0f, smallVariance ) * 0.5f
             * sunVisibility * ( 1.0f - glintBlock ) * shore.x;
-        sunGlint = WaterSunGlintColor() * sunSpot;
+        sunGlint = WaterSunGlintColor() * sunSpot * px.light;
     }
 
     float3 color;
@@ -894,7 +895,7 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
     {
         // Water body; sky behind the surface (depth 0) has no floor to absorb against
         if ( refractedValid > 0.5f && cameraBelow < 0.5f )
-            scene = ApplyWaterVolume( scene, column, WaterScatterGround( px.worldPos, WATER_VOLUME_SCATTER ) );
+            scene = ApplyWaterVolume( scene, column, WaterScatterGround( px.worldPos, WATER_VOLUME_SCATTER * px.light ) );
 
         float3 litDiffuse = WaterScatterGround( px.worldPos, diffuse );
         scene = lerp( scene, litDiffuse, 0.73f * max( kPow4( kPow2( legacyFresnel ) ), 0.5f ) );
@@ -989,11 +990,11 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
     }
 
     [branch] if ( fr.moonGlint > 0.0f )   // frame-uniform: 0 by day
-        color += WaterMoonGlint( viewDirection, wavesSmall, wavesFres, fr.moonDir, smallVariance ) * fr.moonGlint * shore.x * flatness * topSide;
+        color += WaterMoonGlint( viewDirection, wavesSmall, wavesFres, fr.moonDir, smallVariance ) * px.light * fr.moonGlint * shore.x * flatness * topSide;
 
     // The foam layer worked out above goes over the finished color
     [branch] if ( foamLayer.active > 0.5f )
-        color = WaterApplyFoam( foamLayer, WaterFoamColor( px.worldPos, sceneClean, night, sunVisibility, rain, fr.moonGlint ), color );
+        color = WaterApplyFoam( foamLayer, WaterFoamColor( px.worldPos, sceneClean, night, sunVisibility, rain, fr.moonGlint ) * px.light, color );
 
     return max( color, 0.0f );
 }

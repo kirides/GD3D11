@@ -42,9 +42,7 @@ struct VS_OUTPUT
 //--------------------------------------------------------------------------------------
 // Vertex Shader
 //--------------------------------------------------------------------------------------
-#if SHD_WATERANI
 #include <include/WaterVertexWaves.hlsl>
-#endif
 
 VS_OUTPUT VSMain( VS_INPUT Input )
 {
@@ -62,7 +60,7 @@ VS_OUTPUT VSMain( VS_INPUT Input )
 	//Output.vPosition = float4(Input.vPosition, 1);
 	Output.vPosition = mul( float4(positionWorld,1), frame.M_ViewProj);
 	Output.vTexcoord = Input.vTex1 + texAniMap;
-	Output.vDiffuse  = Input.vDiffuse;
+	Output.vDiffuse  = float4( WaterVertexLight( Input.vDiffuse ), 1.0f );
     Output.vNormalWS = DecodeOctNormal( Input.vNormalOct );
 	Output.vWorldPosition = positionWorld;
 	Output.vOceanXZ = Input.vPosition.xz;

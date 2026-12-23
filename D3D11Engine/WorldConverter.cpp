@@ -1333,6 +1333,29 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
         }
     }
 
+    // Water of an indoor world gets the light it was compiled with, unless there is none (see CaptureWorldVertices)
+    size_t litVertices = 0, numVertices = 0;
+    for ( unsigned int i = 0; indoorLocation && i < numPolygons; i++ ) {
+        XMFLOAT3 light;
+        const int count = polys[i]->GetNumPolyVertices();
+        numVertices += count;
+        if ( count > 0 && CompiledLightmaps::Sample( polys[i], polys[i]->getVertices()[0]->Position, light ) ) {
+            litVertices += count;
+            continue;
+        }
+        for ( int v = 0; v < count; v++ ) {
+            const DWORD rgb = polys[i]->getFeatures()[v]->lightStatic & 0x00FFFFFFu;
+            if ( rgb != 0 && rgb != 0x00FFFFFFu ) ++litVertices;
+        }
+    }
+    const bool waterLit = litVertices > 0 && litVertices * 10 >= numVertices;
+    auto waterLight = [waterLit]( zCPolygon* p, int v ) -> DWORD {
+        XMFLOAT3 l;
+        if ( !waterLit ) return 0x00FFFFFFu;
+        if ( !CompiledLightmaps::Sample( p, p->getVertices()[v]->Position, l ) ) return p->getFeatures()[v]->lightStatic & 0x00FFFFFFu;
+        return static_cast<DWORD>( l.x * 255.0f + 0.5f ) << 16 | static_cast<DWORD>( l.y * 255.0f + 0.5f ) << 8 | static_cast<DWORD>( l.z * 255.0f + 0.5f );
+    };
+
     // Exact duplicate triangles z-fight, and the GPU world's draw order changes every frame: the first poly keeps them.
     // 64-bit hash of the position bits, rotated, winding kept (a two-sided poly's back face is not a duplicate).
     auto triHash = [&makeKey]( const XMFLOAT3& a, const XMFLOAT3& b, const XMFLOAT3& c ) {
@@ -1467,6 +1490,12 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
             && ( alphaFunc <= zMAT_ALPHA_FUNC_NONE || alphaFunc == zMAT_ALPHA_FUNC_TEST )
             && !( alphaFunc == zMAT_ALPHA_FUNC_MAT_DEFAULT && zColor( mat->GetColor() ).bgra.alpha < 255 );
 
+        // Waterfall foam is drawn blended, not by the water shader (the material flags follow below)
+        bool waterFoam = matGroup == zMAT_GROUP_WATER && !mat->HasAlphaTest() && checkWaterFallCached( key.Texture );
+#ifndef BUILD_GOTHIC_1_08k
+        waterFoam = waterFoam && key.Texture && findStringIC( key.Texture->GetNameView(), "HITSURFACE" );
+#endif
+
         // Extract poly vertices
         polyVertices.clear();
         polyVertices.reserve( poly->GetNumPolyVertices() );
@@ -1514,7 +1543,9 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
 
                 // Wave bytes come from the first waving water poly at this position, so shared edges move together
                 const auto waveIt = waveByPos.find( makeKey( vertex->Position ) );
-                if ( waveIt != waveByPos.end() ) {
+                if ( waterFoam ) {
+                    t.Color = 0xFF000000u | waterLight( poly, v );
+                } else if ( waveIt != waveByPos.end() && reinterpret_cast<const BYTE*>(&waveIt->second)[2] != 0 ) {
                     reinterpret_cast<BYTE*>(&t.Color)[2] = reinterpret_cast<const BYTE*>(&waveIt->second)[2];
                     reinterpret_cast<BYTE*>(&t.Color)[3] = reinterpret_cast<const BYTE*>(&waveIt->second)[3];
                     if ( !mat->HasAlphaTest() ) {
@@ -1522,8 +1553,10 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
                         reinterpret_cast<BYTE*>(&t.Color)[1] = reinterpret_cast<const BYTE*>(&waveIt->second)[1];
                     }
                 } else {
-                    reinterpret_cast<BYTE*>(&t.Color)[2] = 0;
-                    reinterpret_cast<BYTE*>(&t.Color)[3] = 0;
+                    // Without waves .xy is the light as R5G6B5 (WaterVertexLight in WaterVertexWaves.hlsl)
+                    const DWORD l = waterLight( poly, v );
+                    t.Color &= 0x0000FFFFu;
+                    if ( !mat->HasAlphaTest() ) t.Color = ( l >> 8 & 0xF800u ) | ( l >> 5 & 0x07E0u ) | ( l >> 3 & 0x001Fu );
                 }
             } else {
                 const DWORD rgb = ignoreSun ? kIgnoreSunVertexRgb : ( t.Color & 0x00FFFFFFu );

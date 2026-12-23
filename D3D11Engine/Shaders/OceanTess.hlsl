@@ -113,7 +113,7 @@ DS_OUTPUT DSMain( PatchTess t, float3 bary : SV_DomainLocation, const OutputPatc
 		pos.y += WaterSurfAt( WaterShoreFromField( field ), o.vOceanXZ, oc.Params.w, oc.Direction.z, true, oc.Direction.y ).swellHeight;
 	o.vPosition = mul( float4( pos, 1.0f ), oc.ViewProj );
 	o.vTexcoord = p[0].uv * bary.x + p[1].uv * bary.y + p[2].uv * bary.z;
-	o.vDiffuse = p[0].col * bary.x + p[1].col * bary.y + p[2].col * bary.z;
+	o.vDiffuse = 1.0f;   // PS_Water's light
 	o.vNormalWS = normalize( p[0].wnrm * bary.x + p[1].wnrm * bary.y + p[2].wnrm * bary.z );
 	o.vWorldPosition = pos;
 	o.vTexcoord2.x = mul( float4( pos, 1.0f ), oc.View ).z;

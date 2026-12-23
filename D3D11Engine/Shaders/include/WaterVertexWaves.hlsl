@@ -3,6 +3,7 @@
 // Vertex waves for water materials with a wave mode, shared by VS_ExWater (SHD_WATERANI) and the D3D12 Water.hlsl
 // VS; every other waving material goes through ZenGinMaterialWaveOffset (MaterialFx). WorldConverter packs the material's wave parameters into the vertex color as UNORM bytes: .z = max amplitude
 // / 5, .w = speed * 10 (zero without waves), .xy = grid size in bits 0-14 plus a wall-mode flag in bit 15.
+// Without waves .xy is the light instead, see WaterVertexLight.
 //
 // Only the position moves. The shading normal still comes from the distortion texture, so the geometric
 // normal stays flat like D3D11's.
@@ -122,6 +123,14 @@ float3 ZenGinWaveOffset( float3 positionWorld, float4 vertexColor, float totalTi
     // zTFFT_SLOW/NORMAL/FAST run at 0.2/0.5/2.0, half the packed 0.4/1/4 speed
     const float timeScale = vertexColor.w * 25.5f * 0.5f;
     return ZenGinMaterialWaveOffset( positionWorld, float4( amplitude, gridSize, timeScale, ( packed & 0x8000u ) != 0 ? 1.0f : 0.0f ), totalTimeMs );
+}
+
+// The light an indoor world was compiled with (display space), white anywhere else and on waving water
+float3 WaterVertexLight( float4 vertexColor )
+{
+    if ( vertexColor.z > 0.0f ) return float3( 1.0f, 1.0f, 1.0f );
+    const uint packed = uint( vertexColor.x * 255.0f + 0.5f ) | ( uint( vertexColor.y * 255.0f + 0.5f ) << 8 );
+    return float3( packed >> 11, ( packed >> 5 ) & 63u, packed & 31u ) / float3( 31.0f, 63.0f, 31.0f );
 }
 
 // World-space offset of a water vertex; zero for water without a wave mode
