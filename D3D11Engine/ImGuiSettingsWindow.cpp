@@ -378,10 +378,17 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
     // Slider over the power-of-two steps; stored as the max anisotropy itself (1 = off).
     static constexpr const char* anisoLabels[] = { "Off (trilinear)", "2x", "4x", "8x", "16x" };
     int anisoStep = std::clamp( std::bit_width( static_cast<unsigned>( std::max( 1, settings.AnisotropicFiltering ) ) ) - 1, 0, 4 );
+    ImGui::BeginGroup();
     if ( SliderIntRow( "Anisotropic Filtering", "##AnisotropicFiltering", &anisoStep, 0, 4, anisoLabels[anisoStep],
         "Sharpens textures seen at grazing angles (ground, walls). Lower values save texture\n"
         "bandwidth, which helps integrated GPUs most." ) ) {
         settings.AnisotropicFiltering = 1 << std::clamp( anisoStep, 0, 4 );
+    }
+    ImGui::EndGroup();
+    if ( RowHovered() ) {
+        const int step = std::clamp( anisoStep, 0, 4 );
+        ImPreview::Hint( "AnisotropicFiltering_" + std::to_string( 1 << step ),
+            std::string( "Anisotropic Filtering: " ) + anisoLabels[step] );
     }
 
     constexpr ListItem<int> normalMapModes[] = {
@@ -400,7 +407,7 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
     CheckRow( "Environment Mapping", &settings.EnvMapping,
         "The reflective overlay Gothic draws on metal, ice and other materials flagged\n"
         "environmentalMapping, and on metal and glass items lying in the world.\n"
-        "Metal Reflections picks what it shows." );
+        "Metal Reflections picks what it shows.", "EnvMapping" );
     ImGui::BeginDisabled( !settings.EnvMapping );
     SliderFloatRow( "Environment Map Strength", "##EnvMappingStrength", &settings.EnvMappingStrength, 0.0f, 2.0f );
     {
@@ -467,11 +474,11 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
 
         if ( Engine::GraphicsEngine->GetDeviceCapabilities().RayQuery ) {
             constexpr ListItem<GothicRendererSettings::E_RayTracedShadows> rtSun[] = {
-                { "Off", GothicRendererSettings::RT_SHADOWS_OFF, "Shadow maps only." },
-                { "Hard", GothicRendererSettings::RT_SHADOWS_HARD, "One ray per pixel. Sharp shadow edges." },
-                { "Smooth", GothicRendererSettings::RT_SHADOWS_SMOOTH, "One ray per pixel, edges blurred by the distance to the caster: sharp where it touches, softer further out. No grain." },
-                { "Soft", GothicRendererSettings::RT_SHADOWS_SOFT, "Two rays per pixel with soft edges. Grainy without TAA or FSR." },
-                { "Ultra", GothicRendererSettings::RT_SHADOWS_ULTRA, "Four rays per pixel with soft edges. Expensive." },
+                { "Off", GothicRendererSettings::RT_SHADOWS_OFF, "Shadow maps only.", "RayTracedSunShadows_Off" },
+                { "Hard", GothicRendererSettings::RT_SHADOWS_HARD, "One ray per pixel. Sharp shadow edges.", "RayTracedSunShadows_Hard" },
+                { "Smooth", GothicRendererSettings::RT_SHADOWS_SMOOTH, "One ray per pixel, edges blurred by the distance to the caster: sharp where it touches, softer further out. No grain.", "RayTracedSunShadows_Smooth" },
+                { "Soft", GothicRendererSettings::RT_SHADOWS_SOFT, "Two rays per pixel with soft edges. Grainy without TAA or FSR.", "RayTracedSunShadows_Soft" },
+                { "Ultra", GothicRendererSettings::RT_SHADOWS_ULTRA, "Four rays per pixel with soft edges. Expensive.", "RayTracedSunShadows_Ultra" },
             };
             ComboRow( "Ray-Traced Sun Shadows", "##RayTracedSunShadows", rtSun, &settings.RayTracedSunShadows,
                 "Traces the sun and moon shadows of nearby surfaces against the world, objects and characters,\n"
@@ -519,11 +526,11 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
 
         if ( Engine::GraphicsEngine->GetDeviceCapabilities().RayQuery ) {
             constexpr ListItem<GothicRendererSettings::E_RayTracedShadows> rtPoint[] = {
-                { "Off", GothicRendererSettings::RT_SHADOWS_OFF, "Shadow cubes." },
-                { "Hard", GothicRendererSettings::RT_SHADOWS_HARD, "One ray per light and pixel. Sharp shadow edges." },
-                { "Smooth", GothicRendererSettings::RT_SHADOWS_SMOOTH, "One ray per light and pixel, edges blurred by the distance to the caster: sharp where it touches, softer further out. No grain." },
-                { "Soft", GothicRendererSettings::RT_SHADOWS_SOFT, "Two rays per light and pixel with soft edges. Grainy without TAA or FSR." },
-                { "Ultra", GothicRendererSettings::RT_SHADOWS_ULTRA, "Four rays per light and pixel with soft edges. Expensive." },
+                { "Off", GothicRendererSettings::RT_SHADOWS_OFF, "Shadow cubes.", "RayTracedPointShadows_Off" },
+                { "Hard", GothicRendererSettings::RT_SHADOWS_HARD, "One ray per light and pixel. Sharp shadow edges.", "RayTracedPointShadows_Hard" },
+                { "Smooth", GothicRendererSettings::RT_SHADOWS_SMOOTH, "One ray per light and pixel, edges blurred by the distance to the caster: sharp where it touches, softer further out. No grain.", "RayTracedPointShadows_Smooth" },
+                { "Soft", GothicRendererSettings::RT_SHADOWS_SOFT, "Two rays per light and pixel with soft edges. Grainy without TAA or FSR.", "RayTracedPointShadows_Soft" },
+                { "Ultra", GothicRendererSettings::RT_SHADOWS_ULTRA, "Four rays per light and pixel with soft edges. Expensive.", "RayTracedPointShadows_Ultra" },
             };
             ImGui::BeginDisabled( settings.EnablePointlightShadows == GothicRendererSettings::PLS_DISABLED );
             ComboRow( "Ray-Traced Point Light Shadows", "##RayTracedPointShadows", rtPoint, &settings.RayTracedPointShadows,
@@ -536,7 +543,7 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
                 && settings.RayTracedPointShadows == GothicRendererSettings::RT_SHADOWS_OFF );
             CheckRow( "Ray-Traced Contact Shadows", &settings.RayTracedContactShadows,
                 "Adds short shadows from what is on screen next to the ray-traced ones: grass, and anything\n"
-                "swaying in the wind. Only covers the first metre or two from the caster." );
+                "swaying in the wind. Only covers the first metre or two from the caster.", "RayTracedContactShadows" );
             ImGui::EndDisabled();
         }
 
@@ -621,7 +628,7 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
         auto& ssgi = settings.SsgiSettings;
         CheckRow( "Screen-Space GI", &ssgi.Enabled,
             "Light bounces off lit surfaces onto their surroundings: sunlit ground brightens nearby walls,\n"
-            "torches tint the cave around them. Only what is on screen can bounce light." );
+            "torches tint the cave around them. Only what is on screen can bounce light.", "SSGI" );
         ImGui::BeginDisabled( !ssgi.Enabled );
         constexpr ListItem<int> ssgiQuality[] = {
             { "Low", 0, "One ray per pixel. Noisier while moving." },
@@ -635,7 +642,7 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
             auto& ddgi = settings.DdgiSettings;
             CheckRow( "Ray-Traced GI (DDGI)", &ddgi.Enabled,
                 "A grid of light probes around the camera, ray traced every frame. Replaces the flat\n"
-                "ambient light with bounced sun, sky and torch light, including what is off screen." );
+                "ambient light with bounced sun, sky and torch light, including what is off screen.", "DDGI" );
             ImGui::BeginDisabled( !ddgi.Enabled );
             constexpr ListItem<int> ddgiQuality[] = {
                 { "Low", 0, "24x8x24 probes, 32 rays each." },
@@ -677,7 +684,7 @@ void RenderGraphicsTab( GothicRendererSettings& settings, ShaderCategory& shader
         CheckRow( "Combine With Screen Space", &settings.WaterRayTracingScreenSpace,
             "Reflected objects the camera also sees take their color from the finished image, torch light\n"
             "included. Off shades every hit by ray tracing alone: no seams where hits leave the screen,\n"
-            "but point lights don't show in reflections. Has no effect on Low." );
+            "but point lights don't show in reflections. Has no effect on Low.", "WaterRayTracingScreenSpace" );
         ImGui::EndDisabled();
     }
 
@@ -783,19 +790,20 @@ void RenderEffectsTab( GothicRendererSettings& settings, ShaderCategory& shaders
     ImGui::EndDisabled();
 
     CheckRow( "Rain Falls as Snow", &settings.RainAsSnow,
-        "Gothic's rain is drawn as snow (falling flakes, no wet ground). The only way to get snow in Gothic 1." );
+        "Gothic's rain is drawn as snow (falling flakes, no wet ground). The only way to get snow in Gothic 1.", "RainAsSnow" );
     CheckRow( "Ground Snow", &settings.GroundSnow,
-        "While it snows, snow settles on open ground over a few minutes (not under roofs, in caves or under trees) and melts some minutes after it stops." );
+        "While it snows, snow settles on open ground over a few minutes (not under roofs, in caves or under trees) and melts some minutes after it stops.", "GroundSnow" );
     ImGui::BeginDisabled( !settings.GroundSnow );
     CheckRow( "Footprints", &settings.SnowFootprints,
-        "Characters within ~25 m leave footprints in the settled snow; they fill in while it snows and fade as it melts." );
+        "Characters within ~25 m leave footprints in the settled snow; they fill in while it snows and fade as it melts.", "SnowFootprints" );
     // D3D11: feature level 11 and the deferred renderer (D3D11SnowShell)
     if ( IsD3D12() || !FeatureLevel10Compatibility ) {
         const bool forwardPlus = !IsD3D12() && settings.RendererMode == GothicRendererSettings::RM_ForwardPlus;
         CheckRow( "Snow as Geometry", &settings.SnowGeometry, forwardPlus
             ? "Within ~40 m the settled snow is a real layer over the ground that characters wade through. Costs some GPU time.\n\n"
               "D3D11: only with the Deferred renderer."
-            : "Within ~40 m the settled snow is a real layer over the ground that characters wade through. Costs some GPU time." );
+            : "Within ~40 m the settled snow is a real layer over the ground that characters wade through. Costs some GPU time.",
+            "SnowGeometry" );
         ImGui::BeginDisabled( !settings.SnowGeometry );
         SliderFloatRow( "Snow Layer Depth", "##SnowGeometryDepth", &settings.SnowGeometryDepth, 0.0f, 150.0f, "%.0f cm",
             "How thick full snow is as geometry." );
@@ -807,7 +815,7 @@ void RenderEffectsTab( GothicRendererSettings& settings, ShaderCategory& shaders
 #endif
     ImGui::EndDisabled();
     CheckRow( "Snow on Characters", &settings.ActorSnow,
-        "Characters gather snow while outdoors in snowfall and get wet in the rain; it melts and dries slowly." );
+        "Characters gather snow while outdoors in snowfall and get wet in the rain; it melts and dries slowly.", "ActorSnow" );
 
     constexpr ListItem<GothicRendererSettings::E_WaterWaves> waterWaves[] = {
         { "Off", GothicRendererSettings::WATER_WAVES_OFF, "Flat water surfaces, and no other material waves either." },

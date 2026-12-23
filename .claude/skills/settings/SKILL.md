@@ -129,8 +129,8 @@ DistanceRow( ... );   // edits meters, stores Gothic units (x100)
 - Options come from `ListItem<T>` arrays ([ImGuiWidgets.h](../../../D3D11Engine/ImGuiWidgets.h)):
   `{ label, value, tooltip, previewName }`.
 - **Preview images are free for enum-valued settings** — `ImPreview::NameOf` derives
-  `<EnumType>_<Member>`, so dropping `System\GD3D11\Previews\E_WaterSSRQuality_WATER_SSR_HIGH.jpg`
-  next to the mod is all it takes ([ImGuiPreviewImages.h](../../../D3D11Engine/ImGuiPreviewImages.h)).
+  `<EnumType>_<Member>`, so a scene in `tools/preview_shots.json` that takes `E_WaterSSRQuality_WATER_SSR_HIGH`
+  is all it takes ([ImGuiPreviewImages.h](../../../D3D11Engine/ImGuiPreviewImages.h)).
   Checkboxes use a `<name>_On` / `<name>_Off` pair.
 - **Shader reloads: OR into the `shadersToReload` parameter**, don't call `ReloadShaders` inline —
   `RenderWindow` issues one reload after the tabs. Use `ReloadD3D11Shaders( cat )` when only the

@@ -8,10 +8,10 @@
 /** Optional "this is what the setting does" images for the settings windows.
 
     Nothing is reserved in the settings layout: a row that is being pointed at hints its image, and a
-    single panel pinned beside the window shows it. Adding one is a file drop, not a code change -
-    the lookup name of an enum-valued setting is derived from its enum member (see NameOf), so
-    putting System\GD3D11\Previews\<EnumType>_<Member>.jpg next to the mod makes it appear, and a
-    name with no matching file simply keeps the panel hidden. */
+    single panel pinned beside the window shows it. All images are in one texture,
+    System\GD3D11\Previews\previews.dds; tools/preview_sheet.py makes it and ImGuiPreviewSheet.h, which
+    says where each image is. The lookup name of an enum-valued setting is derived from its enum member
+    (see NameOf), and a name with no image simply keeps the panel hidden. */
 namespace ImPreview {
     /** Previews are fit into this box, keeping their aspect ratio. */
     inline constexpr float MaxWidth = 256.0f;
@@ -30,15 +30,14 @@ namespace ImPreview {
     std::string NameOfToggle( std::string_view name, bool value );
 
     /** Records what the mouse is pointing at. The last hint of a frame is what the panel shows, so
-        callers can hint freely - only one image is ever loaded or drawn. Names carry no extension;
-        .jpg and .png are tried in that order. */
+        callers can hint freely - only one image is ever drawn. */
     void Hint( std::string_view name, std::string_view caption = {} );
 
     /** Draws the pinned panel for whatever was hinted, beside the window spanning anchorMin/anchorMax
         (it flips to the other side when there is no room). Call once per frame, after that window's
-        End(). Draws nothing while nothing is hinted or the hinted image isn't shipped. */
+        End(). Draws nothing while nothing is hinted or there is no such image. */
     void DrawPinned( const ImVec2& anchorMin, const ImVec2& anchorMax );
 
-    /** Drops every cached texture. Must run while the graphics engine is still alive. */
+    /** Frees the texture; the next image shown loads it again. Must run while the graphics engine is still alive. */
     void Reset();
 }

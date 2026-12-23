@@ -1,0 +1,1132 @@
+{
+  "base": {
+    "Display.Width": 1600,
+    "Display.Height": 900,
+    "Display.StretchWindow": 0,
+    "General.ChangeToMode": 0,
+    "General.DynamicWeather": 0,
+    "General.Exposure": 1.4,
+    "Display.HeightMapShading": 0
+  },
+  "scenes": {
+    "sun_shadows": {
+      "time": "08:00",
+      "at": "NW_CITY_HABOUR_POOR_AREA_01",
+      "camera": [
+        250,
+        300,
+        -3950,
+        310,
+        40
+      ],
+      "crop": [
+        440,
+        110,
+        600,
+        600
+      ],
+      "set": {
+        "General.Exposure": 1.8
+      },
+      "images": {
+        "Shadows_Off": {
+          "Shadows.EnableShadows": 0
+        },
+        "Shadows_On": {},
+        "ShadowQuality_VeryLow": {
+          "Shadows.ShadowQuality": 1,
+          "Shadows.NumShadowCascades": 2,
+          "Shadows.ShadowMapSize": 512,
+          "Shadows.ShadowSoftness": 2,
+          "Shadows.ShadowFilterMode": 1
+        },
+        "ShadowQuality_Low": {
+          "Shadows.ShadowQuality": 2,
+          "Shadows.NumShadowCascades": 2,
+          "Shadows.ShadowMapSize": 1024,
+          "Shadows.ShadowSoftness": 2,
+          "Shadows.ShadowFilterMode": 1
+        },
+        "ShadowQuality_Medium": {
+          "Shadows.ShadowQuality": 3,
+          "Shadows.NumShadowCascades": 3,
+          "Shadows.ShadowMapSize": 2048,
+          "Shadows.ShadowSoftness": 2,
+          "Shadows.ShadowFilterMode": 1
+        },
+        "ShadowQuality_High": {
+          "Shadows.ShadowQuality": 4,
+          "Shadows.NumShadowCascades": 3,
+          "Shadows.ShadowMapSize": 4096,
+          "Shadows.ShadowSoftness": 2,
+          "Shadows.ShadowFilterMode": 1
+        },
+        "ShadowQuality_VeryHigh": {
+          "Shadows.ShadowQuality": 5,
+          "Shadows.NumShadowCascades": 4,
+          "Shadows.ShadowMapSize": 4096,
+          "Shadows.ShadowSoftness": 1,
+          "Shadows.ShadowFilterMode": 2
+        },
+        "RayTracedSunShadows_Off": {
+          "Shadows.RayTracedSunShadows": 0
+        },
+        "RayTracedSunShadows_Hard": {
+          "Shadows.RayTracedSunShadows": 1
+        },
+        "RayTracedSunShadows_Smooth": {
+          "Shadows.RayTracedSunShadows": 3
+        },
+        "RayTracedSunShadows_Soft": {
+          "Shadows.RayTracedSunShadows": 2
+        },
+        "RayTracedSunShadows_Ultra": {
+          "Shadows.RayTracedSunShadows": 4
+        }
+      }
+    },
+    "shadow_filter": {
+      "time": "08:00",
+      "at": "NW_CITY_HABOUR_POOR_AREA_01",
+      "camera": [
+        250,
+        300,
+        -3950,
+        310,
+        40
+      ],
+      "crop": [
+        640,
+        330,
+        256,
+        256
+      ],
+      "reload": true,
+      "set": {
+        "General.Exposure": 1.8
+      },
+      "images": {
+        "E_ShadowFilterMode_SHADOW_FILTER_DISABLED": {
+          "Shadows.ShadowFilterMode": 0
+        },
+        "E_ShadowFilterMode_SHADOW_FILTER_SIMPLE": {
+          "Shadows.ShadowFilterMode": 1
+        },
+        "E_ShadowFilterMode_SHADOW_FILTER_PCSS": {
+          "Shadows.ShadowFilterMode": 2
+        }
+      }
+    },
+    "contact_shadows": {
+      "time": "09:00",
+      "at": "NW_BIGFARM_HOUSE_OUT_02",
+      "camera": [
+        74723,
+        3673,
+        -11229,
+        270,
+        24
+      ],
+      "crop": [
+        850,
+        440,
+        440,
+        440
+      ],
+      "set": {
+        "General.Exposure": 1.8,
+        "Shadows.RayTracedSunShadows": 3
+      },
+      "images": {
+        "RayTracedContactShadows_Off": {
+          "Shadows.RayTracedContactShadows": 0
+        },
+        "RayTracedContactShadows_On": {
+          "Shadows.RayTracedContactShadows": 1
+        }
+      }
+    },
+    "water_ssr": {
+      "time": "12:00",
+      "at": "NW_FARM3_MOUNTAINLAKE_05",
+      "set": {
+        "Display.WaterSimulation": 0,
+        "General.Exposure": 1.8
+      },
+      "camera": [
+        41000,
+        2990,
+        -25000,
+        100,
+        6
+      ],
+      "crop": [
+        440,
+        330,
+        560,
+        560
+      ],
+      "images": {
+        "E_WaterSSRQuality_WATER_SSR_DISABLED": {
+          "Display.WaterSSRQuality": 0
+        },
+        "E_WaterSSRQuality_WATER_SSR_LOW": {
+          "Display.WaterSSRQuality": 1
+        },
+        "E_WaterSSRQuality_WATER_SSR_MEDIUM": {
+          "Display.WaterSSRQuality": 2
+        },
+        "E_WaterSSRQuality_WATER_SSR_HIGH": {
+          "Display.WaterSSRQuality": 3
+        },
+        "E_WaterSSRQuality_WATER_SSR_ULTRA": {
+          "Display.WaterSSRQuality": 4
+        },
+        "E_WaterReflectionMode_WATER_REFLECTION_GEOMETRY": {
+          "Display.WaterReflectionMode": 0
+        },
+        "E_WaterReflectionMode_WATER_REFLECTION_GEOMETRY_SKY": {
+          "Display.WaterReflectionMode": 1
+        }
+      }
+    },
+    "water_rt": {
+      "time": "12:00",
+      "at": "NW_FARM3_MOUNTAINLAKE_05",
+      "set": {
+        "Display.WaterSimulation": 0,
+        "General.Exposure": 1.8
+      },
+      "camera": [
+        40950,
+        2975,
+        -24950,
+        110,
+        16
+      ],
+      "crop": [
+        180,
+        40,
+        860,
+        860
+      ],
+      "images": {
+        "E_WaterRayTracing_WATER_RT_OFF": {
+          "Display.WaterRayTracing": 0
+        },
+        "E_WaterRayTracing_WATER_RT_LOW": {
+          "Display.WaterRayTracing": 1
+        },
+        "E_WaterRayTracing_WATER_RT_MEDIUM": {
+          "Display.WaterRayTracing": 2
+        },
+        "E_WaterRayTracing_WATER_RT_HIGH": {
+          "Display.WaterRayTracing": 3
+        },
+        "E_WaterRayTracing_WATER_RT_ULTRA": {
+          "Display.WaterRayTracing": 4
+        },
+        "WaterRayTracingScreenSpace_Off": {
+          "Display.WaterRayTracing": 3,
+          "Display.WaterRayTracingScreenSpace": 0
+        },
+        "WaterRayTracingScreenSpace_On": {
+          "Display.WaterRayTracing": 3,
+          "Display.WaterRayTracingScreenSpace": 1
+        }
+      }
+    },
+    "sea": {
+      "launch": {
+        "Display.WaterSimulation": 3
+      },
+      "time": "14:00",
+      "at": "NW_CITY_PIRATESCAMP_01",
+      "camera": [
+        -4000,
+        -250,
+        12500,
+        200,
+        10
+      ],
+      "set": {
+        "Display.WaterSimulation": 0,
+        "Display.WaterSeaState": 1.0,
+        "General.Exposure": 1.8
+      },
+      "crop": [
+        560,
+        240,
+        740,
+        660
+      ],
+      "images": {
+        "E_WaterWaves_WATER_WAVES_OFF": {
+          "Display.WaterWaves": 0
+        },
+        "E_WaterWaves_WATER_WAVES_ORIGINAL": {
+          "Display.WaterWaves": 1
+        },
+        "E_WaterWaves_WATER_WAVES_D3D11": {
+          "Display.WaterWaves": 2
+        },
+        "E_WaterSimulation_WATER_SIM_OFF": {
+          "Display.WaterSimulation": 0
+        },
+        "E_WaterSimulation_WATER_SIM_LOW": {
+          "Display.WaterSimulation": 1
+        },
+        "E_WaterSimulation_WATER_SIM_MEDIUM": {
+          "Display.WaterSimulation": 2
+        },
+        "E_WaterSimulation_WATER_SIM_HIGH": {
+          "Display.WaterSimulation": 3
+        },
+        "E_OceanColor_OCEAN_COLOR_NATURAL": {
+          "Display.OceanColor": 0
+        },
+        "E_OceanColor_OCEAN_COLOR_PER_WORLD": {
+          "Display.OceanColor": 1
+        },
+        "E_OceanColor_OCEAN_COLOR_TROPICAL": {
+          "Display.OceanColor": 2
+        }
+      }
+    },
+    "shore": {
+      "launch": {
+        "Display.WaterSimulation": 3
+      },
+      "time": "14:00",
+      "at": "NW_CITY_PIRATESCAMP_01",
+      "camera": [
+        -4000,
+        -250,
+        12500,
+        200,
+        10
+      ],
+      "set": {
+        "Display.WaterSimulation": 0,
+        "Display.WaterSeaState": 1.0,
+        "General.Exposure": 1.8
+      },
+      "crop": [
+        620,
+        480,
+        420,
+        420
+      ],
+      "images": {
+        "E_WaterShoreFoam_WATER_FOAM_OFF": {
+          "Display.WaterShoreFoam": 0
+        },
+        "E_WaterShoreFoam_WATER_FOAM_OCEAN": {
+          "Display.WaterShoreFoam": 1
+        },
+        "E_WaterShoreFoam_WATER_FOAM_ALL": {
+          "Display.WaterShoreFoam": 2
+        },
+        "E_WaterShoreFoamStyle_WATER_FOAM_STYLE_SIMPLE": {
+          "Display.WaterShoreFoamStyle": 0
+        },
+        "E_WaterShoreFoamStyle_WATER_FOAM_STYLE_COAST": {
+          "Display.WaterShoreFoamStyle": 1
+        }
+      }
+    },
+    "edges": {
+      "time": "15:00",
+      "at": "NW_WAITFOR_SHIP_02",
+      "camera": [
+        -7600,
+        400,
+        -19500,
+        330,
+        -22
+      ],
+      "crop": [
+        702,
+        72,
+        128,
+        128
+      ],
+      "zoom": true,
+      "images": {
+        "E_AntiAliasingMode_AA_NONE": {
+          "General.AntiAliasing": 0
+        },
+        "E_AntiAliasingMode_AA_SMAA": {
+          "General.AntiAliasing": 1
+        },
+        "E_AntiAliasingMode_AA_TAA": {
+          "General.AntiAliasing": 2
+        },
+        "E_AntiAliasingMode_AA_FSR": {
+          "General.AntiAliasing": 3,
+          "Display.Upscaler": 3
+        },
+        "MSAA_Off": {
+          "General.AntiAliasing": 0,
+          "Display.MSAASamples": 1
+        },
+        "MSAA_2x": {
+          "General.AntiAliasing": 0,
+          "Display.MSAASamples": 2
+        },
+        "MSAA_4x": {
+          "General.AntiAliasing": 0,
+          "Display.MSAASamples": 4
+        },
+        "MSAA_8x": {
+          "General.AntiAliasing": 0,
+          "Display.MSAASamples": 8
+        }
+      }
+    },
+    "upscaling": {
+      "time": "15:00",
+      "at": "NW_WAITFOR_SHIP_02",
+      "camera": [
+        -7600,
+        400,
+        -19500,
+        330,
+        -22
+      ],
+      "crop": [
+        640,
+        60,
+        256,
+        256
+      ],
+      "zoom": true,
+      "set": {
+        "Display.ResolutionScale": 50
+      },
+      "images": {
+        "E_Upscaler_UPSCALER_DEFAULT": {
+          "Display.Upscaler": 0
+        },
+        "E_Upscaler_UPSCALER_FSR_1": {
+          "Display.Upscaler": 1
+        },
+        "E_Upscaler_UPSCALER_FSR_2": {
+          "Display.Upscaler": 2,
+          "General.AntiAliasing": 3
+        },
+        "E_Upscaler_UPSCALER_FSR_3": {
+          "Display.Upscaler": 3,
+          "General.AntiAliasing": 3
+        }
+      }
+    },
+    "god_rays": {
+      "time": "16:00",
+      "at": "NW_FARM3_PATH_01",
+      "camera": [
+        48274,
+        3150,
+        -18232,
+        250,
+        -15
+      ],
+      "crop": [
+        180,
+        60,
+        560,
+        760
+      ],
+      "images": {
+        "GodRays_Off": {
+          "General.EnableGodRays": 0
+        },
+        "GodRays_On": {
+          "General.EnableGodRays": 1
+        }
+      }
+    },
+    "lamps": {
+      "time": "23:00",
+      "at": "NW_CITY_MAINSTREET_01",
+      "camera": [
+        7972,
+        620,
+        -5630,
+        0,
+        8
+      ],
+      "crop": [
+        700,
+        160,
+        700,
+        640
+      ],
+      "set": {
+        "General.Exposure": 2.5
+      },
+      "images": {
+        "DynamicLighting_Off": {
+          "Shadows.EnableDynamicLighting": 0
+        },
+        "DynamicLighting_On": {}
+      }
+    },
+    "occlusion": {
+      "time": "12:00",
+      "at": "NW_LIGHTHOUSE_IN_01",
+      "camera": [
+        -1000,
+        2560,
+        16200,
+        150,
+        14
+      ],
+      "crop": [
+        960,
+        300,
+        600,
+        560
+      ],
+      "set": {
+        "General.Exposure": 3.5
+      },
+      "images": {
+        "AOMode_AO_NONE": {
+          "AO.Mode": 0
+        },
+        "AOMode_AO_SAO": {
+          "AO.Mode": 2
+        },
+        "AOMode_AO_ASSAO": {
+          "AO.Mode": 3
+        }
+      }
+    },
+    "occlusion_hbao": {
+      "api": "D3D11",
+      "time": "12:00",
+      "at": "NW_LIGHTHOUSE_IN_01",
+      "camera": [
+        -1000,
+        2560,
+        16200,
+        150,
+        14
+      ],
+      "crop": [
+        960,
+        300,
+        600,
+        560
+      ],
+      "set": {
+        "Display.Brightness": 4.0,
+        "Display.Gamma": 0.8
+      },
+      "images": {
+        "AOMode_AO_HBAO": {
+          "AO.Mode": 1
+        }
+      }
+    },
+    "textures": {
+      "time": "12:00",
+      "at": "NW_CITY_RICHTER",
+      "camera": [
+        16598,
+        1018,
+        -2883,
+        190,
+        10
+      ],
+      "crop": [
+        700,
+        120,
+        500,
+        560
+      ],
+      "set": {
+        "General.Exposure": 2.5
+      },
+      "images": {
+        "TextureQuality_VeryLow": {
+          "Display.TextureQuality": 128
+        },
+        "TextureQuality_Low": {
+          "Display.TextureQuality": 256
+        },
+        "TextureQuality_Medium": {
+          "Display.TextureQuality": 512
+        },
+        "TextureQuality_High": {
+          "Display.TextureQuality": 1024
+        }
+      }
+    },
+    "normal_maps": {
+      "time": "12:00",
+      "at": "NW_CITY_RICHTER",
+      "camera": [
+        16598,
+        1018,
+        -2883,
+        190,
+        10
+      ],
+      "crop": [
+        700,
+        120,
+        500,
+        560
+      ],
+      "set": {
+        "General.Exposure": 2.5
+      },
+      "reload": true,
+      "images": {
+        "NormalMapping_Disabled": {
+          "General.AllowNormalmaps": 0
+        },
+        "NormalMapping_OpenGL": {
+          "General.AllowNormalmaps": 1
+        },
+        "NormalMapping_DirectX": {
+          "General.AllowNormalmaps": 2
+        }
+      }
+    },
+    "grazing": {
+      "time": "12:00",
+      "at": "NW_CITY_MAINSTREET_02",
+      "camera": [
+        7972,
+        348,
+        -5480,
+        0,
+        6
+      ],
+      "crop": [
+        250,
+        440,
+        460,
+        340
+      ],
+      "images": {
+        "AnisotropicFiltering_1": {
+          "Display.AnisotropicFiltering": 1
+        },
+        "AnisotropicFiltering_2": {
+          "Display.AnisotropicFiltering": 2
+        },
+        "AnisotropicFiltering_4": {
+          "Display.AnisotropicFiltering": 4
+        },
+        "AnisotropicFiltering_8": {
+          "Display.AnisotropicFiltering": 8
+        },
+        "AnisotropicFiltering_16": {
+          "Display.AnisotropicFiltering": 16
+        }
+      }
+    },
+    "tone_mapping": {
+      "time": "16:30",
+      "at": "NW_CITY_PIRATESCAMP_01",
+      "camera": [
+        -3850,
+        -330,
+        12050,
+        170,
+        8
+      ],
+      "crop": [
+        560,
+        60,
+        700,
+        800
+      ],
+      "images": {
+        "E_HDRToneMap_ToneMap_Simple": {
+          "General.HDRToneMap": 4
+        },
+        "E_HDRToneMap_ToneMap_jafEq4": {
+          "General.HDRToneMap": 0
+        },
+        "E_HDRToneMap_Uncharted2Tonemap": {
+          "General.HDRToneMap": 1
+        },
+        "E_HDRToneMap_ACESFilmTonemap": {
+          "General.HDRToneMap": 2
+        },
+        "E_HDRToneMap_ACESFittedTonemap": {
+          "General.HDRToneMap": 5
+        },
+        "E_HDRToneMap_AgXTonemap": {
+          "General.HDRToneMap": 6
+        },
+        "E_HDRToneMap_PerceptualQuantizerTonemap": {
+          "General.HDRToneMap": 3
+        }
+      }
+    },
+    "sun_glow": {
+      "time": "16:00",
+      "at": "NW_FARM3_PATH_01",
+      "camera": [
+        48274,
+        3150,
+        -18232,
+        250,
+        -22
+      ],
+      "crop": [
+        60,
+        0,
+        900,
+        760
+      ],
+      "images": {
+        "Bloom_Off": {
+          "General.EnableBloom": 0
+        },
+        "Bloom_On": {
+          "General.EnableBloom": 1
+        }
+      }
+    },
+    "lamp_shadows": {
+      "time": "23:00",
+      "at": "NW_CITY_MAINSTREET_02",
+      "camera": [
+        7560,
+        470,
+        -5330,
+        8,
+        26
+      ],
+      "settle": 2,
+      "crop": [
+        500,
+        120,
+        700,
+        700
+      ],
+      "set": {
+        "General.Exposure": 2.5
+      },
+      "images": {
+        "EPointLightShadowMode_PLS_DISABLED": {
+          "Shadows.PointlightShadows": 0
+        },
+        "EPointLightShadowMode_PLS_STATIC_ONLY": {
+          "Shadows.PointlightShadows": 1
+        },
+        "EPointLightShadowMode_PLS_UPDATE_DYNAMIC": {
+          "Shadows.PointlightShadows": 2
+        },
+        "EPointLightShadowMode_PLS_FULL": {
+          "Shadows.PointlightShadows": 3
+        }
+      }
+    },
+    "lamp_edges": {
+      "time": "23:00",
+      "at": "NW_CITY_MAINSTREET_02",
+      "camera": [
+        7560,
+        470,
+        -5330,
+        8,
+        26
+      ],
+      "settle": 2,
+      "crop": [
+        830,
+        335,
+        128,
+        128
+      ],
+      "zoom": true,
+      "reload": true,
+      "set": {
+        "General.Exposure": 2.5
+      },
+      "images": {
+        "E_PointlightShadowQuality_PLSQ_LOW": {
+          "Shadows.PointlightShadowQuality": 0
+        },
+        "E_PointlightShadowQuality_PLSQ_MEDIUM": {
+          "Shadows.PointlightShadowQuality": 1
+        },
+        "E_PointlightShadowQuality_PLSQ_HIGH": {
+          "Shadows.PointlightShadowQuality": 2
+        }
+      }
+    },
+    "tavern": {
+      "time": "23:00",
+      "at": "NW_CITY_HABOUR_02",
+      "camera": [
+        1629,
+        -38,
+        -700,
+        20,
+        14
+      ],
+      "crop": [
+        720,
+        40,
+        640,
+        640
+      ],
+      "set": {
+        "General.Exposure": 2.5
+      },
+      "images": {
+        "RayTracedPointShadows_Off": {
+          "Shadows.RayTracedPointShadows": 0
+        },
+        "RayTracedPointShadows_Hard": {
+          "Shadows.RayTracedPointShadows": 1
+        },
+        "RayTracedPointShadows_Smooth": {
+          "Shadows.RayTracedPointShadows": 3
+        },
+        "RayTracedPointShadows_Soft": {
+          "Shadows.RayTracedPointShadows": 2
+        },
+        "RayTracedPointShadows_Ultra": {
+          "Shadows.RayTracedPointShadows": 4
+        }
+      }
+    },
+    "focus": {
+      "time": "15:00",
+      "at": "NW_WAITFOR_SHIP_02",
+      "camera": [
+        -7900,
+        -150,
+        -21400,
+        338,
+        2
+      ],
+      "crop": [
+        180,
+        150,
+        560,
+        750
+      ],
+      "images": {
+        "DepthOfField_Off": {
+          "General.EnableDoF": 0
+        },
+        "DepthOfField_On": {
+          "General.EnableDoF": 1,
+          "General.DoFFocusRange": 1500
+        }
+      }
+    },
+    "low_clouds": {
+      "time": "12:00",
+      "at": "NW_LIGHTHOUSE_IN_01",
+      "camera": [
+        -856,
+        3408,
+        16085,
+        170,
+        5
+      ],
+      "crop": [
+        400,
+        60,
+        700,
+        560
+      ],
+      "images": {
+        "LowClouds_Off": {
+          "General.EnableLowClouds": 0
+        },
+        "LowClouds_On": {
+          "General.EnableLowClouds": 1
+        }
+      }
+    },
+    "rain": {
+      "time": "23:00",
+      "at": "NW_CITY_MAINSTREET_01",
+      "before": "cmd:startrain 0.6;wait:4",
+      "camera": [
+        8032,
+        300,
+        -5410,
+        60,
+        4
+      ],
+      "set": {
+        "General.Exposure": 2.5
+      },
+      "crop": [
+        120,
+        60,
+        800,
+        800
+      ],
+      "images": {
+        "Rain_On|RainEffects_On": {},
+        "RainEffects_Off": {
+          "Display.RainEffects": 0
+        },
+        "Rain_Off": {
+          "Display.Rain": 0,
+          "step": 25000
+        }
+      }
+    },
+    "wet_reflections": {
+      "time": "23:00",
+      "at": "NW_CITY_MAINSTREET_01",
+      "before": "cmd:startrain 0.6;wait:4",
+      "camera": [
+        8032,
+        300,
+        -5410,
+        60,
+        4
+      ],
+      "set": {
+        "General.Exposure": 2.5
+      },
+      "crop": [
+        560,
+        390,
+        400,
+        400
+      ],
+      "images": {
+        "OpaqueSSR_Disabled": {
+          "Display.OpaqueSSRQuality": 0
+        },
+        "OpaqueSSR_Low": {
+          "Display.OpaqueSSRQuality": 1
+        },
+        "OpaqueSSR_Medium": {
+          "Display.OpaqueSSRQuality": 2
+        },
+        "OpaqueSSR_High": {
+          "Display.OpaqueSSRQuality": 3
+        },
+        "OpaqueSSR_Ultra": {
+          "Display.OpaqueSSRQuality": 4
+        }
+      }
+    },
+    "snow": {
+      "walk": true,
+      "time": "15:00",
+      "at": "NW_FARM1_OUT_01",
+      "before": "cmd:startrain 0.4;park:off;cmd:clock step 40000 100;waitfor:clock=held,30;cmd:clock run;hold:w:1.6;wait:0.6",
+      "settle": 0.5,
+      "camera": [
+        13779,
+        1942,
+        -15840,
+        0,
+        28
+      ],
+      "crop": [
+        640,
+        150,
+        680,
+        680
+      ],
+      "set": {
+        "Display.RainAsSnow": 1,
+        "Display.GroundSnow": 1,
+        "Display.GroundSnowDebugCover": 1,
+        "Display.SnowFootprints": 1,
+        "Display.ActorSnow": 1,
+        "Display.SnowGeometry": 1
+      },
+      "images": {
+        "SnowFootprints_On|SnowGeometry_On|GroundSnow_On|RainAsSnow_On": {},
+        "SnowGeometry_Off": {
+          "Display.SnowGeometry": 0
+        },
+        "SnowFootprints_Off": {
+          "Display.SnowFootprints": 0
+        },
+        "GroundSnow_Off": {
+          "Display.GroundSnow": 0
+        },
+        "RainAsSnow_Off": {
+          "Display.RainAsSnow": 0,
+          "Display.GroundSnow": 0
+        }
+      }
+    },
+    "snow_hero": {
+      "time": "15:00",
+      "at": "NW_FARM1_OUT_01",
+      "before": "cmd:startrain 0.3;cmd:clock step 150000 100;waitfor:clock=held,60;cmd:clock run",
+      "settle": 0.5,
+      "camera": [
+        14308,
+        1852,
+        -15195,
+        225,
+        22
+      ],
+      "crop": [
+        540,
+        240,
+        520,
+        620
+      ],
+      "set": {
+        "Display.RainAsSnow": 1,
+        "Display.GroundSnow": 1,
+        "Display.SnowFootprints": 1,
+        "Display.ActorSnow": 1,
+        "Display.SnowGeometry": 1,
+        "General.Exposure": 2.5
+      },
+      "images": {
+        "ActorSnow_On": {},
+        "ActorSnow_Off": {
+          "Display.ActorSnow": 0
+        }
+      }
+    },
+    "leaves": {
+      "time": "16:00",
+      "at": "NW_FARM3_PATH_01",
+      "camera": [
+        48274,
+        3150,
+        -18232,
+        250,
+        -30
+      ],
+      "crop": [
+        480,
+        0,
+        640,
+        640
+      ],
+      "set": {
+        "General.Exposure": 2.5
+      },
+      "images": {
+        "BacklitVegetation_Off": {
+          "Display.BacklitVegetation": 0
+        },
+        "BacklitVegetation_On": {
+          "Display.BacklitVegetation": 1
+        }
+      }
+    },
+    "leaf_edges": {
+      "time": "16:00",
+      "at": "NW_FARM3_PATH_01",
+      "camera": [
+        48274,
+        3150,
+        -18232,
+        250,
+        -30
+      ],
+      "crop": [
+        64,
+        50,
+        128,
+        128
+      ],
+      "zoom": true,
+      "images": {
+        "SoftAlphaEdges_Off": {
+          "Display.SoftAlphaEdges": 0
+        },
+        "SoftAlphaEdges_On": {
+          "Display.SoftAlphaEdges": 1
+        }
+      }
+    },
+    "metal": {
+      "time": "12:00",
+      "at": "NW_CITY_HABOUR_02",
+      "before": "console:insert ItMi_GoldChalice;console:insert ItMi_GoldCandleHolder;console:insert ItMi_GoldPlate",
+      "settle": 1,
+      "camera": [
+        477,
+        -66,
+        -1348,
+        19,
+        10
+      ],
+      "crop": [
+        500,
+        150,
+        600,
+        600
+      ],
+      "set": {
+        "Display.OpaqueSSRQuality": 3
+      },
+      "images": {
+        "EnvMapping_Off": {
+          "General.EnvMapping": 0
+        },
+        "EnvMapping_On": {
+          "General.EnvMapping": 1
+        },
+        "E_MetalReflections_METAL_REFLECTIONS_ORIGINAL": {
+          "General.MetalReflections": 0
+        },
+        "E_MetalReflections_METAL_REFLECTIONS_SKY_PICTURE": {
+          "General.MetalReflections": 1
+        },
+        "E_MetalReflections_METAL_REFLECTIONS_SCREEN_SPACE": {
+          "General.MetalReflections": 2
+        },
+        "E_MetalReflections_METAL_REFLECTIONS_RAY_TRACED": {
+          "General.MetalReflections": 3
+        }
+      }
+    },
+    "bounce": {
+      "time": "14:00",
+      "at": "NW_CITY_HABOUR_02",
+      "camera": [
+        13188,
+        1028,
+        -3396,
+        120,
+        5
+      ],
+      "crop": [
+        480,
+        120,
+        680,
+        740
+      ],
+      "set": {
+        "General.Exposure": 2
+      },
+      "images": {
+        "SSGI_Off": {
+          "SSGI.Enabled": 0
+        },
+        "SSGI_On": {
+          "SSGI.Enabled": 1
+        },
+        "DDGI_Off": {
+          "DDGI.Enabled": 0
+        },
+        "DDGI_On": {
+          "DDGI.Enabled": 1
+        }
+      }
+    }
+  }
+}

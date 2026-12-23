@@ -355,7 +355,7 @@ void ImGuiShim::OnMeshInfoDestroyed( const MeshInfo* mesh ) { if ( m_EditorView 
 ImGuiShim::~ImGuiShim()
 {
     if ( Initiated ) {
-        ImPreview::Reset(); // preview textures belong to the graphics engine, which outlives us
+        ImPreview::Reset(); // the preview texture belongs to the graphics engine, which outlives us
         if ( m_Backend == Backend::D3D12 ) {
             ImGui_ImplDX12_Shutdown();
         } else if ( m_Backend == Backend::Vulkan ) {
@@ -444,6 +444,8 @@ void ImGuiShim::BuildFrameUI()
         }
     } else if ( AdvancedSettingsVisible ) {
         RenderAdvancedSettingsWindow();
+    } else {
+        ImPreview::Reset();
     }
 
     if (m_EditorView->GetIsEnabled()) {

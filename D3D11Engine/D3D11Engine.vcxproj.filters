@@ -1026,6 +1026,9 @@
     <ClInclude Include="DriverCache.h">
       <Filter>Engine</Filter>
     </ClInclude>
+    <ClInclude Include="ImGuiPreviewSheet.h">
+      <Filter>Engine</Filter>
+    </ClInclude>
     <ClInclude Include="D3D12Engine\D3D12Device.h">
       <Filter>Engine\D3D12</Filter>
     </ClInclude>
@@ -1179,9 +1182,6 @@
     <ClInclude Include="VertexPacking.h" />
     <ClInclude Include="DDSArrayLoader.h" />
     <ClInclude Include="DXGIHelpers.h" />
-    <ClInclude Include="vendor\stb\stb_image.h">
-      <Filter>Librarys\stb</Filter>
-    </ClInclude>
     <ClInclude Include="vendor\D3D12MemoryAllocator\include\D3D12MemAlloc.h">
       <Filter>Librarys\D3D12MemoryAllocator</Filter>
     </ClInclude>

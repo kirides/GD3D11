@@ -106,6 +106,15 @@ through `System\auto_cmd.txt` / `auto_result.txt`; any of them as a step: `cmd:T
 wait:1;cmd:menukey 0xD0;wait:1;cmd:menukey 0x1C;wait:1;cmd:menukey 0x1C 2`. `state` reports `worlds=N`, the world draws so far,
 and `compiling=1` while shaders or pipelines are still being built: an effect can be missing from the picture until it is 0.
 
+## Preview images of the F11 settings
+
+`python tools/preview_shots.py [--only SCENE,...]` retakes them from `tools/preview_shots.json` (place,
+camera, time, crop, and the settings of every picture; docstring has the format). The clock is held, so the pictures of
+one setting differ in nothing but that setting. A new option needs an entry there and, unless its enum member names the
+file (`ImGuiPreviewImages.h`), a preview name in `ImGuiSettingsWindow.cpp`. `--draft` keeps whole frames to find a crop.
+The PNGs land in `tools/auto_out/previews`; `tools/preview_sheet.py` packs them into `blobs/Previews/previews.dds` (BC1)
+and writes `ImGuiPreviewSheet.h` with the place of every image, so rebuild and commit both. Tiles without a PNG are kept.
+
 ## Gothic 1
 
 Build `Release_NoOpt_G1` (deploys to `G1_SYSTEM_PATH`), then `--game g1`. Teleports support G2 NotR 2.6 and

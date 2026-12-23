@@ -1265,6 +1265,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="TextureMipCache.h" />
     <ClInclude Include="RHI\PipelineCompileGate.h" />
     <ClInclude Include="DriverCache.h" />
+    <ClInclude Include="ImGuiPreviewSheet.h" />
     <ClInclude Include="D3D12Engine\D3D12Device.h" />
     <ClInclude Include="D3D12Engine\D3D12GraphicsEngine.h" />
     <ClInclude Include="D3D12Engine\D3D12EngineCommon.h" />
@@ -1284,7 +1285,6 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="TAAConstantBuffer.h" />
     <ClInclude Include="TexturePool.h" />
     <ClInclude Include="ThreadPool.h" />
-    <ClInclude Include="vendor\stb\stb_image.h" />
     <ClInclude Include="vendor\D3D12MemoryAllocator\include\D3D12MemAlloc.h" />
     <ClInclude Include="VersionCheck.h" />
     <ClInclude Include="widenarrow.h" />
