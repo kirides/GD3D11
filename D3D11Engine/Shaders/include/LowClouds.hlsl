@@ -82,6 +82,7 @@ SamplerState LC_NoiseSampler : register( s3 );   // linear WRAP
 float4 LowCloudNoise( float3 uvw ) { return LC_NoiseTex.SampleLevel( LC_NoiseSampler, uvw, 0.0f ); }
 #endif
 
+static const float LOW_CLOUD_SKY_DISTANCE = 1e8f;
 static const float LOW_CLOUD_EXTINCTION = 0.00050f;   // per world unit at density 1
 
 float LowCloudRemap( float x, float a, float b, float c, float d ) { return c + ( x - a ) / ( b - a ) * ( d - c ); }
@@ -207,37 +208,39 @@ float LowCloudLightEnergy( float lightDepth, float3 phase )
 float3 LowCloudLightRayDir( float3 dir ) { return normalize( float3( dir.x, max( dir.y, 0.03f ), dir.z ) ); }
 
 //--------------------------------------------------------------------------------------
-// Ray march: color (not premultiplied) and alpha of the clouds between the camera and endWorld
+// Ray march: color (not premultiplied) and alpha of the clouds between the camera and cameraDistance.
+// Everything but the end of the march depends on the ray alone, never on what it hits: a hill and the sky beside it
+// then see the same cloud, and a bank thick enough to cover the hill hides its outline too.
 //--------------------------------------------------------------------------------------
-float4 ComputeLowCloudVolume( float3 cameraWorld, float3 endWorld, float cameraDistance, float skyPixel, int requestedSteps, float jitter )
+static const int LOW_CLOUD_STEPS = 36;
+static const int LOW_CLOUD_REFINE_STEPS = 24;
+
+float4 ComputeLowCloudVolume( float3 cameraWorld, float3 rayDir, float cameraDistance, int steps, float jitter )
 {
-    float3 ray = endWorld - cameraWorld;
-    float rayDistance = max( length( ray ), 1.0f );
-    float3 rayDir = ray / rayDistance;
     float cloudBase = LC_FogHeight;
     float heightScale = max( 0.35f, LC_HeightScale );
     float distanceScale = max( 0.45f, LC_DistanceScale );
-    float nightBlend = LowCloudNightBlend();
-    float layerMin = cloudBase - 3200.0f * heightScale;
-    float layerMax = cloudBase + 18200.0f * heightScale;
-    float marchDistance = lerp( min( cameraDistance, 105000.0f ), 78000.0f, skyPixel ) * distanceScale;
-    float startDistance = lerp( 7000.0f, 14500.0f, skyPixel ) * distanceScale;
-    float skyHorizonWeight = lerp( 1.0f, lerp( 0.12f, 1.0f, 1.0f - LowCloudSmootherStep( ( rayDir.y - 0.20f ) / 0.52f ) ), skyPixel );
-    float skyHorizonFill = skyPixel * ( 1.0f - LowCloudSmootherStep( ( abs( rayDir.y ) - 0.008f ) / 0.115f ) );
-    // At night keep the horizon clear so the dark banks don't read as a wall
-    float nightHorizonClearance = lerp( 1.0f, LowCloudSmootherStep( ( rayDir.y - 0.085f ) / 0.220f ), nightBlend * skyPixel );
+    float nearFadeStart = 7800.0f * distanceScale;
+    float nearFadeEnd = 22000.0f * distanceScale;
+    float farFadeStart = 72000.0f * distanceScale;
+    float farFadeEnd = 98000.0f * distanceScale;
+    // Thin the layer overhead
+    float elevationWeight = lerp( 1.0f, 0.12f, LowCloudSmootherStep( ( rayDir.y - 0.20f ) / 0.52f ) );
 
-    if ( abs( rayDir.y ) > 0.035f && skyHorizonFill < 0.001f )
-    {
-        float t0 = ( layerMin - cameraWorld.y ) / rayDir.y;
-        float t1 = ( layerMax - cameraWorld.y ) / rayDir.y;
-        startDistance = max( startDistance, min( t0, t1 ) - 3600.0f * heightScale );
-        marchDistance = min( marchDistance, max( t0, t1 ) + 5200.0f * heightScale );
-    }
-    if ( marchDistance <= startDistance + 200.0f )
+    // The part of the ray inside the cloud layer (LowCloudGetColumn's lowest base and highest top)
+    float startDistance = nearFadeStart;
+    float layerEnd = farFadeEnd;
+    float layerMin = cloudBase + 600.0f * heightScale;
+    float layerMax = cloudBase + 15400.0f * heightScale;
+    float invY = 1.0f / ( abs( rayDir.y ) > 1e-5f ? rayDir.y : 1e-5f );
+    float t0 = ( layerMin - cameraWorld.y ) * invY;
+    float t1 = ( layerMax - cameraWorld.y ) * invY;
+    startDistance = max( startDistance, min( t0, t1 ) );
+    layerEnd = min( layerEnd, max( t0, t1 ) );
+    float marchDistance = min( cameraDistance, layerEnd );
+    if ( marchDistance <= startDistance )
         return float4( 0.0f, 0.0f, 0.0f, 0.0f );
 
-    float usableDistance = max( marchDistance - startDistance, 1.0f );
     float dayWeight = saturate( AC_LightPos.y * 2.4f + 0.22f );
     float rainWeight = saturate( AC_RainFXWeight );
     float3 dayLitClear = lerp( LC_FogColor * 0.70f, float3( 0.78f, 0.79f, 0.76f ), 0.70f ) * max( LC_DayColor, 0.0f );
@@ -276,28 +279,27 @@ float4 ComputeLowCloudVolume( float3 cameraWorld, float3 endWorld, float cameraD
     float powderStrength = 0.75f * saturate( 0.5f - 0.5f * cosTheta );
     const float3 phase = LowCloudPhase3( cosTheta );
 
-    float nearFadeStart = lerp( 7800.0f, 18000.0f, skyPixel ) * distanceScale;
-    float nearFadeEnd = lerp( 18000.0f, 32000.0f, skyPixel ) * distanceScale;
-    float farFadeStart = lerp( 105000.0f, 72000.0f, skyPixel ) * distanceScale;
-    float farFadeEnd = lerp( 140000.0f, 98000.0f, skyPixel ) * distanceScale;
     float densityScale = LowCloudDensityScale();
 
     float transmittance = 1.0f;
     float3 scattering = 0.0f;
     float accumulatedAlpha = 0.0f;
-    const int MAX_STEPS = 32;
-    int steps = clamp( requestedSteps, 1, MAX_STEPS );
-    float stepLength = usableDistance / (float)steps;
+    // Steps grow with distance and are laid out over the whole layer, so they do not move with the surface either
+    float intervalStart = startDistance;
 
     [loop]
-    for ( int i = 0; i < MAX_STEPS; ++i )
+    for ( int i = 0; i < LOW_CLOUD_STEPS; ++i )
     {
-        if ( i >= steps ) break;
-        float sampleDistance = startDistance + ( i + jitter ) * stepLength;
+        if ( i >= steps || intervalStart >= marchDistance ) break;
+        float u = ( i + 1.0f ) / (float)steps;
+        float intervalEnd = min( startDistance + ( layerEnd - startDistance ) * u * ( 0.32f + 0.68f * u ), marchDistance );
+        float stepLength = intervalEnd - intervalStart;
+        float sampleDistance = intervalStart + jitter * stepLength;
+        intervalStart = intervalEnd;
         float3 sampleWorld = cameraWorld + rayDir * sampleDistance;
         float distanceFade = smoothstep( nearFadeStart, nearFadeEnd, sampleDistance )
                            * ( 1.0f - smoothstep( farFadeStart, farFadeEnd, sampleDistance ) );
-        float fade = distanceFade * skyHorizonWeight * nightHorizonClearance;
+        float fade = distanceFade * elevationWeight;
         if ( fade <= 0.0f ) continue;
 
         LowCloudColumn column = LowCloudGetColumn( sampleWorld );
@@ -343,7 +345,7 @@ float4 FinishLowClouds( float4 clouds, float3 viewDir, float cameraDistance, flo
 
     float3 rainVeilColor = float3( 0.12f, 0.18f, 0.27f ) * LC_NightFogBrightness / 2.5f;
     float rainVeil = saturate( AC_RainFXWeight ) * lerp( 0.045f, 0.30f, nightBlend );
-    float veilAmount = rainVeil * lerp( 0.45f, 1.0f, skyPixel ) * LowCloudSmootherStep( ( cameraDistance - 3500.0f ) / 52000.0f );
+    float veilAmount = rainVeil * LowCloudSmootherStep( ( cameraDistance - 3500.0f ) / 52000.0f );
     clouds.rgb = lerp( clouds.rgb, rainVeilColor, veilAmount );
     clouds.a *= 1.0f - veilAmount * 0.34f;
 
@@ -385,22 +387,20 @@ LowCloudLayerTexel GenerateLowCloudTexel( float2 uv, float4 footprintDepth, floa
     bool hasGeometry = any( footprintDepth >= LOW_CLOUD_SKY_DEPTH );
     float skyPixel = closestDepth < LOW_CLOUD_SKY_DEPTH ? 1.0f : 0.0f;
 
-    float3 worldPosition = LowCloudWorldPosition( closestDepth, uv );
-    float cameraDistance = length( worldPosition - LC_CameraPos );
+    float3 toSurface = LowCloudWorldPosition( closestDepth, uv ) - LC_CameraPos;
+    float cameraDistance = length( toSurface );
+    float3 rayDir = toSurface / max( cameraDistance, 1.0f );
     float jitter = LowCloudJitter( pixel );
-    float4 clouds = ComputeLowCloudVolume( LC_CameraPos, worldPosition, cameraDistance, skyPixel, skyPixel > 0.5f ? 32 : 12, jitter );
-
-    float3 skyWorldPosition = LowCloudWorldPosition( 0.0f, uv );
-    float skyCameraDistance = length( skyWorldPosition - LC_CameraPos );
+    float4 clouds = ComputeLowCloudVolume( LC_CameraPos, rayDir, cameraDistance, LOW_CLOUD_STEPS, jitter );
     float4 skyClouds = clouds;
     if ( hasSky && hasGeometry )
-        skyClouds = ComputeLowCloudVolume( LC_CameraPos, skyWorldPosition, skyCameraDistance, 1.0f, 32, jitter );
+        skyClouds = ComputeLowCloudVolume( LC_CameraPos, rayDir, LOW_CLOUD_SKY_DISTANCE, LOW_CLOUD_STEPS, jitter );
 
     LowCloudLayerTexel o;
-    o.clouds = FinishLowClouds( clouds, normalize( worldPosition - LC_CameraPos ), cameraDistance, skyPixel, true );
+    o.clouds = FinishLowClouds( clouds, rayDir, cameraDistance, skyPixel, true );
     o.depth = closestDepth;
     o.skyClouds = hasSky
-        ? FinishLowClouds( skyClouds, normalize( skyWorldPosition - LC_CameraPos ), skyCameraDistance, 1.0f, true )
+        ? FinishLowClouds( skyClouds, rayDir, LOW_CLOUD_SKY_DISTANCE, 1.0f, true )
         : float4( 0.0f, 0.0f, 0.0f, -1.0f );
     return o;
 }
@@ -445,33 +445,18 @@ float4 SampleSkyLowClouds( float2 uv )
     return totalWeight > 0.00001f ? sum / totalWeight : float4( 0.0f, 0.0f, 0.0f, 0.0f );
 }
 
-float4 MarchLowCloudsAt( float2 uv, float rawDepth, float skyPixel, float2 pixel )
+float4 MarchLowCloudsAt( float2 uv, float rawDepth )
 {
-    float3 worldPosition = LowCloudWorldPosition( rawDepth, uv );
-    float cameraDistance = length( worldPosition - LC_CameraPos );
-    float4 clouds = ComputeLowCloudVolume( LC_CameraPos, worldPosition, cameraDistance, skyPixel, 8, LowCloudJitter( pixel ) );
-    return FinishLowClouds( clouds, normalize( worldPosition - LC_CameraPos ), cameraDistance, skyPixel, false );
-}
-
-float4 SampleSkyAwareLowClouds( float2 uv, float2 pixel )
-{
-    // Thin cloud edges near the horizon get re-marched at full resolution
-    float4 skyClouds = SampleSkyLowClouds( uv );
-        float3 rayDir = normalize( LowCloudWorldPosition( 0.0f, uv ) - LC_CameraPos );
-        float refine = ( 1.0f - smoothstep( 0.015f, 0.18f, abs( rayDir.y ) ) )
-                     * smoothstep( 0.001f, 0.04f, skyClouds.a ) * ( 1.0f - smoothstep( 0.02f, 0.75f, skyClouds.a ) );
-    [branch] if ( refine > 0.01f )
-    {
-        float sampledAlpha = saturate( skyClouds.a );
-        float refinedAlpha = saturate( MarchLowCloudsAt( uv, 0.0f, 1.0f, pixel ).a );
-        skyClouds.rgb *= sampledAlpha > 0.00001f ? lerp( 1.0f, refinedAlpha / sampledAlpha, refine ) : 0.0f;
-        skyClouds.a = lerp( sampledAlpha, refinedAlpha, refine );
-    }
-    return skyClouds;
+    float3 toSurface = LowCloudWorldPosition( rawDepth, uv ) - LC_CameraPos;
+    float cameraDistance = length( toSurface );
+    float3 rayDir = toSurface / max( cameraDistance, 1.0f );
+    // No jitter: single pixels between the leaves of a tree are never blurred, so it would stay as speckles
+    float4 clouds = ComputeLowCloudVolume( LC_CameraPos, rayDir, cameraDistance, LOW_CLOUD_REFINE_STEPS, 0.5f );
+    return FinishLowClouds( clouds, rayDir, cameraDistance, 0.0f, false );
 }
 
 // 3x3 depth-aware Gaussian: smooths the march jitter; re-marches where too few texels share this depth.
-float4 SampleGeometryLowClouds( float2 uv, float targetDepth, float2 pixel )
+float4 SampleGeometryLowClouds( float2 uv, float targetDepth )
 {
     int2 size = LowCloudLayerSize();
     float2 position = uv * float2( size ) - 0.5f;
@@ -479,6 +464,11 @@ float4 SampleGeometryLowClouds( float2 uv, float targetDepth, float2 pixel )
     float4 sum = 0.0f;
     float totalWeight = 0.0f;
     float spatialWeight = 0.0f;
+    // The cloud in front of this pixel lies between that of nearer and farther texels
+    float4 nearer = 0.0f;
+    float4 farther = 0.0f;
+    float nearerWeight = 0.0f;
+    float fartherWeight = 0.0f;
     [unroll]
     for ( int y = -1; y <= 1; ++y )
     {
@@ -488,8 +478,16 @@ float4 SampleGeometryLowClouds( float2 uv, float targetDepth, float2 pixel )
             int2 texel = clamp( center + int2( x, y ), int2( 0, 0 ), size - 1 );
             float2 d = float2( texel ) - position;
             float spatial = exp2( -dot( d, d ) * 0.9f );
-            float weight = spatial * LowCloudDepthWeight( targetDepth, LowCloudLoadDepth( texel ) );
-            sum += LowCloudLoadLayer( texel ) * weight;
+            float texelDepth = LowCloudLoadDepth( texel );
+            float4 layer = LowCloudLoadLayer( texel );
+            float4 sky = LowCloudLoadSky( texel );
+            float weight = spatial * LowCloudDepthWeight( targetDepth, texelDepth );
+            sum += layer * weight;
+            float nearWeight = texelDepth >= targetDepth ? spatial : 0.0f;
+            nearer += layer * nearWeight;
+            nearerWeight += nearWeight;
+            farther += ( sky.a >= 0.0f ? sky : layer ) * ( sky.a >= 0.0f || texelDepth <= targetDepth ? spatial : 0.0f );
+            fartherWeight += sky.a >= 0.0f || texelDepth <= targetDepth ? spatial : 0.0f;
             totalWeight += weight;
             spatialWeight += spatial;
         }
@@ -500,26 +498,32 @@ float4 SampleGeometryLowClouds( float2 uv, float targetDepth, float2 pixel )
     float4 result = sum / max( totalWeight, 0.00001f );
     [branch] if ( confidence < confident )
     {
-        float4 refined = MarchLowCloudsAt( uv, targetDepth, 0.0f, pixel );
+        float4 refined;
+        nearer /= max( nearerWeight, 0.00001f );
+        farther /= max( fartherWeight, 0.00001f );
+        [branch] if ( min( nearerWeight, fartherWeight ) > 0.0f && abs( farther.a - nearer.a ) < 0.05f )
+            refined = 0.5f * ( nearer + farther );
+        else
+            refined = MarchLowCloudsAt( uv, targetDepth );
         result = totalWeight > 0.00001f ? lerp( refined, result, smoothstep( refineStart, confident, confidence ) ) : refined;
     }
     return result;
 }
 
-float4 SampleDepthAwareLowClouds( float2 uv, float targetDepth, float2 pixel )
+float4 SampleDepthAwareLowClouds( float2 uv, float targetDepth )
 {
     float4 clouds;
     [branch] if ( targetDepth < LOW_CLOUD_SKY_DEPTH )
-        clouds = SampleSkyAwareLowClouds( uv, pixel );
+        clouds = SampleSkyLowClouds( uv );
     else
-        clouds = SampleGeometryLowClouds( uv, targetDepth, pixel );
+        clouds = SampleGeometryLowClouds( uv, targetDepth );
     return clouds;
 }
 
 // Blend weights for ONE / INV_SRC_ALPHA onto the scene: rain and night veil folded in, sun and moon kept visible.
 float4 CompositeLowClouds( float2 uv, float targetDepth, float2 pixel )
 {
-    float4 clouds = SampleDepthAwareLowClouds( uv, targetDepth, pixel );
+    float4 clouds = SampleDepthAwareLowClouds( uv, targetDepth );
 
     float alpha = saturate( clouds.a ) * LowCloudWeatherScale( AC_RainFXWeight, AC_LightPos.y );
 
