@@ -425,9 +425,9 @@ float4 PSAlphaRimBindless( VS_OUT i ) : SV_TARGET
     const float3 rgb = ShadeVob( i, VobQuadGrad( i ) ).rgb;
     const float a = BlendAlphaOverDark( AlphaRimOpacity( g_CutoutAlpha ) );
     float matched;
-    const float4 mist = TransparencyMist( TransparencyFrameAdd - 1u, i.clip.xy, i.clip.z, matched );
+    const float4 veil = TransparencyVeil( TransparencyFrameAdd - 1u, i.clip.xy, i.clip.z, matched );
     const float3 fogged = FinishTransparentColor( TransparencyFrameAdd - 1u, TF_MODE_BLEND, i.clip.xy, i.wpos, rgb, rgb, a );
-    return float4( fogged * ( 1.0 - mist.a ) + mist.rgb, a * matched );
+    return float4( fogged * ( 1.0 - veil.a ) + veil.rgb, a * matched );
 }
 
 // --- BLENDED instanced VOBs (cobwebs, hanging cloth, magic sheets) ---

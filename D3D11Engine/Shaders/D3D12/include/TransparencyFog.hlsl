@@ -7,6 +7,7 @@
 #define ATMOSPHERE_BINDLESS 1
 #include "AtmosphericScattering.hlsl"
 #include "GammaSpaceAdd.hlsl"
+#include "../../include/LowCloudVeil.hlsl"
 
 // What the fog fades toward, picked by the draw's blend mode (D3D11 ETransparencyFog).
 #define TF_MODE_OFF      0
@@ -47,7 +48,8 @@ struct TransparencyFrameData {
     uint ReflIrradianceIndex;   // sky-IBL irradiance cube, 0xFFFFFFFF = flat ambient
     uint MistLayerIndex;     // FogZones.hlsl's half-res mist (premultiplied), 0xFFFFFFFF = none
     uint MistDepthIndex;     // the raw depth each of its texels was marched to
-    uint2 MistPad;
+    uint CloudLayerIndex;    // LowClouds.hlsl's half-res clouds (premultiplied, gamma space), 0xFFFFFFFF = none
+    uint CloudDepthIndex;    // as MistDepthIndex
 };
 
 struct TransparencyWeather {
@@ -161,23 +163,22 @@ float3 FinishTransparentColor( uint frameIndex, uint mode, float2 pixel, float3 
     return ApplyTransparencyFog( tf, mode, rgb, worldPos );
 }
 
-// The fog zone mist in front of a surface, premultiplied, from the half-res texels marched to about its depth.
-// matched = 0 where none was: the surface's mist is unknown there.
-float4 TransparencyMist( uint frameIndex, float2 pixel, float rawDepth, out float matched )
+// What a half-res layer (fog zone mist or low clouds) holds in front of a surface, premultiplied, from the texels marched
+// to about its depth. matched = 0 where none was: what covers the surface is unknown there.
+float4 TransparencyLayer( uint layerIndex, uint depthIndex, float2 pixel, float rawDepth, out float matched )
 {
     matched = 1.0;
-    [branch] if ( frameIndex == 0xFFFFFFFFu ) return 0.0;
-    GD_HEAP_CB( TransparencyFrameData, cb, frameIndex );
-    [branch] if ( cb.MistLayerIndex == 0xFFFFFFFFu ) return 0.0;
+    [branch] if ( layerIndex == 0xFFFFFFFFu ) return 0.0;
 
-    Texture2D<float4> layer = GD_HEAP( cb.MistLayerIndex );
-    Texture2D<float> layerDepth = GD_HEAP( cb.MistDepthIndex );
+    Texture2D<float4> layer = GD_HEAP( layerIndex );
+    Texture2D<float> layerDepth = GD_HEAP( depthIndex );
     uint w, h;
     layer.GetDimensions( w, h );
     const float2 position = pixel * 0.5 - 0.5;
     const int2 center = int2( floor( position + 0.5 ) );
     float4 sum = 0.0;
     float total = 0.0;
+    float densest = 0.0;
     [unroll] for ( int y = -1; y <= 1; ++y )
     {
         [unroll] for ( int x = -1; x <= 1; ++x )
@@ -188,12 +189,29 @@ float4 TransparencyMist( uint frameIndex, float2 pixel, float rawDepth, out floa
             const float delta = abs( rawDepth - z ) / max( max( rawDepth, z ), 1e-5 );
             // FogZones.hlsl's FogZoneLayerDepthWeight
             const float weight = delta >= 0.18 ? 0.0 : exp2( -dot( d, d ) * 0.9 - delta * 32.0 );
-            sum += layer.Load( int3( texel, 0 ) ) * weight;
+            const float4 texelLayer = layer.Load( int3( texel, 0 ) );
+            sum += texelLayer * weight;
             total += weight;
+            densest = max( densest, texelLayer.a );
         }
     }
-    matched = saturate( total * 8.0 );
+    matched = densest < 0.004 ? 1.0 : saturate( total * 8.0 );   // an empty layer matches any depth
     return sum / max( total, 1e-5 );
+}
+
+// The low clouds and the fog zone mist in front of a surface, blended in the frame's order: clouds, then mist.
+float4 TransparencyVeil( uint frameIndex, float2 pixel, float rawDepth, out float matched )
+{
+    matched = 1.0;
+    [branch] if ( frameIndex == 0xFFFFFFFFu ) return 0.0;
+    GD_HEAP_CB( TransparencyFrameData, cb, frameIndex );
+    float cloudMatched, mistMatched;
+    float4 clouds = TransparencyLayer( cb.CloudLayerIndex, cb.CloudDepthIndex, pixel, rawDepth, cloudMatched );
+    const float4 mist = TransparencyLayer( cb.MistLayerIndex, cb.MistDepthIndex, pixel, rawDepth, mistMatched );
+    matched = min( cloudMatched, mistMatched );
+    const float cloudAlpha = clouds.a * LowCloudWeatherScale( cb.RainFx, cb.SunHeight );
+    clouds.rgb = pow( max( clouds.rgb / max( clouds.a, 1e-5 ), 0.0 ), 2.2 ) * cloudAlpha;   // as LowClouds.hlsl PSComposite
+    return float4( clouds.rgb * ( 1.0 - mist.a ) + mist.rgb, 1.0 - ( 1.0 - cloudAlpha ) * ( 1.0 - mist.a ) );
 }
 
 #endif // D3D12_TRANSPARENCY_FOG_HLSL

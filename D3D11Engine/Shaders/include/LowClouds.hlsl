@@ -406,6 +406,7 @@ LowCloudLayerTexel GenerateLowCloudTexel( float2 uv, float4 footprintDepth, floa
 }
 
 #ifdef LOW_CLOUDS_COMPOSITE
+#include "LowCloudVeil.hlsl"
 //--------------------------------------------------------------------------------------
 // Full-resolution composite: depth-aware upsample, re-march where the half-res layer has no match
 //--------------------------------------------------------------------------------------
@@ -520,19 +521,7 @@ float4 CompositeLowClouds( float2 uv, float targetDepth, float2 pixel )
 {
     float4 clouds = SampleDepthAwareLowClouds( uv, targetDepth, pixel );
 
-    float rain = saturate( AC_RainFXWeight );
-    float nightBlend = LowCloudNightBlend();
-    float rainVisibility = 1.0f - smoothstep( 0.18f, 0.88f, rain );
-    float veil = saturate( rain * lerp( 0.050f, 0.22f, nightBlend ) + ( 1.0f - rain ) * nightBlend * 0.12f );
-    float alpha = saturate( clouds.a ) * rainVisibility;
-
-    // The veil pulls the cloud color toward the scene behind it: lerp(c, scene, v) over a blend is (1 - v) less cloud
-    float sceneShare = 0.0f;
-    if ( alpha > 0.001f && veil > 0.0001f )
-    {
-        sceneShare = veil * lerp( 0.65f, 1.0f, nightBlend );
-        alpha *= 1.0f - veil * lerp( 0.08f, 0.22f, nightBlend );
-    }
+    float alpha = saturate( clouds.a ) * LowCloudWeatherScale( AC_RainFXWeight, AC_LightPos.y );
 
     // Distances in screen-height units: uv.x spans width / height = P22 / P11 = InvProj.x / InvProj.y times as much, so
     // the plain uv distance made the keep-out an ellipse about 1.8x wider than tall at 16:9.
@@ -542,7 +531,7 @@ float4 CompositeLowClouds( float2 uv, float targetDepth, float2 pixel )
     float effectiveAlpha = min( alpha, lerp( 1.0f, 0.88f, max( sunMask, moonMask ) ) );
     float colorScale = saturate( clouds.a ) > 0.00001f ? effectiveAlpha / saturate( clouds.a ) : 0.0f;
 
-    return float4( clouds.rgb * colorScale * ( 1.0f - sceneShare ), effectiveAlpha * ( 1.0f - sceneShare ) );
+    return float4( clouds.rgb * colorScale, effectiveAlpha );
 }
 
 #endif // LOW_CLOUDS_COMPOSITE

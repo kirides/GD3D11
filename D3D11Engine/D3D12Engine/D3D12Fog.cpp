@@ -74,7 +74,8 @@ namespace {
         uint32_t ReflIrradianceIndex;
         uint32_t MistLayerIndex;
         uint32_t MistDepthIndex;
-        uint32_t MistPad[2];
+        uint32_t CloudLayerIndex;
+        uint32_t CloudDepthIndex;
     };
     static_assert( sizeof( TransparencyFrameCB ) == 272, "TransparencyFrameCB must match the HLSL TransparencyFrameData" );
 
@@ -332,6 +333,10 @@ void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot ) {
     const bool mist = m_FogZoneLayerSrvSlot != UINT_MAX && m_FogZoneDepthSrvSlot != UINT_MAX;
     data.MistLayerIndex = mist ? m_FogZoneLayerSrvSlot : UINT_MAX;
     data.MistDepthIndex = mist ? m_FogZoneDepthSrvSlot : UINT_MAX;
+
+    const bool clouds = m_LowCloudLayerSrvSlot != UINT_MAX && m_LowCloudDepthSrvSlot != UINT_MAX;
+    data.CloudLayerIndex = clouds ? m_LowCloudLayerSrvSlot : UINT_MAX;
+    data.CloudDepthIndex = clouds ? m_LowCloudDepthSrvSlot : UINT_MAX;
 
     // Particle weather (include/ParticleWeather.hlsl, host side shared with D3D11 in ParticleWeather.h). The rain
     // map is the one the lit passes' wetness reads (same validity test as UploadWetnessConstants); it doubles as the

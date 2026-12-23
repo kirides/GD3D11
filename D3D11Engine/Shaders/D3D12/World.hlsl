@@ -538,9 +538,9 @@ float4 PSAlphaRim( VS_OUT i ) : SV_TARGET
     const float4 c = ShadeWorld( i, WorldQuadGrad( i ), true, false );
     const float a = BlendAlphaOverDark( AlphaRimOpacity( c.a ) );
     float matched;
-    const float4 mist = TransparencyMist( AlphaRimFrame - 1u, i.clip.xy, i.clip.z, matched );
+    const float4 veil = TransparencyVeil( AlphaRimFrame - 1u, i.clip.xy, i.clip.z, matched );
     const float3 fogged = FinishTransparentColor( AlphaRimFrame - 1u, TF_MODE_BLEND, i.clip.xy, i.wpos, c.rgb, c.rgb, a );
-    return float4( fogged * ( 1.0 - mist.a ) + mist.rgb, a * matched );
+    return float4( fogged * ( 1.0 - veil.a ) + veil.rgb, a * matched );
 }
 
 // Shares VS_IN + the world input layout with VSMain; NORMAL is simply not read. This ONE blob feeds both
