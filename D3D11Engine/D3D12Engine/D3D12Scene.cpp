@@ -2071,7 +2071,7 @@ XRESULT D3D12GraphicsEngine::DrawParticleEffects() {
 
 	XMFLOAT3 camPos;
 	XMStoreFloat3( &camPos, Engine::GAPI->GetCameraPositionXM() );
-	const float camConsts[4] = { camPos.x, camPos.y, camPos.z, 0.0f };
+	const float camConsts[4] = { camPos.x, camPos.y, camPos.z, GetStaticLightFarField().UsesEngineLight() ? 1.0f : 0.0f };
 
 	m_CmdList->SetGraphicsRootSignature( m_Pipelines.Particle.RootSig.Get() );
 	m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
