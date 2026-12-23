@@ -95,7 +95,10 @@ struct LowCloudColumn
     float coverage;
     float base;
     float top;
+    float density;
 };
+
+static const float LOW_CLOUD_BASE_DROP = 1600.0f;   // how much lower than its lowest regular height the base can hang
 
 LowCloudColumn LowCloudGetColumn( float3 p )
 {
@@ -113,10 +116,17 @@ LowCloudColumn LowCloudGetColumn( float3 p )
 
     LowCloudColumn c;
     c.coverage = smoothstep( threshold - 0.10f, threshold + 0.18f, weather );
-    c.base = LC_FogHeight + lerp( 600.0f, 2400.0f, a.b ) * heightScale;
+    // Breaks up the layer: the base hangs lower in places, so it does not end in one straight line across the view, and
+    // dense banks alternate with thin, foggy stretches. Slanted, or the stretches would stand in the sky as pillars.
+    float4 patches = LowCloudNoise( ( float3( p.xz + LowCloudWind().xz + p.y * float2( 0.7f, -0.4f ), p.y * 1.5f ) ) / ( 62000.0f * scale ) + float3( 0.0f, 0.0f, evolve ) );
+    c.density = lerp( 0.18f, 1.0f, smoothstep( 0.28f, 0.50f, patches.b ) );
+    c.base = LC_FogHeight + ( lerp( 600.0f, 2400.0f, a.b ) - LOW_CLOUD_BASE_DROP * smoothstep( 0.25f, 0.75f, patches.g ) ) * heightScale;
     c.top = c.base + lerp( 4200.0f, 13000.0f, saturate( c.coverage * 0.75f + ( b.r - 0.5f ) * 0.8f + 0.1f ) ) * heightScale;
     return c;
 }
+
+// Soft base, rounded top. Applied after coverage and erosion: before them it would shrink to a hard edge.
+float LowCloudProfile( float h ) { return smoothstep( 0.0f, 0.30f, h ) * ( 1.0f - smoothstep( 0.40f, 1.0f, h ) ); }
 
 // Coverage-eroded Perlin-Worley shape; h is the height within the column
 float LowCloudShape( float3 p, LowCloudColumn c, out float h )
@@ -132,21 +142,19 @@ float LowCloudShape( float3 p, LowCloudColumn c, out float h )
         float4 n = LowCloudNoise( q );
         float shape = saturate( LowCloudRemap( n.r, n.b - 1.0f, 1.0f, 0.0f, 1.0f ) );
 
-        // Flat base, rounded top
-        shape *= smoothstep( 0.0f, 0.12f, h ) * ( 1.0f - smoothstep( 0.35f, 1.0f, h ) );
-        density = saturate( LowCloudRemap( shape, 1.0f - c.coverage, 1.0f, 0.0f, 1.0f ) ) * c.coverage;
+        density = max( shape + c.coverage - 1.0f, 0.0f );
     }
     return density;
 }
 
 // High-frequency Worley erosion: wispy at the base, billowy on top
-float LowCloudErode( float density, float3 p, float h )
+float LowCloudErode( float density, float3 p, float h, LowCloudColumn c )
 {
     float scale = max( 0.35f, LC_Scale );
     float4 n = LowCloudNoise( ( p + LowCloudWind() * 1.6f ) / ( 5600.0f * scale ) + float3( 0.0f, h * 0.15f, 0.0f ) );
     float detail = n.b * 0.6f + n.a * 0.4f;
     detail = lerp( 1.0f - detail, detail, saturate( h * 5.0f ) );
-    return saturate( LowCloudRemap( density, detail * 0.38f, 1.0f, 0.0f, 1.0f ) );
+    return saturate( LowCloudRemap( density, detail * 0.38f, 1.0f, 0.0f, 1.0f ) ) * LowCloudProfile( h ) * c.density;
 }
 
 float LowCloudDensityScale() { return sqrt( max( 0.0f, LC_Density ) ); }
@@ -165,9 +173,10 @@ float LowCloudLightDepth( float3 p, float3 lightDir, LowCloudColumn c )
     [unroll] for ( int i = 0; i < 4; ++i )
     {
         float h;
-        depth += LowCloudShape( p + lightDir * ( offsets[i] * rayLength ), c, h ) * widths[i];
+        float shape = LowCloudShape( p + lightDir * ( offsets[i] * rayLength ), c, h );
+        depth += shape * LowCloudProfile( h ) * widths[i];
     }
-    return depth * rayLength * LOW_CLOUD_EXTINCTION * LowCloudDensityScale();
+    return depth * c.density * rayLength * LOW_CLOUD_EXTINCTION * LowCloudDensityScale();
 }
 
 // Henyey-Greenstein, normalized so an isotropic medium is 1
@@ -230,7 +239,7 @@ float4 ComputeLowCloudVolume( float3 cameraWorld, float3 rayDir, float cameraDis
     // The part of the ray inside the cloud layer (LowCloudGetColumn's lowest base and highest top)
     float startDistance = nearFadeStart;
     float layerEnd = farFadeEnd;
-    float layerMin = cloudBase + 600.0f * heightScale;
+    float layerMin = cloudBase + ( 600.0f - LOW_CLOUD_BASE_DROP ) * heightScale;
     float layerMax = cloudBase + 15400.0f * heightScale;
     float invY = 1.0f / ( abs( rayDir.y ) > 1e-5f ? rayDir.y : 1e-5f );
     float t0 = ( layerMin - cameraWorld.y ) * invY;
@@ -306,7 +315,7 @@ float4 ComputeLowCloudVolume( float3 cameraWorld, float3 rayDir, float cameraDis
         float h;
         float shape = LowCloudShape( sampleWorld, column, h );
         if ( shape <= 0.0f ) continue;
-        float density = LowCloudErode( shape, sampleWorld, h ) * densityScale;
+        float density = LowCloudErode( shape, sampleWorld, h, column ) * densityScale;
         if ( density <= 0.0f ) continue;
 
         float3 sampleLight = lerp( ambientBottom, ambientTop, smoothstep( 0.0f, 0.9f, h ) );
