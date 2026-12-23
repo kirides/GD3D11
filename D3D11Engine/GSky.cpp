@@ -301,6 +301,11 @@ XRESULT GSky::RenderSky() {
     AtmosphereCB.AC_Km4PI = km * 4 * XM_PI;
     AtmosphereCB.AC_KrESun = Atmosphere.Kr * eSun;
     AtmosphereCB.AC_KmESun = km * eSun;
+    // Indoor levels have no atmosphere: without this the ground scattering adds blue daylight haze to distant walls.
+    if ( Engine::GAPI->IsIndoorWorld() ) {
+        AtmosphereCB.AC_Kr4PI = AtmosphereCB.AC_Km4PI = 0.0f;
+        AtmosphereCB.AC_KrESun = AtmosphereCB.AC_KmESun = 0.0f;
+    }
     AtmosphereCB.AC_Weather = float4( overcast, GetWeatherTint().x, GetWeatherTint().y, GetWeatherTint().z );
 
     AtmosphereCB.AC_Scale = 1.0f / (AtmosphereCB.AC_OuterRadius - AtmosphereCB.AC_InnerRadius);
