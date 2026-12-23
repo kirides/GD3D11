@@ -227,6 +227,14 @@ namespace Engine {
         }
     }
 
+    /** Ends everything that reads game files on another thread. */
+    static void StopBackgroundLoads() {
+        if ( WorkerThreadPool ) WorkerThreadPool->clearAndFlush();
+        if ( RenderingThreadPool ) RenderingThreadPool->clearAndFlush();
+        TextureMipCache::Shutdown();
+        TextureStreamer::Shutdown();
+    }
+
     /** Ordered teardown: world, worker jobs, UI, Gothic's leaked D3D7 objects, GAPI, backend, pools. */
     static void ShutDownEngine( UINT exitCode ) {
         StartShutdownWatchdog( exitCode );
@@ -235,10 +243,7 @@ namespace Engine {
         if ( GraphicsEngine ) {
             GAPI->PrepareShutdown();
         }
-        if ( WorkerThreadPool ) WorkerThreadPool->clearAndFlush();
-        if ( RenderingThreadPool ) RenderingThreadPool->clearAndFlush();
-        TextureMipCache::Shutdown();
-        TextureStreamer::Shutdown();
+        StopBackgroundLoads();
         TextureZstdLoader::LogSummary( "shutdown" );
 
         // Shader compiles read the settings from GAPI
@@ -268,6 +273,8 @@ namespace Engine {
         // A zCObject whose last reference is ours gets deleted right here, while its class-def still exists.
         Logging::Inf( "Releasing engine objects before the game exits" );
         GAPI->PrepareShutdown();
+        // The exit code of the C runtime closes the archives before our ExitProcess hook runs
+        StopBackgroundLoads();
     }
 
     void OnProcessExit( UINT exitCode ) {
