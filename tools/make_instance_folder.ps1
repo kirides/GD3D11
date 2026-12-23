@@ -17,6 +17,7 @@ Layout of the copy (same volume as the source, hard links need that; otherwise s
   System\GD3D11\        copied, except Textures\ + Meshes\ (hard-linked: the normal/replacement texture packs),
                         cache\ (junction to the source: SQLite WAL DBs are multi-process safe, the other caches
                         are written temp+rename) and Crashes\ (empty)
+  System\Autorun\       copied: a test plugin put there must never land in the source
   System\<other dirs>   junctions to the source
   _work, Miles          junctions to the source (read-only at runtime)
   saves\                copied (-NoSaves: empty)
@@ -61,13 +62,15 @@ function Remove-Tree([string]$p) {
 # the source. Union then records its version under ...\Piranha Bytes\Union (both are removed again by -Remove).
 $layersKey = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers'
 $unionKey = 'HKCU:\Software\Piranha Bytes\Union'
-$exeCopy = Join-Path $Dest 'System\Gothic2.exe'
+# Gothic 1 runs as GothicMod.exe (Gothic.exe is the packed retail exe that only starts GothicStarter)
+$exeName = if (Test-Path (Join-Path $(if ($Remove) { $Dest } else { $Source }) 'System\Gothic2.exe')) { 'Gothic2.exe' } else { 'GothicMod.exe' }
+$exeCopy = Join-Path $Dest "System\$exeName"
 
 if ($Remove) {
     Remove-ItemProperty -Path $layersKey -Name $exeCopy -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path $unionKey -Name $exeCopy -ErrorAction SilentlyContinue
-    if (-not (Test-Path (Join-Path $Dest 'System\Gothic2.exe'))) { throw "$Dest does not look like a game copy" }
-    if (Get-Process Gothic2 -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Dest\*" }) { throw 'a Gothic2.exe from this copy still runs' }
+    if (-not (Test-Path $exeCopy)) { throw "$Dest does not look like a game copy" }
+    if (Get-Process Gothic2, GothicMod -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Dest\*" }) { throw 'a game from this copy still runs' }
     Remove-Tree $Dest; "removed $Dest"; return
 }
 
@@ -137,6 +140,7 @@ foreach ($e in Get-ChildItem -LiteralPath $sys -Force) {
     $t = Join-Path $dsys $e.Name
     if ($e.PSIsContainer) {
         if ($e.Name -ieq 'GD3D11') { Copy-Dir $e.FullName $t -junctionNames 'cache' -emptyNames 'Crashes' -linkNames 'Textures', 'Meshes' }
+        elseif ($e.Name -ieq 'Autorun') { Copy-Dir $e.FullName $t }
         else { New-Junction $e.FullName $t }
     } elseif ($e.Length -gt $LinkAboveMB * 1MB -and $e.Name -notmatch '^ddraw') { New-Link $e.FullName $t }
     else { Copy-One $e.FullName $t }
