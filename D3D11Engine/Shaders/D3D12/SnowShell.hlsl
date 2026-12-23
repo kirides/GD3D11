@@ -64,6 +64,7 @@ struct WorldMaterial
 #define WORLD_MESH_MAIN       1u
 #define WORLD_MATERIAL_ALPHA  1u
 #define WORLD_MATERIAL_READY  2u   // WorldCull.hlsl: its texture is resident
+#define WORLD_DIFFUSE_SLOT_MASK 0xFFFFu   // MaterialFx.hlsl kDiffuseSlotMask: scroll and wave ids sit above the slot
 
 StructuredBuffer<WorldMesh>     Meshes        : register( t0 );
 StructuredBuffer<WorldCluster>  Clusters      : register( t1 );
@@ -148,8 +149,8 @@ void CSSelect( uint gid : SV_GroupID, uint lane : SV_GroupIndex )
         // Alpha-tested materials are alpha-tested in the height map too (World.hlsl PSSnowHeight), once their texture is in
         // An alpha-tested mesh waits for its texture (whole, it would lay a slab over a leaf card)
         const WorldMaterial mat = Materials[mesh.MaterialIndex];
-        if ( ( mat.Flags & WORLD_MATERIAL_ALPHA ) && !( ( mat.Flags & WORLD_MATERIAL_READY ) && mat.Diffuse < SHELL_NO_ALPHA ) ) continue;
-        const uint alphaTex = ( mat.Flags & WORLD_MATERIAL_ALPHA ) ? mat.Diffuse : SHELL_NO_ALPHA;
+        if ( ( mat.Flags & WORLD_MATERIAL_ALPHA ) && !( mat.Flags & WORLD_MATERIAL_READY ) ) continue;
+        const uint alphaTex = ( mat.Flags & WORLD_MATERIAL_ALPHA ) ? mat.Diffuse & WORLD_DIFFUSE_SLOT_MASK : SHELL_NO_ALPHA;
         for ( uint c = 0; c < mesh.ClusterCount; ++c )
         {
             const WorldCluster cl = Clusters[mesh.ClusterFirst + c];
