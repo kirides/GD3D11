@@ -31,9 +31,6 @@ struct GothicMemoryLocations {
 
     struct CGameManager {
         static const unsigned int Global = 0x0085E9E4;         // CGameManager* gameMan
-        static const unsigned int Read_Savegame = 0x00428B50;  // void __thiscall (int slot), the menu's load path
-        static const unsigned int Menu = 0x004279F0;           // void __thiscall (int savingEnabled), blocks until closed
-        static const unsigned int MenuNoMenuParm = 0x0082C614; // "NOMENU", referenced only by Menu
         static const unsigned int Write_Savegame = 0x00428790; // void __thiscall (int slot), the menu's save path
 
         // CALL sysEvent inside CGameManager::Run()'s ingame do-while loop - the single
@@ -598,7 +595,6 @@ struct GothicMemoryLocations {
 
     struct zCWorld {
         static const unsigned int Render = 0x005F3EC0;
-        static const unsigned int Offset_WayNet = 0x78;
         static const unsigned int LoadWorld = 0x005F8A00;
         static const unsigned int VobRemovedFromWorld = 0x005F64C0;
         static const unsigned int VobAddedToWorld = 0x005F6360;
@@ -633,36 +629,8 @@ struct GothicMemoryLocations {
 
     };
 
-    struct zCConsole {
-        static const unsigned int Global = 0x008DC5A0;       // zCConsole zcon, the marvin console (F2)
-        static const unsigned int Current = 0x008DC688;      // static zCConsole* cur_console: the open one that takes the keys
-        static const unsigned int GameInitDone = 0x008DA6D0; // int game_con: the first F2 has registered the game's commands
-        static const unsigned int GameInit = 0x00645280;     // void __cdecl Game_InitConsole()
-        static const unsigned int Evaluate = 0x006DB5D0;     // int __thiscall (const zSTRING& upper-case command line)
-        static const unsigned int Update = 0x006DA760;
-        static const unsigned int Hide = 0x006DA530;
-        static const unsigned int IsVisible = 0x006DA710;
-        static const unsigned int Offset_Id = 0x04;      // zSTRING, title of an edit console
-        static const unsigned int Offset_LastResult = 0x2C; // zSTRING
-        static const unsigned int Offset_HasVars = 0x70;
-        static const unsigned int Offset_FirstEntry = 0x84; // zCConDat*
-    };
-
     struct oCNPC {
-        static const unsigned int OpenInventory = 0x006BB0A0; // void __thiscall ()
-        static const unsigned int CloseInventory = 0x006BB2F0;
-        static const unsigned int InventoryIsOpen = 0x00668F30; // int __thiscall oCItemContainer::IsOpen()
-        static const unsigned int Offset_inventory = 0x550;  // oCNpcInventory inventory2; the Offset_Inv* are inside it
-        static const unsigned int Offset_InvContents = 0x04;  // zCListSort<oCItem>*: {compare, data, next}, the head holds no item
-        static const unsigned int Offset_InvSelected = 0x0C;
-        static const unsigned int Offset_InvTop = 0x10;       // index of the item in the first slot
-        static const unsigned int Offset_InvPageSize = 0x14;
-        static const unsigned int Offset_InvCategory = 0x22C;
-        static const unsigned int InventorySwitchToCategory = 0x0066DE60; // int __thiscall (int category)
-        static const unsigned int SetAsPlayer = 0x0069EAE0;  // void __thiscall (), what marvin mode's O key calls
-        static const unsigned int SetFocusVob = 0x0068FF70;  // void __thiscall (zCVob*)
         static const unsigned int ResetPos = 0x0074CED0;
-        static const unsigned int BeamTo = 0x00693B10; // int __thiscall (const zSTRING& waypoint/freepoint/vob name)
         static const unsigned int Enable = 0x006A2000;
         static const unsigned int Disable = 0x006A1D20;
         static const unsigned int InitModel = 0x00695020;
@@ -670,7 +638,6 @@ struct GothicMemoryLocations {
         static const unsigned int GetName = 0x0068D0B0;
         static const unsigned int HasFlag = 0x0068E150;
         static const unsigned int Offset_focus_vob = 0x9e4;
-        static const unsigned int Offset_variousFlags = 0x180;   // NPC_FLAG_* (ZenGin API header)
         static const unsigned int Offset_states = 0x470;
         static const unsigned int GetInvSlot_zString = 0x006a5770;
     };
@@ -686,9 +653,7 @@ struct GothicMemoryLocations {
         static const unsigned int Offset_GameView = 0x30;
         static const unsigned int Offset_SingleStep = 0x118;
         static const unsigned int DefineExternals_Ulfi = 0x006495b0;
-        static const unsigned int LoadGame = 0x0063C070;      // void __thiscall (int slot, const zSTRING& world)
         static const unsigned int LoadSavegame = 0x0063C2A0;  // void __thiscall (int slot, int loadGlobals)
-        static const unsigned int WriteSavegame = 0x0063AD80; // void __thiscall (int slot, int saveGlobals)
     };
 
     struct zCViewDraw {

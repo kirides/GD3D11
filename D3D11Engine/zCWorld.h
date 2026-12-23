@@ -13,7 +13,6 @@
 #include "zCSkyController_Outdoor.h"
 #include "ThreadPool.h"
 #include "InventoryRenderer.h"
-#include "AutomationInput.h"
 
 class zCSkyController_Outdoor;
 class zCSkyController;
@@ -215,7 +214,6 @@ public:
 
     // Get around C2712
     static void Do_hooked_Render( zCWorld* thisptr, zCCamera& camera ) {
-        AutomationInput::WorldRenderScope automationRenderScope;
         Engine::GAPI->SetTextureTestBindMode( false, "" );
 
         //HookedFunctions::OriginalFunctions.original_zCWorldRender(thisptr, camera);

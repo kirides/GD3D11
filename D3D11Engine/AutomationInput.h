@@ -1,16 +1,10 @@
 #pragma once
 
-/** Test automation: with -GAUTOMATION on the command line, keys written into <exe dir>/auto_keys.bin
-    (memory-mapped, 256 bytes, index = DIK scancode, 0x80 = held) are Gothic's whole DirectInput
-    keyboard, because Gothic ignores injected SendInput keys. Commands (beam, freecam, lookat, applyini,
-    reload, state, ...) come in through <exe dir>/auto_cmd.txt. Driven by tools/gothic_auto.py.
+/** Test automation: with -GAUTOMATION on the command line GothicAutomation.dll (see its README.md) drives the game in the
+    background, and this registers GD3D11 with it as the renderer: the renderer's own steps (applyini, reload, pick, ...),
+    the frame ticks, the inactive window, no sound, no videos. Driven by tools/gothic_auto.py.
 
-    An automation run stays in the background: the game window never activates or takes focus, the real
-    keyboard and mouse are never acquired (so nothing is grabbed or clipped), sound and music are off, and
-    the frame rate isn't cut while the window is inactive, and videos are skipped. -GLOADSAVE:<slot> (with -nomenu) loads that
-    savegame instead of starting a new game.
-
-    Without -GAUTOMATION none of this runs: IsActive() is false and nothing here hooks or touches the game. */
+    Without -GAUTOMATION none of this runs: IsActive() is false, the DLL isn't loaded and nothing here touches the game. */
 namespace AutomationInput {
     /** Posted by the driver after writing auto_cmd.txt; GothicAPI::OnWindowMessage serves it on the main thread. */
     constexpr unsigned WM_AUTOMATION = 0x8000 + 0x3D1;  // WM_APP + 0x3D1
@@ -22,27 +16,20 @@ namespace AutomationInput {
         are not opened, which Gothic handles like a missing video file, so the run doesn't sit through them. */
     bool SkipVideos();
 
-    /** Main thread, at DLL init (inside a Detours transaction): window activation block, savegame redirect. */
+    /** Main thread, at DLL init: loads GothicAutomation.dll and registers with it. Ends the process if that fails. */
     void InstallEarly();
 
+    /** Before the graphics device exists: RenderDoc (-RENDERDOCLOAD). */
     void Init();
 
-    /** Main thread: serves auto_cmd.txt. The per-frame call polls every few frames; force = serve now (WM_AUTOMATION). */
+    /** Main thread, once per frame; force = WM_AUTOMATION arrived, serve auto_cmd.txt now. */
     void Tick( bool force = false );
 
     /** Main thread, from EndScene with the frame still open and all its 2D UI drawn: serves a queued "quicksave". */
     void BeforeEndFrame();
 
-    /** Main thread, from Gothic's main loop between two frames, before it pumps messages: serves a queued "openmenu",
-        and "console", "npcfocus", "takeover" and "inventory". */
+    /** Main thread, from Gothic's main loop between two frames, before it pumps messages: loads, saves, console, ... */
     void BetweenFrames();
-
-    /** Marks zCWorld::Render (main world and inventory) on the stack, so work that must run between frames - the
-        "loadsave" command's savegame load - is never started from inside a render. */
-    struct WorldRenderScope {
-        WorldRenderScope();
-        ~WorldRenderScope();
-    };
 
     /** Automation only: true when the message must not reach Gothic or the engine (activation, focus); result = its answer. */
     bool FilterWindowMessage( unsigned msg, long& result );

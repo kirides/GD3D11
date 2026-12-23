@@ -1840,7 +1840,23 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
   <ItemGroup>
     <Natvis Include="include\gtl\debug_vis\gtl.natvis" />
   </ItemGroup>
+  <!-- -GAUTOMATION runs need GothicAutomation.dll in the game's System folder; it does nothing without that switch. -->
+  <PropertyGroup Condition="!$(Configuration.Contains('Spacer'))">
+    <AutomationDeployDir Condition="$(Configuration.Contains('G1'))">$(G1_SYSTEM_PATH)</AutomationDeployDir>
+    <AutomationDeployDir Condition="!$(Configuration.Contains('G1'))">$(G2_SYSTEM_PATH)</AutomationDeployDir>
+  </PropertyGroup>
+  <ItemGroup Condition="!$(Configuration.Contains('Spacer'))">
+    <ProjectReference Include="..\GothicAutomation\GothicAutomation.vcxproj">
+      <Project>{3E9A7B54-61C8-4D2F-8B17-94C5D0E2A6F3}</Project>
+      <SetConfiguration>Configuration=Release</SetConfiguration>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+    </ProjectReference>
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="DeployGothicAutomation" AfterTargets="CustomBuildStep" Condition="'$(AutomationDeployDir)' != ''">
+    <Copy SourceFiles="..\GothicAutomation\Release\GothicAutomation.dll" DestinationFolder="$(AutomationDeployDir)" SkipUnchangedFiles="true" ContinueOnError="true" />
+  </Target>
   <Import Project="$(VCPKG_ROOT)\scripts\buildsystems\msbuild\vcpkg.targets" />
   <!-- vcpkg's classic MSBuild integration only adds the flat "include" root; DirectXTK,
        XAudio2Redist and the D3D12 headers install into namespaced subfolders to avoid
