@@ -5302,7 +5302,7 @@ void GothicAPI::CollectVisibleVobs(
     if ( haveCameraMatrices && State->PortalCuller.IsActive() ) {
         ZoneScopedN( "CVV: portal solve" )
         oCGame* game = oCGame::GetGame();
-        State->PortalCuller.Solve( worldToClip, ctx.cameraPosition, game ? game->_zCSession_camVob : nullptr );
+        State->PortalCuller.Solve( worldToClip, ctx.cameraPosition, game ? game->_zCSession_camVob : nullptr, GetPlayerVob() );
         ctx.portalCuller = &State->PortalCuller;
     }
 
@@ -7106,6 +7106,7 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Shadows", "SkyIblNightFloor", to_string_locale_independent( s.SkyIblNightFloor ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Shadows", "ShadowDepthSlopeBias", to_string_locale_independent( s.DebugSettings.ShadowCascades.ShadowDepthSlopeBias ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Shadows", "FirstLodCascade", to_string_locale_independent( s.DebugSettings.ShadowCascades.FirstLodCascade ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Shadows", "SkipFarCascadeIndoors", to_string_locale_independent( s.SkipFarCascadeIndoors ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Shadows", "CasterMinTexels", to_string_locale_independent( s.DebugSettings.ShadowCascades.CasterMinTexels ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Shadows", "AllowSelfShadowingPointlights", to_string_locale_independent( s.AllowSelfShadowingPointlights ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Shadows", "PointlightShadowCasterFlags", to_string_locale_independent( s.PointlightShadowCasterFlags ).c_str(), ini.c_str() );
@@ -7365,6 +7366,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.SkyIblNightFloor = GetPrivateProfileFloatA( "Shadows", "SkyIblNightFloor", ds.SkyIblNightFloor, ini );
         s.DebugSettings.ShadowCascades.ShadowDepthSlopeBias = GetPrivateProfileFloatA( "Shadows", "ShadowDepthSlopeBias", ds.DebugSettings.ShadowCascades.ShadowDepthSlopeBias, ini );
         s.DebugSettings.ShadowCascades.FirstLodCascade = std::clamp( GetPrivateProfileSignedIntA( "Shadows", "FirstLodCascade", ds.DebugSettings.ShadowCascades.FirstLodCascade, ini ), -1, MAX_CSM_CASCADES );
+        s.SkipFarCascadeIndoors = GetPrivateProfileBoolA( "Shadows", "SkipFarCascadeIndoors", ds.SkipFarCascadeIndoors, ini );
         s.DebugSettings.ShadowCascades.CasterMinTexels = std::clamp( GetPrivateProfileFloatA( "Shadows", "CasterMinTexels", ds.DebugSettings.ShadowCascades.CasterMinTexels, ini ), 0.0f, 32.0f );
         s.AllowSelfShadowingPointlights = GetPrivateProfileBoolA( "Shadows", "AllowSelfShadowingPointlights", ds.AllowSelfShadowingPointlights, ini );
         s.PointlightShadowCasterFlags = GetPrivateProfileSignedIntA( "Shadows", "PointlightShadowCasterFlags", ds.PointlightShadowCasterFlags, ini );

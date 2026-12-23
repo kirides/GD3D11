@@ -36,6 +36,7 @@ void BspPortalCuller::Clear() {
     WarnedBudget = false;
     OutdoorVisible = true;
     OutdoorHiddenFrames = 0;
+    ViewerIndoors = false;
     LastStats = Stats{};
 }
 
@@ -431,7 +432,7 @@ void BspPortalCuller::ActivateSector( uint16_t sector, const ScreenBox2D& apertu
     }
 }
 
-void BspPortalCuller::Solve( FXMMATRIX worldToClip, const XMFLOAT3& cameraPosition, zCVob* cameraVob ) {
+void BspPortalCuller::Solve( FXMMATRIX worldToClip, const XMFLOAT3& cameraPosition, zCVob* cameraVob, zCVob* playerVob ) {
     if ( !IsActive() )
         return;
 
@@ -500,6 +501,9 @@ void BspPortalCuller::Solve( FXMMATRIX worldToClip, const XMFLOAT3& cameraPositi
         // over-inclusive for VOB culling.
         cameraEnclosedIn = FindSectorBelow( cameraPosition );
     }
+
+    ViewerIndoors = cameraEnclosedIn != SECTOR_OUTDOOR && playerVob
+        && FindSectorBelow( playerVob->GetPositionWorld() ) != SECTOR_OUTDOOR;
 
     const ScreenBox2D fullScreen = ScreenBox2D::FullViewport();
 

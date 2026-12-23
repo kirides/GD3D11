@@ -9,6 +9,7 @@
 #include <sstream>
 #include "GothicMemoryLocations.h"
 #include "Engine.h"
+#include "BspPortalCuller.h"
 #include "GothicAPI.h"
 #include "BaseGraphicsEngine.h"
 #include "RHI/GpuDebug.h"
@@ -425,16 +426,17 @@ namespace AutomationInput {
 
         /** "state": one line of key=value pairs the driver waits on (tools/gothic_auto.py waitfor:):
             frame, game (session), world (zen name or -), player, loading (load/save screen), paused (in-game menu),
-            and the information manager (dialogs): dialog (open), mode (0 important, 1 info, 2 choice, 3 trade),
+            indoors (camera and player in a room), and the information manager (dialogs): dialog (open), mode (0 important, 1 info, 2 choice, 3 trade),
             select (waiting for the player to pick), choices, sel (highlighted one), npc,
             list (signature of the choice lines: changes when the options change, even at the same count).
             StateFields() is everything but the frame; every change of it is also logged to auto_events.txt. */
         std::string StateFields() {
             oCGame* game = oCGame::GetGame();
             const WorldInfo* world = Engine::GAPI->GetLoadedWorldInfo();
-            std::string out = std::format( "game={} world={} player={} loading={} paused={}",
+            std::string out = std::format( "game={} world={} player={} loading={} paused={} indoors={}",
                 game ? 1 : 0, world && !world->WorldName.empty() ? world->WorldName : "-", oCGame::GetPlayer() ? 1 : 0,
-                Engine::GAPI->IsInSavingLoadingState() ? 1 : 0, Engine::GAPI->IsIngameMenuPaused() ? 1 : 0 );
+                Engine::GAPI->IsInSavingLoadingState() ? 1 : 0, Engine::GAPI->IsIngameMenuPaused() ? 1 : 0,
+                Engine::GAPI->GetPortalCuller().IsViewerIndoors() ? 1 : 0 );
 #ifdef AUTOMATION_HAS_BEAM
             // oCInformationManager (ZenGin API layout, same in G1 and G2): DlgChoice +0x1C, Npc +0x20,
             // IsDone +0x2C, IsWaitingForSelection +0x40, Mode +0x54; zCViewDialogChoice: ListTextLines (zCArray of

@@ -1927,7 +1927,7 @@ void D3D12GraphicsEngine::PrepareMetalReflections() {
 	memcpy( mapped + kSnowCbOffset + offsetof( SnowCBData, MetalRtLights ), &lights, sizeof( lights ) );
 	XMFLOAT4X4 invView;
 	Engine::GAPI->GetInverseViewMatrixXM( &invView );
-	const XMFLOAT4 axes[2] = { { invView.m[0][0], invView.m[1][0], invView.m[2][0], 0.0f }, { invView.m[0][1], invView.m[1][1], invView.m[2][1], 0.0f } };
+	const XMFLOAT4 axes[2] = { { invView.m[0][0], invView.m[1][0], invView.m[2][0], m_ShadowMap.GetFarCascadeFade() }, { invView.m[0][1], invView.m[1][1], invView.m[2][1], 0.0f } };
 	memcpy( mapped + kViewAxesCbOffset, axes, sizeof( axes ) );
 }
 

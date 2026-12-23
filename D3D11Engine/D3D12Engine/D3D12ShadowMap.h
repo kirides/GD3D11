@@ -112,6 +112,8 @@ public:
 
     bool IsPassReady() const { return m_PassReady; }
     bool IsSunUp() const { return m_SunUp; }
+    /** 0 = the far cascade shades as usual, 1 = its pixels take the baked light (SkipFarCascadeIndoors). */
+    float GetFarCascadeFade() const { return m_FarCascadeFade; }
     bool SceneCasters() const { return m_SceneCasters; }
     // False for a cascade that is being re-used from an earlier frame this frame (lazy update, see
     // m_ShouldUpdateCascade). Such a cascade is neither culled, built nor recorded — its slice keeps the depth
@@ -153,6 +155,8 @@ public:
 
 private:
     bool CreateTextureAndViews( UINT size );
+    /** Steps m_FarCascadeFade; true when the last cascade is fully faded out and need not be drawn. */
+    bool UpdateFarCascadeFade();
     void ComputeCascadeMatrices();   // fills m_CascadeViewProj/m_CascadeFrustum/m_CascadeTexelWorld/m_SunDirWS
     void UploadSamplingConstants( bool sunUp );   // the head of the engine's shared shadow CB (b3 in the lit passes)
     void BuildCascadeSkeletals( UINT cascade );   // SkelDraws/AttachDraws -> this cascade's two command sets
@@ -275,6 +279,9 @@ private:
     // Beyond m_NumCascades, or every pixel this cascade would shade takes the ray-traced sun alone: it is not rendered,
     // and the lit passes get a matrix that never selects it. Implies !m_ShouldUpdateCascade.
     bool m_CascadeSkipped[kShadowCascades] = {};
+    // SkipFarCascadeIndoors: seconds spent indoors, and the fade that reaches 1 before the last cascade is skipped.
+    float m_IndoorSeconds = 0.0f;
+    float m_FarCascadeFade = 0.0f;
     // [Shadows] EnableShadows is off: no cascade is drawn and the lit passes get matrices that never select one, so
     // they fall back to the baked vertex light (D3D11's SHD_ENABLE=0).
     bool m_SunShadowsOff = false;

@@ -94,7 +94,7 @@ public:
 
     /** Runs one visibility solve for the given camera. Cheap (a few hundred quad projections);
         call once per frame before collecting VOBs. */
-    void Solve( DirectX::FXMMATRIX worldToClip, const DirectX::XMFLOAT3& cameraPosition, zCVob* cameraVob );
+    void Solve( DirectX::FXMMATRIX worldToClip, const DirectX::XMFLOAT3& cameraPosition, zCVob* cameraVob, zCVob* playerVob );
 
     /** True if any sector this leaf belongs to is visible this frame. Leafs with no sector are
         outdoor and always pass. */
@@ -114,6 +114,10 @@ public:
      *
      *  Conservative: true when culling is inactive or the camera's room cannot be resolved. */
     bool IsOutdoorVisible() const { return !IsActive() || OutdoorVisible; }
+
+    /** The camera AND the player stand on a room's floor this frame. The camera alone is not enough: outside at a wall
+        the third-person camera can end up inside the house. Says nothing about doors or windows. */
+    bool IsViewerIndoors() const { return IsActive() && ViewerIndoors; }
 
     /** Diagnostics for the ImGui overlay / Tracy. */
     struct Stats {
@@ -225,6 +229,7 @@ private:
     /** Consecutive Solve()s that found the outdoor hidden; OutdoorVisible goes false at kOutdoorHideFrames. */
     static constexpr uint8_t kOutdoorHideFrames = 3;
     uint8_t OutdoorHiddenFrames = 0;
+    bool ViewerIndoors = false;
     float NearSectorRadius = 2500.0f; // ~25m
     Stats LastStats;
 };

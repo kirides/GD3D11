@@ -338,6 +338,7 @@ float ComputeSunShadow( float3 wpos, float3 N, float vertLighting )
         if ( second && !useNext ) break;
         float3 uvz = second ? nxtUvz : selUvz;
         float s = SampleCascadePCF( (float)( second ? nxt : sel ), second ? nxtTexel : selTexel, uvz.xy, uvz.z - constantDepthBias );
+        if ( ( second ? nxt : sel ) == lastCascade ) s = lerp( s, vertLighting, FarCascadeFade );
         sh = second ? lerp( sh, s, blend ) : s;
     }
     return ( last && blend > 0.0 ) ? lerp( sh, vertLighting, blend ) : sh;

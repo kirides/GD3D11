@@ -6,6 +6,7 @@
 #include "D3D12VertexBuffer.h"
 #include "D3D12Texture.h"
 #include "../Engine.h"
+#include "../BspPortalCuller.h"
 #include "../GothicAPI.h"
 #include "../WorldObjects.h"
 #include "../WorldConverter.h"
@@ -519,6 +520,23 @@ bool D3D12ShadowMap::CreateSkeletalArgRings() {
 }
 
 
+bool D3D12ShadowMap::UpdateFarCascadeFade() {
+	constexpr float kIndoorDelay = 0.5f;    // seconds indoors before anything changes, so a doorway does not flip it
+	constexpr float kFadeSeconds = 0.4f;
+	// A second cascade starts too close to the camera: rooms would lose shadows
+	const auto& rs = Engine::GAPI->GetRendererState().RendererSettings;
+	if ( !rs.SkipFarCascadeIndoors || m_NumCascades < 3 ) {
+		m_IndoorSeconds = m_FarCascadeFade = 0.0f;
+		return false;
+	}
+	const float dt = std::clamp( Engine::GAPI->GetFrameTimeSec(), 0.0f, 0.1f );
+	m_IndoorSeconds = Engine::GAPI->GetPortalCuller().IsViewerIndoors() ? std::min( m_IndoorSeconds + dt, kIndoorDelay ) : 0.0f;
+	const float step = dt / kFadeSeconds;
+	m_FarCascadeFade = std::clamp( m_FarCascadeFade + ( m_IndoorSeconds >= kIndoorDelay ? step : -step ), 0.0f, 1.0f );
+	return m_FarCascadeFade >= 1.0f;
+}
+
+
 void D3D12ShadowMap::ComputeCascadeMatrices() {
 	// P2.9c-3a: stable, frustum-fit + texel-snapped cascades — mirrors D3D11 CalculateCascadeMatrices
 	// (D3D11ShadowMap.cpp). Per cascade: fit a bounding SPHERE to the camera's frustum SLICE [splitNear,splitFar]
@@ -631,6 +649,10 @@ void D3D12ShadowMap::ComputeCascadeMatrices() {
 	for ( UINT c = 0; c < kShadowCascades; ++c ) {
 		m_CascadeSkipped[c] = c >= numCascades || ( rtSunOnly > 0.0f && splits[c + 1] * cornerScale <= rtSunOnly );
 		if ( m_CascadeSkipped[c] ) m_ShouldUpdateCascade[c] = false;
+	}
+	if ( UpdateFarCascadeFade() ) {
+		m_CascadeSkipped[lastCascade] = true;
+		m_ShouldUpdateCascade[lastCascade] = false;
 	}
 
 	for ( UINT c = numCascades; c < kShadowCascades; ++c ) m_CascadeTexelWorld[c] = 0.0f;   // tells the lit passes which is the last
@@ -778,7 +800,8 @@ void D3D12ShadowMap::UploadSamplingConstants( bool sunUp ) {
 	for ( UINT c = 0; c < kShadowCascades; ++c ) cb.CascadeViewProj[c] = ( m_CascadeSkipped[c] || m_SunShadowsOff ) ? neverSelected : m_CascadeViewProj[c];
 	cb.SunDirWS = m_SunDirWS;
 	cb.ShadowMapSize = static_cast<float>( m_MapSize );
-	cb.CascadeTexelWorld = XMFLOAT3( m_CascadeTexelWorld[0], m_CascadeTexelWorld[1], m_CascadeTexelWorld[2] );
+	// Faded out: the cascade before it is the last one now and blends into the baked light at its border
+	cb.CascadeTexelWorld = XMFLOAT3( m_CascadeTexelWorld[0], m_CascadeTexelWorld[1], m_FarCascadeFade >= 1.0f ? 0.0f : m_CascadeTexelWorld[2] );
 
 	// Rain dims the sun toward RainSunLightStrength (parity with D3D11's SQ_LightColor.a lerp).
 	const float rain = Engine::GAPI->GetRainFXWeight();

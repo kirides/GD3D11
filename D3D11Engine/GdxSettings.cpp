@@ -232,6 +232,7 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_BOOL( EnablePortalCulling );
     GDX_FLOAT( PortalCullingNearRadius ).Range( 0.0f, 100000.0f );
     GDX_BOOL( EnablePortalShadowSkip );
+    GDX_BOOL( SkipFarCascadeIndoors );
     GDX_BOOL( SortRenderQueue );
     GDX_BOOL( DrawThreaded );
     GDX_BOOL( EnableMeshOptimization );

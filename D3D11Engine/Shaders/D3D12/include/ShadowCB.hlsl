@@ -90,7 +90,8 @@ cbuffer ShadowCB : register(SHADOWCB_REGISTER)
     // --- Fires melting the snow (kSnowHeatCbOffset = 864), UploadWetnessConstants: SnowTracks::HeatSources, w = radius
     float4   SnowHeat[8];          // SNOW_HEAT_MAX
     // --- The camera's right and up in world space (kViewAxesCbOffset = 992), PrepareMetalReflections: ZenGinEnvUv
-    float4   ViewAxisX;            float4 ViewAxisY;
+    // FarCascadeFade: 0..1, how far the last cascade has faded into the baked light (SkipFarCascadeIndoors)
+    float3   ViewAxisX;            float FarCascadeFade;   float4 ViewAxisY;
 };
 
 #endif // D3D12_SHADOWCB_HLSL

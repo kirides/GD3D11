@@ -975,6 +975,7 @@ struct GothicRendererSettings {
         EnablePortalCulling = true;
         PortalCullingNearRadius = 1500.0f;
         EnablePortalShadowSkip = false;
+        SkipFarCascadeIndoors = false;
         ShadowFilterMode = E_ShadowFilterMode::SHADOW_FILTER_SIMPLE;
 
         EnableShadows = true;
@@ -1475,6 +1476,9 @@ struct GothicRendererSettings {
         "shadowed" instead. Requires EnablePortalCulling; see BspPortalCuller::IsOutdoorVisible.
         Off by default: a false "enclosed" verdict drops every sun shadow, which is very visible. */
     bool EnablePortalShadowSkip;
+    /** D3D12/Vulkan with three cascades: fade the far one into the baked light and stop drawing it while camera and
+        player are in a room (BspPortalCuller::IsViewerIndoors). Requires EnablePortalCulling. */
+    bool SkipFarCascadeIndoors;
     bool SortRenderQueue;
     bool DrawThreaded;
     /** Run meshoptimizer's vertex-cache/fetch reorder (+ face reorder) on world sections and VOB

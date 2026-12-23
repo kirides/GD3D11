@@ -2644,6 +2644,10 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
                 ImGui::Checkbox( "Skip sun shadows when enclosed", &settings.EnablePortalShadowSkip );
                 ImGui::SetItemTooltip( "Skip the sun cascades in rooms with no way out to daylight.\n"
                                        "EXPERIMENTAL: a wrong verdict drops ALL sun shadows." );
+                ImGui::Checkbox( "Skip the far shadow cascade indoors", &settings.SkipFarCascadeIndoors );
+                ImGui::SetItemTooltip( "While camera and player are inside a room, distant sun shadows fade into the\n"
+                                       "baked light and their cascade is not drawn. Seen through a door or window,\n"
+                                       "distant shadows are missing. D3D12 and Vulkan, with three or more cascades." );
                 ImGui::EndDisabled();
 
                 const auto& ps = portalCuller.GetStats();
@@ -2653,6 +2657,7 @@ void ImGuiShim::RenderAdvancedColumn2( GothicRendererSettings& settings, GothicA
                     ImGui::Text( "sectors: %d active / %d  (portals: %d)",
                         ps.ActiveSectors, ps.NumSectors, ps.NumPortals );
                     ImGui::Text( "camera: %s", ps.CameraOutdoor ? "outdoor" : "in sector" );
+                    ImGui::Text( "camera and player in a room: %s", portalCuller.IsViewerIndoors() ? "yes" : "no" );
 
                     // Broken down so a wrong verdict says which step decided it.
                     if ( ps.EnclosedInSector == BspPortalCuller::SECTOR_OUTDOOR ) {
