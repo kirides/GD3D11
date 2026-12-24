@@ -1352,9 +1352,14 @@ void GothicAPI::SetEnableGothicInput( bool value ) {
 
 #ifndef BUILD_SPACER
 #ifndef BUILD_SPACER_NET
-    // zMouse, false
-    input->SetDeviceEnabled( 2, value ? 1 : 0 );
-    input->SetDeviceEnabled( 1, value ? 1 : 0 );
+    // Back to what Gothic had (the player may have the mouse off in Gothic's options).
+    static int s_KeyboardWasEnabled = 1, s_MouseWasEnabled = 1;
+    if ( !value ) {
+        s_KeyboardWasEnabled = input->GetDeviceEnabled( 1 );
+        s_MouseWasEnabled = input->GetDeviceEnabled( 2 );
+    }
+    input->SetDeviceEnabled( 2, value ? s_MouseWasEnabled : 0 );
+    input->SetDeviceEnabled( 1, value ? s_KeyboardWasEnabled : 0 );
 
     // ClearKeyBuffer - when using GD3D11 settings some keys will remain as pressed unless we do this
     input->ClearKeyBuffer();
