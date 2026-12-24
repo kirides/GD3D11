@@ -37,6 +37,7 @@ SaveWriteBuffer=0
 | `FreelookSettings` | G2, G1 | The F6 free camera no longer warps the cursor every frame while the mouse device is off. |
 | `VdfsLaaMessage` | G2, G1 | No "B: VFILE:" error messages from the 4 GB patch. Skipped under Union, which fixes this itself. |
 | `EnterWorldWait` | G2 | The world is shown on the first frame after entering it instead of after a 2.5 s black wait. |
+| `SpawnSpread` | G2 | NPCs that come into range enter the world one per frame instead of all in one frame (a crowd cost 40-80 ms at once). After loading, a level change or a teleport everybody still enters at once. |
 | `ProgressThrottle` | G2, G1 | The loading bar is redrawn every 32 vobs instead of every 8 while a world loads or saves. |
 | `RemoveVobFromLeafs` | G2, G1 | Lights leave BSP leaf light lists by swap-with-last instead of shifting the rest. |
 | `RayPolyIntersectionSSE` | G2, G1 | Ray/polygon collision tests on SSE2 instead of x87, same hit/miss decisions. |
