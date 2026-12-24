@@ -3790,6 +3790,61 @@ bool D3D12PipelineState::CreateSharpen() {
     return true;
 }
 
+bool D3D12PipelineState::CreateFsr1() {
+    // FSR 1 on the LDR image (Shaders/D3D12/Fsr1.hlsl): EASU into the display chain, RCAS as its sharpen step.
+    // Non-fatal: Fsr1LateEligible() asks for both PSOs and otherwise leaves FSR 1 to the FFX library.
+    Rhi::Device* device = m_Device;
+    if ( !device ) return false;
+
+    D3D12RootLayout& rs = Layout( "Fsr1" );
+    // 0: b0 Fsr1CB: 17 root constants { uint4 Const0..Const3; uint SrcIndex }, shared by both passes.
+    rs.AddConstants( 0, 17, D3D12_SHADER_VISIBILITY_PIXEL );
+    // s0: EASU's gathers must repeat the border at the screen edge.
+    rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 0, D3D12_SHADER_VISIBILITY_PIXEL, D3D12_TEXTURE_ADDRESS_MODE_CLAMP ) );
+    if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
+                          | D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )
+        return false;
+    Fsr1.RootSig = rs.RootSig();
+
+    if ( !m_Shaders->CompileFromFile( "Fsr1.hlsl", "VSFullscreen", Shadermodel_VS, Fsr1.VsBlob.ReleaseAndGetAddressOf() )
+        || !m_Shaders->CompileFromFile( "Fsr1.hlsl", "PSEasu", Shadermodel_PS, Fsr1.EasuPsBlob.ReleaseAndGetAddressOf() )
+        || !m_Shaders->CompileFromFile( "Fsr1.hlsl", "PSRcas", Shadermodel_PS, Fsr1.RcasPsBlob.ReleaseAndGetAddressOf() ) )
+        return false;
+
+    rs.ValidateShaders( {
+        { Fsr1.VsBlob.Get(),     "Fsr1.hlsl:VSFullscreen", D3D12_SHADER_VISIBILITY_VERTEX },
+        { Fsr1.EasuPsBlob.Get(), "Fsr1.hlsl:PSEasu",       D3D12_SHADER_VISIBILITY_PIXEL  },
+        { Fsr1.RcasPsBlob.Get(), "Fsr1.hlsl:PSRcas",       D3D12_SHADER_VISIBILITY_PIXEL  },
+    } );
+
+    auto makePso = [&]( ID3DBlob* ps, Rhi::PipelineState** out, const char* name ) -> bool {
+        Rhi::GraphicsPipelineStateDesc pso = {};
+        pso.pRootSignature = Fsr1.RootSig.Get();
+        pso.VS = { Fsr1.VsBlob->GetBufferPointer(), Fsr1.VsBlob->GetBufferSize() };
+        pso.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+        pso.InputLayout = { nullptr, 0 };
+        pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        pso.NumRenderTargets = 1;
+        pso.RTVFormats[0] = DisplayFormat;
+        pso.DSVFormat = DXGI_FORMAT_UNKNOWN;
+        pso.SampleDesc.Count = 1;
+        pso.SampleMask = UINT_MAX;
+        pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        pso.RasterizerState.DepthClipEnable = TRUE;
+        pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        pso.DepthStencilState.DepthEnable = FALSE;
+        pso.DepthStencilState.StencilEnable = FALSE;
+        if ( FAILED( device->CreateGraphicsPipelineState( &pso, out ) ) ) {
+            Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (Fsr1 {}).", name );
+            return false;
+        }
+        return true;
+        };
+    return makePso( Fsr1.EasuPsBlob.Get(), Fsr1.EasuPSO.ReleaseAndGetAddressOf(), "EASU" )
+        && makePso( Fsr1.RcasPsBlob.Get(), Fsr1.RcasPSO.ReleaseAndGetAddressOf(), "RCAS" );
+}
+
 bool D3D12PipelineState::CreateGammaCorrect() {
     // Final brightness/contrast blit — port of D3D11's PS_PFX_GammaCorrectInv swapchain pass. Runs over the
     // finished image (UI included) at the very end of Present, so it targets DisplayFormat like the sharpen
@@ -5232,6 +5287,7 @@ bool D3D12PipelineState::ReloadAll( bool hdrEncodeActive, bool sceneEnabled, std
         optional( "Video", &D3D12PipelineState::CreateVideo );
         optional( "Smaa", &D3D12PipelineState::CreateSmaa );
         optional( "Sharpen", &D3D12PipelineState::CreateSharpen );
+        optional( "Fsr1", &D3D12PipelineState::CreateFsr1 );
         optional( "GammaCorrect", &D3D12PipelineState::CreateGammaCorrect );
         optional( "AO", &D3D12PipelineState::CreateAO );
         optional( "Gtao", &D3D12PipelineState::CreateGtao );

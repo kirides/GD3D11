@@ -2178,16 +2178,17 @@ private:
     bool m_FsrInitFailed = false;       // don't retry m_FsrFailedKind every frame; cleared by ReleaseFsr
     int  m_FsrFailedKind = 0;
     bool m_FsrDispatchFailureLogged = false;
-    // FSR 1 in AMD's order (D3D12, SDR output): tonemap + SMAA at render res, EASU/RCAS on the LDR image, then the display
-    // chain. m_Fsr1LateCtx = the FSR 1 context was built for it (LDR BGRA output) and m_Fsr1LateTargets exist instead of
-    // m_FsrOutput; m_Fsr1LateFrame = this frame's graph takes that path (SMAA must then skip the display chain).
+    // FSR 1 in AMD's order (SDR output): tonemap + SMAA at render res, then our own EASU and RCAS draws as the head of the
+    // display chain (Fsr1.hlsl, no FFX context). m_Fsr1LateCtx = FSR 1 is set up that way and m_Fsr1LateTargets exist
+    // instead of m_FsrOutput; m_Fsr1LateFrame = this frame's graph takes that path (SMAA must then skip the display chain).
     bool m_Fsr1LateCtx = false;
     bool m_Fsr1LateFrame = false;
     std::unique_ptr<Fsr1LateTargets> m_Fsr1LateTargets;
     UINT m_Fsr1LateSrvSlot[2] = { UINT_MAX, UINT_MAX };           // kept across re-creations (slots are never freed)
-    bool Fsr1LateEligible() const;                                // D3D12, SDR output, display chain ready, BGRA8 typed UAV
-    bool CreateFsr1LateTargets();                                 // render-res LDR pair + display-res UAV output
+    bool Fsr1LateEligible() const;                                // SDR output, display chain and the EASU/RCAS pipelines ready
+    bool CreateFsr1LateTargets();                                 // render-res LDR pair
     void ReleaseFsr1Late();                                       // requires an idle GPU
+    void RenderFsr1Rcas();                                        // the late order's sharpen step
     bool UseFsr1Late() const;                                     // this frame runs the late order
     void RecordFsr1Late( class D3D12RenderGraph& graph );         // adds the passes that replace FSR + resolve + SMAA
 

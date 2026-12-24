@@ -588,6 +588,10 @@ bool D3D12GraphicsEngine::InitScene() {
         // unsharpened. Note this one IS on by default (RendererSettings.SharpeningMode == SHARPEN_CAS).
         Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the sharpen pipeline (the image will not be sharpened)." );
     }
+    if ( !m_Pipelines.CreateFsr1() ) {
+        // Non-fatal: FSR 1 then runs through the FFX library on the HDR scene (Fsr1LateEligible).
+        Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the FSR 1 pipelines (using the FFX library for FSR 1)." );
+    }
     if ( !m_Pipelines.CreateGammaCorrect() ) {
         // Non-fatal: ApplyDisplayGammaCorrection() guards on the PSO, so the frame just shows at the
         // uncorrected 1.0/1.0 brightness and contrast.

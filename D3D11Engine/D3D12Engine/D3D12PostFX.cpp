@@ -556,9 +556,9 @@ bool D3D12GraphicsEngine::WillRunSMAA() const {
 }
 
 bool D3D12GraphicsEngine::WillRunSharpen() const {
-	// m_FsrRanThisFrame: FSR's own RCAS pass already sharpened off the same SharpenFactor.
-	if ( m_FsrRanThisFrame ) return false;
 	auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+	// FSR sharpens with RCAS off the same SharpenFactor: inside the FFX dispatch, or as this step of the late FSR 1 order.
+	if ( m_FsrRanThisFrame ) return m_Fsr1LateFrame && settings.SharpenFactor >= 0.001f && m_LdrCopyReady && m_Pipelines.Fsr1.RcasPSO;
 	if ( settings.SharpeningMode == GothicRendererSettings::SHARPEN_NONE || settings.SharpenFactor <= 0.0f ) return false;
 	if ( !m_CmdList || !m_SwapChainReady || !m_LdrCopyReady || !m_Pipelines.Sharpen.RootSig ) return false;
 	return ( settings.SharpeningMode == GothicRendererSettings::SHARPEN_CAS )
@@ -735,10 +735,14 @@ void D3D12GraphicsEngine::RenderSharpen() {
 	//   SHARPEN_SIMPLE — unsharp mask (D3D11PfxRenderer::RenderSimpleSharpen)
 	//   SHARPEN_CAS    — AMD FidelityFX CAS (D3D11PFX_CAS::Apply); the DEFAULT mode on both backends
 	// Skipped entirely when FSR upscaled this frame — its final RCAS pass already sharpened, off the SAME
-	// SharpenFactor, and doing both would double-sharpen. D3D11's pass has the identical guard (its
+	// SharpenFactor, and doing both would double-sharpen (late FSR 1 runs that RCAS here). D3D11's pass has the identical guard (its
 	// `!isUpscaling` condition). A FAILED FSR dispatch leaves m_FsrRanThisFrame false, so the frame that fell
 	// back to a bilinear resolve still gets sharpened here.
 	if ( !WillRunSharpen() ) return;
+	if ( m_Fsr1LateFrame && m_FsrRanThisFrame ) {
+		RenderFsr1Rcas();
+		return;
+	}
 	auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
 	Rhi::PipelineState* pso = ( settings.SharpeningMode == GothicRendererSettings::SHARPEN_CAS )
 		? m_Pipelines.Sharpen.CasPSO.Get()

@@ -552,6 +552,16 @@ public:
         Microsoft::WRL::ComPtr<Rhi::PipelineState> CasPSO;      // SHARPEN_CAS (FidelityFX CAS)
     };
 
+    // FSR 1 on the tonemapped LDR image (Shaders/D3D12/Fsr1.hlsl): EASU, then RCAS as the chain's sharpen step.
+    struct Fsr1Pipeline {
+        Microsoft::WRL::ComPtr<Rhi::RootSignature> RootSig;
+        Microsoft::WRL::ComPtr<ID3DBlob>            VsBlob;
+        Microsoft::WRL::ComPtr<ID3DBlob>            EasuPsBlob;
+        Microsoft::WRL::ComPtr<ID3DBlob>            RcasPsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> EasuPSO;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> RcasPSO;
+    };
+
     // Final brightness/contrast correction on the finished image, UI included (D3D11 does this in its last
     // swapchain blit). Bindless root sig: b0 root consts { source SRV heap index, brightness, gamma,
     // encoded headroom }, no sampler (the pass is a 1:1 Load()). Writes the display target (DisplayFormat).
@@ -815,6 +825,7 @@ public:
     bool CreateVideo();       // Bink YUV video playback (own root sig: b0 viewport consts, t0-t2 YUV planes)
     bool CreateSmaa();        // SMAA 3-pass AA (bindless root sig + edge/blend/neighborhood PSOs); textures stay in engine
     bool CreateSharpen();     // post-tonemap sharpen (bindless root sig + simple/CAS PSOs); LDR copy stays in engine
+    bool CreateFsr1();        // FSR 1's EASU + RCAS as pixel passes on the LDR image
     bool CreateGammaCorrect(); // final brightness/contrast blit over the finished image (UI included)
     bool CreateUnderwater();  // underwater blur+distort (compute blur root sig + composite root sig); scratch stays in engine
     bool CreateFx();          // MUL quad marks + poly strips (own unlit root sig; warms the default blend PSO)
@@ -916,6 +927,7 @@ public:
     VideoPipeline    Video;
     SmaaPipeline     Smaa;
     SharpenPipeline  Sharpen;       // post-tonemap sharpening (Shaders/D3D12/Sharpen.hlsl)
+    Fsr1Pipeline     Fsr1;          // FSR 1 on the LDR image (Shaders/D3D12/Fsr1.hlsl)
     GammaCorrectPipeline GammaCorrect;  // final brightness/contrast (Shaders/D3D12/GammaCorrect.hlsl)
     UnderwaterPipeline Underwater;  // underwater screen effect (Shaders/D3D12/Underwater.hlsl)
     FxPipeline       Fx;            // quad marks + poly strips (Shaders/D3D12/Fx.hlsl)

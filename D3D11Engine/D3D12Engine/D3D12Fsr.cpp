@@ -5,8 +5,9 @@
 // display-res output instead of the render-res scene colour (GetTonemapSourceSrvSlot), a 1:1 blit.
 //
 // FSR 2/3 are AA_FSR: they replace the TAA resolve and share its jitter sequence and motion G-buffer. FSR 1 is
-// spatial (EASU + RCAS). On D3D12 with SDR output it runs in AMD's order, on the tonemapped and anti-aliased LDR image
-// (see "FSR 1 in AMD's order" below); otherwise on the linear HDR scene after whatever AA mode is active, like D3D11's.
+// spatial (EASU + RCAS). With SDR output it runs in AMD's order, on the tonemapped and anti-aliased LDR image, with our
+// own draws (see "FSR 1 in AMD's order" below); otherwise through FFX on the linear HDR scene after whatever AA mode is
+// active, like D3D11's.
 //
 // The FFX DLL of the active backend (ffx_fsr3upscaler_{dx12,vk}_x86.dll, each carrying all three upscalers) is
 // resolved lazily, so a missing DLL only disables the upscalers. One context lives at a time; its destruction
@@ -38,6 +39,11 @@
 #include <FidelityFX/upscalers/fsr3/include/ffx_fsr3upscaler.h>
 
 // No #pragma comment(lib): every entry point below is resolved at runtime, see FfxApi.
+
+// AMD's FSR 1 constant setup (FsrEasuCon, FsrRcasCon) for the filters in Shaders/D3D12/Fsr1.hlsl.
+#define A_CPU
+#include "../Shaders/FidelityFX/fsr1/ffx_a.h"
+#include "../Shaders/FidelityFX/fsr1/ffx_fsr1.h"
 
 #include <unordered_map>
 
@@ -316,9 +322,9 @@ int D3D12GraphicsEngine::WantedFsrKind() const {
     EnsureFsrReady runs first, from AdvanceJitter. */
 bool D3D12GraphicsEngine::IsFsrEnabled() const {
     const int kind = WantedFsrKind();
-    if ( kind == Upscaler::UPSCALER_DEFAULT || kind != m_FsrContextKind || !m_FsrContext ) return false;
-    if ( !m_SceneColor ) return false;
-    if ( !( m_Fsr1LateCtx ? m_Fsr1LateTargets != nullptr : m_FsrOutputReady ) ) return false;
+    if ( kind == Upscaler::UPSCALER_DEFAULT || kind != m_FsrContextKind || !m_SceneColor ) return false;
+    if ( m_Fsr1LateCtx ) return m_Fsr1LateTargets != nullptr;
+    if ( !m_FsrContext || !m_FsrOutputReady ) return false;
     if ( kind == Upscaler::UPSCALER_FSR_1 ) return true;
     if ( kind == Upscaler::UPSCALER_FSR_3 && !m_Fsr3SharedReady ) return false;
     return m_MotionResourcesReady && m_VelocitySrvSlot != UINT_MAX && m_DepthBuffer;
@@ -336,7 +342,7 @@ bool D3D12GraphicsEngine::IsTemporalFsrEnabled() const {
 void D3D12GraphicsEngine::ApplyPendingUpscalerChange() {
     const int wanted = WantedFsrKind();
     if ( m_FsrInitFailed && m_FsrFailedKind != wanted ) m_FsrInitFailed = false;   // retry once switched back
-    if ( !m_FsrContext || m_FsrContextKind == wanted ) return;
+    if ( ( !m_FsrContext && !m_Fsr1LateCtx ) || m_FsrContextKind == wanted ) return;
     WaitForGpuIdle();
     DestroyFsrContext();
     ReleaseFsr1Late();
@@ -349,16 +355,22 @@ void D3D12GraphicsEngine::EnsureFsrReady() {
     const int kind = WantedFsrKind();
     if ( kind == Upscaler::UPSCALER_DEFAULT ) return;
     if ( m_FsrInitFailed && m_FsrFailedKind == kind ) return;
-    if ( m_FsrContext ) return;   // the right kind, or ApplyPendingUpscalerChange drops it next frame
+    if ( m_FsrContext || m_Fsr1LateCtx ) return;   // the right kind, or ApplyPendingUpscalerChange drops it next frame
     if ( !m_SwapChainReady || !m_Rhi ) return;
     if ( m_Resolution.x < 4 || m_Resolution.y < 4 ) return;
     if ( m_BackbufferResolution.x < 4 || m_BackbufferResolution.y < 4 ) return;
 
     m_FsrInitFailed = false;
-    // FSR 1 in AMD's order when the display chain can take it; otherwise the HDR display-res output as before.
-    const bool late = kind == Upscaler::UPSCALER_FSR_1 && Fsr1LateEligible() && ( m_Fsr1LateTargets || CreateFsr1LateTargets() );
-    m_Fsr1LateCtx = late;
-    if ( ( !late && !m_FsrOutputReady && !CreateFsrOutput( m_BackbufferResolution ) )
+    // FSR 1 in AMD's order when the display chain can take it (needs no FFX context); otherwise the HDR display-res output.
+    if ( kind == Upscaler::UPSCALER_FSR_1 && Fsr1LateEligible() && ( m_Fsr1LateTargets || CreateFsr1LateTargets() ) ) {
+        m_Fsr1LateCtx = true;
+        m_FsrContextKind = kind;
+        Logging::Inf( "{}: FSR 1 ready ({}x{} -> {}x{}), on the tonemapped LDR image (SMAA before it).",
+            m_Api == Rhi::Backend::Vulkan ? "Vulkan" : "D3D12",
+            m_Resolution.x, m_Resolution.y, m_BackbufferResolution.x, m_BackbufferResolution.y );
+        return;
+    }
+    if ( ( !m_FsrOutputReady && !CreateFsrOutput( m_BackbufferResolution ) )
         || !CreateFsrContext( kind, m_Resolution, m_BackbufferResolution ) ) {
         m_FsrInitFailed = true;
         m_FsrFailedKind = kind;
@@ -367,9 +379,8 @@ void D3D12GraphicsEngine::EnsureFsrReady() {
     // Optional: without it FSR 2/3 still run, the snow just ghosts.
     if ( kind != Upscaler::UPSCALER_FSR_1 && !m_FsrReactive ) CreateFsrReactiveMask( m_Resolution );
 
-    Logging::Inf( "{}: {} upscaler ready ({}x{} -> {}x{}){}.", m_Api == Rhi::Backend::Vulkan ? "Vulkan" : "D3D12",
-        UpscalerName( kind ), m_Resolution.x, m_Resolution.y, m_BackbufferResolution.x, m_BackbufferResolution.y,
-        m_Fsr1LateCtx ? ", on the tonemapped LDR image (SMAA before it)" : "" );
+    Logging::Inf( "{}: {} upscaler ready ({}x{} -> {}x{}).", m_Api == Rhi::Backend::Vulkan ? "Vulkan" : "D3D12",
+        UpscalerName( kind ), m_Resolution.x, m_Resolution.y, m_BackbufferResolution.x, m_BackbufferResolution.y );
 }
 
 
@@ -501,12 +512,10 @@ bool D3D12GraphicsEngine::CreateFsrContext( int kind, INT2 renderSize, INT2 upsc
     switch ( kind ) {
     case Upscaler::UPSCALER_FSR_1: {
         FfxFsr1ContextDescription desc = {};
-        // Late order: the input is the tonemapped, gamma-encoded LDR image, which is what EASU/RCAS expect.
-        // Otherwise EASU + RCAS straight on linear HDR, like D3D11PFX_FSR1.
+        // EASU + RCAS straight on linear HDR, like D3D11PFX_FSR1. The late order has its own draws and no context.
         desc.flags = FFX_FSR1_ENABLE_RCAS;
         // The output target is kSceneColorFormat: tell FFX which of its two possibilities that is.
-        desc.outputFormat = m_Fsr1LateCtx ? FFX_API_SURFACE_FORMAT_B8G8R8A8_UNORM
-            : kSceneColorFormat == DXGI_FORMAT_R11G11B10_FLOAT ? FFX_API_SURFACE_FORMAT_R11G11B10_FLOAT
+        desc.outputFormat = kSceneColorFormat == DXGI_FORMAT_R11G11B10_FLOAT ? FFX_API_SURFACE_FORMAT_R11G11B10_FLOAT
             : FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT;
         desc.maxRenderSize = maxRender;
         desc.displaySize = display;
@@ -679,7 +688,7 @@ void D3D12GraphicsEngine::RenderFsrUpscale() {
     const bool reactiveWritten = m_FsrReactiveWritten;   // this frame's rain draw wrote the mask
     m_FsrReactiveWritten = false;
     if ( !m_FrameOpen || !m_CmdList ) return;
-    if ( !IsFsrEnabled() || m_Fsr1LateCtx ) return;   // the late order dispatches from RecordFsr1Late
+    if ( !IsFsrEnabled() || m_Fsr1LateCtx ) return;   // the late order draws from RecordFsr1Late
 
     const int kind = m_FsrContextKind;
     const bool temporal = kind != Upscaler::UPSCALER_FSR_1;
@@ -886,38 +895,33 @@ UINT D3D12GraphicsEngine::GetTonemapSourceSrvSlot() const {
 // ---- FSR 1 in AMD's order ---------------------------------------------------------------------------------
 // AMD wants FSR 1 after anti-aliasing and tonemapping, on the gamma-encoded LDR image, before anything that adds
 // noise and before the UI. The linear-HDR path above feeds EASU/RCAS values they don't expect and runs SMAA on the
-// already-upscaled image. Here: tonemap (render res) -> SMAA (render res) -> EASU + RCAS (display res) -> copy into
-// the display chain, where the tonemap resolve used to land, so underwater, the UI and the rest are unchanged.
-// D3D12 and SDR output only; -GFSR1EARLY keeps the old order for comparison.
+// already-upscaled image. Here: tonemap (render res) -> SMAA (render res) -> EASU (display res), which lands in the
+// display chain where the tonemap resolve used to, -> RCAS as the chain's sharpen step.
+// EASU and RCAS are our own draws (Fsr1.hlsl): the FFX library writes a UAV, which a D3D12 swapchain buffer cannot be, so
+// its result had to be copied to the screen. A draw as the last pass writes the backbuffer directly.
+// SDR output only; -GFSR1EARLY keeps the old order for comparison.
 
-/** The late order is possible: D3D12 (the Vulkan FFX layout handling is not wired up), SDR output (HDR display
-    keeps the FP16 chain), the display-chain scratches exist, and BGRA8 can be a typed UAV (FFX writes the output). */
+/** The late order is possible: SDR output (HDR display keeps the FP16 chain), the display chain and all pipelines exist. */
 bool D3D12GraphicsEngine::Fsr1LateEligible() const {
     static const bool disabled = [] {
         std::string cmd = GetCommandLineA();
         for ( auto& c : cmd ) c = static_cast<char>( toupper( static_cast<unsigned char>( c ) ) );
         return cmd.find( "-GFSR1EARLY" ) != std::string::npos;
     }();
-    if ( disabled || m_Api != Rhi::Backend::D3D12 || m_HdrOutputActive || !m_LdrCopyReady || !m_RtvHeap ) return false;
+    if ( disabled || m_HdrOutputActive || !m_LdrCopyReady || !m_RtvHeap ) return false;
     if ( !m_Pipelines.Tonemap.PSO || !m_Pipelines.Tonemap.RootSig || !m_LumAdaptedBuffer ) return false;
-    if ( m_Pipelines.DisplayFormat != DXGI_FORMAT_B8G8R8A8_UNORM ) return false;
-    ID3D12Device* device = D3D12Rhi::NativeDevice( m_Rhi.Get() );
-    D3D12_FEATURE_DATA_FORMAT_SUPPORT fs = { DXGI_FORMAT_B8G8R8A8_UNORM };
-    return device && SUCCEEDED( D3D12CheckFeature( device, D3D12_FEATURE_FORMAT_SUPPORT, fs ) )
-        && ( fs.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE ) != 0;
+    return m_Pipelines.Fsr1.RootSig && m_Pipelines.Fsr1.EasuPSO && m_Pipelines.Fsr1.RcasPSO;
 }
 
 
 bool D3D12GraphicsEngine::CreateFsr1LateTargets() {
     m_Fsr1LateTargets.reset();
-    if ( m_Resolution.x < 4 || m_Resolution.y < 4 || m_BackbufferResolution.x < 4 || m_BackbufferResolution.y < 4 ) return false;
+    if ( m_Resolution.x < 4 || m_Resolution.y < 4 ) return false;
     Rhi::Device* device = m_Rhi.Get();
     if ( !device || !m_RtvHeap ) return false;
     const DXGI_FORMAT format = m_Pipelines.DisplayFormat;
 
     auto targets = std::make_unique<Fsr1LateTargets>();
-    targets->RenderSize = m_Resolution;
-    targets->DisplaySize = m_BackbufferResolution;
 
     D3D12_RESOURCE_DESC dd = {};
     dd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -955,18 +959,6 @@ bool D3D12GraphicsEngine::CreateFsr1LateTargets() {
         m_Rhi->CreateRenderTargetView( targets->In[i].Get(), nullptr, targets->InRtv[i] );
     }
 
-    D3D12_RESOURCE_DESC od = dd;
-    od.Width = static_cast<UINT64>( m_BackbufferResolution.x );
-    od.Height = static_cast<UINT>( m_BackbufferResolution.y );
-    od.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-    // No TRACK_LAYOUT: FFX barriers this output with legacy barriers (see TransitionFsrOutput).
-    if ( FAILED( device->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &od, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
-        targets->Out.ReleaseAndGetAddressOf() ) ) ) {
-        Logging::Wrn( "D3D12: failed to create the FSR 1 display-res output ({}x{}); using the HDR order.", m_BackbufferResolution.x, m_BackbufferResolution.y );
-        return false;
-    }
-    targets->Out->SetName( L"Fsr1LdrOutput" );
-
     m_CmdList.InvalidateRenderTargets();   // RTV descriptors rewritten in place
     m_Fsr1LateTargets = std::move( targets );
     m_FsrReset = true;
@@ -988,14 +980,36 @@ bool D3D12GraphicsEngine::UseFsr1Late() const {
 }
 
 
-/** Registers the late order's passes in place of "FSR Upscale", "Resolve Scene To BackBuffer" and the display-chain
-    SMAA. A failed EASU/RCAS dispatch falls back to the plain tonemap resolve (bilinear upscale) for that frame. */
-void D3D12GraphicsEngine::RecordFsr1Late( D3D12RenderGraph& graph ) {
-    // Legacy barrier on the FFX output (see TransitionFsrOutput).
-    auto legacyTransition = [this]( Rhi::Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after ) {
-        const D3D12_RESOURCE_BARRIER barrier = TransitionBarrier( D3D12Rhi::Native( res ), before, after );
-        D3D12Rhi::Native( m_CmdList.Get() )->ResourceBarrier( 1, &barrier );
+namespace {
+    // Fsr1.hlsl's Fsr1CB; the count must match CreateFsr1's root constants.
+    struct Fsr1Consts {
+        AU1  Const[4][4] = {};
+        UINT SrcIndex = 0;
     };
+    constexpr UINT kFsr1RootConstantCount = 17;
+    static_assert( sizeof( Fsr1Consts ) == kFsr1RootConstantCount * sizeof( UINT ), "Fsr1CB must match the root constants in CreateFsr1" );
+
+    /** Fullscreen triangle with one of the FSR 1 pipelines into `rtv`, which stays bound with a full viewport. */
+    void DrawFsr1Pass( D3D12CmdList& cmdList, const D3D12PipelineState::Fsr1Pipeline& pipe, Rhi::PipelineState* pso,
+        const Fsr1Consts& consts, D3D12_CPU_DESCRIPTOR_HANDLE rtv, INT2 size ) {
+        const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( size.x ), static_cast<float>( size.y ), 0.0f, 1.0f };
+        const D3D12_RECT     sc = { 0, 0, size.x, size.y };
+        cmdList->OMSetRenderTargets( 1, &rtv, FALSE, nullptr );
+        cmdList->RSSetViewports( 1, &vp );
+        cmdList->RSSetScissorRects( 1, &sc );
+        cmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+        cmdList->IASetVertexBuffers( 0, 0, nullptr );
+        cmdList->SetGraphicsRootSignature( pipe.RootSig.Get() );
+        cmdList->SetPipelineState( pso );
+        cmdList->SetGraphicsRoot32BitConstants( 0, kFsr1RootConstantCount, &consts, 0 );
+        cmdList->DrawInstanced( 3, 1, 0, 0 );
+    }
+}
+
+
+/** Registers the late order's passes in place of "FSR Upscale", "Resolve Scene To BackBuffer" and the display-chain
+    SMAA. RCAS follows as the display chain's sharpen step (RenderFsr1Rcas). */
+void D3D12GraphicsEngine::RecordFsr1Late( D3D12RenderGraph& graph ) {
     constexpr D3D12_RESOURCE_STATES kLdrRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     auto smaaRan = std::make_shared<bool>( false );
 
@@ -1050,79 +1064,46 @@ void D3D12GraphicsEngine::RecordFsr1Late( D3D12RenderGraph& graph ) {
             } );
     }
 
-    // 3. EASU + RCAS: LDR render-res -> LDR display-res.
-    graph.AddPass( RG_PASS_NAME( "FSR1 EASU+RCAS (LDR)" ), [&]( D3D12RGBuilder& builder, D3D12RenderPass& pass ) {
+    // 3. EASU: LDR render-res -> the display chain, where the tonemap resolve would have landed. Without sharpening or an
+    //    underwater pass that is the backbuffer itself.
+    graph.AddPass( RG_PASS_NAME( "FSR1 EASU" ), [&]( D3D12RGBuilder& builder, D3D12RenderPass& pass ) {
         builder.MarkExternalEffect();
         pass.m_executeCallback = [this, smaaRan]( const D3D12RenderGraph&, D3D12CmdList& ) {
             Fsr1LateTargets& t = *m_Fsr1LateTargets;
-            Rhi::Resource* src = *smaaRan ? t.In[1].Get() : t.In[0].Get();
-            DX_ZONE( m_CmdList.Get(), "FSR1 upscale (LDR)" );
-            TracyD3D12ZoneCGX( m_CmdList.Get(), "FSR1 upscale (LDR)" );
-            m_CmdList->OMSetRenderTargets( 0, nullptr, FALSE, nullptr );
-            m_CmdList->TransitionBarrier( src, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE );
-
-            const FfxCommandList commandList = g_Ffx.Dx12.GetCommandList( D3D12Rhi::Native( m_CmdList.Get() ) );
-            const FfxApiResource color = AsFfxResource( m_Api, src, L"Fsr1InputLdr", FFX_API_RESOURCE_STATE_COMPUTE_READ );
-            const FfxApiResource output = AsFfxResource( m_Api, t.Out.Get(), L"Fsr1OutputLdr", FFX_API_RESOURCE_STATE_UNORDERED_ACCESS );
-            const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
-            FfxErrorCode err = FFX_ERROR_INVALID_POINTER;
-            if ( color.resource && output.resource ) {
-                FfxFsr1DispatchDescription dd = {};
-                dd.commandList = commandList;
-                dd.color = color;
-                dd.output = output;
-                dd.renderSize = { static_cast<uint32_t>( m_Resolution.x ), static_cast<uint32_t>( m_Resolution.y ) };
-                dd.enableSharpening = settings.SharpenFactor >= 0.001f;
-                dd.sharpness = std::clamp( settings.SharpenFactor, 0.0f, 1.0f );
-                err = g_Ffx.Fsr1Dispatch( static_cast<FfxFsr1Context*>( m_FsrContext ), &dd );
-            }
-
-            // FFX recorded its own pipelines, root signatures and descriptor heaps behind the cache.
-            m_CmdList.InvalidateAll();
-            if ( m_SrvHeap ) {
-                Rhi::DescriptorHeap* heaps[] = { m_SrvHeap.Get() };
-                m_CmdList->SetDescriptorHeaps( 1, heaps );
-            }
-            m_CmdList->TransitionBarrier( src, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET );
-
-            if ( err != FFX_OK ) {
-                if ( !m_FsrDispatchFailureLogged ) {
-                    Logging::Wrn( "FSR 1 dispatch failed ({}); falling back to bilinear upscaling. Further failures are not logged.", static_cast<int>( err ) );
-                    m_FsrDispatchFailureLogged = true;
-                }
-                return;
-            }
+            const UINT in = *smaaRan ? 1 : 0;
+            DX_ZONE( m_CmdList.Get(), "FSR1 EASU" );
+            TracyD3D12ZoneCGX( m_CmdList.Get(), "FSR1 EASU" );
+            m_FsrRanThisFrame = true;   // before PlanDisplayChain: sharpening is RCAS, SMAA already ran
             m_FsrReset = false;
-            m_FsrRanThisFrame = true;
-            };
-        } );
+            PlanDisplayChain();
 
-    // 4. Into the display chain, where the tonemap resolve would have landed (or the old resolve if FSR failed).
-    graph.AddPass( RG_PASS_NAME( "FSR1 To Display Chain" ), [&]( D3D12RGBuilder& builder, D3D12RenderPass& pass ) {
-        builder.MarkExternalEffect();
-        pass.m_executeCallback = [this, legacyTransition]( const D3D12RenderGraph&, D3D12CmdList& ) {
-            if ( !m_FsrRanThisFrame ) {
-                ResolveSceneToBackBuffer();   // plain tonemap + bilinear upscale into the display chain
-                return;
-            }
-            PlanDisplayChain();   // m_FsrRanThisFrame is final: sharpen is off, SMAA already ran
+            Fsr1Consts consts;
+            const AF1 inW = static_cast<AF1>( m_Resolution.x ), inH = static_cast<AF1>( m_Resolution.y );
+            FsrEasuCon( consts.Const[0], consts.Const[1], consts.Const[2], consts.Const[3], inW, inH, inW, inH,
+                static_cast<AF1>( m_BackbufferResolution.x ), static_cast<AF1>( m_BackbufferResolution.y ) );
+            consts.SrcIndex = t.InSrvSlot[in];
 
-            Fsr1LateTargets& t = *m_Fsr1LateTargets;
-            Rhi::Resource* dst = GetDisplayTarget();
-            legacyTransition( t.Out.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE );
-            m_CmdList->TransitionBarrier( dst, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST );
-            m_CmdList->CopyResource( dst, t.Out.Get() );
-            m_CmdList->TransitionBarrier( dst, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET );
-            legacyTransition( t.Out.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
-
-            // Leave the display target bound for the 2D UI, like the tonemap resolve does.
-            const D3D12_CPU_DESCRIPTOR_HANDLE rtv = GetDisplayRtv();
-            m_CmdList->OMSetRenderTargets( 1, &rtv, FALSE, nullptr );
+            m_CmdList->TransitionBarrier( t.In[in].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kLdrRead );
+            // Leaves the display target bound for the 2D UI, like the tonemap resolve does.
+            DrawFsr1Pass( m_CmdList, m_Pipelines.Fsr1, m_Pipelines.Fsr1.EasuPSO.Get(), consts, GetDisplayRtv(), m_BackbufferResolution );
             m_ColorTargetIsHDR = false;
-            const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( m_BackbufferResolution.x ), static_cast<float>( m_BackbufferResolution.y ), 0.0f, 1.0f };
-            const D3D12_RECT     sc = { 0, 0, m_BackbufferResolution.x, m_BackbufferResolution.y };
-            m_CmdList->RSSetViewports( 1, &vp );
-            m_CmdList->RSSetScissorRects( 1, &sc );
+            m_CmdList->TransitionBarrier( t.In[in].Get(), kLdrRead, D3D12_RESOURCE_STATE_RENDER_TARGET );
             };
         } );
+}
+
+
+/** RCAS on EASU's result: the display chain's sharpen step in the late order. */
+void D3D12GraphicsEngine::RenderFsr1Rcas() {
+    const DisplayChainStep step = BeginDisplayChainStep( m_CmdList );
+    if ( !step.Valid() ) return;
+    DX_ZONE( m_CmdList.Get(), "FSR1 RCAS" );
+    TracyD3D12ZoneCGX( m_CmdList.Get(), "FSR1 RCAS" );
+    Fsr1Consts consts;
+    // RCAS counts in stops below full sharpness; the FFX library maps its 0..1 sharpness to 2..0 of them.
+    const float sharpness = std::clamp( Engine::GAPI->GetRendererState().RendererSettings.SharpenFactor, 0.0f, 1.0f );
+    FsrRcasCon( consts.Const[0], 2.0f - 2.0f * sharpness );
+    consts.SrcIndex = step.SrcSrvSlot;
+    DrawFsr1Pass( m_CmdList, m_Pipelines.Fsr1, m_Pipelines.Fsr1.RcasPSO.Get(), consts, step.DstRtv, m_BackbufferResolution );
+    EndDisplayChainStep( m_CmdList );
 }
