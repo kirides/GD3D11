@@ -1368,11 +1368,10 @@ void GothicAPI::SetEnableGothicInput( bool value ) {
 
     IDirectInputDevice7A* dInputMouse = *reinterpret_cast<IDirectInputDevice7A**>(GothicMemoryLocations::GlobalObjects::DInput7DeviceMouse);
     IDirectInputDevice7A* dInputKeyboard = *reinterpret_cast<IDirectInputDevice7A**>(GothicMemoryLocations::GlobalObjects::DInput7DeviceKeyboard);
-    if ( dInputMouse ) {
-        if ( !value )
-            dInputMouse->Unacquire();
-        else
-            dInputMouse->Acquire();
+    // Release only: Gothic acquires its exclusive mouse itself on the next poll, unless a mouse wrapper
+    // (Union) keeps it unacquired so Win32 cursors keep moving.
+    if ( dInputMouse && !value ) {
+        dInputMouse->Unacquire();
     }
 
     if ( dInputKeyboard ) {
