@@ -1894,10 +1894,12 @@ float D3D12GraphicsEngine::GetHdrPaperWhiteNits() const {
 
 
 Rhi::Resource* D3D12GraphicsEngine::RealDisplayTarget() const {
+	if ( m_DrawToCorrectionInput ) return m_CorrectionInput.Get();
 	return m_HdrDisplay ? m_HdrDisplay.Get() : m_BackBuffers[m_BackBufferIndex].Get();
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE D3D12GraphicsEngine::RealDisplayRtv() const {
+	if ( m_DrawToCorrectionInput ) return m_CorrectionInputRtv;
 	if ( m_HdrDisplay ) return m_HdrDisplayRtv;
 	return BackBufferRtv( m_BackBufferIndex );
 }
@@ -2061,8 +2063,9 @@ D3D12GraphicsEngine::TonemapRootConstants D3D12GraphicsEngine::MakeTonemapConsta
 	// GetHdrPaperWhiteNits keeps this >= 1.25 by construction.
 	c.DisplayHeadroom = hdrOutput ? ( GetHdrMaxBrightnessNits() / GetHdrPaperWhiteNits() ) : 0.0f;
 	// 1.0/1.0 is the identity the shader branches around; only the screenshot path asks for the real values.
-	c.Brightness = applyDisplayCorrection ? std::max( Engine::GAPI->GetBrightnessValue(), 0.0f ) : 1.0f;
-	c.Gamma = applyDisplayCorrection ? std::max( Engine::GAPI->GetGammaValue(), 0.01f ) : 1.0f;
+	const DisplayCorrection correction = applyDisplayCorrection ? GetDisplayCorrection() : DisplayCorrection{};
+	c.Brightness = correction.Brightness;
+	c.Gamma = correction.Gamma;
 	if ( m_BloomFoldSlot != UINT_MAX ) {
 		c.BloomIntensity = m_BloomFoldIntensity;
 		c.BloomIndex = m_BloomFoldSlot;
@@ -2536,7 +2539,7 @@ bool D3D12GraphicsEngine::CreateFrameResources() {
     // +3 HDR display, +4/+5 motion/normal G-buffer (D3D12Motion.cpp), +6/+7 LDR display-chain scratches (D3D12PostFX.cpp),
     // +8 FSR reactive mask, +9/+10 FSR 1 late render-res LDR pair (D3D12Fsr.cpp).
     D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc = {};
-    rtvHeapDesc.NumDescriptors = kBackBufferMax + 14;   // +11: the visibility buffer (CreateMotionResources), +12, +13: MSAA colour and visibility buffer (D3D12Msaa.cpp)
+    rtvHeapDesc.NumDescriptors = kBackBufferMax + 15;   // +11: the visibility buffer (CreateMotionResources), +12, +13: MSAA colour and visibility buffer (D3D12Msaa.cpp), +14: m_CorrectionInput
     rtvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     rtvHeapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
     if ( FAILED( m_Rhi->CreateDescriptorHeap( &rtvHeapDesc, m_RtvHeap.ReleaseAndGetAddressOf() ) ) )
@@ -2798,6 +2801,8 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     }
 
     m_CmdList->TransitionBarrier( m_BackBuffers[m_BackBufferIndex].Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET );
+    // Fixed for the frame: a slider moved while it draws takes effect with the next one.
+    m_DrawToCorrectionInput = m_CorrectionInput && m_Pipelines.GammaCorrect.PSO && GetDisplayCorrection().Active;
     UploadMaterialFxTable();
     UploadTextureSizes();
 

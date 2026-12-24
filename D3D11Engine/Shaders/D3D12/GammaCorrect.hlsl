@@ -3,9 +3,9 @@
 //
 // D3D11 applies RendererSettings.BrightnessValue/.GammaValue in its very last swapchain blit, i.e. on the
 // FINISHED image: 3D scene plus Gothic's 2D UI/HUD (but not the ImGui overlay, which it draws afterwards).
-// This pass sits at the same point in D3D12's frame — Present(), after the UI, before ImGui — reading a
-// scratch copy of the display target (m_LdrCopy) and writing it back, since a texture cannot be its own
-// SRV and RTV. The engine skips the whole pass, copy included, when both values are 1.0.
+// This pass sits at the same point in D3D12's frame — Present(), after the UI, before ImGui — reading
+// the target the frame drew into (m_CorrectionInput) and writing the display target. With both values at 1.0
+// (0.99 < x < 1.01) the engine skips the pass and the frame draws into the display target directly.
 //
 // EncodedMax is 1.0 in SDR, which reduces the math below to D3D11's saturate(pow(color * B, G)) exactly.
 // With real HDR output the display target holds extended-sRGB values with headroom, so contrast is applied
@@ -15,7 +15,7 @@
 
 cbuffer GammaCorrectCB : register( b0 )
 {
-    uint  SrcIndex;      // SRV heap slot of the display-target copy
+    uint  SrcIndex;      // SRV heap slot of m_CorrectionInput
     float Brightness;    // RendererSettings.BrightnessValue
     float Gamma;         // RendererSettings.GammaValue (the "Contrast" slider)
     float EncodedMax;    // 1.0 in SDR; the encoded display headroom with HDR output

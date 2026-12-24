@@ -432,6 +432,7 @@ private:
         OPT_MOTION = 1u << 2,   // velocity, normals, visibility buffer
         OPT_TAA = 1u << 3,
         OPT_SSGI = 1u << 4,
+        OPT_DISPLAY_CORRECTION = 1u << 5,   // the frame's target while brightness/contrast are not at 1.0
     };
     uint32_t WantedOptionalTargets() const;          // from the settings alone, so it can't change inside a frame
     void CreateOptionalTargets( uint32_t targets );  // GPU idle; a failed one is not retried before the next resize
@@ -1882,8 +1883,20 @@ private:
     // composites on top, mirroring D3D11's "Sharpen" render-graph pass placement.
     void RenderSharpen();                     // guards on WillRunSharpen(); one display-chain step
     // Final brightness/contrast over the finished image, UI included (D3D11 does this in its swapchain blit).
-    // Called from Present after the 2D UI and before ImGui; no-ops at the default 1.0/1.0, copy included.
+    // Called from Present after the 2D UI and before ImGui. While a slider is off 1.0 the whole frame draws into
+    // m_CorrectionInput instead of the display target, and this pass writes the corrected image to the latter.
     void ApplyDisplayGammaCorrection();
+    struct DisplayCorrection {
+        float Brightness = 1.0f;
+        float Gamma = 1.0f;
+        bool  Active = false;   // false: both sliders are at 1.0 (0.99 < x < 1.01) and the values above exactly 1
+    };
+    static DisplayCorrection GetDisplayCorrection();
+    bool CreateCorrectionInput();
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_CorrectionInput;   // display format and size; rests in RENDER_TARGET
+    D3D12_CPU_DESCRIPTOR_HANDLE m_CorrectionInputRtv = {};     // RTV heap slot kBackBufferMax+14
+    UINT m_CorrectionInputSrvSlot = UINT_MAX;
+    bool m_DrawToCorrectionInput = false;   // decided once per frame (OpenFrame), over when the pass ran
 
     // Underwater screen effect — port of D3D11GraphicsEngine::DrawUnderwaterEffects (D3D12Underwater.cpp).
     // Runs only while GothicAPI::IsUnderWater(), in the same frame slot D3D11 uses: on the finished LDR image,

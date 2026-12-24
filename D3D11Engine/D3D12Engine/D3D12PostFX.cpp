@@ -789,41 +789,81 @@ void D3D12GraphicsEngine::RenderSharpen() {
 }
 
 
+/** The brightness/contrast sliders. A slider within 0.01 of 1.0 counts as untouched; with both there the correction is
+	off, its target is released and the frame draws straight into the display target. */
+D3D12GraphicsEngine::DisplayCorrection D3D12GraphicsEngine::GetDisplayCorrection() {
+	const float brightness = std::max( Engine::GAPI->GetBrightnessValue(), 0.0f );
+	const float gamma = std::max( Engine::GAPI->GetGammaValue(), 0.01f );
+	auto isOne = []( float v ) { return v > 0.99f && v < 1.01f; };
+	if ( isOne( brightness ) && isOne( gamma ) ) return {};
+	return { brightness, gamma, true };
+}
+
+bool D3D12GraphicsEngine::CreateCorrectionInput() {
+	m_DrawToCorrectionInput = false;
+	m_CorrectionInput.Reset();
+	const Rhi::Resource* display = RealDisplayTarget();
+	if ( !display || !m_RtvHeap ) return false;
+
+	// The display target's real size: a Vulkan swapchain image can differ from m_BackbufferResolution, and the menu
+	// backdrop is copied between the two.
+	const D3D12_RESOURCE_DESC displayDesc = display->GetDesc();
+	D3D12_RESOURCE_DESC dd = {};
+	dd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+	dd.Width = displayDesc.Width;
+	dd.Height = displayDesc.Height;
+	dd.DepthOrArraySize = 1;
+	dd.MipLevels = 1;
+	dd.Format = m_Pipelines.DisplayFormat;
+	dd.SampleDesc.Count = 1;
+	dd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+	dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+	D3D12_CLEAR_VALUE clearValue = {};
+	clearValue.Format = dd.Format;
+	memcpy( clearValue.Color, m_ClearColor, sizeof( clearValue.Color ) );
+
+	if ( m_CorrectionInputSrvSlot == UINT_MAX ) m_CorrectionInputSrvSlot = AllocateSrvSlot();
+	if ( m_CorrectionInputSrvSlot == UINT_MAX
+		|| FAILED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &dd, D3D12_RESOURCE_STATE_RENDER_TARGET, &clearValue,
+			m_CorrectionInput.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) ) {
+		m_CorrectionInput.Reset();
+		Logging::Wrn( "D3D12: failed to create the brightness/contrast target ({}x{}); both sliders have no effect.", dd.Width, dd.Height );
+		return false;
+	}
+	m_CorrectionInput->SetName( L"DisplayCorrectionInput" );
+
+	m_CorrectionInputRtv = m_RtvHeap->GetCPUDescriptorHandleForHeapStart();
+	m_CorrectionInputRtv.ptr += static_cast<SIZE_T>( kBackBufferMax + 14 ) * m_RtvDescriptorSize;
+	m_Rhi->CreateRenderTargetView( m_CorrectionInput.Get(), nullptr, m_CorrectionInputRtv );
+	m_CmdList.InvalidateRenderTargets();   // descriptor rewritten in place
+
+	D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+	srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	srv.Texture2D.MipLevels = 1;
+	srv.Format = dd.Format;
+	m_Rhi->CreateShaderResourceView( m_CorrectionInput.Get(), &srv, GetSrvCpuHandle( m_CorrectionInputSrvSlot ) );
+	return true;
+}
+
 void D3D12GraphicsEngine::ApplyDisplayGammaCorrection() {
 	// Final brightness/contrast — port of D3D11's last swapchain blit (PS_PFX_GammaCorrectInv, applied in
 	// D3D11GraphicsEngine::Present). Called from Present after Gothic's 2D UI/HUD and before the ImGui overlay,
 	// which is exactly where D3D11 applies it, so the HUD is corrected along with the scene but ImGui is not.
-	// At the default 1.0/1.0 the whole pass — copy included — is skipped, so it costs nothing unless used.
-	const float brightness = std::max( Engine::GAPI->GetBrightnessValue(), 0.0f );
-	const float gamma = std::max( Engine::GAPI->GetGammaValue(), 0.01f );
-	// Both sliders effectively at 1.0 (0.01 window): nothing to do, and skipping avoids the copy + blit.
-	auto isIdentity = []( float v ) { return v > 0.99f && v < 1.01f; };
-	if ( isIdentity( brightness ) && isIdentity( gamma ) ) return;
-	if ( !m_CmdList || !m_SwapChainReady || !m_LdrCopyReady ) return;
-	if ( !m_Pipelines.GammaCorrect.PSO || !m_Pipelines.GammaCorrect.RootSig ) return;
+	// The frame drew into m_CorrectionInput, so one draw from there into the display target does it, without a copy.
+	if ( !m_DrawToCorrectionInput ) return;
+	m_DrawToCorrectionInput = false;   // from here on (ImGui, the HDR encode) the display target is the real one again
 
 	DX_ZONE( m_CmdList.Get(), "Gamma correct" );
 
-	Rhi::Resource* displayTarget = GetDisplayTarget();
-	D3D12_CPU_DESCRIPTOR_HANDLE displayRtv = GetDisplayRtv();
+	const D3D12_CPU_DESCRIPTOR_HANDLE displayRtv = GetDisplayRtv();
+	m_CmdList->TransitionBarrier( m_CorrectionInput.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
 
-	// A texture can't be its own SRV and RTV, so correct a copy of the display target back onto itself. Can't
-	// join the display chain: this runs in Present, after the 2D UI/HUD drew into the real display target, so
-	// the source must be that target. Scratch 0 is free by then and rests in RENDER_TARGET.
-	m_CmdList->TransitionBarriers( {
-		{ displayTarget, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE },
-		{ m_LdrScratch[0].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST },
-	} );
-	m_CmdList->CopyResource( m_LdrScratch[0].Get(), displayTarget );
-	m_CmdList->TransitionBarriers( {
-		{ m_LdrScratch[0].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE },
-		{ displayTarget, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET },
-	} );
-
+	const DisplayCorrection correction = GetDisplayCorrection();
 	struct GammaConsts { UINT SrcIndex; float Brightness; float Gamma; float EncodedMax; } consts = {};
-	consts.SrcIndex = m_LdrScratchSrvSlot[0];
-	consts.Brightness = brightness;
-	consts.Gamma = gamma;
+	consts.SrcIndex = m_CorrectionInputSrvSlot;
+	consts.Brightness = correction.Brightness;
+	consts.Gamma = correction.Gamma;
 	// SDR stores plain [0,1]; the HDR display buffer stores extended-sRGB with headroom, so hand the shader that
 	// ceiling (encoded) to normalize against. The sRGB encode of 1.0 is 1.0, so SDR reduces to D3D11's math.
 	if ( m_HdrOutputActive ) {
@@ -834,8 +874,10 @@ void D3D12GraphicsEngine::ApplyDisplayGammaCorrection() {
 	}
 	static_assert( sizeof( GammaConsts ) == 4 * sizeof( UINT ), "GammaCorrectCB must match the 4 root constants in CreateGammaCorrect" );
 
-	const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( m_BackbufferResolution.x ), static_cast<float>( m_BackbufferResolution.y ), 0.0f, 1.0f };
-	const D3D12_RECT     sc = { 0, 0, m_BackbufferResolution.x, m_BackbufferResolution.y };
+	// All of the target: nothing else wrote to it this frame.
+	const D3D12_RESOURCE_DESC desc = m_CorrectionInput->GetDesc();
+	const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( desc.Width ), static_cast<float>( desc.Height ), 0.0f, 1.0f };
+	const D3D12_RECT     sc = { 0, 0, static_cast<LONG>( desc.Width ), static_cast<LONG>( desc.Height ) };
 	m_CmdList->RSSetViewports( 1, &vp );
 	m_CmdList->RSSetScissorRects( 1, &sc );
 	m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
@@ -843,8 +885,10 @@ void D3D12GraphicsEngine::ApplyDisplayGammaCorrection() {
 	m_CmdList->SetGraphicsRootSignature( m_Pipelines.GammaCorrect.RootSig.Get() );
 	m_CmdList->SetPipelineState( m_Pipelines.GammaCorrect.PSO.Get() );
 	m_CmdList->SetGraphicsRoot32BitConstants( 0, 4, &consts, 0 );
+	// The HDR display buffer is not cleared in such a frame and must be initialized before its first draw.
+	if ( m_HdrDisplay ) m_CmdList->DiscardResource( m_HdrDisplay.Get() );
 	m_CmdList->OMSetRenderTargets( 1, &displayRtv, FALSE, nullptr );
 	m_CmdList->DrawInstanced( 3, 1, 0, 0 );
 
-	m_CmdList->TransitionBarrier( m_LdrScratch[0].Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET );
+	m_CmdList->TransitionBarrier( m_CorrectionInput.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET );
 }

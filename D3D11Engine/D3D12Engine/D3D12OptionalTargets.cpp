@@ -1,4 +1,5 @@
-// Render-resolution targets that exist only while a setting reads them: AO, XeGTAO depth, motion G-buffer, TAA, SSGI.
+// Targets that exist only while a setting reads them: AO, XeGTAO depth, motion G-buffer, TAA, SSGI (render resolution)
+// and the brightness/contrast input (display resolution).
 // With the default settings none of them is read, and together they are about 40 bytes per pixel.
 #include "../pch.h"
 #include "D3D12GraphicsEngine.h"
@@ -20,6 +21,7 @@ uint32_t D3D12GraphicsEngine::WantedOptionalTargets() const {
     if ( s.SsgiSettings.Enabled ) wanted |= OPT_SSGI | OPT_MOTION;
     if ( GothicRendererSettings::IsTemporalUpscaler( static_cast<GothicRendererSettings::E_Upscaler>( WantedFsrKind() ) ) ) wanted |= OPT_MOTION;
     if ( m_Pipelines.VisBuffer || s.DebugSettings.TAA.DisplayVelocity || s.DebugSettings.TAA.DisplayNormals ) wanted |= OPT_MOTION;
+    if ( m_Pipelines.GammaCorrect.PSO && GetDisplayCorrection().Active ) wanted |= OPT_DISPLAY_CORRECTION;
     return wanted;
 }
 
@@ -34,6 +36,7 @@ void D3D12GraphicsEngine::CreateOptionalTargets( uint32_t targets ) {
     if ( targets & OPT_MOTION ) CreateMotionResources( m_Resolution );
     if ( targets & OPT_TAA ) CreateTaaResources( m_Resolution );
     if ( targets & OPT_SSGI ) CreateSsgiResources( m_Resolution );
+    if ( targets & OPT_DISPLAY_CORRECTION ) CreateCorrectionInput();
     m_OptionalTargets |= targets;
 }
 
@@ -72,6 +75,10 @@ void D3D12GraphicsEngine::ReleaseOptionalTargets( uint32_t targets ) {
         for ( auto& texture : m_SsgiTextures ) texture.Reset();
         m_SsgiHistoryValid = false;
         m_ActiveSsgiSrvSlot = UINT_MAX;
+    }
+    if ( targets & OPT_DISPLAY_CORRECTION ) {
+        m_DrawToCorrectionInput = false;
+        m_CorrectionInput.Reset();
     }
     m_OptionalTargets &= ~targets;
 }
