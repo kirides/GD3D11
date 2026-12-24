@@ -58,6 +58,7 @@ namespace MorphGpu {
 
         std::vector<Job> s_Jobs;
         std::vector<ChannelRecord> s_Channels;
+        std::vector<float3> s_Poses;   // finished positions of the instances FoldPose took this frame
         std::vector<MorphBlend::ChannelState> s_Capture;   // scratch, reused (holds its capacity)
 
         std::atomic<bool> s_BackendAvailable{ false };
@@ -201,6 +202,78 @@ namespace MorphGpu {
             s_Prototypes.emplace( protoObj, std::move( owned ) );
             return raw;
         }
+
+        /** Appends s_Capture to s_Channels as buffer offsets into the prototype's tables. False (with a partial
+            append the caller drops) if a channel is not covered by them. Caller holds s_Mutex. */
+        bool ResolveChannels( const Prototype& proto ) {
+            for ( const MorphBlend::ChannelState& c : s_Capture ) {
+                auto it = proto.Anis.find( c.Ani );
+                if ( it == proto.Anis.end() ) {
+                    return false;
+                }
+                const Prototype::AniInfo& ani = it->second;
+
+                // CaptureChannels resolved the frames as POINTERS into the ani's own vertPosMatrix; recover the
+                // frame indices from them so the shader can index the concatenated pool. Deriving them here
+                // rather than re-reading the channel keeps this consistent with whatever CaptureChannels decided
+                // (notably its single-frame branch, which pins both frames to frame 0).
+                const float3* aniBase = c.Ani->GetVertPosMatrix();
+                if ( !aniBase || c.NumVert != ani.NumVert ) {
+                    return false;
+                }
+                const ptrdiff_t frameA = ( c.FrameA - aniBase ) / c.NumVert;
+                const ptrdiff_t frameB = ( c.FrameB - aniBase ) / c.NumVert;
+                if ( frameA < 0 || frameB < 0 || frameA >= ani.NumFrames || frameB >= ani.NumFrames ) {
+                    return false;
+                }
+
+                ChannelRecord& rec = s_Channels.emplace_back();
+                rec.FrameA = ani.FrameBase + static_cast<uint32_t>( frameA ) * static_cast<uint32_t>( ani.NumVert );
+                rec.FrameB = ani.FrameBase + static_cast<uint32_t>( frameB ) * static_cast<uint32_t>( ani.NumVert );
+                rec.Inverse = ani.InverseBase;
+                rec.Frac = c.Frac;
+                rec.Weight = c.Weight;
+                rec.Weight1M = c.Weight1M;
+            }
+            return true;
+        }
+
+        /** Folds s_Capture on the CPU and appends the finished positions to s_Poses. Copied right away because a
+            plugin's ani is rewritten or freed as it likes. Caller holds s_Mutex. */
+        bool FoldPose( zCMorphMesh* mm, const Prototype& proto ) {
+            // A channel frame outside its own ani: the engine would read there too, but nothing vouches for the memory
+            for ( const MorphBlend::ChannelState& c : s_Capture ) {
+                const float3* first = c.Ani->GetVertPosMatrix();
+                const float3* last = first + static_cast<ptrdiff_t>( std::max( c.Ani->GetNumFrames(), 1 ) - 1 ) * c.NumVert;
+                if ( c.FrameA < first || c.FrameA > last || c.FrameB < first || c.FrameB > last ) {
+                    return false;
+                }
+            }
+
+            int restCount = 0;
+            const float3* rest = mm->GetRestPositions( restCount );
+            if ( !rest || restCount < proto.MeshNumVert ) {
+                return false;
+            }
+            const size_t first = s_Poses.size();
+            if ( first + proto.MeshNumVert > kMaxPosePositions ) {
+                static bool logged = false;   // under s_Mutex
+                if ( !logged ) {
+                    logged = true;
+                    Logging::Wrn( "MorphGpu: more than {} CPU-folded positions in a frame; the remaining heads keep their last pose.",
+                        kMaxPosePositions );
+                }
+                return false;
+            }
+            static bool logged = false;
+            if ( !logged ) {
+                logged = true;
+                Logging::Inf( "MorphGpu: a plugin plays its own face animations (e.g. lip sync); those heads are folded on the CPU." );
+            }
+            s_Poses.resize( first + proto.MeshNumVert );
+            MorphBlend::Apply( s_Capture, rest, proto.MeshNumVert, s_Poses.data() + first );
+            return true;
+        }
     }
 
     void SetBackendAvailable( bool available ) {
@@ -241,54 +314,31 @@ namespace MorphGpu {
 
         // This instance's rest base. A refShape ani replaces morphRefMeshVertPos as the base the deltas are
         // added to, and it must therefore cover every mesh vertex - anything narrower cannot be indexed by
-        // mesh vertex and falls back to the CPU (which reads the same array through GetRestPositions).
+        // mesh vertex.
+        MorphBlend::CaptureChannels( mm, s_Capture );
+        const size_t channelFirst = s_Channels.size();
         uint32_t restBase = proto->RestBase;
+        bool fromPose = false;
         if ( zCMorphMeshAni* shape = mm->GetRefShapeAni() ) {
             auto it = proto->Anis.find( shape );
             if ( it == proto->Anis.end() || it->second.NumVert < proto->MeshNumVert ) {
-                return false;
+                fromPose = true;
+            } else {
+                restBase = it->second.FrameBase;
             }
-            restBase = it->second.FrameBase;
         }
-
-        // Resolve the captured channels to buffer offsets. An ani that is not in the prototype's table (it
-        // was rejected above, or the channel points at something the prototype does not own) makes the whole
-        // instance fall back: dropping a single channel would silently change the fold, since every later
-        // channel attenuates what the earlier ones left behind.
-        MorphBlend::CaptureChannels( mm, s_Capture );
-        const size_t channelFirst = s_Channels.size();
-        for ( const MorphBlend::ChannelState& c : s_Capture ) {
-            auto it = proto->Anis.find( c.Ani );
-            if ( it == proto->Anis.end() ) {
-                s_Channels.resize( channelFirst );
+        // All channels or none: dropping a single one would silently change the fold, since every later channel
+        // attenuates what the earlier ones left behind.
+        if ( !fromPose && !ResolveChannels( *proto ) ) {
+            s_Channels.resize( channelFirst );
+            fromPose = true;
+        }
+        const size_t poseFirst = s_Poses.size();
+        if ( fromPose ) {
+            if ( !FoldPose( mm, *proto ) ) {
                 return false;
             }
-            const Prototype::AniInfo& ani = it->second;
-
-            // CaptureChannels resolved the frames as POINTERS into the ani's own vertPosMatrix; recover the
-            // frame indices from them so the shader can index the concatenated pool. Deriving them here
-            // rather than re-reading the channel keeps this consistent with whatever CaptureChannels decided
-            // (notably its single-frame branch, which pins both frames to frame 0).
-            const float3* aniBase = c.Ani->GetVertPosMatrix();
-            if ( !aniBase || !c.FrameA || !c.FrameB ) {
-                s_Channels.resize( channelFirst );
-                return false;
-            }
-            const ptrdiff_t frameA = ( c.FrameA - aniBase ) / ( c.NumVert > 0 ? c.NumVert : 1 );
-            const ptrdiff_t frameB = ( c.FrameB - aniBase ) / ( c.NumVert > 0 ? c.NumVert : 1 );
-            if ( frameA < 0 || frameB < 0 || frameA >= ani.NumFrames || frameB >= ani.NumFrames
-                || c.NumVert != ani.NumVert ) {
-                s_Channels.resize( channelFirst );
-                return false;
-            }
-
-            ChannelRecord& rec = s_Channels.emplace_back();
-            rec.FrameA = ani.FrameBase + static_cast<uint32_t>( frameA ) * static_cast<uint32_t>( ani.NumVert );
-            rec.FrameB = ani.FrameBase + static_cast<uint32_t>( frameB ) * static_cast<uint32_t>( ani.NumVert );
-            rec.Inverse = ani.InverseBase;
-            rec.Frac = c.Frac;
-            rec.Weight = c.Weight;
-            rec.Weight1M = c.Weight1M;
+            restBase = static_cast<uint32_t>( poseFirst );
         }
         const uint32_t channelCount = static_cast<uint32_t>( s_Channels.size() - channelFirst );
 
@@ -304,6 +354,7 @@ namespace MorphGpu {
                     || proto->WedgeCount[sub] != mi->Vertices.size() ) {
                     s_Jobs.resize( jobFirst );
                     s_Channels.resize( channelFirst );
+                    s_Poses.resize( poseFirst );
                     return false;
                 }
                 Job& job = s_Jobs.emplace_back();
@@ -314,11 +365,13 @@ namespace MorphGpu {
                 job.OutVertexCount = proto->WedgeCount[sub];
                 job.ChannelFirst = static_cast<uint32_t>( channelFirst );
                 job.ChannelCount = channelCount;
+                job.FromPose = fromPose;
             }
         }
 
         if ( s_Jobs.size() == jobFirst ) {
             s_Channels.resize( channelFirst );   // nothing to fold (all submeshes empty) - not a failure
+            s_Poses.resize( poseFirst );
         }
         // Flagged only once the instance is committed, so a rolled-back registration never costs ~MeshInfo a lock.
         for ( size_t i = jobFirst; i < s_Jobs.size(); ++i ) {
@@ -327,7 +380,7 @@ namespace MorphGpu {
         return true;
     }
 
-    void TakeJobs( std::vector<Job>& outJobs, std::vector<ChannelRecord>& outChannels ) {
+    void TakeJobs( std::vector<Job>& outJobs, std::vector<ChannelRecord>& outChannels, std::vector<float3>& outPoses ) {
         std::scoped_lock lock( s_Mutex );
         ++s_Tick;
         // Idle prototypes go: their zCMorphMeshProto is most likely freed, and a later Register of a live one
@@ -345,13 +398,15 @@ namespace MorphGpu {
         }
         outJobs.clear();
         outChannels.clear();
+        outPoses.clear();
         s_Jobs.swap( outJobs );
         s_Channels.swap( outChannels );
+        s_Poses.swap( outPoses );
     }
 
     void Forget( MeshInfo* mesh ) {
         std::scoped_lock lock( s_Mutex );
-        // Channels stay: survivors index them by ChannelFirst, and TakeJobs clears the orphans next frame.
+        // Channels and poses stay: survivors index them, and TakeJobs clears the orphans next frame.
         std::erase_if( s_Jobs, [mesh]( const Job& job ) { return job.Mesh == mesh; } );
         mesh->MorphFoldQueued = false;
     }

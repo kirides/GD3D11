@@ -91,7 +91,11 @@ namespace MorphGpu {
         uint32_t         OutVertexCount;
         uint32_t         ChannelFirst;    // first ChannelRecord of this instance
         uint32_t         ChannelCount;
+        bool             FromPose;        // RestBase indexes this frame's pose list (see TakeJobs), not Proto->Positions
     };
+
+    /** Positions per frame for instances folded on the CPU (Register's fallback), ~70 heads' worth. */
+    constexpr uint32_t kMaxPosePositions = 16384;
 
     /** Whether folding on the GPU is the active path. Frozen on first call (see the .cpp): the answer
         decides how morph vertex buffers are CREATED, so it may not change while any exist. */
@@ -101,9 +105,14 @@ namespace MorphGpu {
         Without this IsActive() is false and the CPU deform stays the path. */
     void SetBackendAvailable( bool available );
 
-    /** Snapshots this instance's channels and queues one Job per submesh. Returns false if this
-        prototype/instance cannot be folded on the GPU, in which case the caller must fall back to the
-        CPU deform for it (the reason is logged once per prototype). Thread-safe. */
+    /** Snapshots this instance's channels and queues one Job per submesh.
+     *
+     *  A channel whose ani is not in the prototype's tables is a plugin's own: lip sync mods start an ani they
+     *  own and rewrite its positions every frame. Such an instance is folded on the CPU right here and its
+     *  finished positions are uploaded as the Job's rest base with no channels, so the shader only copies them.
+     *
+     *  Returns false if nothing can be queued (no usable tables, or the frame's pose list is full); the head
+     *  then keeps the pose in its buffer. Thread-safe. */
     bool Register( zCMorphMesh* mm, MeshVisualInfo* mvi );
 
     /** Hands the queued work to the backend's dispatch and empties the queue, in one locked step.
@@ -116,8 +125,10 @@ namespace MorphGpu {
      *  dispatch — the ghost-VOB pass collects its attachments that late, so those instances run one frame
      *  behind on facial animation.
      *
-     *  Reuse the same two vectors every frame; they come back with their capacity intact. */
-    void TakeJobs( std::vector<Job>& outJobs, std::vector<ChannelRecord>& outChannels );
+     *  outPoses holds the CPU-folded positions the FromPose jobs index (at most kMaxPosePositions).
+     *
+     *  Reuse the same vectors every frame; they come back with their capacity intact. */
+    void TakeJobs( std::vector<Job>& outJobs, std::vector<ChannelRecord>& outChannels, std::vector<float3>& outPoses );
 
     /** Drops every queued Job targeting this mesh. ~MeshInfo calls it when MorphFoldQueued is set: a job can
         outlive its mesh (late ghost-pass registrations wait a frame), and the dispatch would read freed memory. */

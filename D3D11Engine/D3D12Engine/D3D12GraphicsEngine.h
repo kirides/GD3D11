@@ -1600,7 +1600,8 @@ private:
     // Morph attachments (NPC heads, bow/crossbow draw meshes) fold their blend shapes in a compute pass that
     // rewrites the Position of each vertex in the submesh's own DEFAULT-heap UAV vertex buffer, instead of
     // ZENGIN deforming on the CPU and re-uploading the stream every animation frame. The prototype tables are
-    // per .MMS and immutable; the only per-frame upload is the channel records.
+    // per .MMS and immutable; the only per-frame uploads are the channel records and, behind them in the same
+    // buffer, the positions of heads folded on the CPU (MorphGpu::Register, 192 KB).
     static constexpr UINT kMaxMorphChannelRecords = 4096;   // 24 B each -> 96 KB per frame-in-flight
     Microsoft::WRL::ComPtr<Rhi::Resource>      m_MorphChannelBuffer[kBackBufferMax];   // persistently-mapped UPLOAD
     uint8_t* m_MorphChannelBufferPtr[kBackBufferMax] = {};
@@ -1617,6 +1618,7 @@ private:
     // than locals so they keep their capacity across frames.
     std::vector<MorphGpu::Job> m_MorphJobs;
     std::vector<MorphGpu::ChannelRecord> m_MorphChannels;
+    std::vector<float3> m_MorphPoses;
     UINT m_MorphFoldSubmeshCount = 0;   // submeshes folded last frame (diagnostic)
     bool m_MorphFoldReady = false;
     bool CreateMorphFoldResources();   // channel ring (once, at init); enables MorphGpu if the PSO is there too

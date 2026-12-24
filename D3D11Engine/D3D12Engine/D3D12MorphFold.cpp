@@ -34,6 +34,7 @@ namespace {
     static_assert( sizeof( MorphFoldCB ) == 8 * sizeof( uint32_t ), "MorphFoldCB must match the 8 root constants in CreateMorphFold()" );
 
     constexpr UINT kFoldThreadGroupSize = 64;   // == MorphFold.hlsl's [numthreads(64,1,1)]
+    constexpr UINT64 kPoseAlignment = 256;      // of the poses behind the channel records (Vulkan storage buffer offsets)
 }
 
 
@@ -56,13 +57,15 @@ bool D3D12GraphicsEngine::CreateMorphFoldResources() {
 
     // Per-frame channel records. CPU-written once per frame (DispatchMorphFold, before the first dispatch is
     // recorded) and read straight out of the UPLOAD heap as a root SRV — a DEFAULT-heap copy would buy
-    // nothing for 96 KB read once per fold.
+    // nothing for 96 KB read once per fold. The CPU-folded poses follow the records in the same buffer.
     D3D12MA::ALLOCATION_DESC upload = {};
     upload.HeapType = DefaultUploadHeapType;
 
     D3D12_RESOURCE_DESC bd = {};
     bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    bd.Width = static_cast<UINT64>( kMaxMorphChannelRecords ) * sizeof( MorphGpu::ChannelRecord );
+    static_assert( kMaxMorphChannelRecords * sizeof( MorphGpu::ChannelRecord ) % kPoseAlignment == 0 );
+    bd.Width = static_cast<UINT64>( kMaxMorphChannelRecords ) * sizeof( MorphGpu::ChannelRecord )
+        + static_cast<UINT64>( MorphGpu::kMaxPosePositions ) * sizeof( float3 );
     bd.Height = 1;
     bd.DepthOrArraySize = 1;
     bd.MipLevels = 1;
@@ -116,7 +119,7 @@ void D3D12GraphicsEngine::DispatchMorphFold() {
     // Takes the queue rather than borrowing it: Register() runs on the worker pool too, so a live reference
     // could be reallocated under this walk - and Job::ChannelFirst indexes the channel array, so the two may
     // only be emptied together. Anything registered from here on folds next frame. See MorphGpu::TakeJobs.
-    MorphGpu::TakeJobs( m_MorphJobs, m_MorphChannels );
+    MorphGpu::TakeJobs( m_MorphJobs, m_MorphChannels, m_MorphPoses );
     m_MorphFoldSubmeshCount = 0;   // so the diagnostic below never reports a stale count after a bail-out
     if ( m_MorphJobs.empty() ) return;
 
@@ -141,6 +144,11 @@ void D3D12GraphicsEngine::DispatchMorphFold() {
         memcpy( m_MorphChannelBufferPtr[m_FrameIndex], channels.data(),
             channels.size() * sizeof( MorphGpu::ChannelRecord ) );
     }
+    constexpr size_t poseOffset = kMaxMorphChannelRecords * sizeof( MorphGpu::ChannelRecord );
+    if ( !m_MorphPoses.empty() ) {   // Register keeps it within kMaxPosePositions
+        memcpy( m_MorphChannelBufferPtr[m_FrameIndex] + poseOffset, m_MorphPoses.data(), m_MorphPoses.size() * sizeof( float3 ) );
+    }
+    const D3D12_GPU_VIRTUAL_ADDRESS poses = m_MorphChannelBuffer[m_FrameIndex]->GetGPUVirtualAddress() + poseOffset;
 
     // --- Resolve every job's resources, upload any prototype table this is the first fold of, and collect
     //     the pre-barriers. A job whose table or output buffer cannot be resolved is dropped here; its head
@@ -217,7 +225,7 @@ void D3D12GraphicsEngine::DispatchMorphFold() {
         out->SetUavState( D3D12VertexBuffer::EUavState::Unordered );
 
         resolved.push_back( { &job,
-            tableIt->second.Positions->GetGPUVirtualAddress(),
+            job.FromPose ? poses : tableIt->second.Positions->GetGPUVirtualAddress(),
             tableIt->second.Indices->GetGPUVirtualAddress(),
             out } );
     }
