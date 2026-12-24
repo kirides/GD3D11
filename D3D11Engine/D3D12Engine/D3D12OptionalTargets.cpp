@@ -62,6 +62,7 @@ void D3D12GraphicsEngine::ReleaseOptionalTargets( uint32_t targets ) {
         m_TaaResourcesReady = false;
         for ( auto& history : m_TaaHistory ) history.Reset();
         m_TaaSceneOut.Reset();
+        m_TaaResult = nullptr;
         m_TaaPrevDepth.Reset();
         m_TaaHistoryValid = false;
         m_TaaPrevDepthValid = false;

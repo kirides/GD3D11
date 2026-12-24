@@ -384,6 +384,12 @@ private:
         D3D12_BARRIER_SYNC syncAfter = Rhi::kBarrierSyncUnspecified );
     void TransitionSceneColor( D3D12CmdList& cmdList, D3D12_RESOURCE_STATES state,
         D3D12_BARRIER_SYNC syncAfter = Rhi::kBarrierSyncUnspecified );
+    // The finished scene the post passes read (bloom, exposure, tonemap): the TAA result while one is kept, else the scene color
+    UINT FinalSceneSrvSlot() const { return m_TaaResult ? m_TaaResultSrvSlot : m_SceneColorSrvSlot; }
+    bool FinalSceneTransition( D3D12_RESOURCE_STATES state, Rhi::ResourceTransition& out,
+        D3D12_BARRIER_SYNC syncAfter = Rhi::kBarrierSyncUnspecified );
+    void TransitionFinalScene( D3D12CmdList& cmdList, D3D12_RESOURCE_STATES state,
+        D3D12_BARRIER_SYNC syncAfter = Rhi::kBarrierSyncUnspecified );
     uint32_t ImportSceneColor( class D3D12RenderGraph& graph );   // RGResourceHandle tracked by m_SceneColorState
     uint32_t ImportSceneDepth( class D3D12RenderGraph& graph );   // tracked by m_DepthState, reads widen to m_DepthReadState
     D3D12_CPU_DESCRIPTOR_HANDLE SceneDsv() const;   // the read-only view while the depth is in a read state
@@ -1794,6 +1800,7 @@ private:
         { UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX } };  // base slot of the pair; t1 = base+1
     bool CreateBloomResources( INT2 size );   // (re)builds the pyramid textures + persistent SRV/UAV slots
     void RenderBloom();                       // prefilter -> downsample chain -> upsample chain -> additive composite
+    bool BloomFoldsIntoTonemap() const;       // the tonemap adds the bloom itself, no composite onto the scene color
 
     // SMAA anti-aliasing (runtime toggle: RendererSettings.AntiAliasingMode == AA_SMAA). Mirrors the D3D11
     // 3-pass post-FX (D3D11SMAA::Render): run on the tonemapped LDR swapchain image right after
@@ -2083,15 +2090,24 @@ private:
     //
     // Two history buffers ping-pong: the resolve reads m_TaaHistory[1 - m_TaaHistoryIndex] and writes
     // m_TaaHistory[m_TaaHistoryIndex], whose .a carries the accumulated confidence weight (Intel's [0.5, 1)
-    // range). The result is then copied back over the scene colour for the rest of the chain.
+    // range). The rest of the chain reads the result through FinalSceneSrvSlot; it is only copied back over the
+    // scene colour when a pass needs it there (TaaResultStaysSeparate).
     Microsoft::WRL::ComPtr<Rhi::Resource>      m_TaaHistory[2];
     UINT m_TaaHistorySrvSlot[2] = { UINT_MAX, UINT_MAX };
     UINT m_TaaHistoryUavSlot[2] = { UINT_MAX, UINT_MAX };
     // The history is always RGBA16F (weight in alpha, full-precision accumulation). With a compressed R11G11B10 scene
-    // colour the resolve also writes its RGB here (scene-colour format, UAV) and this is what gets copied over the scene
-    // colour; otherwise the history itself is. Rests in UNORDERED_ACCESS.
+    // colour the resolve also writes its RGB here (scene-colour format, UAV) and this is the result; otherwise the
+    // history itself is. Both rest in UNORDERED_ACCESS while they are not m_TaaResult.
     Microsoft::WRL::ComPtr<Rhi::Resource>      m_TaaSceneOut;
     UINT m_TaaSceneOutUavSlot = UINT_MAX;
+    UINT m_TaaSceneOutSrvSlot = UINT_MAX;
+    // The resolve's output while the post passes read it in place of the scene colour (not owned). Kept until the next
+    // resolve: a paused frame and the savegame thumbnail tonemap it again.
+    Rhi::Resource* m_TaaResult = nullptr;
+    D3D12_RESOURCE_STATES m_TaaResultState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    UINT m_TaaResultSrvSlot = UINT_MAX;
+    bool TaaResultStaysSeparate() const;   // no later pass draws into the scene colour or insists on reading it
+    void DropTaaResult();                  // back to its resting state; the post passes read the scene colour again
     UINT m_TaaHistoryIndex = 0;
     // TAA needs the PREVIOUS frame's depth for its disocclusion test — nothing else in the frame keeps one, so
     // this is a private snapshot taken at the end of RenderTAA.
@@ -2122,7 +2138,7 @@ private:
 
     bool CreateTaaResources( INT2 size );  // (re)builds the history pair + the private previous-depth snapshot
     void AdvanceJitter();                  // per-frame jitter into TransformProj._13/_23 (no-op when TAA is off)
-    void RenderTAA();                      // the resolve dispatch + copy back over the scene colour
+    void RenderTAA();                      // the resolve dispatch
     bool IsTaaEnabled() const;             // AntiAliasingMode == AA_TAA and everything it needs exists
 
     // ---- FSR 1/2/3 upscalers (D3D12Fsr.cpp) -----------------------------------------------------------------

@@ -56,6 +56,7 @@ namespace {
     the AO and motion resources. Heap slots persist; only resources and views are rebuilt. */
 bool D3D12GraphicsEngine::CreateTaaResources( INT2 size ) {
     m_TaaResourcesReady = false;
+    m_TaaResult = nullptr;
     m_TaaSceneOut.Reset();
     m_TaaHistoryValid = false;      // freshly allocated garbage until the first resolve writes it
     m_TaaPrevDepthValid = false;
@@ -68,8 +69,8 @@ bool D3D12GraphicsEngine::CreateTaaResources( INT2 size ) {
     D3D12MA::ALLOCATION_DESC heapDefault = {};
     heapDefault.HeapType = D3D12_HEAP_TYPE_DEFAULT;
 
-    // History: RGBA16F. When the scene colour is RGBA16F too the result is handed back with a plain CopyResource
-    // of the history; when it is compressed, the resolve writes the RGB to m_TaaSceneOut for the same CopyResource.
+    // History: RGBA16F. When the scene colour is RGBA16F too the history is the result; when it is compressed, the
+    // resolve also writes the RGB to m_TaaSceneOut, in the scene colour's format.
     for ( UINT i = 0; i < 2; ++i ) {
         D3D12_RESOURCE_DESC dd = {};
         dd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -137,7 +138,7 @@ bool D3D12GraphicsEngine::CreateTaaResources( INT2 size ) {
         if ( !ensureSlot( m_TaaHistorySrvSlot[i] ) || !ensureSlot( m_TaaHistoryUavSlot[i] ) ) return false;
     }
     if ( !ensureSlot( m_TaaPrevDepthSrvSlot ) ) return false;
-    if ( m_TaaSceneOut && !ensureSlot( m_TaaSceneOutUavSlot ) ) return false;
+    if ( m_TaaSceneOut && ( !ensureSlot( m_TaaSceneOutUavSlot ) || !ensureSlot( m_TaaSceneOutSrvSlot ) ) ) return false;
 
     D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
     srv.Format = kTaaHistoryFormat;
@@ -156,6 +157,9 @@ bool D3D12GraphicsEngine::CreateTaaResources( INT2 size ) {
         outUav.Format = kSceneColorFormat;
         outUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
         device->CreateUnorderedAccessView( m_TaaSceneOut.Get(), nullptr, &outUav, GetSrvCpuHandle( m_TaaSceneOutUavSlot ) );
+        D3D12_SHADER_RESOURCE_VIEW_DESC outSrv = srv;
+        outSrv.Format = kSceneColorFormat;
+        device->CreateShaderResourceView( m_TaaSceneOut.Get(), &outSrv, GetSrvCpuHandle( m_TaaSceneOutSrvSlot ) );
     }
 
     D3D12_SHADER_RESOURCE_VIEW_DESC depthSrv = {};
@@ -234,22 +238,41 @@ void D3D12GraphicsEngine::AdvanceJitter() {
     proj._23 = -2.0f * jitterY / static_cast<float>( m_Resolution.y );
 }
 
-/** The resolve. Reads the scene colour + velocity + both depth buffers + last frame's history, writes this
-    frame's history, then copies it back over the scene colour. */
+/** The post passes can read the resolve's output where it is, which saves a full-screen copy. Depth of field and the
+    separate bloom composite draw into the scene colour, and the FSR dispatch takes it as its input. */
+bool D3D12GraphicsEngine::TaaResultStaysSeparate() const {
+    const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+    return !settings.EnableDoF
+        && ( m_Fsr1LateFrame || !IsFsrEnabled() )
+        && ( !settings.EnableBloom || BloomFoldsIntoTonemap() );
+}
+
+void D3D12GraphicsEngine::DropTaaResult() {
+    if ( !m_TaaResult ) return;
+    if ( m_TaaResultState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS )
+        m_CmdList->TransitionBarrier( m_TaaResult, m_TaaResultState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
+    m_TaaResult = nullptr;
+}
+
+/** The resolve. Reads the scene colour + velocity + both depth buffers + last frame's history and writes this
+    frame's history, which becomes the scene the post passes read (or is copied back over the scene colour). */
 void D3D12GraphicsEngine::RenderTAA() {
     if ( !m_FrameOpen || !m_CmdList ) return;
     if ( !IsTaaEnabled() ) {
         // Switched off (or unavailable): drop the history so re-enabling it later starts clean rather than
         // blending against an arbitrarily old frame.
         m_TaaHistoryValid = false;
+        DropTaaResult();
         return;
     }
-    if ( m_VelocitySrvSlot == UINT_MAX || m_TaaPrevDepthSrvSlot == UINT_MAX ) return;
     // The resolve reconstructs the expected previous depth from these matrices rather than reading a third
     // velocity channel (the motion-vector buffer stays 2-channel RG16F for the other temporal consumers), so
     // without them the depth-confidence test cannot run at all.
     const D3D12_GPU_VIRTUAL_ADDRESS motionCb = GetMotionCbAddress();
-    if ( !motionCb ) return;
+    if ( !motionCb || m_VelocitySrvSlot == UINT_MAX || m_TaaPrevDepthSrvSlot == UINT_MAX ) {
+        DropTaaResult();   // last frame's
+        return;
+    }
 
     DX_ZONE( m_CmdList.Get(), "TAA resolve" );
     TracyD3D12ZoneCGX( m_CmdList.Get(), "TAA resolve" );
@@ -264,8 +287,18 @@ void D3D12GraphicsEngine::RenderTAA() {
         D3D12ResourceTransition pre[4];
         UINT n = 0;
         if ( SceneColorTransition( D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, pre[n] ) ) ++n;
-        pre[n++] = { m_TaaHistory[readIdx].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE };
+        // Last frame's result is still in the state its last reader needed: it is either the history read here or
+        // the compressed output written again below.
+        D3D12_RESOURCE_STATES historyState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        if ( m_TaaResult == m_TaaHistory[readIdx].Get() ) {
+            historyState = m_TaaResultState;
+            m_TaaResult = nullptr;
+        } else if ( m_TaaResult && m_TaaResultState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS ) {
+            pre[n++] = { m_TaaResult, m_TaaResultState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+        }
+        m_TaaResult = nullptr;
+        if ( historyState != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE )
+            pre[n++] = { m_TaaHistory[readIdx].Get(), historyState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE };
         if ( SceneDepthTransition( D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, pre[n] ) ) ++n;
         m_CmdList->TransitionBarriers( pre, n );
     }
@@ -327,18 +360,17 @@ void D3D12GraphicsEngine::RenderTAA() {
 
     m_CmdList->Dispatch( ( m_Resolution.x + 7 ) / 8, ( m_Resolution.y + 7 ) / 8, 1 );
 
-    // Hand the result back to the scene colour for bloom/tonemap with a straight CopyResource: of the history when
-    // the scene colour is RGBA16F too (NOTE: that also overwrites the scene colour's ALPHA with the TAA confidence
-    // weight; nothing downstream reads scene-colour alpha: bloom, luminance and the tonemap take .rgb, and the fog
-    // composition only preserves it), of m_TaaSceneOut when the scene colour is compressed.
-    Rhi::Resource* copySource = m_TaaSceneOut ? m_TaaSceneOut.Get() : m_TaaHistory[writeIdx].Get();
-    {
-        D3D12ResourceTransition toCopy[2] = { { copySource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+    // The result: the history when the scene colour is RGBA16F too (its ALPHA is the TAA confidence weight; bloom,
+    // luminance and the tonemap only take .rgb), m_TaaSceneOut when the scene colour is compressed.
+    Rhi::Resource* const result = m_TaaSceneOut ? m_TaaSceneOut.Get() : m_TaaHistory[writeIdx].Get();
+    const bool keepResult = TaaResultStaysSeparate();
+    if ( !keepResult ) {
+        D3D12ResourceTransition toCopy[2] = { { result, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             D3D12_RESOURCE_STATE_COPY_SOURCE } };
         UINT n = 1;
         if ( SceneColorTransition( D3D12_RESOURCE_STATE_COPY_DEST, toCopy[n] ) ) ++n;
         m_CmdList->TransitionBarriers( toCopy, n );
-        m_CmdList->CopyResource( m_SceneColor.Get(), copySource );
+        m_CmdList->CopyResource( m_SceneColor.Get(), result );
     }
 
     // Snapshot this frame's depth for the NEXT frame's disocclusion test. Nothing else in the frame keeps a
@@ -353,20 +385,28 @@ void D3D12GraphicsEngine::RenderTAA() {
         m_TaaPrevDepthValid = true;
     }
 
-    // Rest states for the next frame: history back to UAV (both slots), scene colour back to RENDER_TARGET.
+    // The read history goes back to UAV for the next frame. The result does too after a copy; otherwise it becomes
+    // readable for bloom/exposure (compute), and the tonemap moves it on from there.
     {
         D3D12ResourceTransition rest[3] = {
-            { copySource, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS },
+            { result, keepResult ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COPY_SOURCE,
+                keepResult ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_UNORDERED_ACCESS },
             { m_TaaHistory[readIdx].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS },
         };
         UINT n = 2;
-        if ( SceneColorTransition( D3D12_RESOURCE_STATE_RENDER_TARGET, rest[n] ) ) ++n;
+        if ( !keepResult && SceneColorTransition( D3D12_RESOURCE_STATE_RENDER_TARGET, rest[n] ) ) ++n;
         m_CmdList->TransitionBarriers( rest, n );
     }
 
-    // Rebind the scene colour + depth for whatever comes next in the frame (bloom reads it as an SRV and
-    // re-transitions itself, but the render target must not be left unbound).
-    BindSceneColorTarget();
+    if ( keepResult ) {
+        // No render target is bound now; every pass that follows binds its own.
+        m_TaaResult = result;
+        m_TaaResultState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        m_TaaResultSrvSlot = m_TaaSceneOut ? m_TaaSceneOutSrvSlot : m_TaaHistorySrvSlot[writeIdx];
+    } else {
+        // Depth of field and bloom expect the scene colour + depth to be bound.
+        BindSceneColorTarget();
+    }
 
     m_TaaHistoryIndex = readIdx;   // ping-pong
     m_TaaHistoryValid = true;

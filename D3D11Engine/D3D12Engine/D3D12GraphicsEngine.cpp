@@ -1841,6 +1841,21 @@ void D3D12GraphicsEngine::TransitionSceneColor( D3D12CmdList& cmdList, D3D12_RES
 	if ( SceneColorTransition( state, t, syncAfter ) ) cmdList->TransitionBarriers( &t, 1 );
 }
 
+bool D3D12GraphicsEngine::FinalSceneTransition( D3D12_RESOURCE_STATES state, Rhi::ResourceTransition& out,
+	D3D12_BARRIER_SYNC syncAfter ) {
+	if ( !m_TaaResult ) return SceneColorTransition( state, out, syncAfter );
+	if ( state == m_TaaResultState ) return false;
+	out = { m_TaaResult, m_TaaResultState, state };
+	out.SyncAfter = syncAfter;
+	m_TaaResultState = state;
+	return true;
+}
+
+void D3D12GraphicsEngine::TransitionFinalScene( D3D12CmdList& cmdList, D3D12_RESOURCE_STATES state, D3D12_BARRIER_SYNC syncAfter ) {
+	Rhi::ResourceTransition t;
+	if ( FinalSceneTransition( state, t, syncAfter ) ) cmdList->TransitionBarriers( &t, 1 );
+}
+
 uint32_t D3D12GraphicsEngine::ImportSceneColor( D3D12RenderGraph& graph ) {
 	return graph.ImportResource( L"SceneColor", m_SceneColor.Get(), &m_SceneColorState );
 }
@@ -1983,7 +1998,7 @@ void D3D12GraphicsEngine::ResolveSceneToBackBuffer() {
 	if ( !m_SceneColor || !m_Pipelines.Tonemap.PSO || !m_Pipelines.Tonemap.RootSig || !m_CmdList ) return;
 	DX_ZONE( m_CmdList.Get(), "Tonemap resolve (HDR->display)" );
 
-	TransitionSceneColor( m_CmdList, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+	TransitionFinalScene( m_CmdList, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
 
 	// Decides whether this lands in the real display target or opens the display chain in scratch 0.
 	PlanDisplayChain();
@@ -3919,8 +3934,8 @@ void D3D12GraphicsEngine::GetBackbufferData( bool thumbnail, byte** data, INT2& 
     device->CreateRenderTargetView( captureTex.Get(), nullptr, captureRtv );
     m_CmdList.InvalidateRenderTargets();
 
-    // ResolveSceneToBackBuffer normally left the scene color in PIXEL_SHADER_RESOURCE already.
-    TransitionSceneColor( m_CmdList, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+    // ResolveSceneToBackBuffer normally left the scene in PIXEL_SHADER_RESOURCE already.
+    TransitionFinalScene( m_CmdList, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
     m_CmdList->OMSetRenderTargets( 1, &captureRtv, FALSE, nullptr );
     // The draw covers every pixel, but a NOT_ZEROED RT must see a Clear/Discard first (debug layer #1422).
     const FLOAT captureClear[4] = {};
@@ -3939,7 +3954,7 @@ void D3D12GraphicsEngine::GetBackbufferData( bool thumbnail, byte** data, INT2& 
     // and a savegame thumbnail wants the plain SDR image regardless — hence hdrOutput=false below too.
     m_CmdList->SetPipelineState( m_Pipelines.TonemapCapturePSO.Get() );
     m_CmdList->SetGraphicsRootSignature( m_Pipelines.Tonemap.RootSig.Get() );
-    // Same source the on-screen resolve used: m_FsrOutput when FSR upscaled this frame, else m_SceneColor.
+    // Same source the on-screen resolve used: m_FsrOutput when FSR upscaled this frame, else the finished scene.
     m_CmdList->SetGraphicsRootDescriptorTable( 0, GetSrvGpuHandle( GetTonemapSourceSrvSlot() ) );
     // Brightness/contrast go in here, not through Present's pass: the capture never sees the 2D UI anyway,
     // and D3D11's GetBackbufferData likewise draws HDRBackBuffer through PS_PFX_GammaCorrectInv.

@@ -875,11 +875,11 @@ void D3D12GraphicsEngine::TransitionFsrOutput( D3D12_RESOURCE_STATES before, D3D
 
 
 /** The texture the tonemap resolve (and GetBackbufferData's re-tonemap) samples: the display-res FSR output
-    when an upscaler ran this frame, else the render-res scene colour. Late FSR 1 writes its own LDR output instead,
+    when an upscaler ran this frame, else the render-res scene (FinalSceneSrvSlot). Late FSR 1 writes its own LDR output instead,
     which must not be tonemapped again. */
 UINT D3D12GraphicsEngine::GetTonemapSourceSrvSlot() const {
     if ( m_FsrRanThisFrame && !m_Fsr1LateCtx && m_FsrOutputSrvSlot != UINT_MAX ) return m_FsrOutputSrvSlot;
-    return m_SceneColorSrvSlot;
+    return FinalSceneSrvSlot();
 }
 
 
@@ -1012,7 +1012,7 @@ void D3D12GraphicsEngine::RecordFsr1Late( D3D12RenderGraph& graph ) {
                 m_CmdList->DiscardResource( t.In[1].Get() );
                 t.NeedsDiscard = false;
             }
-            TransitionSceneColor( m_CmdList, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+            TransitionFinalScene( m_CmdList, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
             const D3D12_CPU_DESCRIPTOR_HANDLE rtv = t.InRtv[0];
             m_CmdList->OMSetRenderTargets( 1, &rtv, FALSE, nullptr );
             m_ColorTargetIsHDR = false;
@@ -1022,7 +1022,7 @@ void D3D12GraphicsEngine::RecordFsr1Late( D3D12RenderGraph& graph ) {
             m_CmdList->RSSetScissorRects( 1, &sc );
             m_CmdList->SetPipelineState( m_Pipelines.Tonemap.PSO.Get() );
             m_CmdList->SetGraphicsRootSignature( m_Pipelines.Tonemap.RootSig.Get() );
-            m_CmdList->SetGraphicsRootDescriptorTable( 0, GetSrvGpuHandle( m_SceneColorSrvSlot ) );
+            m_CmdList->SetGraphicsRootDescriptorTable( 0, GetSrvGpuHandle( FinalSceneSrvSlot() ) );
             const TonemapRootConstants tonemapConsts = MakeTonemapConstants( false, false );
             m_CmdList->SetGraphicsRoot32BitConstants( 1, kTonemapRootConstantCount, &tonemapConsts, 0 );
             m_CmdList->SetGraphicsRootShaderResourceView( 2, m_LumAdaptedBuffer->GetGPUVirtualAddress() );

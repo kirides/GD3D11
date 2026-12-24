@@ -189,13 +189,13 @@ void D3D12GraphicsEngine::RenderBloom() {
 	struct BloomCB { float texelSizeX, texelSizeY, threshold, knee, intensity, filterRadius, padX, padY; };
 	BloomCB cb = { 0, 0, settings.BloomThreshold, settings.BloomKnee, strength, settings.BloomRadius, 0, 0 };
 
-	// Scene color is still RENDER_TARGET (bound by BindSceneColorTarget for the world pass) — flip it to a
+	// The scene may still be RENDER_TARGET (bound by BindSceneColorTarget for the world pass) — flip it to a
 	// shader-resource state so the prefilter can sample it, then unbind it as an RTV (compute can't run with it
 	// bound). The prefilter is a COMPUTE shader, so this must be NON_PIXEL_SHADER_RESOURCE, not
 	// PIXEL_SHADER_RESOURCE — reading a resource through an SRV while it is in the wrong state returns garbage on
 	// real hardware (this, plus the bloom-mip UAV-vs-SRV state bug below, was the flickering-black-screen cause).
 	// Only the prefilter dispatch below consumes this, so the "after" sync is narrowed to compute.
-	TransitionSceneColor( m_CmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_BARRIER_SYNC_COMPUTE_SHADING );
+	TransitionFinalScene( m_CmdList, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_BARRIER_SYNC_COMPUTE_SHADING );
 	m_CmdList->OMSetRenderTargets( 0, nullptr, FALSE, nullptr );
 
 	// A compute pass writes each bloom mip through a UAV; the next pass reads it through an SRV. That REQUIRES a
@@ -226,7 +226,7 @@ void D3D12GraphicsEngine::RenderBloom() {
 		cb.texelSizeX = ( first ? 2.0f : 1.0f ) / m_Resolution.x;
 		cb.texelSizeY = ( first ? 2.0f : 1.0f ) / m_Resolution.y;
 		m_CmdList->SetComputeRoot32BitConstants( 0, 8, &cb, 0 );
-		m_CmdList->SetComputeRootDescriptorTable( 1, GetSrvGpuHandle( m_SceneColorSrvSlot ) );
+		m_CmdList->SetComputeRootDescriptorTable( 1, GetSrvGpuHandle( FinalSceneSrvSlot() ) );
 		m_CmdList->SetComputeRootDescriptorTable( 2, GetSrvGpuHandle( m_BloomDownUavSlot[first] ) );
 		const UINT gx = (m_BloomMipSize[first].x + 7) / 8, gy = (m_BloomMipSize[first].y + 7) / 8;
 		m_CmdList->Dispatch( gx, gy, 1 );
@@ -275,7 +275,7 @@ void D3D12GraphicsEngine::RenderBloom() {
 
 	// Fold: the tonemap resolve and the exposure meter add the final level themselves, which saves a full-screen
 	// read-modify-write of the scene colour. Not when an FSR upscale reads the HDR scene before the tonemap.
-	const bool fold = GpuDebug::BloomInTonemap() && ( m_Fsr1LateFrame || !IsFsrEnabled() );
+	const bool fold = BloomFoldsIntoTonemap();
 	if ( fold ) {
 		m_BloomFoldSlot = finalBloomSrvSlot;
 		m_BloomFoldIntensity = strength;
@@ -283,21 +283,24 @@ void D3D12GraphicsEngine::RenderBloom() {
 	}
 
 	// --- Composite: additively blend the (upsampled) bloom onto the HDR scene color ---
-	m_CmdList->SetPipelineState( m_Pipelines.Bloom.CompositePSO.Get() );
-	m_CmdList->SetGraphicsRootSignature( m_Pipelines.Bloom.CompositeRootSig.Get() );
-	m_CmdList->SetGraphicsRootDescriptorTable( 0, GetSrvGpuHandle( finalBloomSrvSlot ) );
-	m_CmdList->SetGraphicsRoot32BitConstant( 1, *reinterpret_cast<const UINT*>( &strength ), 0 );
+	if ( !fold ) {
+		m_CmdList->SetPipelineState( m_Pipelines.Bloom.CompositePSO.Get() );
+		m_CmdList->SetGraphicsRootSignature( m_Pipelines.Bloom.CompositeRootSig.Get() );
+		m_CmdList->SetGraphicsRootDescriptorTable( 0, GetSrvGpuHandle( finalBloomSrvSlot ) );
+		m_CmdList->SetGraphicsRoot32BitConstant( 1, *reinterpret_cast<const UINT*>( &strength ), 0 );
 
-	TransitionSceneColor( m_CmdList, D3D12_RESOURCE_STATE_RENDER_TARGET );
+		TransitionSceneColor( m_CmdList, D3D12_RESOURCE_STATE_RENDER_TARGET );
 
-	const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>(m_Resolution.x), static_cast<float>(m_Resolution.y), 0.0f, 1.0f };
-	const D3D12_RECT     sc = { 0, 0, m_Resolution.x, m_Resolution.y };
-	m_CmdList->RSSetViewports( 1, &vp );
-	m_CmdList->RSSetScissorRects( 1, &sc );
-	m_CmdList->OMSetRenderTargets( 1, &m_SceneColorRtv, FALSE, nullptr );
-	m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
-	m_CmdList->IASetVertexBuffers( 0, 0, nullptr );
-	if ( !fold ) m_CmdList->DrawInstanced( 3, 1, 0, 0 );
+		const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>(m_Resolution.x), static_cast<float>(m_Resolution.y), 0.0f, 1.0f };
+		const D3D12_RECT     sc = { 0, 0, m_Resolution.x, m_Resolution.y };
+		m_CmdList->RSSetViewports( 1, &vp );
+		m_CmdList->RSSetScissorRects( 1, &sc );
+		m_CmdList->OMSetRenderTargets( 1, &m_SceneColorRtv, FALSE, nullptr );
+		m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+		m_CmdList->IASetVertexBuffers( 0, 0, nullptr );
+		m_CmdList->DrawInstanced( 3, 1, 0, 0 );
+		m_ColorTargetIsHDR = true;
+	}
 
 	// Return every written bloom mip to UNORDERED_ACCESS so next frame's compute passes can write them again and
 	// so the "before" state is deterministic at the top of the next RenderBloom (the toBloomRead transitions
@@ -313,8 +316,10 @@ void D3D12GraphicsEngine::RenderBloom() {
 				resets[n++] = { m_BloomUp[i].Get(), kBloomRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
 		m_CmdList->TransitionBarriers( resets, n );
 	}
+}
 
-	m_ColorTargetIsHDR = true;   // just rebound m_SceneColor as RTV above
+bool D3D12GraphicsEngine::BloomFoldsIntoTonemap() const {
+	return GpuDebug::BloomInTonemap() && ( m_Fsr1LateFrame || !IsFsrEnabled() );
 }
 
 
@@ -387,8 +392,7 @@ void D3D12GraphicsEngine::RenderLuminanceAdapt() {
 	// Dynamic exposure (auto-exposure): reduces the finished HDR scene color (post-bloom) to one average
 	// luminance, temporally adapts it toward last frame's value (CS_LumReduce -> CS_LumAdapt), and leaves the
 	// result in m_LumAdaptedBuffer for Tonemap's PS to read. Called after RenderBloom(), before
-	// ResolveSceneToBackBuffer(): scene color is RENDER_TARGET on entry (RenderBloom's composite left it bound
-	// that way) and must be RENDER_TARGET again on exit (ResolveSceneToBackBuffer's own transition assumes that).
+	// ResolveSceneToBackBuffer().
 	if ( !m_FrameOpen || !m_Pipelines.LumReduce.PSO || !m_Pipelines.LumReduce.RootSig
 		|| !m_Pipelines.LumAdapt.PSO || !m_Pipelines.LumAdapt.RootSig
 		|| !m_SceneColor || !m_LumAdaptedBuffer || !m_LumPartialBuffer
@@ -401,7 +405,7 @@ void D3D12GraphicsEngine::RenderLuminanceAdapt() {
 	{
 		D3D12ResourceTransition entry[2];
 		UINT n = 0;
-		if ( SceneColorTransition( D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, entry[n] ) ) ++n;
+		if ( FinalSceneTransition( D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, entry[n] ) ) ++n;
 		entry[n++] = { m_LumAdaptedBuffer.Get(), m_LumAdaptedBufferState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
 		m_LumAdaptedBufferState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 		m_CmdList->TransitionBarriers( entry, n );
@@ -420,7 +424,7 @@ void D3D12GraphicsEngine::RenderLuminanceAdapt() {
 	m_CmdList->SetPipelineState( block4 ? m_Pipelines.LumReduceBlock4.PSO.Get() : m_Pipelines.LumReduce.PSO.Get() );
 	m_CmdList->SetComputeRootSignature( m_Pipelines.LumReduce.RootSig.Get() );
 	m_CmdList->SetComputeRoot32BitConstants( 0, 8, &reduceCb, 0 );
-	m_CmdList->SetComputeRootDescriptorTable( 1, GetSrvGpuHandle( m_SceneColorSrvSlot ) );
+	m_CmdList->SetComputeRootDescriptorTable( 1, GetSrvGpuHandle( FinalSceneSrvSlot() ) );
 	m_CmdList->SetComputeRootUnorderedAccessView( 2, m_LumPartialBuffer->GetGPUVirtualAddress() );
 	m_CmdList->Dispatch( groupsX, groupsY, 1 );
 

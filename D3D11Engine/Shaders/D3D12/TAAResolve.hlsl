@@ -121,8 +121,8 @@ cbuffer TaaCB : register( b1 )
     uint   HistoryValid;    // 0 = no accumulated history yet; forces the no-history branch (see the main body)
     float2 PrevJitter;      // PREVIOUS frame's sub-pixel jitter, in PIXELS — the previous depth buffer was
                             // rasterized with this offset baked in (see GetDepthConfidenceFactor)
-    uint   SceneOutIndex;   // UAV the resolved RGB also goes to when the scene colour is R11G11B10 (the host copies it
-                            // over the scene colour); 0xFFFFFFFF = none, the host copies the history instead
+    uint   SceneOutIndex;   // UAV the resolved RGB also goes to when the scene colour is R11G11B10; the post passes
+                            // read it there. 0xFFFFFFFF = none, they read the history instead
 };
 
 SamplerState MinMagLinearMipPointClamp : register( s0 );
