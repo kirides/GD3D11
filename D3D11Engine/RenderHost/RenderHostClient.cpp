@@ -1,7 +1,9 @@
 #include "../pch.h"
 #include "RenderHostClient.h"
 #include "RenderHostProtocol.h"
+#include "RenderHostBuildId.h"
 #include "../AutomationInput.h"
+#include "../Engine.h"
 #include "../RHI/GpuDebug.h"
 #include "../RHI/ShaderNames.h"
 // The project targets Windows 7; DirectComposition (loaded at run time) needs the Windows 8 declarations.
@@ -11,6 +13,7 @@
 #include <dcomp.h>
 #pragma pop_macro( "NTDDI_VERSION" )
 #include <deque>
+#include <fstream>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -229,6 +232,7 @@ namespace {
         S->Magic = kMagic;
         S->Version = kVersion;
         S->Bytes = sizeof( Shared );
+        strncpy_s( S->BuildId, RENDER_HOST_BUILD_ID, _TRUNCATE );
         m_RingEvent = CreateEventW( nullptr, FALSE, FALSE, nullptr );
         S->RingEvent = U32( m_RingEvent );
         m_SlotSemaphore = CreateSemaphoreW( nullptr, kCallSlots, kCallSlots, nullptr );
@@ -248,7 +252,7 @@ namespace {
         std::string path( exe );
         path.erase( path.find_last_of( '\\' ) + 1 );
         path += "GD3D11\\RenderHost\\GD3D11RenderHost64.exe";
-        std::string cmd = std::format( "\"{}\" {} {} {}", path, U32( section ), U32( self ), GetCommandLineA() );
+        std::string cmd = std::format( "\"{}\" {} {} {} -GRENDERHOST", path, U32( section ), U32( self ), GetCommandLineA() );
 
         // Only these two handles go to the child, not every inheritable one the game holds.
         SIZE_T size = 0;
@@ -278,9 +282,14 @@ namespace {
         CloseHandle( pi.hThread );
 
         for ( DWORD waited = 0; S->State.load() == HOST_STARTING; waited += 5 ) {
-            if ( WaitForSingleObject( m_Process, 5 ) == WAIT_OBJECT_0 ) { error = "it ended while starting"; return false; }
+            if ( WaitForSingleObject( m_Process, 5 ) == WAIT_OBJECT_0 ) break;
             if ( waited > 30000 ) { error = "it did not answer within 30 seconds"; return false; }
         }
+        if ( S->State.load() == HOST_WRONG_BUILD ) {
+            error = "ddraw.dll and GD3D11RenderHost64.exe are from different builds. Install both from the same GD3D11 package";
+            return false;
+        }
+        if ( S->State.load() == HOST_STARTING ) { error = "it ended while starting"; return false; }
         if ( S->State.load() != HOST_READY ) { error = "it could not create a D3D12 device"; return false; }
 
         m_LogPath = path.substr( 0, path.find_last_of( '\\' ) + 1 ) + "RenderHost.log";   // the host has started it anew
@@ -1331,8 +1340,39 @@ namespace {
 }
 
 namespace RenderHostClient {
+    /** First line of GD3D11\RenderHost\enabled.txt; empty without the package. */
+    static const std::string& InstalledBuild() {
+        static const std::string s_build = [] {
+            char path[MAX_PATH] = {};
+            GetModuleFileNameA( nullptr, path, MAX_PATH );
+            std::string file( path );
+            file.erase( file.find_last_of( '\\' ) + 1 );
+            std::ifstream in( file + "GD3D11\\RenderHost\\enabled.txt" );
+            std::string line;
+            std::getline( in, line );
+            while ( !line.empty() && isspace( static_cast<unsigned char>( line.back() ) ) ) line.pop_back();
+            return line;
+        }();
+        return s_build;
+    }
+    bool Switch() { return GpuDebug::CommandLineHas( "-GRENDERHOST" ); }
+    bool Installed() {
+#if defined( BUILD_SPACER ) || defined( BUILD_SPACER_NET )
+        return false;
+#else
+        return InstalledBuild() == RENDER_HOST_BUILD_ID;
+#endif
+    }
+    void LogInstalled( bool d3d12 ) {
+        if ( Switch() || InstalledBuild().empty() ) return;
+        if ( !Installed() )
+            Logging::Wrn( "The 64-bit renderer in GD3D11\\RenderHost is build {}, this ddraw.dll is {}: not used. Install the matching "
+                "64-bit renderer package, or delete that folder.", InstalledBuild(), RENDER_HOST_BUILD_ID );
+        else if ( d3d12 ) Logging::Inf( "64-bit renderer package: Direct3D 12 runs in the 64-bit process." );
+        else Logging::Inf( "64-bit renderer package: not used, it needs GraphicsAPI=D3D12 (Settings, Graphics API)." );
+    }
     bool Requested() {
-        static const bool s = GpuDebug::CommandLineHas( "-GRENDERHOST" );
+        static const bool s = Switch() || ( Installed() && Engine::IsD3D12Requested() );
         return s;
     }
 

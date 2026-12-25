@@ -116,6 +116,7 @@ the engine call into it.
 | `-GISTATICLIGHTS` | SSGI and DDGI use static level lights again (old look). By default the lit passes write the non-static share into the scene alpha (`GiBounceWeight`) and SSGI bounces only that; DDGI's probe light list skips static non-PFX lights |
 | `-FOGZONELOG` | log every Gothic fog zone (zCZoneZFog) collected on world load: box, colour, range, volume, ground |
 | `-D3D12GBV`, `-D3D12GBVPASSES`, `-D3D12MEMLOG` | GPU-based validation (full GBV can TDR; PASSES limits it to named GPU scopes), memory log |
+| `-GRENDERHOST` | D3D12 in a 64-bit process (`RenderHost/`, client in `D3D11Engine/RenderHost/`): opt-in build, `GD3D11_BUILD_RENDERHOST=true` builds and deploys it with ddraw.dll, both must be the same build. Players get it as a separate zip (`tools/package_render_host.ps1`), whose `GD3D11/RenderHost/enabled.txt` turns it on without the switch for GraphicsAPI=D3D12. `-RENDERHOSTPARITY` switches the same features off in-process, `-RENDERHOSTNOMARKERS` sends no scope names |
 | `-D3D12NARROWARGSYNC`, `-D3D12LEGACYBARRIERS` | flicker hunting: barriers after GPU-written command lists name only their two readers again; legacy barriers instead of enhanced ones |
 | `-VKVALIDATION` / `-VKNOVALIDATION` | Vulkan validation (needs a registered **32-bit** layer; check Log.txt says it loaded) |
 | `-VKDESCHEAP`, `-VKMEMLOG`, `-VKAFTERMATH` | native descriptor heaps, memory log, Aftermath |

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!-- Commit plus a hash of the files that define the wire format: ddraw.dll and GD3D11RenderHost64.exe only run together when both match. -->
+  <Target Name="RenderHostBuildId" BeforeTargets="PrepareForBuild">
+    <Exec Command="git -C &quot;$(MSBuildThisFileDirectory).&quot; rev-parse --short=12 HEAD" ConsoleToMSBuild="true" StandardOutputImportance="low" ContinueOnError="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_RenderHostCommit" />
+    </Exec>
+    <ItemGroup>
+      <_RenderHostContract Include="$(MSBuildThisFileDirectory)..\D3D11Engine\RenderHost\RenderHostProtocol.h" />
+      <_RenderHostContract Include="$(MSBuildThisFileDirectory)..\D3D11Engine\RHI\Rhi.h" />
+      <_RenderHostContract Include="$(MSBuildThisFileDirectory)..\D3D11Engine\D3D12Engine\DirectStorageQueue.h" />
+    </ItemGroup>
+    <GetFileHash Files="@(_RenderHostContract)">
+      <Output TaskParameter="Items" ItemName="_RenderHostHashed" />
+    </GetFileHash>
+    <PropertyGroup>
+      <_RenderHostHashes>@(_RenderHostHashed->'%(FileHash)', '')</_RenderHostHashes>
+      <_RenderHostBuildId>$(_RenderHostCommit)/$([MSBuild]::StableStringHash($(_RenderHostHashes)))</_RenderHostBuildId>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(MSBuildThisFileDirectory)..\D3D11Engine\RenderHost\RenderHostBuildId.h" Lines="#define RENDER_HOST_BUILD_ID &quot;$(_RenderHostBuildId)&quot;" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+  <!-- The package of the 64-bit renderer ships this next to the host: it turns the host on for the ddraw.dll of the same build. -->
+  <Target Name="RenderHostEnabledFile" AfterTargets="Build" DependsOnTargets="RenderHostBuildId" Condition="'$(MSBuildProjectName)' == 'RenderHost'">
+    <WriteLinesToFile File="$(OutDir)enabled.txt" Lines="$(_RenderHostBuildId);Without this file Direct3D 12 runs inside the game as usual." Overwrite="true" />
+  </Target>
+</Project>

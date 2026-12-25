@@ -8,6 +8,13 @@
     is loaded into the game. RenderHostProtocol.h is the wire format, RenderHost/ the other side. */
 namespace RenderHostClient {
     /** -GRENDERHOST on the command line. */
+    bool Switch();
+    /** The 64-bit renderer package is installed and belongs to this ddraw.dll (GD3D11\RenderHost\enabled.txt names this
+        build): D3D12 then runs in the 64-bit process without a switch. */
+    bool Installed();
+    /** Logs what an installed package does, or why it does nothing. */
+    void LogInstalled( bool d3d12 );
+    /** This run renders in the 64-bit process. */
     bool Requested();
     /** Starts the host and its device. A host that can't start ends the game with a message (no other renderer). */
     Microsoft::WRL::ComPtr<Rhi::Device> CreateDevice();

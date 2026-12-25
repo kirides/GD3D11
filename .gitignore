@@ -287,3 +287,10 @@ vcpkg_installed
 
 tools/auto_out/
 tools/__pycache__
+
+# Written by RenderHost/BuildId.targets
+D3D11Engine/RenderHost/RenderHostBuildId.h
+# Downloaded by tools/fetch_render_host_runtime.ps1
+/RenderHost/runtime*
+/RenderHost/x64/
+/RenderHost/obj/
