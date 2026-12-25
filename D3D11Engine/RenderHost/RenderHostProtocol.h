@@ -76,6 +76,7 @@ namespace RenderHostWire {
         GraphicsCbv, ComputeCbv, GraphicsSrv, ComputeSrv, ComputeUav, Transitions, UavBarriers, Aliasing,
         BeginTransitions, FinishTransitions, Draw, DrawIndexed, Dispatch, ExecuteIndirect, ClearRtv, ClearDsv,
         ClearBoundRtvs, ClearBoundDsv, Discard, CopyResource, CopyBuffer, CopyTexture, BeginEvent, EndEvent,
+        Timestamp, ResolveTimestamps,
     };
     struct CmdHeader {
         Cmd      Id;
@@ -83,6 +84,7 @@ namespace RenderHostWire {
         uint32_t A;       // first argument, saves a padding word
     };
     struct CmdSmall { CmdHeader H; uint32_t B, C, D, E; };
+    struct CmdResolveTimestamps { CmdHeader H; uint32_t First, Count, Dst, Pad; uint64_t Offset; };   // A = heap
     struct CmdAddress { CmdHeader H; uint64_t Address; };
     struct CmdRenderTargets { CmdHeader H; uint32_t Dsv, Rtvs[9]; };   // A = count; view ids, 0 = none
     struct WireTransition { uint32_t Resource, Before, After, Subresource, SyncBefore, SyncAfter; };
@@ -99,7 +101,7 @@ namespace RenderHostWire {
     enum class CallKind : uint32_t {
         CreateResource, CreateSharedBuffer, CreateHeap, CreatePlacedRenderTarget, AllocationInfo, Footprints, CreateDescriptorHeap,
         CreateRootSignature, CreateGraphicsPipeline, CreateComputePipeline, CreateCommandSignature, CreateAllocator, CreateFence,
-        SampleCounts, HdrOutput,
+        SampleCounts, HdrOutput, CreateTimestampHeap,
         // Ordered with the stream (sent as Op::Call):
         CreateCommandList, CreateSwapchain, SwapchainBuffer, SwapchainResize, SwapchainLatency, SwapchainHdr, SwapchainOutputHdr, Drain,
     };
@@ -151,6 +153,7 @@ namespace RenderHostWire {
     struct CallCommandSignature { uint32_t Id, RootSignature, ByteStride, NumArguments, NodeMask, Pad; D3D12_INDIRECT_ARGUMENT_DESC Arguments[16]; };
     struct CallList { uint32_t Id, Type, Allocator, Pso; };
     struct CallFence { uint32_t Id, Slot; uint64_t Initial; };
+    struct CallTimestampHeap { uint32_t Id, Count; uint64_t Frequency; };
     struct CallSampleCounts { uint32_t Format, DepthStencil, Mask; };
     struct CallHdr { uint32_t Swapchain, Ok; float MaxNits, MinNits, MaxFullFrameNits; uint32_t HasMetadata; DXGI_HDR_METADATA_HDR10 Metadata; };
     struct CallSwapchain {

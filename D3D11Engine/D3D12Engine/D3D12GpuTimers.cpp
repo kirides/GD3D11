@@ -54,19 +54,22 @@ bool D3D12GpuTimers::Init( Rhi::Device* device, UINT frameSlots, bool vulkan ) {
         Logging::Inf( "Vulkan: GPU timers on ({} zones per frame).", kMaxZones );
         return true;
     }
-    if ( !device->GetCaps().NativeAccess ) return false;
-    ID3D12Device* native = D3D12Rhi::NativeDevice( device );
-    ID3D12CommandQueue* queue = D3D12Rhi::Native( device->GetDirectQueue() );
-    if ( !native || !queue || frameSlots == 0 ) return false;
+    if ( frameSlots == 0 ) return false;
+    const bool isNative = device->GetCaps().NativeAccess;
+    ID3D12Device* native = isNative ? D3D12Rhi::NativeDevice( device ) : nullptr;
+    ID3D12CommandQueue* queue = isNative ? D3D12Rhi::Native( device->GetDirectQueue() ) : nullptr;
+    if ( isNative && ( !native || !queue ) ) return false;
     UINT64 frequency = 0;
-    if ( FAILED( queue->GetTimestampFrequency( &frequency ) ) || frequency == 0 ) return false;
+    const HRESULT frequencyResult = isNative ? queue->GetTimestampFrequency( &frequency )
+        : device->CreateTimestampHeap( 2 * kMaxZones * frameSlots, m_RhiHeap.ReleaseAndGetAddressOf(), &frequency );
+    if ( FAILED( frequencyResult ) || frequency == 0 ) return false;
     m_TicksPerMs = static_cast<double>( frequency ) / 1000.0;
     m_FrameSlots = frameSlots;
 
     D3D12_QUERY_HEAP_DESC qd = {};
     qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
     qd.Count = 2 * kMaxZones * frameSlots;
-    if ( FAILED( native->CreateQueryHeap( &qd, IID_PPV_ARGS( m_Heap.ReleaseAndGetAddressOf() ) ) ) ) return false;
+    if ( isNative && FAILED( native->CreateQueryHeap( &qd, IID_PPV_ARGS( m_Heap.ReleaseAndGetAddressOf() ) ) ) ) return false;
 
     D3D12_RESOURCE_DESC bd = {};
     bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -78,6 +81,7 @@ bool D3D12GpuTimers::Init( Rhi::Device* device, UINT frameSlots, bool vulkan ) {
     if ( FAILED( device->CreateResource( D3D12_HEAP_TYPE_READBACK, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, m_Readback.ReleaseAndGetAddressOf() ) )
         || FAILED( m_Readback->Map( 0, nullptr, &mapped ) ) ) {
         m_Heap.Reset();
+        m_RhiHeap.Reset();
         return false;
     }
     m_ReadbackPtr = static_cast<const uint64_t*>( mapped );
@@ -151,7 +155,7 @@ namespace {
 UINT D3D12GpuTimers::BeginZone( Rhi::CommandList* cmd, const char* name, bool summary, bool nest ) {
     if ( !cmd || !name || !IsActive() ) return UINT_MAX;
     // Timestamps belong to the direct queue; copy-queue lists are not timed.
-    if ( m_VkPool ? !VulkanRhi::IsDirectList( cmd ) : D3D12Rhi::Native( cmd )->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT )
+    if ( m_VkPool ? !VulkanRhi::IsDirectList( cmd ) : m_RhiHeap ? !cmd->IsDirect() : D3D12Rhi::Native( cmd )->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT )
         return UINT_MAX;
     UINT q, path;
     {
@@ -164,6 +168,7 @@ UINT D3D12GpuTimers::BeginZone( Rhi::CommandList* cmd, const char* name, bool su
         zones.push_back( { name, q, path, summary } );
     }
     if ( m_VkPool ) VulkanRhi::WriteTimestamp( cmd, m_VkPool, q * 2 );
+    else if ( m_RhiHeap ) cmd->WriteTimestamp( m_RhiHeap.Get(), q * 2 );
     else D3D12Rhi::Native( cmd )->EndQuery( m_Heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, q * 2 );
     if ( nest ) {
         if ( t_PathDepth < kMaxNesting ) t_PathStack[t_PathDepth] = path;
@@ -177,6 +182,7 @@ void D3D12GpuTimers::EndZone( Rhi::CommandList* cmd, UINT zone, bool nest ) {
     if ( zone == UINT_MAX || !cmd ) return;
     if ( nest && t_PathDepth > 0 ) --t_PathDepth;
     if ( m_VkPool ) VulkanRhi::WriteTimestamp( cmd, m_VkPool, zone * 2 + 1 );
+    else if ( m_RhiHeap ) cmd->WriteTimestamp( m_RhiHeap.Get(), zone * 2 + 1 );
     else D3D12Rhi::Native( cmd )->EndQuery( m_Heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, zone * 2 + 1 );
 }
 
@@ -201,6 +207,10 @@ void D3D12GpuTimers::Resolve( Rhi::CmdList& cmd ) {
     const UINT first = m_Frame * kMaxZones * 2;
     if ( m_VkPool ) {
         VulkanRhi::CopyTimestamps( cmd.Get(), m_VkPool, first, n * 2, m_Readback.Get(), static_cast<uint64_t>( first ) * 2 * sizeof( uint64_t ) );
+        return;
+    }
+    if ( m_RhiHeap ) {
+        cmd.Get()->ResolveTimestamps( m_RhiHeap.Get(), first, n * 2, m_Readback.Get(), static_cast<UINT64>( first ) * sizeof( uint64_t ) );
         return;
     }
     D3D12Rhi::Native( cmd.Get() )->ResolveQueryData( m_Heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first, n * 2,

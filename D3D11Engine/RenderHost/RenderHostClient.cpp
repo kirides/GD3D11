@@ -361,6 +361,7 @@ namespace {
     using RemotePipeline = Remote<Rhi::PipelineState>;
     using RemoteCommandSignature = Remote<Rhi::CommandSignature>;
     using RemoteHeap = Remote<Rhi::Heap>;
+    using RemoteQueryHeap = Remote<Rhi::QueryHeap>;
 
     class RemoteResource final : public Remote<Rhi::Resource> {
     public:
@@ -467,7 +468,7 @@ namespace {
     /** Records into its own buffer and passes it on in pieces, so the host replays while the game still records. */
     class RemoteCommandList final : public Remote<Rhi::CommandList> {
     public:
-        explicit RemoteCommandList( uint32_t id ) : Remote( id ), m_Data( new uint64_t[kChunk / 8] ), m_Markers( GpuDebug::D3D12Gbv() || GpuDebug::CommandLineHas( "-RENDERHOSTMARKERS" ) ) {}
+        RemoteCommandList( uint32_t id, bool direct ) : Remote( id ), m_Direct( direct ), m_Data( new uint64_t[kChunk / 8] ), m_Markers( GpuDebug::D3D12Gbv() || GpuDebug::CommandLineHas( "-RENDERHOSTMARKERS" ) ) {}
 
         HRESULT Close() override {
             FlushCommands();
@@ -614,6 +615,15 @@ namespace {
             memcpy( New<CmdHeader>( Cmd::BeginEvent, length, length * 2 ) + 1, wide, length * 2 );
         }
         void EndEvent() override { if ( m_Markers ) Simple( Cmd::EndEvent, 0 ); }
+        bool IsDirect() const override { return m_Direct; }
+        void WriteTimestamp( Rhi::QueryHeap* heap, UINT index ) override { Small( Cmd::Timestamp, IdOf<RemoteQueryHeap>( heap ), index ); }
+        void ResolveTimestamps( Rhi::QueryHeap* heap, UINT first, UINT count, Rhi::Resource* dst, UINT64 offset ) override {
+            CmdResolveTimestamps* c = New<CmdResolveTimestamps>( Cmd::ResolveTimestamps, IdOf<RemoteQueryHeap>( heap ) );
+            c->First = first;
+            c->Count = count;
+            c->Dst = Id( dst );
+            c->Offset = offset;
+        }
 
     private:
         static constexpr uint32_t kChunk = 32u << 10;
@@ -677,6 +687,7 @@ namespace {
         uint32_t m_Used = 0;
         uint32_t m_Count = 0;
         uint32_t m_Token = 0;
+        const bool m_Direct;
         const bool m_Markers;
     };
 
@@ -854,6 +865,16 @@ namespace {
         }
         Rhi::CommandQueue* GetDirectQueue() const override { return m_Direct.Get(); }
         Rhi::CommandQueue* GetCopyQueue() const override { return m_Copy.Get(); }
+        HRESULT CreateTimestampHeap( UINT count, Rhi::QueryHeap** out, UINT64* frequency ) override {
+            Connection::Call<CallTimestampHeap> call( *g_C, CallKind::CreateTimestampHeap );
+            call->Id = g_C->NewId();
+            call->Count = count;
+            const HRESULT hr = call.Run();
+            if ( FAILED( hr ) ) return hr;
+            *frequency = call->Frequency;
+            *out = new RemoteQueryHeap( call->Id );
+            return hr;
+        }
         UINT GetSupportedSampleCounts( DXGI_FORMAT format, bool depthStencil ) const override {
             std::atomic<UINT>& known = m_SampleCounts[static_cast<uint32_t>( format ) % 256];   // the engine asks every frame
             if ( const UINT mask = known.load( std::memory_order_relaxed ) ) return mask;
@@ -1076,7 +1097,7 @@ namespace {
             call->Allocator = IdOf<RemoteAllocator>( allocator );
             call->Pso = IdOf<RemotePipeline>( pso );
             const HRESULT hr = call.Run( true );   // ordered: the Close of the allocator's last list may still be queued
-            if ( SUCCEEDED( hr ) ) *out = new RemoteCommandList( call->Id );
+            if ( SUCCEEDED( hr ) ) *out = new RemoteCommandList( call->Id, type == D3D12_COMMAND_LIST_TYPE_DIRECT );
             return hr;
         }
         HRESULT CreateFence( UINT64 initial, Rhi::Fence** out ) override {
@@ -1203,7 +1224,7 @@ namespace RenderHostClient {
         s_lastQpc = now;
         if ( calls > 200 ) {
             static constexpr const char* kNames[] = { "resource", "shared buffer", "heap", "placed target", "allocation info", "footprints", "descriptor heap", "root signature",
-                "graphics pipeline", "compute pipeline", "command signature", "allocator", "fence", "sample counts", "hdr output", "command list", "swapchain" };
+                "graphics pipeline", "compute pipeline", "command signature", "allocator", "fence", "sample counts", "hdr output", "timestamps", "command list", "swapchain" };
             line += " | calls so far:";
             for ( size_t i = 0; i < _countof( kNames ); ++i )
                 if ( const uint64_t n = g_Stats.KindCount[i].load() ) line += std::format( " {} {},", kNames[i], n );

@@ -315,6 +315,12 @@ namespace {
                 break;
             }
             case Cmd::EndEvent: list->EndEvent(); break;
+            case Cmd::Timestamp: list->WriteTimestamp( g_Objects.Get<Rhi::QueryHeap>( h.A ), s.B ); break;
+            case Cmd::ResolveTimestamps: {
+                const CmdResolveTimestamps& c = *reinterpret_cast<const CmdResolveTimestamps*>( p );
+                list->ResolveTimestamps( g_Objects.Get<Rhi::QueryHeap>( h.A ), c.First, c.Count, Res( c.Dst ), c.Offset );
+                break;
+            }
             default: Fail( std::format( "unknown command {}", static_cast<uint32_t>( h.Id ) ) );
             }
             p = next;
@@ -583,6 +589,14 @@ namespace {
             CallSampleCounts& c = *static_cast<CallSampleCounts*>( payload );
             c.Mask = g_Device->GetSupportedSampleCounts( static_cast<DXGI_FORMAT>( c.Format ), c.DepthStencil != 0 );
             return S_OK;
+        }
+        case CallKind::CreateTimestampHeap: {
+            CallTimestampHeap& c = *static_cast<CallTimestampHeap*>( payload );
+            Rhi::QueryHeap* heap = nullptr;
+            UINT64 frequency = 0;
+            const HRESULT hr = g_Device->CreateTimestampHeap( c.Count, &heap, &frequency );
+            c.Frequency = frequency;
+            return Keep( hr, c.Id, heap );
         }
         case CallKind::HdrOutput: hdr.Ok = g_Device->GetHdrOutput( hdr.MaxNits, hdr.MinNits, hdr.MaxFullFrameNits ); return S_OK;
         case CallKind::CreateCommandList: {
