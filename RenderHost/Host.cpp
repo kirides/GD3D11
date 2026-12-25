@@ -118,6 +118,27 @@ namespace {
     };
     ViewPool g_Rtvs, g_Dsvs;   // view 0 stays unused
 
+    /** The unfinished command lists and the faulting address, after a removed device. */
+    void LogBreadcrumbs() {
+        ComPtr<ID3D12DeviceRemovedExtendedData1> dred;
+        D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 crumbs = {};
+        D3D12_DRED_PAGE_FAULT_OUTPUT1 fault = {};
+        if ( FAILED( g_Native->QueryInterface( IID_PPV_ARGS( dred.GetAddressOf() ) ) ) ) return;
+        if ( SUCCEEDED( dred->GetAutoBreadcrumbsOutput1( &crumbs ) ) )
+            for ( const D3D12_AUTO_BREADCRUMB_NODE1* n = crumbs.pHeadAutoBreadcrumbNode; n; n = n->pNext ) {
+                const UINT done = n->pLastBreadcrumbValue ? *n->pLastBreadcrumbValue : 0;
+                if ( done == 0 || done >= n->BreadcrumbCount ) continue;   // not started, or finished
+                const wchar_t* scope = L"?";
+                for ( UINT i = 0; i < n->BreadcrumbContextsCount; ++i )
+                    if ( n->pBreadcrumbContexts[i].BreadcrumbIndex <= done ) scope = n->pBreadcrumbContexts[i].pContextString;
+                const std::wstring list = n->pCommandListDebugNameW ? n->pCommandListDebugNameW : L"?", text = scope ? scope : L"?";
+                Logging::Err( "Render host: list '{}' stopped at command {} of {} (operation {}), last scope '{}'.", std::string( list.begin(), list.end() ),
+                    done, n->BreadcrumbCount, static_cast<int>( n->pCommandHistory[done] ), std::string( text.begin(), text.end() ) );
+            }
+        if ( SUCCEEDED( dred->GetPageFaultAllocationOutput1( &fault ) ) && fault.PageFaultVA )
+            Logging::Err( "Render host: page fault at 0x{:x}.", fault.PageFaultVA );
+    }
+
     // ---- Fences -----------------------------------------------------------------------------------
 
     struct PendingEvent { uint32_t Slot; uint64_t Value; HANDLE Event; };
@@ -143,9 +164,10 @@ namespace {
                 g_Pending.pop_back();
             }
             const HRESULT removed = g_Device->GetDeviceRemovedReason();
-            if ( FAILED( removed ) && S->RemovedReason.exchange( removed ) == S_OK ) {
+            if ( FAILED( removed ) && S->RemovedReason.load() == S_OK ) {
                 Logging::Err( "Render host: the device was removed (0x{:08X}).", static_cast<uint32_t>( removed ) );
-                Logging::Flush();
+                LogBreadcrumbs();
+                S->RemovedReason.store( removed );   // last: the game may end us as soon as it sees this
             }
         }
     }

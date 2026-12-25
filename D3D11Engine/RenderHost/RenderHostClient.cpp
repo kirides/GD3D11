@@ -53,6 +53,7 @@ namespace {
             if ( s_once.exchange( true ) ) Sleep( INFINITE );
             DWORD code = 0;
             GetExitCodeProcess( m_Process, &code );
+            ForwardLog();
             Logging::Err( "Render host: {} (exit code 0x{:08X}). See System\\GD3D11\\RenderHost\\RenderHost.log.", what, static_cast<uint32_t>( code ) );
             Logging::Shutdown();
             if ( !AutomationInput::IsActive() )
@@ -60,6 +61,29 @@ namespace {
                     + ".\n\nSee System\\GD3D11\\RenderHost\\RenderHost.log.\nThe game will now close." ).c_str(), "GD3D11", MB_OK | MB_ICONERROR | MB_TOPMOST );
             TerminateProcess( GetCurrentProcess(), 4 );
             Sleep( INFINITE );
+        }
+
+        /** Copies new warnings and errors of RenderHost.log (debug layer, GPU-based validation) into Log.txt. */
+        void ForwardLog() {
+            std::lock_guard<std::mutex> lock( m_LogMutex );
+            FILE* file = m_LogPath.empty() ? nullptr : _fsopen( m_LogPath.c_str(), "rb", _SH_DENYNO );
+            if ( !file ) return;
+            fseek( file, m_LogRead, SEEK_SET );
+            char buffer[4096];
+            while ( const size_t n = fread( buffer, 1, sizeof( buffer ), file ) ) {
+                m_LogRead += static_cast<long>( n );
+                m_LogRest.append( buffer, n );
+            }
+            fclose( file );
+            size_t at = 0;
+            for ( size_t end; ( end = m_LogRest.find( '\n', at ) ) != std::string::npos; at = end + 1 ) {
+                const std::string_view line( m_LogRest.data() + at, end - at );
+                if ( line.find( "] Error: " ) < 20 ) { m_LogAsError = true; Logging::Err( "Host {}", line ); }
+                else if ( line.find( "] Warning: " ) < 20 ) { m_LogAsError = false; Logging::Wrn( "Host {}", line ); }
+                else if ( !line.starts_with( "[" ) && m_LogAsError ) Logging::Err( "Host   {}", line );   // a message of several lines
+                else m_LogAsError = false;
+            }
+            m_LogRest.erase( 0, at );
         }
 
         // --- Stream ---
@@ -184,6 +208,10 @@ namespace {
         std::mutex m_SlotMutex;
         uint32_t m_SlotsUsed = 0;
         std::atomic<uint32_t> m_NextId{ 1 };
+        std::mutex m_LogMutex;
+        std::string m_LogPath, m_LogRest;
+        long m_LogRead = 0;
+        bool m_LogAsError = false;
 
     public:
         HANDLE Process() const { return m_Process; }
@@ -254,9 +282,11 @@ namespace {
         }
         if ( S->State.load() != HOST_READY ) { error = "it could not create a D3D12 device"; return false; }
 
+        m_LogPath = path.substr( 0, path.find_last_of( '\\' ) + 1 ) + "RenderHost.log";   // the host has started it anew
+
         // Whatever the game is doing when the host dies, including a wait on a fence event, it ends with a message.
         std::thread( [this] {
-            WaitForSingleObject( m_Process, INFINITE );
+            while ( WaitForSingleObject( m_Process, 500 ) == WAIT_TIMEOUT ) ForwardLog();
             if ( !Closing.load() ) Fatal( "it ended unexpectedly" );
         } ).detach();
         return true;
@@ -437,7 +467,7 @@ namespace {
     /** Records into its own buffer and passes it on in pieces, so the host replays while the game still records. */
     class RemoteCommandList final : public Remote<Rhi::CommandList> {
     public:
-        explicit RemoteCommandList( uint32_t id ) : Remote( id ), m_Data( new uint64_t[kChunk / 8] ), m_Markers( GpuDebug::CommandLineHas( "-RENDERHOSTMARKERS" ) ) {}
+        explicit RemoteCommandList( uint32_t id ) : Remote( id ), m_Data( new uint64_t[kChunk / 8] ), m_Markers( GpuDebug::D3D12Gbv() || GpuDebug::CommandLineHas( "-RENDERHOSTMARKERS" ) ) {}
 
         HRESULT Close() override {
             FlushCommands();
@@ -808,6 +838,7 @@ namespace {
             g_C->Closing.store( true );
             g_C->Send<MsgCall>( Op::Bye, 0, []( MsgCall& m, uint8_t* ) { m.Slot = 0; } );
             WaitForSingleObject( g_C->Process(), 5000 );
+            g_C->ForwardLog();
         }
 
         const Rhi::Caps& GetCaps() const override { return m_Caps; }
