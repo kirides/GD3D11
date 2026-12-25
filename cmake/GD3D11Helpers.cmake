@@ -314,6 +314,24 @@ function(gd3d11_apply_common_compile_settings target_name)
   endif()
 endfunction()
 
+# Adds a small DLL that ships beside ddraw.dll (GDX_Fixes, GothicAutomation): one build for both games, static CRT.
+function(gd3d11_add_companion_dll target_name export_define)
+  gd3d11_collect_vcxproj_sources("${CMAKE_CURRENT_SOURCE_DIR}/${target_name}.vcxproj" _sources)
+  add_library(${target_name} SHARED ${_sources})
+  target_compile_definitions(${target_name} PRIVATE
+    ${export_define} WIN32 NDEBUG _WINDOWS _USRDLL NOMINMAX _CRT_SECURE_NO_WARNINGS WINVER=0x0601 _WIN32_WINNT=0x0601)
+  gd3d11_apply_windows_sdk_includes(${target_name})
+  set_property(TARGET ${target_name} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+
+  if(MSVC)
+    target_compile_options(${target_name} PRIVATE /W3 /O2 /Zi /arch:SSE2 /utf-8)
+    target_link_options(${target_name} PRIVATE /OPT:REF /OPT:ICF /DEBUG:FULL)
+  else()
+    target_compile_options(${target_name} PRIVATE -m32 -O2 -msse2 -fms-extensions)
+    target_link_options(${target_name} PRIVATE -m32)
+  endif()
+endfunction()
+
 function(gd3d11_resolve_deploy_root out_var)
   if(GD3D11_GAME STREQUAL "G2")
     set(_deploy_root "${GD3D11_SYSTEM_PATH_G2}")
