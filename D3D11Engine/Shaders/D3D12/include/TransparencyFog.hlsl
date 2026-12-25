@@ -147,11 +147,21 @@ float3 ApplyTransparencyFog( TransparencyFrameData tf, uint mode, float3 color, 
     return lerp( color, fogRgb, coverage );
 }
 
+// MUL2 multiplies stored colors by 2 * src; over the linear target that is 2 * this, and half grey stays neutral.
+float3 Modulate2Source( float3 srgb )
+{
+    return 0.5 * GSA_ToLinear( 2.0 * srgb );
+}
+
 // Final color of a transparent draw: DX7's gamma-space add for ADD, then self-fog. linearColor is the
 // draw's normal output, srgbColor the same color before linearization. Invalid frameIndex = unchanged.
 float3 FinishTransparentColor( uint frameIndex, uint mode, float2 pixel, float3 worldPos,
                                float3 srgbColor, float3 linearColor, float alpha )
 {
+    [branch]
+    if ( mode == TF_MODE_MODULATE2 )
+        linearColor = Modulate2Source( srgbColor );
+
     // Mode OFF also covers callers that leave the index 0: nothing may be loaded through it then.
     [branch]
     if ( frameIndex == 0xFFFFFFFFu || mode == TF_MODE_OFF )
