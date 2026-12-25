@@ -165,7 +165,10 @@ float4 PSMainBlend( VS_OUT i ) : SV_TARGET // transparent — the PSO blend stat
     if ( i.lit > 1.5 ) return float4( albedo, pow( t.a * i.alpha, 2.2 ) );   // dark indoor world (no fog), see BlendAlphaOverDark
     [branch] if ( i.lit != 0.0 ) rgb = ShadeDecal( albedo, i.wpos, i.wnrm, i.clip.xyz, uint2( 0, 0 ) );
     // Drawn after the fullscreen fog, so it fogs itself, toward what its blend mode fades out to
-    [branch] if ( i.fogBits != 0u )
-        rgb = ApplyTransparencyFog( LoadTransparencyFrame( ( i.fogBits & 0x0FFFFFFFu ) - 1u ), i.fogBits >> 28, rgb, i.wpos );
+    const uint fogFrame = i.fogBits & 0x0FFFFFFFu;
+    const uint fogMode = i.fogBits >> 28;
+    if ( fogMode == TF_MODE_MODULATE2 ) rgb = Modulate2Source( t.rgb );
+    [branch] if ( fogFrame != 0u )
+        rgb = ApplyTransparencyFog( LoadTransparencyFrame( fogFrame - 1u ), fogMode, rgb, i.wpos );
     return float4( rgb, t.a * i.alpha );
 }

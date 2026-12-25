@@ -2347,8 +2347,8 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 		const float shadeMode = plainBlend ? 2.0f : shadeLit ? 1.0f : 0.0f;
 		inst.Color = XMFLOAT4( shadeMode, 1.0f, 0.0f, ghostAlpha );
 		// Blended decals draw after the fog pass and fog themselves (Decal.hlsl fogBits)
-		if ( !lighting && m_TransparencyFrameIndex != UINT_MAX ) {
-			const uint32_t fogBits = ( m_TransparencyFrameIndex + 1 ) | ( TransparencyFogModeForAlphaFunc( drawAlphaFunc ) << 28 );
+		if ( !lighting ) {
+			const uint32_t fogBits = ( m_TransparencyFrameIndex != UINT_MAX ? m_TransparencyFrameIndex + 1 : 0u ) | ( TransparencyFogModeForAlphaFunc( drawAlphaFunc ) << 28 );
 			memcpy( &inst.Color.z, &fogBits, sizeof( fogBits ) );
 		}
 		gpu.push_back( inst );
