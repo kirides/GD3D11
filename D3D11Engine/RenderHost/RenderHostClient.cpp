@@ -703,6 +703,27 @@ namespace {
             Execute( count, lists, IdOf<RemoteFence>( fence ), value );
             return g_C->S->RemovedReason.load( std::memory_order_relaxed );
         }
+        void UpdateTileMappings( Rhi::Resource* resource, UINT regions, const D3D12_TILED_RESOURCE_COORDINATE* coords, const D3D12_TILE_REGION_SIZE* sizes,
+            Rhi::Heap* heap, UINT ranges, const D3D12_TILE_RANGE_FLAGS* flags, const UINT* offsets, const UINT* counts ) override {
+            const uint32_t extra = regions * ( sizeof( *coords ) + ( sizes ? sizeof( *sizes ) : 0 ) ) + ranges * 4 * ( 1 + ( flags ? 1 : 0 ) + ( offsets ? 1 : 0 ) );
+            if ( extra + sizeof( MsgTileMappings ) + 8 > kMaxMessage ) g_C->Fatal( "a tile mapping was too large" );
+            g_C->Send<MsgTileMappings>( Op::TileMappings, extra, [&]( MsgTileMappings& m, uint8_t* to ) {
+                m.Queue = m_Index;
+                m.Resource = Id( resource );
+                m.Heap = IdOf<RemoteHeap>( heap );
+                m.Regions = regions;
+                m.Ranges = ranges;
+                m.HasSizes = sizes != nullptr;
+                m.HasFlags = flags != nullptr;
+                m.HasOffsets = offsets != nullptr;
+                auto put = [&]( const void* from, size_t bytes ) { if ( from ) { memcpy( to, from, bytes ); to += bytes; } };
+                put( coords, regions * sizeof( *coords ) );
+                put( sizes, regions * sizeof( *sizes ) );
+                put( flags, ranges * 4 );
+                put( offsets, ranges * 4 );
+                put( counts, ranges * 4 );
+            } );
+        }
     private:
         void Execute( UINT count, Rhi::CommandList* const* lists, uint32_t fence, UINT64 value ) {
             constexpr UINT kMax = 16;
@@ -909,6 +930,27 @@ namespace {
             }
             *out = new RemoteResource( call->Id, shared ? *desc : call->Desc, call->GpuAddress, section );
             return hr;
+        }
+        HRESULT CreateReservedResource( const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES state, Rhi::Resource** out ) override {
+            Connection::Call<CallResource> call( *g_C, CallKind::CreateReservedResource );
+            Fill( *call, D3D12_HEAP_TYPE_DEFAULT, desc, state, nullptr, 0 );
+            const HRESULT hr = call.Run();
+            if ( SUCCEEDED( hr ) ) *out = new RemoteResource( call->Id, call->Desc, call->GpuAddress );
+            return hr;
+        }
+        void GetResourceTiling( Rhi::Resource* resource, UINT* numTiles, D3D12_PACKED_MIP_INFO* packed, D3D12_TILE_SHAPE* shape,
+            UINT* numTilings, D3D12_SUBRESOURCE_TILING* tilings ) const override {
+            Connection::Call<CallTiling> call( *g_C, CallKind::ResourceTiling );
+            call->Resource = Id( resource );
+            call->NumTilings = numTilings ? std::min( *numTilings, kMaxTilings ) : 0;
+            call.Run();
+            if ( numTiles ) *numTiles = call->NumTiles;
+            if ( packed ) *packed = call->Packed;
+            if ( shape ) *shape = call->Shape;
+            if ( numTilings ) {
+                *numTilings = call->NumTilings;
+                if ( tilings ) memcpy( tilings, call->Tilings, call->NumTilings * sizeof( *tilings ) );
+            }
         }
         HRESULT CreateHeap( const D3D12_HEAP_DESC* desc, Rhi::Heap** out ) override {
             Connection::Call<CallHeap> call( *g_C, CallKind::CreateHeap );
@@ -1224,7 +1266,7 @@ namespace RenderHostClient {
         s_lastQpc = now;
         if ( calls > 200 ) {
             static constexpr const char* kNames[] = { "resource", "shared buffer", "heap", "placed target", "allocation info", "footprints", "descriptor heap", "root signature",
-                "graphics pipeline", "compute pipeline", "command signature", "allocator", "fence", "sample counts", "hdr output", "timestamps", "command list", "swapchain" };
+                "graphics pipeline", "compute pipeline", "command signature", "allocator", "fence", "sample counts", "hdr output", "timestamps", "reserved texture", "tiling", "command list", "swapchain" };
             line += " | calls so far:";
             for ( size_t i = 0; i < _countof( kNames ); ++i )
                 if ( const uint64_t n = g_Stats.KindCount[i].load() ) line += std::format( " {} {},", kNames[i], n );

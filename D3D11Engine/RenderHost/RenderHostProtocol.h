@@ -41,6 +41,8 @@ namespace RenderHostWire {
     static_assert( sizeof( D3D12_INDIRECT_ARGUMENT_DESC ) == 16 );
     static_assert( sizeof( D3D12_RESOURCE_ALLOCATION_INFO ) == 16 );
     static_assert( sizeof( DXGI_HDR_METADATA_HDR10 ) == 28 );
+    static_assert( sizeof( D3D12_TILED_RESOURCE_COORDINATE ) == 16 && sizeof( D3D12_TILE_REGION_SIZE ) == 16 );
+    static_assert( sizeof( D3D12_SUBRESOURCE_TILING ) == 12 && sizeof( D3D12_PACKED_MIP_INFO ) == 12 && sizeof( D3D12_TILE_SHAPE ) == 12 );
     static_assert( sizeof( Rhi::Caps ) == 56 );
     static_assert( std::atomic<uint64_t>::is_always_lock_free );
 
@@ -48,7 +50,7 @@ namespace RenderHostWire {
 
     enum class Op : uint32_t {
         Pad, ListChunk, ListReset, ListClose, AllocatorReset, Execute, Signal, Wait, SetEvent,
-        Srv, Uav, Rtv, Dsv, Cbv, Destroy, Name, Present, Call, Bye,
+        Srv, Uav, Rtv, Dsv, Cbv, Destroy, Name, Present, Call, Bye, TileMappings,
     };
 
     struct MsgHeader {
@@ -66,6 +68,8 @@ namespace RenderHostWire {
     struct MsgCbv { MsgHeader H; uint32_t Dest, HasDesc; D3D12_CONSTANT_BUFFER_VIEW_DESC Desc; };
     struct MsgObject { MsgHeader H; uint32_t Object, Length; };   // Name: UTF-16 text follows
     struct MsgPresent { MsgHeader H; uint32_t Swapchain, SyncInterval, Flags, ExpectedNext; int64_t Qpc; };
+    /** Coordinates, sizes, flags, heap offsets and tile counts follow, in this order. */
+    struct MsgTileMappings { MsgHeader H; uint32_t Queue, Resource, Heap, Regions, Ranges, HasSizes, HasFlags, HasOffsets; };
     struct MsgCall { MsgHeader H; uint32_t Slot, Pad; };
 
     // ---- Commands inside a ListChunk --------------------------------------------------------------
@@ -101,7 +105,7 @@ namespace RenderHostWire {
     enum class CallKind : uint32_t {
         CreateResource, CreateSharedBuffer, CreateHeap, CreatePlacedRenderTarget, AllocationInfo, Footprints, CreateDescriptorHeap,
         CreateRootSignature, CreateGraphicsPipeline, CreateComputePipeline, CreateCommandSignature, CreateAllocator, CreateFence,
-        SampleCounts, HdrOutput, CreateTimestampHeap,
+        SampleCounts, HdrOutput, CreateTimestampHeap, CreateReservedResource, ResourceTiling,
         // Ordered with the stream (sent as Op::Call):
         CreateCommandList, CreateSwapchain, SwapchainBuffer, SwapchainResize, SwapchainLatency, SwapchainHdr, SwapchainOutputHdr, Drain,
     };
@@ -154,6 +158,13 @@ namespace RenderHostWire {
     struct CallList { uint32_t Id, Type, Allocator, Pso; };
     struct CallFence { uint32_t Id, Slot; uint64_t Initial; };
     struct CallTimestampHeap { uint32_t Id, Count; uint64_t Frequency; };
+    constexpr uint32_t kMaxTilings = 256;
+    struct CallTiling {
+        uint32_t Resource, NumTiles, NumTilings;
+        D3D12_PACKED_MIP_INFO Packed;
+        D3D12_TILE_SHAPE Shape;
+        D3D12_SUBRESOURCE_TILING Tilings[kMaxTilings];
+    };
     struct CallSampleCounts { uint32_t Format, DepthStencil, Mask; };
     struct CallHdr { uint32_t Swapchain, Ok; float MaxNits, MinNits, MaxFullFrameNits; uint32_t HasMetadata; DXGI_HDR_METADATA_HDR10 Metadata; };
     struct CallSwapchain {

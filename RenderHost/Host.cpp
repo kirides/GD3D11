@@ -598,6 +598,17 @@ namespace {
             c.Frequency = frequency;
             return Keep( hr, c.Id, heap );
         }
+        case CallKind::CreateReservedResource: {
+            Rhi::Resource* r = nullptr;
+            const HRESULT hr = g_Device->CreateReservedResource( &resource.Desc, static_cast<D3D12_RESOURCE_STATES>( resource.InitialState ), &r );
+            if ( SUCCEEDED( hr ) ) resource.Desc = r->GetDesc();
+            return Keep( hr, resource.Id, r );
+        }
+        case CallKind::ResourceTiling: {
+            CallTiling& c = *static_cast<CallTiling*>( payload );
+            g_Device->GetResourceTiling( Res( c.Resource ), &c.NumTiles, &c.Packed, &c.Shape, &c.NumTilings, c.Tilings );
+            return S_OK;
+        }
         case CallKind::HdrOutput: hdr.Ok = g_Device->GetHdrOutput( hdr.MaxNits, hdr.MinNits, hdr.MaxFullFrameNits ); return S_OK;
         case CallKind::CreateCommandList: {
             Rhi::CommandList* commands = nullptr;
@@ -731,6 +742,18 @@ namespace {
             if ( FAILED( hr ) ) Logging::Err( "Render host: Present failed (0x{:08X}).", static_cast<uint32_t>( hr ) );
             else if ( swapchain->GetCurrentBackBufferIndex() != m.ExpectedNext && S->IndexMismatches.fetch_add( 1 ) < 5 )
                 Logging::Err( "Render host: back buffer {} follows, the game expects {}.", swapchain->GetCurrentBackBufferIndex(), m.ExpectedNext );
+            return;
+        }
+        case Op::TileMappings: {
+            const MsgTileMappings& m = *reinterpret_cast<const MsgTileMappings*>( p );
+            const uint8_t* at = reinterpret_cast<const uint8_t*>( &m + 1 );
+            auto take = [&]( bool there, size_t bytes ) { const void* data = there ? at : nullptr; if ( there ) at += bytes; return data; };
+            const auto* coords = static_cast<const D3D12_TILED_RESOURCE_COORDINATE*>( take( true, m.Regions * sizeof( D3D12_TILED_RESOURCE_COORDINATE ) ) );
+            const auto* sizes = static_cast<const D3D12_TILE_REGION_SIZE*>( take( m.HasSizes, m.Regions * sizeof( D3D12_TILE_REGION_SIZE ) ) );
+            const auto* flags = static_cast<const D3D12_TILE_RANGE_FLAGS*>( take( m.HasFlags, m.Ranges * 4 ) );
+            const auto* offsets = static_cast<const UINT*>( take( m.HasOffsets, m.Ranges * 4 ) );
+            queueOf( m.Queue )->UpdateTileMappings( Res( m.Resource ), m.Regions, coords, sizes, g_Objects.Get<Rhi::Heap>( m.Heap ), m.Ranges, flags, offsets,
+                static_cast<const UINT*>( take( true, m.Ranges * 4 ) ) );
             return;
         }
         case Op::Call: Serve( reinterpret_cast<const MsgCall*>( p )->Slot ); return;
