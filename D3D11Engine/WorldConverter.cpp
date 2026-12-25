@@ -2160,7 +2160,7 @@ void WorldConverter::ExtractSkeletalMeshFromVob( zCModel* model, std::span<zCMes
                 vx.BindPoseNormal = wedge.normal;
                 vx.TexCoord = wedge.texUV;
 
-                // Save vertexpos in bind pose, to run PNAEN on it
+                // Save vertexpos in bind pose
                 ExVertexStruct& pvx = bindPoseVertices.emplace_back();
                 pvx.Position = s->GetPositionList()->Array[wedge.position];
                 pvx.Normal = vx.Normal;
