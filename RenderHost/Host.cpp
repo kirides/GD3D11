@@ -135,8 +135,16 @@ namespace {
                 Logging::Err( "Render host: list '{}' stopped at command {} of {} (operation {}), last scope '{}'.", std::string( list.begin(), list.end() ),
                     done, n->BreadcrumbCount, static_cast<int>( n->pCommandHistory[done] ), std::string( text.begin(), text.end() ) );
             }
-        if ( SUCCEEDED( dred->GetPageFaultAllocationOutput1( &fault ) ) && fault.PageFaultVA )
-            Logging::Err( "Render host: page fault at 0x{:x}.", fault.PageFaultVA );
+        if ( FAILED( dred->GetPageFaultAllocationOutput1( &fault ) ) || !fault.PageFaultVA ) return;
+        Logging::Err( "Render host: page fault at 0x{:x}.", fault.PageFaultVA );
+        auto list = []( const char* what, const D3D12_DRED_ALLOCATION_NODE1* n ) {
+            for ( int i = 0; n && i < 16; ++i, n = n->pNext ) {
+                const std::wstring name = n->ObjectNameW ? n->ObjectNameW : L"?";
+                Logging::Err( "Render host:   {} there: '{}' (type {}).", what, std::string( name.begin(), name.end() ), static_cast<int>( n->AllocationType ) );
+            }
+        };
+        list( "alive", fault.pHeadExistingAllocationNode );
+        list( "recently freed", fault.pHeadRecentFreedAllocationNode );
     }
 
     // ---- Fences -----------------------------------------------------------------------------------
@@ -321,8 +329,10 @@ namespace {
             case Cmd::BeginEvent: {
                 const wchar_t* text = reinterpret_cast<const wchar_t*>( &h + 1 );
                 char narrow[128] = {};
+                wchar_t wide[128] = {};   // D3D12 wants the terminating zero, which is not sent
+                memcpy( wide, text, std::min<uint32_t>( h.A, 127 ) * sizeof( wchar_t ) );
                 for ( uint32_t i = 0; i < h.A && i < 127; ++i ) narrow[i] = static_cast<char>( text[i] );
-                list->BeginEvent( text, h.A, narrow );
+                list->BeginEvent( wide, std::min<uint32_t>( h.A, 127 ), narrow );
                 break;
             }
             case Cmd::EndEvent: list->EndEvent(); break;
