@@ -11,7 +11,8 @@ class zCMaterial;
 struct MeshInfo;
 class GothicAPI;
 struct VkCommandBuffer_T;
-namespace Rhi { class Device; class Resource; }
+namespace Rhi { class Device; class Resource; class CmdList; }
+class ImGuiRhi;
 
 class ImGuiShim {
 public:
@@ -38,6 +39,10 @@ public:
     /** D3D12 per-frame UI: builds the frame and records the ImGui draw data into the supplied command
         list (which must have the engine's shader-visible SRV heap bound and a render target set). */
     virtual void RenderLoopD3D12( ID3D12GraphicsCommandList* commandList );
+
+    /** D3D12 without native access (-GRENDERHOST): ImGui draws through the RHI. */
+    void InitRhi( HWND Window, D3D12GraphicsEngine* engine, Rhi::Device* device, UINT framesInFlight, DXGI_FORMAT rtvFormat );
+    void RenderLoopRhi( Rhi::CmdList& commandList );
 
     /** Vulkan per-frame UI, recorded inside an open dynamic-rendering scope on the display target. */
     virtual void RenderLoopVulkan( VkCommandBuffer_T* commandBuffer );
@@ -131,4 +136,5 @@ private:
     int  m_retryFindFuncs = 0;
 
     std::unique_ptr<ImGuiEditorView> m_EditorView;
+    std::unique_ptr<ImGuiRhi> m_Rhi;   // with InitRhi only
 };
