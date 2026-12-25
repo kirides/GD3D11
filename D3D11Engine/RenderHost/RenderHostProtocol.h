@@ -12,7 +12,7 @@ namespace RenderHostWire {
     constexpr uint32_t kMagic = 0x34364852;   // "RH64"
     constexpr uint32_t kVersion = 1;
     constexpr uint32_t kRingBytes = 16u << 20;
-    constexpr uint32_t kMaxMessage = 128u << 10;   // the largest single stream message
+    constexpr uint32_t kMaxMessage = 480u << 10;   // the largest single stream message
     constexpr uint32_t kCallSlots = 16;
     constexpr uint32_t kCallBytes = 16u << 10;
     constexpr uint32_t kMaxFences = 256;
@@ -41,6 +41,9 @@ namespace RenderHostWire {
     static_assert( sizeof( D3D12_INDIRECT_ARGUMENT_DESC ) == 16 );
     static_assert( sizeof( D3D12_RESOURCE_ALLOCATION_INFO ) == 16 );
     static_assert( sizeof( DXGI_HDR_METADATA_HDR10 ) == 28 );
+    static_assert( sizeof( D3D12_RAYTRACING_GEOMETRY_DESC ) == 56 );   // GPU addresses only, no pointers
+    static_assert( sizeof( D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC ) == 16 );
+    static_assert( sizeof( D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO ) == 24 );
     static_assert( sizeof( D3D12_TILED_RESOURCE_COORDINATE ) == 16 && sizeof( D3D12_TILE_REGION_SIZE ) == 16 );
     static_assert( sizeof( D3D12_SUBRESOURCE_TILING ) == 12 && sizeof( D3D12_PACKED_MIP_INFO ) == 12 && sizeof( D3D12_TILE_SHAPE ) == 12 );
     static_assert( sizeof( Rhi::Caps ) == 56 );
@@ -80,7 +83,7 @@ namespace RenderHostWire {
         GraphicsCbv, ComputeCbv, GraphicsSrv, ComputeSrv, ComputeUav, Transitions, UavBarriers, Aliasing,
         BeginTransitions, FinishTransitions, Draw, DrawIndexed, Dispatch, ExecuteIndirect, ClearRtv, ClearDsv,
         ClearBoundRtvs, ClearBoundDsv, Discard, CopyResource, CopyBuffer, CopyTexture, BeginEvent, EndEvent,
-        Timestamp, ResolveTimestamps,
+        Timestamp, ResolveTimestamps, BuildAs, CopyAs, AsBarrier,
     };
     struct CmdHeader {
         Cmd      Id;
@@ -89,6 +92,10 @@ namespace RenderHostWire {
     };
     struct CmdSmall { CmdHeader H; uint32_t B, C, D, E; };
     struct CmdResolveTimestamps { CmdHeader H; uint32_t First, Count, Dst, Pad; uint64_t Offset; };   // A = heap
+    /** Geometries (bottom level) and the postbuild requests follow. */
+    struct WireAsInputs { uint32_t Type, Flags, NumDescs, Pad; uint64_t InstanceDescs; };
+    struct CmdBuildAs { CmdHeader H; WireAsInputs Inputs; uint64_t Dest, Source, Scratch; };   // A = number of postbuild requests
+    struct CmdCopyAs { CmdHeader H; uint64_t Dest, Source; };   // A = mode
     struct CmdAddress { CmdHeader H; uint64_t Address; };
     struct CmdRenderTargets { CmdHeader H; uint32_t Dsv, Rtvs[9]; };   // A = count; view ids, 0 = none
     struct WireTransition { uint32_t Resource, Before, After, Subresource, SyncBefore, SyncAfter; };
@@ -105,7 +112,7 @@ namespace RenderHostWire {
     enum class CallKind : uint32_t {
         CreateResource, CreateSharedBuffer, CreateHeap, CreatePlacedRenderTarget, AllocationInfo, Footprints, CreateDescriptorHeap,
         CreateRootSignature, CreateGraphicsPipeline, CreateComputePipeline, CreateCommandSignature, CreateAllocator, CreateFence,
-        SampleCounts, HdrOutput, CreateTimestampHeap, CreateReservedResource, ResourceTiling,
+        SampleCounts, HdrOutput, CreateTimestampHeap, CreateReservedResource, ResourceTiling, PrebuildInfo,
         // Ordered with the stream (sent as Op::Call):
         CreateCommandList, CreateSwapchain, SwapchainBuffer, SwapchainResize, SwapchainLatency, SwapchainHdr, SwapchainOutputHdr, Drain,
     };
@@ -143,6 +150,7 @@ namespace RenderHostWire {
     };
     struct WireBlob { uint32_t Address, Bytes; };   // in the waiting game's memory; the host reads it from there
     struct WireInputElement { char Semantic[28]; uint32_t SemanticIndex, Format, InputSlot, Offset, SlotClass, StepRate; };
+    struct CallPrebuildInfo { WireAsInputs Inputs; D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO Info; WireBlob Geometries; };
     struct CallPipeline {
         uint32_t Id, RootSignature, NodeMask, Flags;
         WireBlob Shaders[5];               // VS PS DS HS GS; compute uses the first

@@ -175,6 +175,17 @@ namespace {
 
     // ---- Command replay ---------------------------------------------------------------------------
 
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS AsInputs( const WireAsInputs& w, const D3D12_RAYTRACING_GEOMETRY_DESC* geometries ) {
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS in = {};
+        in.Type = static_cast<D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE>( w.Type );
+        in.Flags = static_cast<D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS>( w.Flags );
+        in.NumDescs = w.NumDescs;
+        in.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+        if ( in.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL ) in.InstanceDescs = w.InstanceDescs;
+        else in.pGeometryDescs = geometries;
+        return in;
+    }
+
     struct SplitToken { uint32_t List, Game, Host; };
     std::vector<SplitToken> g_Tokens;   // replay thread only
 
@@ -315,6 +326,25 @@ namespace {
                 break;
             }
             case Cmd::EndEvent: list->EndEvent(); break;
+            case Cmd::BuildAs: {
+                const CmdBuildAs& c = *reinterpret_cast<const CmdBuildAs*>( p );
+                const auto* geometries = reinterpret_cast<const D3D12_RAYTRACING_GEOMETRY_DESC*>( &c + 1 );
+                D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC d = {};
+                d.Inputs = AsInputs( c.Inputs, geometries );
+                d.DestAccelerationStructureData = c.Dest;
+                d.SourceAccelerationStructureData = c.Source;
+                d.ScratchAccelerationStructureData = c.Scratch;
+                const bool bottom = d.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+                list->BuildRaytracingAccelerationStructure( d, h.A,
+                    h.A ? reinterpret_cast<const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC*>( geometries + ( bottom ? c.Inputs.NumDescs : 0 ) ) : nullptr );
+                break;
+            }
+            case Cmd::CopyAs: {
+                const CmdCopyAs& c = *reinterpret_cast<const CmdCopyAs*>( p );
+                list->CopyRaytracingAccelerationStructure( c.Dest, c.Source, static_cast<D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE>( h.A ) );
+                break;
+            }
+            case Cmd::AsBarrier: list->AccelerationStructureBarrier(); break;
             case Cmd::Timestamp: list->WriteTimestamp( g_Objects.Get<Rhi::QueryHeap>( h.A ), s.B ); break;
             case Cmd::ResolveTimestamps: {
                 const CmdResolveTimestamps& c = *reinterpret_cast<const CmdResolveTimestamps*>( p );
@@ -607,6 +637,13 @@ namespace {
         case CallKind::ResourceTiling: {
             CallTiling& c = *static_cast<CallTiling*>( payload );
             g_Device->GetResourceTiling( Res( c.Resource ), &c.NumTiles, &c.Packed, &c.Shape, &c.NumTilings, c.Tilings );
+            return S_OK;
+        }
+        case CallKind::PrebuildInfo: {
+            CallPrebuildInfo& c = *static_cast<CallPrebuildInfo*>( payload );
+            const std::vector<uint8_t> geometries = ReadGame( c.Geometries );
+            if ( geometries.size() != c.Geometries.Bytes ) return E_FAIL;
+            g_Device->GetRaytracingAccelerationStructurePrebuildInfo( AsInputs( c.Inputs, reinterpret_cast<const D3D12_RAYTRACING_GEOMETRY_DESC*>( geometries.data() ) ), c.Info );
             return S_OK;
         }
         case CallKind::HdrOutput: hdr.Ok = g_Device->GetHdrOutput( hdr.MaxNits, hdr.MinNits, hdr.MaxFullFrameNits ); return S_OK;

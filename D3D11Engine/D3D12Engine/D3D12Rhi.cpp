@@ -991,7 +991,7 @@ namespace {
             // What the 64-bit render host does not forward; the same switch-off in this process makes the two comparable.
             if ( GpuDebug::CommandLineHas( "-GRENDERHOST" ) || GpuDebug::CommandLineHas( "-RENDERHOSTPARITY" ) ) {
                 m_Caps.NativeAccess = false;
-                m_Caps.GpuUploadHeap = m_Caps.RayQuery = m_Caps.AsyncClears = false;
+                m_Caps.GpuUploadHeap = m_Caps.AsyncClears = false;
             }
             return true;
         }
