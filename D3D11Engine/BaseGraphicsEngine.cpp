@@ -32,6 +32,7 @@ bool BaseGraphicsEngine::IsWorldFrozen() {
 
 void BaseGraphicsEngine::ExpireWorldImage() {
     const bool frozen = IsWorldFrozen();
+    m_LastWorldImageKept = m_WorldImageReady;
     if ( !frozen && !m_WorldWasFrozen ) m_WorldImageReady = false;
     m_WorldWasFrozen = frozen;
 }

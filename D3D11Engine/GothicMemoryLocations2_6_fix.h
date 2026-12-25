@@ -119,6 +119,8 @@ struct GothicMemoryLocations {
         // CRT destroys ZenGin's statics (zCClassDef among them) before ExitProcess. Every caller (MainProg, the
         // fatal-error path at 0x00425F30) exits right after. Verified against Gothic2.exe 2.6 fix.
         static const unsigned int Done = 0x004254E0;
+        static const unsigned int IntroduceChapter = 0x0042B220; // int __thiscall (): shows the pending chapter screen until its time is up
+        static const unsigned int ChapterPending = 0x008C2954; // bool, set by the script external until the screen is shown
 
         // CALL sysEvent inside CGameManager::Run()'s ingame do-while loop - the single
         // funnel point every loop iteration passes through (verified via Ghidra against
