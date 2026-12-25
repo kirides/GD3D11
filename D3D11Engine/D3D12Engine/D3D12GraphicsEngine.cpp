@@ -536,6 +536,10 @@ bool D3D12GraphicsEngine::InitScene() {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to create the inventory-item preview pipeline." );
         return false;
     }
+    if ( !m_Pipelines.CreatePreviewSkeletal() ) {
+        // Non-fatal: only soft-skinned item models are missing from the inventory without it.
+        Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the skinned inventory-item preview pipeline." );
+    }
     if ( !m_Pipelines.CreateInventoryItem() ) {
         // Non-fatal: RenderItem-mode item previews are skipped; Original mode keeps using the Preview pipeline.
         Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the batched inventory item pipeline." );
@@ -701,6 +705,8 @@ void D3D12GraphicsEngine::CreateDisplayOnlyPipelines() {
     // Everything the menus, HUD, 2D inventory, video and the overlay draw with; all non-fatal here.
     if ( !m_Pipelines.CreatePreview() )
         Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the inventory-item preview pipeline." );
+    if ( !m_Pipelines.CreatePreviewSkeletal() )
+        Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the skinned inventory-item preview pipeline." );
     if ( !m_Pipelines.CreateInventoryItem() )
         Logging::Wrn( "D3D12GraphicsEngine::Init: failed to create the batched inventory item pipeline." );
     if ( !m_Pipelines.CreateVideo() )
