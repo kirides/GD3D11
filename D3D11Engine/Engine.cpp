@@ -194,12 +194,15 @@ namespace Engine {
         Logging::Shutdown();
     }
 
-    /** Kills the process if the teardown below hangs; ExitProcess ends this thread once it succeeds. */
-    static void StartShutdownWatchdog( UINT exitCode ) {
-        std::thread( [exitCode] {
-            Sleep( 5000 );
-            Logging::Err( "Shutdown did not finish within 5 seconds, terminating the process." );
-            FlushPersistentState();
+    /** Kills the process if it still runs `timeoutMs` from now; ExitProcess ends this thread once the exit succeeds. */
+    static void StartShutdownWatchdog( UINT exitCode, DWORD timeoutMs, const char* stage ) {
+        std::thread( [exitCode, timeoutMs, stage] {
+            Sleep( timeoutMs );
+            Logging::Err( "{} did not finish within {} seconds, terminating the process.", stage, timeoutMs / 1000 );
+            // On its own thread: closing the blob stores can wait on a running compaction or on the hung thread
+            std::thread( FlushPersistentState ).detach();
+            Sleep( 1000 );
+            Logging::Shutdown();
             TerminateProcess( GetCurrentProcess(), exitCode );
         } ).detach();
     }
@@ -237,7 +240,7 @@ namespace Engine {
 
     /** Ordered teardown: world, worker jobs, UI, Gothic's leaked D3D7 objects, GAPI, backend, pools. */
     static void ShutDownEngine( UINT exitCode ) {
-        StartShutdownWatchdog( exitCode );
+        StartShutdownWatchdog( exitCode, 5000, "Shutdown" );
         Logging::Inf( "Shutting down..." );
 
         if ( GraphicsEngine ) {
@@ -268,6 +271,9 @@ namespace Engine {
     void OnGameManagerDone() {
         static std::atomic_bool s_released;
         if ( s_released.exchange( true ) ) return;
+        // Also covers the game's and the plugins' exit code, which runs between here and our ExitProcess hook
+        StartShutdownWatchdog( 0, 15000, "Game exit" );
+
         if ( !GAPI || !GraphicsEngine || GetCurrentThreadId() != GAPI->GetMainThreadID() ) return;
 
         // A zCObject whose last reference is ours gets deleted right here, while its class-def still exists.
@@ -289,6 +295,7 @@ namespace Engine {
         if ( GAPI && GetCurrentThreadId() == GAPI->GetMainThreadID() ) {
             ShutDownEngine( exitCode );
         } else {
+            StartShutdownWatchdog( exitCode, 5000, "Exit from a worker thread" );
             FlushPersistentState();
         }
     }

@@ -811,7 +811,7 @@ static void __cdecl hooked_EntryPoint() {
     exit( -1 );
 }
 
-BOOL WINAPI DllMain( HINSTANCE hInst, DWORD reason, LPVOID ) {
+BOOL WINAPI DllMain( HINSTANCE hInst, DWORD reason, LPVOID reserved ) {
     if ( DetourIsHelperProcess() ) {
         return TRUE;
     }
@@ -874,6 +874,9 @@ BOOL WINAPI DllMain( HINSTANCE hInst, DWORD reason, LPVOID ) {
         ddraw.ReleaseDDThreadLock = GetProcAddress( ddraw.dll, "ReleaseDDThreadLock" );
     } else if ( reason == DLL_PROCESS_DETACH ) {
         Engine::OnProcessDetach();
+
+        // Process exit: every other thread is already dead, so CoUninitialize could wait on one forever
+        if ( reserved ) return TRUE;
 
         if ( comInitialized ) {
             comInitialized = false;
