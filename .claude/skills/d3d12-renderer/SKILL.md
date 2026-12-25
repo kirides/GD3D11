@@ -76,7 +76,7 @@ the engine call into it.
   input assembler: blended VOBs (`World.VobAlphaVsBlob`), the per-mesh point-light VOB
   caster (`VSCubeVob`), inventory items, previews, UI, video, lines and quad marks. World sections and VOB sub-meshes
   have no buffers of their own here (`MeshesOwnBuffers` in WorldConverter.cpp): bind one mesh with `BindStaticMesh`. Vulkan floor: 1.3 plus the
-  zero vertex-attribute divisor (1.4 core or `VK_KHR/EXT_vertex_attribute_divisor`).
+  extensions `VK_KHR_push_descriptor` and `VK_KHR/EXT_vertex_attribute_divisor` (zero divisor). Never use 1.4 core.
 - Visibility buffer (`[Display] VisibilityBuffer`, restart): R32G32_UINT draw key (`kind<<28 | cmd index`) +
   primitive. The resolve (`VisBufferResolve`) is opt-in. Tessellated world, grass, decals, water and blended
   geometry stay forward. Editor picking reads the vis buffer back.
@@ -120,7 +120,7 @@ the engine call into it.
 | `-VKVALIDATION` / `-VKNOVALIDATION` | Vulkan validation (needs a registered **32-bit** layer; check Log.txt says it loaded) |
 | `-VKDESCHEAP`, `-VKMEMLOG`, `-VKAFTERMATH` | native descriptor heaps, memory log, Aftermath |
 | `-VKNOMUTABLE`, `-VKNOFP16`, `-VKNOHEAPUBO`, `-VKPASCAL` | force the GTX 10xx paths on any GPU: typed bindless heap (one array per descriptor type, `VulkanSpirvHeapSplit.h` rewrites heap bindings), SPIR-V without 16-bit types, no heap UBO array (`GD_HEAP_CB` reads heap CBVs as `StructuredBuffer<T>`, macro `GD_HEAP_CB_STRUCTURED`; never declare `ConstantBuffer<T> x = GD_HEAP(i)` directly); `-VKPASCAL` = all three |
-| `-VKOFF=name[,name]` | pretend optional Vulkan features are missing: safe, mutable, fp16, heapubo, nulldesc, sparse, eds3, m5, swapm1, budget, fault, timestamps, push128. ExecuteIndirect maps to vkCmdDraw(Indexed)Indirect(Count) / vkCmdDispatchIndirect; the zero vertex-attribute divisor (Vulkan 1.4 core, or VK_KHR/EXT_vertex_attribute_divisor on 1.3) is a device requirement because the VOB/CUBE command streams use it. Permutation runner: `pascalvk-tmp/permute.py` pattern (one gothic_auto run per set, -VKVALIDATION, shot diff vs base) |
+| `-VKOFF=name[,name]` | pretend optional Vulkan features are missing: safe, mutable, fp16, heapubo, nulldesc, sparse, eds3, m5, swapm1, budget, fault, timestamps, push128. ExecuteIndirect maps to vkCmdDraw(Indexed)Indirect(Count) / vkCmdDispatchIndirect; the zero vertex-attribute divisor (VK_KHR/EXT_vertex_attribute_divisor) is a device requirement because the VOB/CUBE command streams use it. Permutation runner: `pascalvk-tmp/permute.py` pattern (one gothic_auto run per set, -VKVALIDATION, shot diff vs base) |
 | `-GPUNOSKELINST`, `-GPUNOVISMATLOOP` | A/B switches for skinned instancing, resolve material loop |
 | `-GPUNOSSRCOPYROWS`, `-GPUNOIGPUDEFAULTS` | water-only frames copy the whole opaque snapshot again; skip the settings migrations (`MigrateSettings`: integrated-GPU ShadowMapSize 512 / fog zone volumes off, NVIDIA ThreadedShadowCulling off) |
 | automation `halffog`, `reducedsmaa`, `ssrcopyrows` on\|off\|default, `igpufixes fog=.. smaa=.. rows=..` | in-launch A/B of the integrated-GPU fixes: half-res fog ([Debug] HalfResFogOverride), SMAA capped at MEDIUM (ReducedSmaaOverride), snapshot row limit; `igpufixes` sets all in one step |
