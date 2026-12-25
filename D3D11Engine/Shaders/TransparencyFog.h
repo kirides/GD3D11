@@ -11,6 +11,7 @@
 #define TF_MODE_BLEND     1
 #define TF_MODE_ADD       2
 #define TF_MODE_MODULATE  3
+#define TF_MODE_MODULATE2 4	// 2 * src * dst: half grey is the no-op
 
 cbuffer TransparencyFogCB : register( b7 )
 {
@@ -48,6 +49,7 @@ float3 ApplyTransparencyFogWS( float3 color, float3 worldPosition )
 		[branch]
 		if ( TF_Mode == TF_MODE_ADD ) target = 0.0f;
 		else if ( TF_Mode == TF_MODE_MODULATE ) target = 1.0f;
+		else if ( TF_Mode == TF_MODE_MODULATE2 ) target = 0.5f;
 		else target = HeightfogColor( p, worldPosition, TF_FogColorMod );
 
 		result = lerp( color, target, HeightfogCoverage( p, worldPosition ) );

@@ -434,7 +434,7 @@ public:
 
     /** What the fog fades a transparent surface into - matches its blend mode. Mirrors the TF_MODE_*
         defines in Shaders/TransparencyFog.h. */
-    enum class ETransparencyFog : int { Off = 0, Blend = 1, Add = 2, Modulate = 3 };
+    enum class ETransparencyFog : int { Off = 0, Blend = 1, Add = 2, Modulate = 3, Modulate2 = 4 };
 
     /** Binds the constants transparent surfaces fog themselves with (b7) plus the atmosphere CB (b1)
         the fog color needs. Both go to fixed slots, so they survive shader switches inside a pass.
