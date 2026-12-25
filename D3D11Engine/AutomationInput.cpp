@@ -254,6 +254,21 @@ namespace AutomationInput {
                 GpuDebug::SkelInstancingOverride().store( v );
                 return "OK";
             }
+            if ( cmd == "gbvplant" ) {   // -GBVSELFTEST's error once more
+                if ( !GpuDebug::GbvSelfTest() ) return "ERR needs -GBVSELFTEST";
+                GpuDebug::GbvPlantError().store( true );
+                return "OK";
+            }
+            if ( cmd == "gbvskip" ) {   // a new -GBVSKIP list; the run must have started with one
+                if ( arg.empty() || GpuDebug::D3D12GbvSkips().empty() ) return "ERR gbvskip a,b (needs -GBVSKIP)";
+                GpuDebug::PendingGbvSkips() = arg;
+                return "OK";
+            }
+            if ( cmd == "nowater" ) {   // -GPUNOWATER at runtime
+                if ( arg != "on" && arg != "off" ) return "ERR nowater on|off";
+                GpuDebug::NoWater().store( arg == "on" );
+                return "OK";
+            }
             if ( cmd == "ssrcopyrows" ) {   // in-launch A/B of the water-only snapshot row limit (-GPUNOSSRCOPYROWS)
                 const int v = arg == "on" ? 1 : arg == "off" ? 0 : arg == "default" ? -1 : -2;
                 if ( v == -2 ) return "ERR ssrcopyrows on|off|default";

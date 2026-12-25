@@ -849,6 +849,8 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
     }
 
     unsigned int drawnIndices = 0;
+    {
+    DX_ZONE( m_CmdList.Get(), "Water color" );
     for ( UINT ocean = 0; ocean < 2; ++ocean ) {
     m_CmdList->SetPipelineState( pickWaterPso( ocean, false ) );
     m_CmdList->IASetPrimitiveTopology( isTessellated( ocean ) ? D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
@@ -865,6 +867,7 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
                 mesh->BaseIndexLocation, 0, 0 );
             drawnIndices += static_cast<unsigned int>( mesh->Indices.size() );
         }
+    }
     }
     }
     m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );

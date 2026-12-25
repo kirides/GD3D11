@@ -1,5 +1,6 @@
 #include "../pch.h"
 #include "D3D12PipelineState.h"
+#include "../RHI/GpuDebug.h"
 #include "D3D12ShaderBackend.h"
 #include "D3D12EngineCommon.h"        // kSceneColorFormat — runtime-resolved, must not be duplicated
 #include <wrl/client.h>
@@ -2795,6 +2796,7 @@ bool D3D12PipelineState::CreateSsrGate() {
         SsrGate = {};
         return false;
     }
+    if ( GpuDebug::GbvSelfTest() ) make( "CSGbvSelfTest", SsrGate.SelfTestPSO );
     return true;
 }
 

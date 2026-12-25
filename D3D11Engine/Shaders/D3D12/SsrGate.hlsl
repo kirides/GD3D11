@@ -54,6 +54,15 @@ void CSArgs()
     gate.Store3( 24, uint3( run ? 1u : 0u, 1u, 1u ) );
 }
 
+// -GBVSELFTEST: reads the gate's UAV slot as an SRV, a mistake GPU-based validation must report.
+[numthreads( 1, 1, 1 )]
+void CSGbvSelfTest()
+{
+    ByteAddressBuffer wrong = GD_HEAP( SG_GateIndex );
+    RWByteAddressBuffer gate = GD_HEAP( SG_GateIndex );
+    if ( wrong.Load( 20 ) == 0xFFFFFFFFu ) gate.Store( 20, 0u );
+}
+
 [numthreads( 8, 8, 1 )]
 void CSCopy( uint3 id : SV_DispatchThreadID )
 {

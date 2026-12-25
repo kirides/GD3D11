@@ -898,7 +898,7 @@ public:
     // The opaque-snapshot gate (Shaders/D3D12/SsrGate.hlsl): one root signature (b0 8 consts, bindless), three entries.
     struct SsrGatePipeline {
         Microsoft::WRL::ComPtr<Rhi::RootSignature> RootSig;
-        Microsoft::WRL::ComPtr<Rhi::PipelineState> BeginPSO, ArgsPSO, CopyPSO;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> BeginPSO, ArgsPSO, CopyPSO, SelfTestPSO;   // the last only with -GBVSELFTEST
     } SsrGate;
     // Planar reflections for the reflective ice (Shaders/D3D12/Sspr.hlsl): b0 24 consts, bindless, four entries.
     struct SsprPipeline {

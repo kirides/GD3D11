@@ -4167,6 +4167,7 @@ void D3D12GraphicsEngine::BuildWorldDrawCommands() {
         // each drawn with its own pixel shader (D3D11: FrameTransparencyMeshesPortal / ...Waterfall).
         if ( meshKey.Info ) {
             if ( meshKey.Info->IsWater() ) {
+                if ( GpuDebug::NoWater() ) return true;
                 g_FrameWaterSurfaces[meshKey.Info->MaterialType == MaterialInfo::MT_Ocean][meshKey.Material->GetAniTexture()].push_back( mesh );
                 return true;
             } else if ( meshKey.Info->MaterialType == MaterialInfo::MT_Portal ) {
