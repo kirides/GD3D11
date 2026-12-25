@@ -502,6 +502,8 @@ void InitializeEngine() {
     VersionCheck::CheckExecutable();
     CheckPlatformSupport();
 
+    Engine::RememberUserSettings();   // before WinMain, where Archolos' Union patch overwrites some (#621)
+
     // Before our own hooks: GDX_Fixes commits its hooks and patches first
     LoadGdxFixes();
 

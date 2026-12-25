@@ -49,6 +49,10 @@ namespace Engine {
     /** Creates main graphics engine */
     void CreateGraphicsEngine();
 
+    /** Keeps the saved values of UserSettings.ini: Remember runs before any plugin code, Restore right before the first load. */
+    void RememberUserSettings();
+    void RestoreUserSettings();
+
     /** True when the ini/CLI asks for the D3D12 backend (before any probe or fallback). */
     bool IsD3D12Requested();
 
