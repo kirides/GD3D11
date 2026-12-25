@@ -3683,7 +3683,7 @@ namespace {
     // Initial sizes are several times the busiest measured frame; caps are the old fixed sizes.
     constexpr UploadRingInfo kUploadRings[] = {
         { 1u << 20,   16u << 20, GpuRing::Vertices,  "UIVertexRing" },
-        { 256u << 10, 4u << 20,  GpuRing::Vertices,  "LineVertexRing" },
+        { 256u << 10, 16u << 20, GpuRing::Vertices,  "LineVertexRing" },          // helper visuals of a town: ~9 MiB
         { 256u << 10, 2u << 20,  GpuRing::Vertices,  "FxVertexRing" },
         { 1u << 20,   8u << 20,  GpuRing::Instances, "VobInstanceRing" },
         { 256u << 10, 2u << 20,  GpuRing::Instances, "ShadowVobInstanceRing" },   // per slice

@@ -5246,8 +5246,17 @@ void GothicAPI::DrawHelperVisuals() {
             continue;
 
         // Gothic's matrix is column-vector, AddWireframeMesh transforms row-vector
+        const XMMATRIX xmWorld = XMMatrixTranspose( vob->GetWorldMatrixXM() );
+        DirectX::BoundingBox bounds;
+        Frustum::BBoxFromzTBBox3D( mvi->BBox ).Transform( bounds, xmWorld );
+        zTBBox3D worldBox;
+        XMStoreFloat3( &worldBox.Min, XMLoadFloat3( &bounds.Center ) - XMLoadFloat3( &bounds.Extents ) );
+        XMStoreFloat3( &worldBox.Max, XMLoadFloat3( &bounds.Center ) + XMLoadFloat3( &bounds.Extents ) );
+        if ( GetCameraBBox3DInFrustum( worldBox, EGothicCullFlags::CullSidesNear ) == ZTCAM_CLIPTYPE_OUT )
+            continue;
+
         XMFLOAT4X4 world;
-        XMStoreFloat4x4( &world, XMMatrixTranspose( vob->GetWorldMatrixXM() ) );
+        XMStoreFloat4x4( &world, xmWorld );
         for ( auto const& [material, meshes] : mvi->Meshes ) {
             const DWORD c = material ? material->GetColor() : 0xFFFFFFFF;
             const XMFLOAT4 color( ((c >> 16) & 0xFF) / 255.0f, ((c >> 8) & 0xFF) / 255.0f, (c & 0xFF) / 255.0f, 1.0f );
