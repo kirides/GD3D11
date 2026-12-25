@@ -91,7 +91,7 @@ public:
 
     int GetUnderwaterFX() {
         return reinterpret_cast<int( __fastcall* )( zCSkyController* )>
-            ( GothicMemoryLocations::zCSkyController_Outdoor::GetUnderwaterFX )( this );
+            ( GothicMemoryLocations::zCSkyController::GetUnderwaterFX )( this );
     }
 
 #if defined(BUILD_GOTHIC_1_08k) || defined(BUILD_GOTHIC_2_6_fix)

@@ -270,7 +270,6 @@ struct GothicMemoryLocations {
         static const unsigned int Interpolate = 0x005E8C20;
         static const unsigned int Offset_InitDone = 0x7C;
         static const unsigned int Init = 0x005E6A00;
-        static const unsigned int GetUnderwaterFX = 0x005E0050;
         static const unsigned int Offset_WeatherType = 0x30;
         static const unsigned int SetCameraLocationHint = 0x005E6790;
 
@@ -295,6 +294,8 @@ struct GothicMemoryLocations {
         static const unsigned int ClearBackground = 0x005df930;
         // int zrenderMan.hintLightning (0x0099AA44 + 0x24): the barrier's lightning flash, 0 = unknown
         static const unsigned int ADDR_HintLightning = 0x0099AA68;
+        // zCSkyControler_Mid, the shared base of the indoor and outdoor controller
+        static const unsigned int GetUnderwaterFX = 0x005E0050;
     };
 
     struct zCParticleEmitter {

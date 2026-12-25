@@ -207,7 +207,6 @@ struct GothicMemoryLocations {
         static const unsigned int Init = 0x005BCA80;
         static const unsigned int Interpolate = 0x005BE4F0;
 
-        static const unsigned int GetUnderwaterFX = 0x5baaa0;
         static const unsigned int Offset_FarZ = 0x56C;
         static const unsigned int Offset_Color = 0x580;
 
@@ -231,6 +230,8 @@ struct GothicMemoryLocations {
         static const unsigned int static_skyEffectsEnabled = 0x8422A0; // int*
         static const unsigned int ClearBackground = 0x005ba2f0;
         static const unsigned int ADDR_HintLightning = 0; // G1's zCRenderManager has no hintLightning
+        // zCSkyControler_Mid, the shared base of the indoor and outdoor controller
+        static const unsigned int GetUnderwaterFX = 0x5baaa0;
     };
 
     struct zCParticleEmitter {

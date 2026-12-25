@@ -134,7 +134,6 @@ struct GothicMemoryLocations {
         static const unsigned int Interpolate = 0; // not determined for Spacer.exe
         static const unsigned int Offset_InitDone = 0x7C;
         static const unsigned int Init = 0; // not determined for Spacer.exe
-        static const unsigned int GetUnderwaterFX = 0x0076AE40;
 
         static const unsigned int SetCameraLocationHint = 0x00526860;
 
@@ -151,6 +150,8 @@ struct GothicMemoryLocations {
         static const unsigned int VTBL_RenderSkyPost = (0x78 / 4);
         static const unsigned int ClearBackground = 0;
         static const unsigned int ADDR_HintLightning = 0; // no zrenderMan.hintLightning in this build
+        // zCSkyControler_Mid, the shared base of the indoor and outdoor controller
+        static const unsigned int GetUnderwaterFX = 0x0076AE40;
     };
 
     struct zCParticleEmitter {
