@@ -14,6 +14,7 @@
 #define TF_MODE_BLEND    1   // fog color
 #define TF_MODE_ADD      2   // black: additive light is only attenuated
 #define TF_MODE_MODULATE 3   // white: a multiply fades to a no-op
+#define TF_MODE_MODULATE2 4  // half grey: the no-op of 2 * src * dst
 
 // Layout shared with D3D12Fog.cpp's TransparencyFrameCB (static_assert there).
 struct TransparencyFrameData {
@@ -131,7 +132,8 @@ float3 ApplyTransparencyFog( TransparencyFrameData tf, uint mode, float3 color, 
     [branch]
     if ( mode == TF_MODE_ADD )      return color * ( 1.0 - coverage );
     [branch]
-    if ( mode == TF_MODE_MODULATE ) return lerp( color, 1.0, coverage );
+    if ( mode == TF_MODE_MODULATE || mode == TF_MODE_MODULATE2 )
+        return lerp( color, mode == TF_MODE_MODULATE ? 1.0 : 0.5, coverage );
 
     GD_HEAP_CB( AtmosphereData, atmo, tf.AtmosphereIndex );
     // World position minus the FogHeight shift, as HeightFog.hlsl: the scattering function subtracts the camera itself.

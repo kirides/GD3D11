@@ -39,7 +39,7 @@ namespace {
     // PS_Simple modulates by the vertex color and does not alpha-test.
     constexpr uint32_t kFxAlphaTest = 1;     // PS_World's unconditional DoAlphaTest(color.a)
     constexpr uint32_t kFxVertexColor = 2;   // PS_Simple's `color *= Input.vDiffuse`
-    constexpr uint32_t kFxFogModeShift = 2;  // bits 2-3: TF_MODE_* (Fx.hlsl FX_FOG_MODE)
+    constexpr uint32_t kFxFogModeShift = 2;  // bits 2-4: TF_MODE_* (Fx.hlsl FX_FOG_MODE)
 
     // b2 payload: { diffuse SRV slot, flags, alpha ref, TransparencyFrameData CBV slot }.
     struct FxMaterialConsts { uint32_t DiffuseIndex; uint32_t Flags; float AlphaRef; uint32_t TransparencyFrameIndex; };

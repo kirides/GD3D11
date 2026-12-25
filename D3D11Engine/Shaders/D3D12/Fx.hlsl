@@ -29,8 +29,8 @@ GD_SLOT_CBUFFER( FX, WORLD, FxWorldCB )
 // into the G-buffer alpha instead), and PS_Simple does NOT alpha-test.
 #define FX_ALPHA_TEST   1
 #define FX_VERTEX_COLOR 2
-// Bits 2-3: TF_MODE_* fog/blend mode of the draw (include/TransparencyFog.hlsl).
-#define FX_FOG_MODE( f ) ( ( ( f ) >> 2 ) & 3u )
+// Bits 2-4: TF_MODE_* fog/blend mode of the draw (include/TransparencyFog.hlsl).
+#define FX_FOG_MODE( f ) ( ( ( f ) >> 2 ) & 7u )
 
 // FxMaterialCB: DiffuseIndex = SRV heap slot of the diffuse texture (bindless), Flags = FX_* bits above, AlphaRef =
 // Gothic's live FF_AlphaRef (GraphicsState, the same value D3D11 uploads), TransparencyFrameIndex = heap CBV of

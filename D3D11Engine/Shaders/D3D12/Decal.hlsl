@@ -41,6 +41,7 @@ SamplerState smpAoClamp : register(s1);
 #include "include/PBRLighting.hlsl"
 // PSMainBlend's own sun ray: a blended decal can hang off the surface the mask was traced for
 #include "include/RtSunInline.hlsl"
+#include "include/TransparencyFog.hlsl"
 
 // A decal has no material maps: fully rough, non-metallic, unoccluded. Named constants so the two entry
 // points can't drift apart — the blended pass must shade identically to the opaque one, or the same cobweb
@@ -56,7 +57,7 @@ struct VS_IN
     // Per-instance model matrix (world*offset*scale), applied as mul(M, v). row_major so element k is row k in
     // both DXIL and SPIR-V: DXC's SPIR-V ignores column_major on stage inputs.
     row_major float4x4 iworld : INSTANCE_WORLD_MATRIX;
-    float4   icolor : INSTANCE_COLOR;          // .a = ghost alpha, .r = shade mode (0 unlit, 1 lit, 2 unlit indoors), .g = asuint SRV heap slot of the texture, .b unused
+    float4   icolor : INSTANCE_COLOR;          // .a = ghost alpha, .r = shade mode (0 unlit, 1 lit, 2 unlit indoors), .g = asuint SRV heap slot of the texture, .b = asuint fogBits
 };
 // Vertex pulling: the shared 20 B quad ({pos, uv}, 6 verts) and the frame's 80 B DecalInstanceInfo ring ({row_major world, color}) are root
 // SRVs bound at offset 0; b8 = the draw's instance element (SV_InstanceID excludes StartInstanceLocation).
@@ -87,6 +88,7 @@ struct VS_OUT
     float  fogDist : TEXCOORD4;
     float  lit     : TEXCOORD5;
     nointerpolation uint texSlot : TEXCOORD6;   // bindless: consecutive decals with different textures share one draw
+    nointerpolation uint fogBits : TEXCOORD7;   // PSMainBlend: TransparencyFrameData CBV + 1 (0 = none) | TF_MODE_* << 28
 };
 // The VS writes texSlot and the pixel shaders read the texture from the heap through it.
 // Non-uniform: one draw spans decals with different textures, and a wave can hold pixels of several.
@@ -102,6 +104,7 @@ VS_OUT VSMain( VS_ENTRY_IN e )
     o.alpha = i.icolor.a;
     o.lit   = i.icolor.r;
     o.texSlot = asuint( i.icolor.g );
+    o.fogBits = asuint( i.icolor.b );
     o.wpos  = worldPos;
     // The quad lies in its local XY plane, so +Z is its face normal. The instance matrix's non-uniform XY
     // scale (DecalSize * 2, y negated) doesn't rotate that axis, so transforming it by the 3x3 is exact up to
@@ -158,10 +161,11 @@ float4 PSMainBlend( VS_OUT i ) : SV_TARGET // transparent — the PSO blend stat
     //   * MUL/MUL2 multiply against the ALREADY LIT scene colour, so shading the source applies the lighting a
     //     second time and a floor stain reads as a black blob.
     // Same split Fx.hlsl makes for the quad marks, which carry the identical blend modes.
-    // Deliberately NOT fogged: this one PS is shared by all the blend modes, where lerping toward the fog
-    // colour would brighten (ADD) or darken (MUL) the surface instead of fading it into the distance.
     float3 rgb = albedo;
-    if ( i.lit > 1.5 ) return float4( albedo, pow( t.a * i.alpha, 2.2 ) );   // dark indoor world, see BlendAlphaOverDark
+    if ( i.lit > 1.5 ) return float4( albedo, pow( t.a * i.alpha, 2.2 ) );   // dark indoor world (no fog), see BlendAlphaOverDark
     [branch] if ( i.lit != 0.0 ) rgb = ShadeDecal( albedo, i.wpos, i.wnrm, i.clip.xyz, uint2( 0, 0 ) );
+    // Drawn after the fullscreen fog, so it fogs itself, toward what its blend mode fades out to
+    [branch] if ( i.fogBits != 0u )
+        rgb = ApplyTransparencyFog( LoadTransparencyFrame( ( i.fogBits & 0x0FFFFFFFu ) - 1u ), i.fogBits >> 28, rgb, i.wpos );
     return float4( rgb, t.a * i.alpha );
 }

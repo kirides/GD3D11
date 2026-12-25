@@ -9208,8 +9208,7 @@ void D3D11GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals,
 
     // Set up alpha
     if ( !lighting ) {
-        SetActivePixelShader( PShaderID::PS_Transparency );
-        BindTransparencyFog( ETransparencyFog::Blend );
+        SetActivePixelShader( PShaderID::PS_Transparency );   // fog is bound per blend mode below
         Engine::GAPI->GetRendererState().DepthState.DepthWriteEnabled = false;
         Engine::GAPI->GetRendererState().DepthState.SetDirty();
     } else {
@@ -9468,6 +9467,7 @@ void D3D11GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals,
 
             if ( lastAlphaFunc != alphaFunc ) {
                 Engine::GAPI->GetRendererState().BlendState.SetDirty();
+                BindTransparencyFog( TransparencyFogModeForAlphaFunc( alphaFunc ) );
                 UpdateRenderStates();
                 lastAlphaFunc = alphaFunc;
             }
@@ -9987,8 +9987,8 @@ void D3D11GraphicsEngine::DrawFrameParticleMeshes( std::unordered_map<zCVob*, st
 D3D11GraphicsEngine::ETransparencyFog D3D11GraphicsEngine::TransparencyFogModeForAlphaFunc( int alphaFunc ) {
     switch ( alphaFunc ) {
     case zRND_ALPHA_FUNC_ADD:  return ETransparencyFog::Add;
-    case zRND_ALPHA_FUNC_MUL:
-    case zRND_ALPHA_FUNC_MUL2: return ETransparencyFog::Modulate;
+    case zRND_ALPHA_FUNC_MUL:  return ETransparencyFog::Modulate;
+    case zRND_ALPHA_FUNC_MUL2: return ETransparencyFog::Modulate2;
     default:                   return ETransparencyFog::Blend;
     }
 }

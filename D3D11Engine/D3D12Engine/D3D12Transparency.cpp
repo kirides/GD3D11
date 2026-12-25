@@ -105,8 +105,8 @@ namespace {
 uint32_t D3D12GraphicsEngine::TransparencyFogModeForAlphaFunc( int alphaFunc ) {
     switch ( alphaFunc ) {
     case zRND_ALPHA_FUNC_ADD:  return kTransparencyFogAdd;
-    case zRND_ALPHA_FUNC_MUL:
-    case zRND_ALPHA_FUNC_MUL2: return 3;   // TF_MODE_MODULATE
+    case zRND_ALPHA_FUNC_MUL:  return 3;   // TF_MODE_MODULATE
+    case zRND_ALPHA_FUNC_MUL2: return 4;   // TF_MODE_MODULATE2
     default:                   return kTransparencyFogBlend;
     }
 }
