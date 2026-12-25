@@ -268,6 +268,12 @@ namespace AutomationInput {
                 Engine::GraphicsEngine->ReloadShaders();
                 return "OK";
             }
+            if ( cmd == "resize" ) {   // resize W H: a new output resolution, as the settings window applies it
+                INT2 size = {};
+                if ( !Engine::GraphicsEngine || sscanf_s( arg.c_str(), "%d %d", &size.x, &size.y ) != 2 ) return "ERR resize W H";
+                Engine::GraphicsEngine->TriggerResize( size );
+                return "OK";
+            }
             if ( cmd == "halffog" )   // half-resolution height fog ([Debug] HalfResFogOverride)
                 return SetFeatureOverride( Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.HalfResFogOverride, cmd, arg );
             if ( cmd == "reducedsmaa" )   // SMAA capped at the MEDIUM preset ([Debug] ReducedSmaaOverride)
