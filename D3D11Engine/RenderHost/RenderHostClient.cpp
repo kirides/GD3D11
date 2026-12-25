@@ -363,6 +363,7 @@ namespace {
     using RemoteCommandSignature = Remote<Rhi::CommandSignature>;
     using RemoteHeap = Remote<Rhi::Heap>;
     using RemoteQueryHeap = Remote<Rhi::QueryHeap>;
+    using RemoteFsrContext = Remote<Rhi::FsrContext>;
 
     class RemoteResource final : public Remote<Rhi::Resource> {
     public:
@@ -625,6 +626,27 @@ namespace {
             memcpy( New<CmdHeader>( Cmd::BeginEvent, length, length * 2 ) + 1, wide, length * 2 );
         }
         void EndEvent() override { if ( m_Markers ) Simple( Cmd::EndEvent, 0 ); }
+        int32_t DispatchFsr( Rhi::FsrContext* context, const Rhi::FsrDispatch& d ) override {
+            CmdFsr* c = New<CmdFsr>( Cmd::Fsr, IdOf<RemoteFsrContext>( context ) );
+            c->Color = Id( d.Color );
+            c->Depth = Id( d.Depth );
+            c->Velocity = Id( d.Velocity );
+            c->Reactive = Id( d.Reactive );
+            c->Output = Id( d.Output );
+            c->RenderWidth = d.RenderWidth;
+            c->RenderHeight = d.RenderHeight;
+            c->UpscaleWidth = d.UpscaleWidth;
+            c->UpscaleHeight = d.UpscaleHeight;
+            c->Sharpen = d.Sharpen;
+            c->Reset = d.Reset;
+            c->JitterX = d.JitterX;
+            c->JitterY = d.JitterY;
+            c->Sharpness = d.Sharpness;
+            c->FrameTimeDelta = d.FrameTimeDelta;
+            c->CameraFar = d.CameraFar;
+            c->FovY = d.FovY;
+            return g_C->S->FsrResult.load( std::memory_order_relaxed );   // a frame or two late, but no waiting
+        }
         bool IsDirect() const override { return m_Direct; }
         void WriteTimestamp( Rhi::QueryHeap* heap, UINT index ) override { Small( Cmd::Timestamp, IdOf<RemoteQueryHeap>( heap ), index ); }
         void ResolveTimestamps( Rhi::QueryHeap* heap, UINT first, UINT count, Rhi::Resource* dst, UINT64 offset ) override {
@@ -929,6 +951,19 @@ namespace {
         }
         Rhi::CommandQueue* GetDirectQueue() const override { return m_Direct.Get(); }
         Rhi::CommandQueue* GetCopyQueue() const override { return m_Copy.Get(); }
+        HRESULT CreateFsrContext( const Rhi::FsrContextDesc& desc, Rhi::FsrContext** out ) override {
+            Connection::Call<CallFsr> call( *g_C, CallKind::CreateFsr );
+            call->Id = g_C->NewId();
+            call->Version = desc.Version;
+            call->RenderWidth = desc.RenderWidth;
+            call->RenderHeight = desc.RenderHeight;
+            call->UpscaleWidth = desc.UpscaleWidth;
+            call->UpscaleHeight = desc.UpscaleHeight;
+            const HRESULT hr = call.Run( true );   // ordered: after the previous context is gone
+            if ( FAILED( hr ) ) return hr;
+            *out = new RemoteFsrContext( call->Id );
+            return hr;
+        }
         HRESULT CreateTimestampHeap( UINT count, Rhi::QueryHeap** out, UINT64* frequency ) override {
             Connection::Call<CallTimestampHeap> call( *g_C, CallKind::CreateTimestampHeap );
             call->Id = g_C->NewId();

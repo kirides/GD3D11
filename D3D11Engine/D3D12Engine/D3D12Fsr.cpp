@@ -50,6 +50,7 @@
 using Microsoft::WRL::ComPtr;
 #include "D3D12EngineCommon.h"
 #include "D3D12Fsr1Late.h"
+#include "FsrDescs.h"
 #include "D3D12RenderGraph.h"
 
 namespace {
@@ -235,11 +236,6 @@ namespace {
 
     FfxApi g_Ffx;
 
-    // Names for the three FSR 3 shared resources, in m_Fsr3Shared order.
-    constexpr const wchar_t* kSharedNames[3] = {
-        L"Fsr3DilatedDepth", L"Fsr3DilatedMotionVectors", L"Fsr3ReconstructedPrevNearestDepth"
-    };
-
     /** Wraps a texture for a dispatch description. Pointer-typed entry points carry no default arguments. */
     FfxApiResource AsFfxResource( Rhi::Backend api, Rhi::Resource* res, const wchar_t* name, FfxApiResourceState state ) {
         if ( !res ) return FfxApiResource{};
@@ -268,16 +264,6 @@ namespace {
         const FfxApiResourceDescription desc =
             g_Ffx.Dx12.GetResourceDescription( D3D12Rhi::Native( res ), FFX_API_RESOURCE_USAGE_READ_ONLY );
         return g_Ffx.Dx12.GetResource( D3D12Rhi::Native( res ), desc, name, static_cast<FfxApiResourceState>( state ) );
-    }
-
-    /** DXGI format of an FSR 3 shared resource; anything new means the SDK changed and is reported. */
-    DXGI_FORMAT DxgiFromFfxSurfaceFormat( uint32_t fmt ) {
-        switch ( fmt ) {
-        case FFX_API_SURFACE_FORMAT_R32_FLOAT:    return DXGI_FORMAT_R32_FLOAT;      // dilatedDepth
-        case FFX_API_SURFACE_FORMAT_R16G16_FLOAT: return DXGI_FORMAT_R16G16_FLOAT;   // dilatedMotionVectors
-        case FFX_API_SURFACE_FORMAT_R32_UINT:     return DXGI_FORMAT_R32_UINT;       // reconstructedPrevNearestDepth
-        default:                                  return DXGI_FORMAT_UNKNOWN;
-        }
     }
 
     const char* UpscalerName( int kind ) {
@@ -324,9 +310,9 @@ bool D3D12GraphicsEngine::IsFsrEnabled() const {
     const int kind = WantedFsrKind();
     if ( kind == Upscaler::UPSCALER_DEFAULT || kind != m_FsrContextKind || !m_SceneColor ) return false;
     if ( m_Fsr1LateCtx ) return m_Fsr1LateTargets != nullptr;
-    if ( !m_FsrContext || !m_FsrOutputReady ) return false;
+    if ( !HasFsrContext() || !m_FsrOutputReady ) return false;
     if ( kind == Upscaler::UPSCALER_FSR_1 ) return true;
-    if ( kind == Upscaler::UPSCALER_FSR_3 && !m_Fsr3SharedReady ) return false;
+    if ( kind == Upscaler::UPSCALER_FSR_3 && !m_RhiFsr && !m_Fsr3SharedReady ) return false;
     return m_MotionResourcesReady && m_VelocitySrvSlot != UINT_MAX && m_DepthBuffer;
 }
 
@@ -342,7 +328,7 @@ bool D3D12GraphicsEngine::IsTemporalFsrEnabled() const {
 void D3D12GraphicsEngine::ApplyPendingUpscalerChange() {
     const int wanted = WantedFsrKind();
     if ( m_FsrInitFailed && m_FsrFailedKind != wanted ) m_FsrInitFailed = false;   // retry once switched back
-    if ( ( !m_FsrContext && !m_Fsr1LateCtx ) || m_FsrContextKind == wanted ) return;
+    if ( ( !HasFsrContext() && !m_Fsr1LateCtx ) || m_FsrContextKind == wanted ) return;
     WaitForGpuIdle();
     DestroyFsrContext();
     ReleaseFsr1Late();
@@ -355,7 +341,7 @@ void D3D12GraphicsEngine::EnsureFsrReady() {
     const int kind = WantedFsrKind();
     if ( kind == Upscaler::UPSCALER_DEFAULT ) return;
     if ( m_FsrInitFailed && m_FsrFailedKind == kind ) return;
-    if ( m_FsrContext || m_Fsr1LateCtx ) return;   // the right kind, or ApplyPendingUpscalerChange drops it next frame
+    if ( HasFsrContext() || m_Fsr1LateCtx ) return;   // the right kind, or ApplyPendingUpscalerChange drops it next frame
     if ( !m_SwapChainReady || !m_Rhi ) return;
     if ( m_Resolution.x < 4 || m_Resolution.y < 4 ) return;
     if ( m_BackbufferResolution.x < 4 || m_BackbufferResolution.y < 4 ) return;
@@ -370,8 +356,9 @@ void D3D12GraphicsEngine::EnsureFsrReady() {
             m_Resolution.x, m_Resolution.y, m_BackbufferResolution.x, m_BackbufferResolution.y );
         return;
     }
-    if ( ( !m_FsrOutputReady && !CreateFsrOutput( m_BackbufferResolution ) )
-        || !CreateFsrContext( kind, m_Resolution, m_BackbufferResolution ) ) {
+    const bool ready = kind == Upscaler::UPSCALER_FSR_1 && !m_Rhi->GetCaps().NativeAccess ? CreateFsr1Hdr()
+        : ( m_FsrOutputReady || CreateFsrOutput( m_BackbufferResolution ) ) && CreateFsrContext( kind, m_Resolution, m_BackbufferResolution );
+    if ( !ready ) {
         m_FsrInitFailed = true;
         m_FsrFailedKind = kind;
         return;
@@ -384,8 +371,9 @@ void D3D12GraphicsEngine::EnsureFsrReady() {
 }
 
 
-/** Display-res HDR target every upscaler writes and the tonemap resolve reads; rests in PIXEL_SHADER_RESOURCE. */
-bool D3D12GraphicsEngine::CreateFsrOutput( INT2 size ) {
+/** Display-res HDR target every upscaler writes and the tonemap resolve reads; rests in PIXEL_SHADER_RESOURCE.
+    `drawn`: a render target instead of FFX's UAV. */
+bool D3D12GraphicsEngine::CreateFsrOutput( INT2 size, bool drawn ) {
     m_FsrOutputReady = false;
     if ( size.x < 4 || size.y < 4 ) return false;
     Rhi::Device* device = m_Rhi.Get();
@@ -400,9 +388,9 @@ bool D3D12GraphicsEngine::CreateFsrOutput( INT2 size ) {
     dd.Format = kSceneColorFormat;
     dd.SampleDesc.Count = 1;
     dd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-    dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    dd.Flags = drawn ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET : D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     if ( FAILED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &dd, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-        nullptr, m_FsrOutput.ReleaseAndGetAddressOf() ) ) ) {
+        nullptr, m_FsrOutput.ReleaseAndGetAddressOf(), drawn ? Rhi::RESOURCE_FLAG_TRACK_LAYOUT : 0u ) ) ) {
         Logging::Wrn( "Failed to create the FSR output target ({}x{}).", size.x, size.y );
         return false;
     }
@@ -475,7 +463,17 @@ bool D3D12GraphicsEngine::BindFsrReactiveTarget() {
 /** The FFX backend interface (its scratch must outlive the context) and the context of one upscaler. */
 bool D3D12GraphicsEngine::CreateFsrContext( int kind, INT2 renderSize, INT2 upscaleSize ) {
     DestroyFsrContext();
-    if ( !m_Rhi->GetCaps().NativeAccess ) return false;
+    if ( !m_Rhi->GetCaps().NativeAccess ) {
+        const Rhi::FsrContextDesc desc = { static_cast<UINT>( kind ), static_cast<UINT>( renderSize.x ), static_cast<UINT>( renderSize.y ),
+            static_cast<UINT>( upscaleSize.x ), static_cast<UINT>( upscaleSize.y ) };
+        if ( FAILED( m_Rhi->CreateFsrContext( desc, m_RhiFsr.ReleaseAndGetAddressOf() ) ) ) {
+            Logging::Wrn( "Creating the {} context in the render host failed; FSR unavailable.", UpscalerName( kind ) );
+            return false;
+        }
+        m_FsrContextKind = kind;
+        m_FsrReset = true;
+        return true;
+    }
     if ( !g_Ffx.Load( m_Api ) ) return false;
 
     const size_t maxContexts = MaxContexts( kind );
@@ -509,51 +507,31 @@ bool D3D12GraphicsEngine::CreateFsrContext( int kind, INT2 renderSize, INT2 upsc
     const FfxApiDimensions2D maxRender = { static_cast<uint32_t>( renderSize.x ), static_cast<uint32_t>( renderSize.y ) };
     const FfxApiDimensions2D display = { static_cast<uint32_t>( upscaleSize.x ), static_cast<uint32_t>( upscaleSize.y ) };
 
-    // Temporal flags mirror D3D11PFX_FSR3::Init: reversed-Z infinite projection, linear HDR, no pre-exposure.
     switch ( kind ) {
     case Upscaler::UPSCALER_FSR_1: {
-        FfxFsr1ContextDescription desc = {};
-        // EASU + RCAS straight on linear HDR, like D3D11PFX_FSR1. The late order has its own draws and no context.
-        desc.flags = FFX_FSR1_ENABLE_RCAS;
-        // The output target is kSceneColorFormat: tell FFX which of its two possibilities that is.
-        desc.outputFormat = kSceneColorFormat == DXGI_FORMAT_R11G11B10_FLOAT ? FFX_API_SURFACE_FORMAT_R11G11B10_FLOAT
-            : FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT;
-        desc.maxRenderSize = maxRender;
-        desc.displaySize = display;
-        desc.backendInterface = backend;
+        const FfxFsr1ContextDescription desc = FsrDescs::Context1( maxRender, display, kSceneColorFormat == DXGI_FORMAT_R11G11B10_FLOAT, backend );
         auto* context = new FfxFsr1Context{};
         err = g_Ffx.Fsr1Create( context, &desc );
         if ( err == FFX_OK ) m_FsrContext = context; else delete context;
         break;
     }
     case Upscaler::UPSCALER_FSR_2: {
-        FfxFsr2ContextDescription desc = {};
-        desc.flags = FFX_FSR2_ENABLE_HIGH_DYNAMIC_RANGE | FFX_FSR2_ENABLE_AUTO_EXPOSURE
-            | FFX_FSR2_ENABLE_DEPTH_INVERTED | FFX_FSR2_ENABLE_DEPTH_INFINITE | FFX_FSR2_ENABLE_DYNAMIC_RESOLUTION;
+        FfxFsr2ContextDescription desc = FsrDescs::Context2( maxRender, display, backend );
 #ifdef DEBUG_D3D11
         desc.flags |= FFX_FSR2_ENABLE_DEBUG_CHECKING;
         desc.fpMessage = &FsrLog;
 #endif
-        desc.maxRenderSize = maxRender;
-        desc.displaySize = display;
-        desc.backendInterface = backend;
         auto* context = new FfxFsr2Context{};
         err = g_Ffx.Fsr2Create( context, &desc );
         if ( err == FFX_OK ) m_FsrContext = context; else delete context;
         break;
     }
     default: {
-        FfxFsr3UpscalerContextDescription desc = {};
-        desc.flags = FFX_FSR3UPSCALER_ENABLE_HIGH_DYNAMIC_RANGE | FFX_FSR3UPSCALER_ENABLE_AUTO_EXPOSURE
-            | FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED | FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE
-            | FFX_FSR3UPSCALER_ENABLE_DYNAMIC_RESOLUTION;
+        FfxFsr3UpscalerContextDescription desc = FsrDescs::Context3( maxRender, display, backend );
 #ifdef DEBUG_D3D11
         desc.flags |= FFX_FSR3UPSCALER_ENABLE_DEBUG_CHECKING;
         desc.fpMessage = &FsrLog;
 #endif
-        desc.maxRenderSize = maxRender;
-        desc.maxUpscaleSize = display;
-        desc.backendInterface = backend;
         auto* context = new FfxFsr3UpscalerContext{};
         err = g_Ffx.Fsr3Create( context, &desc );
         if ( err == FFX_OK ) m_FsrContext = context; else delete context;
@@ -571,9 +549,16 @@ bool D3D12GraphicsEngine::CreateFsrContext( int kind, INT2 renderSize, INT2 upsc
     m_FsrContextKind = kind;
     m_FsrReset = true;
 
-    if ( kind == Upscaler::UPSCALER_FSR_3 && !CreateFsr3SharedResources() ) {
-        DestroyFsrContext();
-        return false;
+    if ( kind == Upscaler::UPSCALER_FSR_3 ) {
+        FfxFsr3UpscalerSharedResourceDescriptions shared = {};
+        D3D12_RESOURCE_DESC descs[3] = {};
+        const bool ok = g_Ffx.Fsr3GetSharedResourceDescriptions( static_cast<FfxFsr3UpscalerContext*>( m_FsrContext ), &shared ) == FFX_OK;
+        if ( ok ) FsrDescs::SharedDescs( shared, descs );
+        else Logging::Wrn( "ffxFsr3UpscalerGetSharedResourceDescriptions failed; FSR 3 unavailable." );
+        if ( !ok || !CreateFsr3SharedResources( descs ) ) {
+            DestroyFsrContext();
+            return false;
+        }
     }
     return true;
 }
@@ -581,45 +566,21 @@ bool D3D12GraphicsEngine::CreateFsrContext( int kind, INT2 renderSize, INT2 upsc
 
 /** The three resources FSR 3 makes the application own, sized from the context. They rest in
     kFsr3SharedRestState, which is also where FFX leaves them (it reads them last), and we never touch them. */
-bool D3D12GraphicsEngine::CreateFsr3SharedResources() {
+bool D3D12GraphicsEngine::CreateFsr3SharedResources( const D3D12_RESOURCE_DESC* descs ) {
     m_Fsr3SharedReady = false;
-    if ( !m_Rhi || !m_FsrContext ) return false;
-
-    FfxFsr3UpscalerSharedResourceDescriptions shared = {};
-    if ( g_Ffx.Fsr3GetSharedResourceDescriptions( static_cast<FfxFsr3UpscalerContext*>( m_FsrContext ), &shared ) != FFX_OK ) {
-        Logging::Wrn( "ffxFsr3UpscalerGetSharedResourceDescriptions failed; FSR 3 unavailable." );
-        return false;
-    }
-
-    const FfxCreateResourceDescription* descs[3] = {
-        &shared.dilatedDepth, &shared.dilatedMotionVectors, &shared.reconstructedPrevNearestDepth
-    };
+    if ( !m_Rhi ) return false;
 
     for ( UINT i = 0; i < 3; ++i ) {
-        const FfxApiResourceDescription& src = descs[i]->resourceDescription;
-        const DXGI_FORMAT fmt = DxgiFromFfxSurfaceFormat( src.format );
-        if ( fmt == DXGI_FORMAT_UNKNOWN ) {
-            Logging::Wrn( "FSR 3 asked for shared resource {} in unmapped surface format {}; FSR 3 unavailable.",
-                i, static_cast<int>( src.format ) );
+        if ( descs[i].Format == DXGI_FORMAT_UNKNOWN ) {
+            Logging::Wrn( "FSR 3 asked for shared resource {} in an unmapped surface format; FSR 3 unavailable.", i );
             return false;
         }
-
-        D3D12_RESOURCE_DESC dd = {};
-        dd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        dd.Width = src.width;
-        dd.Height = src.height;
-        dd.DepthOrArraySize = 1;
-        dd.MipLevels = std::max<UINT16>( 1, static_cast<UINT16>( src.mipCount ) );
-        dd.Format = fmt;
-        dd.SampleDesc.Count = 1;
-        dd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-        dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        if ( FAILED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &dd, kFsr3SharedRestState, nullptr,
+        if ( FAILED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &descs[i], kFsr3SharedRestState, nullptr,
             m_Fsr3Shared[i].ReleaseAndGetAddressOf() ) ) ) {
-            Logging::Wrn( "Failed to create FSR 3 shared resource {}.", Toolbox::ToMultiByte( kSharedNames[i] ) );
+            Logging::Wrn( "Failed to create FSR 3 shared resource {}.", Toolbox::ToMultiByte( FsrDescs::kSharedNames[i] ) );
             return false;
         }
-        m_Fsr3Shared[i]->SetName( kSharedNames[i] );
+        m_Fsr3Shared[i]->SetName( FsrDescs::kSharedNames[i] );
     }
 
     m_Fsr3SharedReady = true;
@@ -630,6 +591,11 @@ bool D3D12GraphicsEngine::CreateFsr3SharedResources() {
 /** Destroys the context and frees the backend scratch. FFX frees its GPU resources immediately, so the GPU
     must be idle: every caller sits behind WaitForGpuIdle() or is the destructor. */
 void D3D12GraphicsEngine::DestroyFsrContext() {
+    m_RhiFsr.Reset();
+    if ( m_Fsr1HdrEasu ) {
+        m_Fsr1HdrEasu.Reset();
+        m_FsrOutputReady = false;   // FFX needs a UAV
+    }
     if ( m_FsrContext ) {
         switch ( m_FsrContextKind ) {
         case Upscaler::UPSCALER_FSR_1: {
@@ -690,6 +656,7 @@ void D3D12GraphicsEngine::RenderFsrUpscale() {
     m_FsrReactiveWritten = false;
     if ( !m_FrameOpen || !m_CmdList ) return;
     if ( !IsFsrEnabled() || m_Fsr1LateCtx ) return;   // the late order draws from RecordFsr1Late
+    if ( m_Fsr1HdrEasu ) { RenderFsr1Hdr(); return; }
 
     const int kind = m_FsrContextKind;
     const bool temporal = kind != Upscaler::UPSCALER_FSR_1;
@@ -714,9 +681,11 @@ void D3D12GraphicsEngine::RenderFsrUpscale() {
         pre[n++] = { m_FsrReactive.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE };
     }
     m_CmdList->TransitionBarriers( pre, n );
-    TransitionFsrOutput( m_FsrOutputInUavState ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
-        : D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
-    m_FsrOutputInUavState = true;
+    if ( !m_RhiFsr ) {   // the render host does this itself
+        TransitionFsrOutput( m_FsrOutputInUavState ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+            : D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
+        m_FsrOutputInUavState = true;
+    }
 
     // FFX's Vulkan backend reads COMPUTE_READ inputs in SHADER_READ_ONLY_OPTIMAL; our read state is READ_ONLY_OPTIMAL.
     if ( vk ) {
@@ -733,102 +702,83 @@ void D3D12GraphicsEngine::RenderFsrUpscale() {
     }
 
     // --- dispatch --------------------------------------------------------------------------------------
-    const FfxCommandList commandList = vk
-        ? g_Ffx.Vk.GetCommandList( VulkanRhi::BeginNativeCompute( m_CmdList.Get() ) )
-        : g_Ffx.Dx12.GetCommandList( D3D12Rhi::Native( m_CmdList.Get() ) );
-    const FfxApiResource color = AsFfxResource( m_Api, m_SceneColor.Get(), L"FsrInputColor", FFX_API_RESOURCE_STATE_COMPUTE_READ );
-    const FfxApiResource output = AsFfxResource( m_Api, m_FsrOutput.Get(), L"FsrOutput", FFX_API_RESOURCE_STATE_UNORDERED_ACCESS );
-    const FfxApiDimensions2D renderSize = { static_cast<uint32_t>( m_Resolution.x ), static_cast<uint32_t>( m_Resolution.y ) };
-
     const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
     const bool sharpen = settings.SharpenFactor >= 0.001f;
     const float sharpness = std::clamp( settings.SharpenFactor, 0.0f, 1.0f );   // 0 = none, 1 = max
 
-    FfxErrorCode err = FFX_OK;
-    if ( !color.resource || !output.resource ) {
-        err = FFX_ERROR_INVALID_POINTER;   // a Vulkan image handle that doesn't fit FFX's void*
-    } else if ( !temporal ) {
-        FfxFsr1DispatchDescription dd = {};
-        dd.commandList = commandList;
-        dd.color = color;
-        dd.output = output;
-        dd.renderSize = renderSize;
-        dd.enableSharpening = sharpen;
-        dd.sharpness = sharpness;
-        err = g_Ffx.Fsr1Dispatch( static_cast<FfxFsr1Context*>( m_FsrContext ), &dd );
-    } else {
-        const FfxApiResource depth = AsFfxResource( m_Api, m_DepthBuffer.Get(), L"FsrInputDepth", FFX_API_RESOURCE_STATE_COMPUTE_READ );
-        const FfxApiResource velocity = AsFfxResource( m_Api, m_VelocityBuffer.Get(), L"FsrInputVelocity", FFX_API_RESOURCE_STATE_COMPUTE_READ );
-        // Absent mask == all zero, which FFX handles; a failed wrap only loses the mask.
-        const FfxApiResource reactiveMask = reactive
-            ? AsFfxResource( m_Api, m_FsrReactive.Get(), L"FsrInputReactiveMask", FFX_API_RESOURCE_STATE_COMPUTE_READ )
-            : FfxApiResource{};
-        bool inputsValid = depth.resource && velocity.resource;
-        // AdvanceJitter's FSR phase sequence, in pixels; velocity is UV-space (prevUV - currUV).
-        const FfxApiFloatCoords2D jitter = { m_TaaJitterPixels.x, m_TaaJitterPixels.y };
-        const FfxApiFloatCoords2D motionScale = { static_cast<float>( m_Resolution.x ), static_cast<float>( m_Resolution.y ) };
-        // FFX validates frameTimeDelta in ms and rejects tiny values; D3D11 clamps to 1 ms.
-        const float frameTimeDelta = std::max( 1.0f, Engine::GAPI->GetDeltaTime() * 1000.0f );
-        // DEPTH_INVERTED | DEPTH_INFINITE: "near" is at infinity, "far" the real near plane (D3D11Upscaling).
-        float fovA = 90.0f, fovB = 90.0f;
-        zCCamera* cam = zCCamera::GetCamera();
-        if ( cam ) cam->GetFOV( fovA, fovB );
-        // zCCamera::GetFOV returns ( horizontal, vertical ); FFX wants the vertical angle.
-        const float fovY = XMConvertToRadians( fovB );
-        const float cameraFar = std::max( cam ? cam->GetNearPlane() : 0.01f, 0.075f );   // FFX wants >= 0.075
+    // AdvanceJitter's FSR phase sequence, in pixels. FFX validates frameTimeDelta in ms and rejects tiny values; D3D11 clamps to 1 ms.
+    const float frameTimeDelta = std::max( 1.0f, Engine::GAPI->GetDeltaTime() * 1000.0f );
+    float fovA = 90.0f, fovB = 90.0f;
+    zCCamera* cam = zCCamera::GetCamera();
+    if ( cam ) cam->GetFOV( fovA, fovB );
+    // zCCamera::GetFOV returns ( horizontal, vertical ); FFX wants the vertical angle.
+    const float fovY = XMConvertToRadians( fovB );
+    const float cameraFar = std::max( cam ? cam->GetNearPlane() : 0.01f, 0.075f );   // FFX wants >= 0.075
 
-        // Exposure stays null (AUTO_EXPOSURE) and so does transparency-and-composition (nothing writes one).
+    int err = FFX_OK;
+    if ( m_RhiFsr ) {
+        Rhi::FsrDispatch d;
+        d.Color = m_SceneColor.Get();
+        d.Output = m_FsrOutput.Get();
+        if ( temporal ) {
+            d.Depth = m_DepthBuffer.Get();
+            d.Velocity = m_VelocityBuffer.Get();
+            d.Reactive = reactive ? m_FsrReactive.Get() : nullptr;
+        }
+        d.RenderWidth = static_cast<UINT>( m_Resolution.x );
+        d.RenderHeight = static_cast<UINT>( m_Resolution.y );
+        d.UpscaleWidth = static_cast<UINT>( m_BackbufferResolution.x );
+        d.UpscaleHeight = static_cast<UINT>( m_BackbufferResolution.y );
+        d.Sharpen = sharpen;
+        d.Reset = m_FsrReset;
+        d.JitterX = m_TaaJitterPixels.x;
+        d.JitterY = m_TaaJitterPixels.y;
+        d.Sharpness = sharpness;
+        d.FrameTimeDelta = frameTimeDelta;
+        d.CameraFar = cameraFar;
+        d.FovY = fovY;
+        err = m_CmdList.Get()->DispatchFsr( m_RhiFsr.Get(), d );
+    } else {
+        FsrDescs::Frame f;
+        f.CommandList = vk
+            ? g_Ffx.Vk.GetCommandList( VulkanRhi::BeginNativeCompute( m_CmdList.Get() ) )
+            : g_Ffx.Dx12.GetCommandList( D3D12Rhi::Native( m_CmdList.Get() ) );
+        f.Color = AsFfxResource( m_Api, m_SceneColor.Get(), L"FsrInputColor", FFX_API_RESOURCE_STATE_COMPUTE_READ );
+        f.Output = AsFfxResource( m_Api, m_FsrOutput.Get(), L"FsrOutput", FFX_API_RESOURCE_STATE_UNORDERED_ACCESS );
+        bool inputsValid = f.Color.resource && f.Output.resource;   // null: a Vulkan image handle that doesn't fit FFX's void*
+        if ( temporal ) {
+            f.Depth = AsFfxResource( m_Api, m_DepthBuffer.Get(), L"FsrInputDepth", FFX_API_RESOURCE_STATE_COMPUTE_READ );
+            f.Velocity = AsFfxResource( m_Api, m_VelocityBuffer.Get(), L"FsrInputVelocity", FFX_API_RESOURCE_STATE_COMPUTE_READ );
+            inputsValid &= f.Depth.resource && f.Velocity.resource;
+            // Absent mask == all zero, which FFX handles; a failed wrap only loses the mask.
+            if ( reactive ) f.Reactive = AsFfxResource( m_Api, m_FsrReactive.Get(), L"FsrInputReactiveMask", FFX_API_RESOURCE_STATE_COMPUTE_READ );
+        }
+        if ( kind == Upscaler::UPSCALER_FSR_3 ) {
+            for ( UINT i = 0; i < 3; ++i ) {
+                f.Shared[i] = AsFfxResource( m_Api, m_Fsr3Shared[i].Get(), FsrDescs::kSharedNames[i], FFX_API_RESOURCE_STATE_COMPUTE_READ );
+                inputsValid &= f.Shared[i].resource != nullptr;
+            }
+        }
+        f.RenderSize = { static_cast<uint32_t>( m_Resolution.x ), static_cast<uint32_t>( m_Resolution.y ) };
+        f.UpscaleSize = { static_cast<uint32_t>( m_BackbufferResolution.x ), static_cast<uint32_t>( m_BackbufferResolution.y ) };
+        f.Jitter = { m_TaaJitterPixels.x, m_TaaJitterPixels.y };
+        f.Sharpen = sharpen;
+        f.Sharpness = sharpness;
+        f.Reset = m_FsrReset;
+        f.FrameTimeDelta = frameTimeDelta;
+        f.CameraFar = cameraFar;
+        f.FovY = fovY;
         if ( !inputsValid ) {
             err = FFX_ERROR_INVALID_POINTER;
+        } else if ( !temporal ) {
+            const FfxFsr1DispatchDescription dd = FsrDescs::Dispatch1( f );
+            err = g_Ffx.Fsr1Dispatch( static_cast<FfxFsr1Context*>( m_FsrContext ), &dd );
         } else if ( kind == Upscaler::UPSCALER_FSR_2 ) {
-            FfxFsr2DispatchDescription dd = {};
-            dd.commandList = commandList;
-            dd.color = color;
-            dd.depth = depth;
-            dd.motionVectors = velocity;
-            dd.reactive = reactiveMask;
-            dd.output = output;
-            dd.jitterOffset = jitter;
-            dd.motionVectorScale = motionScale;
-            dd.renderSize = renderSize;
-            dd.enableSharpening = sharpen;
-            dd.sharpness = sharpness;
-            dd.frameTimeDelta = frameTimeDelta;
-            dd.preExposure = 1.0f;              // exposure is applied by the tonemap, after the upscale
-            dd.reset = m_FsrReset;
-            dd.cameraNear = FLT_MAX;
-            dd.cameraFar = cameraFar;
-            dd.cameraFovAngleVertical = fovY;
-            dd.viewSpaceToMetersFactor = 0.01f; // ZENGIN world units are centimetres
+            const FfxFsr2DispatchDescription dd = FsrDescs::Dispatch2( f );
             err = g_Ffx.Fsr2Dispatch( static_cast<FfxFsr2Context*>( m_FsrContext ), &dd );
         } else {
-            FfxFsr3UpscalerDispatchDescription dd = {};
-            dd.commandList = commandList;
-            dd.color = color;
-            dd.depth = depth;
-            dd.motionVectors = velocity;
-            dd.reactive = reactiveMask;
-            dd.output = output;
-            FfxApiResource* sharedSlots[3] = { &dd.dilatedDepth, &dd.dilatedMotionVectors, &dd.reconstructedPrevNearestDepth };
-            for ( UINT i = 0; i < 3; ++i ) {
-                *sharedSlots[i] = AsFfxResource( m_Api, m_Fsr3Shared[i].Get(), kSharedNames[i], FFX_API_RESOURCE_STATE_COMPUTE_READ );
-                inputsValid &= sharedSlots[i]->resource != nullptr;
-            }
-            dd.renderSize = renderSize;
-            dd.upscaleSize = { static_cast<uint32_t>( m_BackbufferResolution.x ), static_cast<uint32_t>( m_BackbufferResolution.y ) };
-            dd.jitterOffset = jitter;
-            dd.motionVectorScale = motionScale;
-            dd.enableSharpening = sharpen;
-            dd.sharpness = sharpness;
-            dd.frameTimeDelta = frameTimeDelta;
-            dd.preExposure = 1.0f;
-            dd.reset = m_FsrReset;
-            dd.viewSpaceToMetersFactor = 0.01f;
-            dd.cameraFovAngleVertical = fovY;
-            dd.cameraNear = FLT_MAX;
-            dd.cameraFar = cameraFar;
-            err = inputsValid ? g_Ffx.Fsr3Dispatch( static_cast<FfxFsr3UpscalerContext*>( m_FsrContext ), &dd )
-                              : FFX_ERROR_INVALID_POINTER;
+            const FfxFsr3UpscalerDispatchDescription dd = FsrDescs::Dispatch3( f );
+            err = g_Ffx.Fsr3Dispatch( static_cast<FfxFsr3UpscalerContext*>( m_FsrContext ), &dd );
         }
     }
 
@@ -854,7 +804,7 @@ void D3D12GraphicsEngine::RenderFsrUpscale() {
         post[n++] = { m_FsrReactive.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET };
     }
     m_CmdList->TransitionBarriers( post, n );
-    TransitionFsrOutput( D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+    if ( !m_RhiFsr ) TransitionFsrOutput( D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
     if ( temporal ) m_VelocityInPixelState = true;
     m_FsrOutputInUavState = false;
 
@@ -1091,6 +1041,70 @@ void D3D12GraphicsEngine::RecordFsr1Late( D3D12RenderGraph& graph ) {
             m_CmdList->TransitionBarrier( t.In[in].Get(), kLdrRead, D3D12_RESOURCE_STATE_RENDER_TARGET );
             };
         } );
+}
+
+
+/** FSR 1 on the linear HDR scene as draws, like the FFX library's dispatch: render host only, which has no FFX library for it. */
+bool D3D12GraphicsEngine::CreateFsr1Hdr() {
+    if ( !m_Pipelines.Fsr1.EasuHdrPSO || !m_Pipelines.Fsr1.RcasHdrPSO || !m_RtvHeap ) return false;
+    ReleaseFsr1Late();   // its RTV and SRV slots are reused
+    if ( !CreateFsrOutput( m_BackbufferResolution, true ) ) return false;
+    m_FsrOutputReady = false;
+    const D3D12_RESOURCE_DESC dd = m_FsrOutput->GetDesc();
+    if ( m_Fsr1LateSrvSlot[0] == UINT_MAX ) m_Fsr1LateSrvSlot[0] = AllocateSrvSlot();
+    if ( m_Fsr1LateSrvSlot[0] == UINT_MAX
+        || FAILED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &dd, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+            m_Fsr1HdrEasu.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) ) {
+        Logging::Wrn( "D3D12: failed to create the FSR 1 HDR target." );
+        return false;
+    }
+    m_Fsr1HdrEasu->SetName( L"Fsr1HdrEasu" );
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+    srv.Format = kSceneColorFormat;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MipLevels = 1;
+    m_Rhi->CreateShaderResourceView( m_Fsr1HdrEasu.Get(), &srv, GetSrvCpuHandle( m_Fsr1LateSrvSlot[0] ) );
+    for ( UINT i = 0; i < 2; ++i ) {   // kBackBufferMax+9 / +10, free without the late order
+        m_Fsr1HdrRtv[i] = m_RtvHeap->GetCPUDescriptorHandleForHeapStart();
+        m_Fsr1HdrRtv[i].ptr += static_cast<SIZE_T>( kBackBufferMax + 9 + i ) * m_RtvDescriptorSize;
+        m_Rhi->CreateRenderTargetView( i == 0 ? m_Fsr1HdrEasu.Get() : m_FsrOutput.Get(), nullptr, m_Fsr1HdrRtv[i] );
+    }
+    m_CmdList.InvalidateRenderTargets();   // RTV descriptors rewritten in place
+    m_FsrContextKind = Upscaler::UPSCALER_FSR_1;
+    m_FsrOutputReady = true;
+    return true;
+}
+
+void D3D12GraphicsEngine::RenderFsr1Hdr() {
+    constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    DX_ZONE( m_CmdList.Get(), "FSR upscale" );
+    TracyD3D12ZoneCGX( m_CmdList.Get(), "FSR upscale" );
+    const float sharpness = std::clamp( Engine::GAPI->GetRendererState().RendererSettings.SharpenFactor, 0.0f, 1.0f );
+    const bool sharpen = sharpness >= 0.001f;
+
+    auto draw = [&]( UINT target, Rhi::Resource* resource, Rhi::PipelineState* pso, const Fsr1Consts& consts ) {
+        m_CmdList->TransitionBarrier( resource, kRead, D3D12_RESOURCE_STATE_RENDER_TARGET );
+        m_CmdList->DiscardResource( resource );
+        DrawFsr1Pass( m_CmdList, m_Pipelines.Fsr1, pso, consts, m_Fsr1HdrRtv[target], m_BackbufferResolution );
+        m_CmdList->OMSetRenderTargets( 0, nullptr, FALSE, nullptr );
+        m_CmdList->TransitionBarrier( resource, D3D12_RESOURCE_STATE_RENDER_TARGET, kRead );
+    };
+    TransitionFinalScene( m_CmdList, kRead );
+    Fsr1Consts easu;
+    const AF1 inW = static_cast<AF1>( m_Resolution.x ), inH = static_cast<AF1>( m_Resolution.y );
+    FsrEasuCon( easu.Const[0], easu.Const[1], easu.Const[2], easu.Const[3], inW, inH, inW, inH,
+        static_cast<AF1>( m_BackbufferResolution.x ), static_cast<AF1>( m_BackbufferResolution.y ) );
+    easu.SrcIndex = FinalSceneSrvSlot();
+    draw( sharpen ? 0 : 1, sharpen ? m_Fsr1HdrEasu.Get() : m_FsrOutput.Get(), m_Pipelines.Fsr1.EasuHdrPSO.Get(), easu );
+    if ( sharpen ) {
+        Fsr1Consts rcas;
+        FsrRcasCon( rcas.Const[0], 2.0f - 2.0f * sharpness );   // see RenderFsr1Rcas
+        rcas.SrcIndex = m_Fsr1LateSrvSlot[0];
+        draw( 1, m_FsrOutput.Get(), m_Pipelines.Fsr1.RcasHdrPSO.Get(), rcas );
+    }
+    m_FsrReset = false;
+    m_FsrRanThisFrame = true;
 }
 
 

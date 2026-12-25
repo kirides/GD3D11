@@ -3817,7 +3817,7 @@ bool D3D12PipelineState::CreateFsr1() {
         { Fsr1.RcasPsBlob.Get(), "Fsr1.hlsl:PSRcas",       D3D12_SHADER_VISIBILITY_PIXEL  },
     } );
 
-    auto makePso = [&]( ID3DBlob* ps, Rhi::PipelineState** out, const char* name ) -> bool {
+    auto makePso = [&]( ID3DBlob* ps, DXGI_FORMAT format, Rhi::PipelineState** out, const char* name ) -> bool {
         Rhi::GraphicsPipelineStateDesc pso = {};
         pso.pRootSignature = Fsr1.RootSig.Get();
         pso.VS = { Fsr1.VsBlob->GetBufferPointer(), Fsr1.VsBlob->GetBufferSize() };
@@ -3825,7 +3825,7 @@ bool D3D12PipelineState::CreateFsr1() {
         pso.InputLayout = { nullptr, 0 };
         pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
         pso.NumRenderTargets = 1;
-        pso.RTVFormats[0] = DisplayFormat;
+        pso.RTVFormats[0] = format;
         pso.DSVFormat = DXGI_FORMAT_UNKNOWN;
         pso.SampleDesc.Count = 1;
         pso.SampleMask = UINT_MAX;
@@ -3841,8 +3841,13 @@ bool D3D12PipelineState::CreateFsr1() {
         }
         return true;
         };
-    return makePso( Fsr1.EasuPsBlob.Get(), Fsr1.EasuPSO.ReleaseAndGetAddressOf(), "EASU" )
-        && makePso( Fsr1.RcasPsBlob.Get(), Fsr1.RcasPSO.ReleaseAndGetAddressOf(), "RCAS" );
+    // The render host has no FFX library for FSR 1, so its HDR order draws too.
+    if ( !device->GetCaps().NativeAccess
+        && ( !makePso( Fsr1.EasuPsBlob.Get(), kSceneColorFormat, Fsr1.EasuHdrPSO.ReleaseAndGetAddressOf(), "EASU HDR" )
+            || !makePso( Fsr1.RcasPsBlob.Get(), kSceneColorFormat, Fsr1.RcasHdrPSO.ReleaseAndGetAddressOf(), "RCAS HDR" ) ) )
+        return false;
+    return makePso( Fsr1.EasuPsBlob.Get(), DisplayFormat, Fsr1.EasuPSO.ReleaseAndGetAddressOf(), "EASU" )
+        && makePso( Fsr1.RcasPsBlob.Get(), DisplayFormat, Fsr1.RcasPSO.ReleaseAndGetAddressOf(), "RCAS" );
 }
 
 bool D3D12PipelineState::CreateGammaCorrect() {

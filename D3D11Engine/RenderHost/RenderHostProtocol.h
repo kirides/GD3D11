@@ -83,7 +83,7 @@ namespace RenderHostWire {
         GraphicsCbv, ComputeCbv, GraphicsSrv, ComputeSrv, ComputeUav, Transitions, UavBarriers, Aliasing,
         BeginTransitions, FinishTransitions, Draw, DrawIndexed, Dispatch, ExecuteIndirect, ClearRtv, ClearDsv,
         ClearBoundRtvs, ClearBoundDsv, Discard, CopyResource, CopyBuffer, CopyTexture, BeginEvent, EndEvent,
-        Timestamp, ResolveTimestamps, BuildAs, CopyAs, AsBarrier,
+        Timestamp, ResolveTimestamps, BuildAs, CopyAs, AsBarrier, Fsr,
     };
     struct CmdHeader {
         Cmd      Id;
@@ -96,6 +96,12 @@ namespace RenderHostWire {
     struct WireAsInputs { uint32_t Type, Flags, NumDescs, Pad; uint64_t InstanceDescs; };
     struct CmdBuildAs { CmdHeader H; WireAsInputs Inputs; uint64_t Dest, Source, Scratch; };   // A = number of postbuild requests
     struct CmdCopyAs { CmdHeader H; uint64_t Dest, Source; };   // A = mode
+    struct CmdFsr {   // A = context
+        CmdHeader H;
+        uint32_t Color, Depth, Velocity, Reactive, Output, Pad;
+        uint32_t RenderWidth, RenderHeight, UpscaleWidth, UpscaleHeight, Sharpen, Reset;
+        float JitterX, JitterY, Sharpness, FrameTimeDelta, CameraFar, FovY;
+    };
     struct CmdAddress { CmdHeader H; uint64_t Address; };
     struct CmdRenderTargets { CmdHeader H; uint32_t Dsv, Rtvs[9]; };   // A = count; view ids, 0 = none
     struct WireTransition { uint32_t Resource, Before, After, Subresource, SyncBefore, SyncAfter; };
@@ -114,7 +120,7 @@ namespace RenderHostWire {
         CreateRootSignature, CreateGraphicsPipeline, CreateComputePipeline, CreateCommandSignature, CreateAllocator, CreateFence,
         SampleCounts, HdrOutput, CreateTimestampHeap, CreateReservedResource, ResourceTiling, PrebuildInfo,
         // Ordered with the stream (sent as Op::Call):
-        CreateCommandList, CreateSwapchain, SwapchainBuffer, SwapchainResize, SwapchainLatency, SwapchainHdr, SwapchainOutputHdr, Drain,
+        CreateCommandList, CreateSwapchain, SwapchainBuffer, SwapchainResize, SwapchainLatency, SwapchainHdr, SwapchainOutputHdr, Drain, CreateFsr,
     };
 
     struct CallResource {
@@ -173,6 +179,7 @@ namespace RenderHostWire {
         D3D12_TILE_SHAPE Shape;
         D3D12_SUBRESOURCE_TILING Tilings[kMaxTilings];
     };
+    struct CallFsr { uint32_t Id, Version, RenderWidth, RenderHeight, UpscaleWidth, UpscaleHeight; };
     struct CallSampleCounts { uint32_t Format, DepthStencil, Mask; };
     struct CallHdr { uint32_t Swapchain, Ok; float MaxNits, MinNits, MaxFullFrameNits; uint32_t HasMetadata; DXGI_HDR_METADATA_HDR10 Metadata; };
     struct CallSwapchain {
@@ -203,7 +210,7 @@ namespace RenderHostWire {
         uint32_t Magic, Version, Bytes;
         std::atomic<uint32_t> State;
         uint32_t RingEvent;                // handle in the game: wakes the replay thread
-        uint32_t Pad;
+        std::atomic<int32_t> FsrResult;    // FFX error of the last dispatch
         Rhi::Caps Caps;
         char Description[128];
         std::atomic<int32_t> RemovedReason, PresentResult;

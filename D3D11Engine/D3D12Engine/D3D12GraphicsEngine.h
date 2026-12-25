@@ -2163,6 +2163,13 @@ private:
     // m_FsrOutput is display-res kSceneColorFormat, sampled by the tonemap in place of m_SceneColor.
     void* m_FsrContext = nullptr;      // FfxFsr1Context / FfxFsr2Context / FfxFsr3UpscalerContext per m_FsrContextKind
     int   m_FsrContextKind = 0;        // GothicRendererSettings::E_Upscaler; UPSCALER_DEFAULT = no context
+    Microsoft::WRL::ComPtr<Rhi::FsrContext> m_RhiFsr;   // instead of m_FsrContext when the device is in the render host
+    // Render host, FSR 1 on the HDR scene (HDR output): EASU and RCAS draws, this between them. Exists = FSR 1 is set up that way.
+    Microsoft::WRL::ComPtr<Rhi::Resource>   m_Fsr1HdrEasu;
+    D3D12_CPU_DESCRIPTOR_HANDLE m_Fsr1HdrRtv[2] = {};   // m_Fsr1HdrEasu, m_FsrOutput; RTV slots shared with the late order
+    bool HasFsrContext() const { return m_FsrContext || m_RhiFsr || m_Fsr1HdrEasu; }
+    bool CreateFsr1Hdr();
+    void RenderFsr1Hdr();
     void* m_FsrScratch = nullptr;      // backend scratch; must outlive the context
     Microsoft::WRL::ComPtr<Rhi::Resource>      m_FsrOutput;
     UINT m_FsrOutputSrvSlot = UINT_MAX;
@@ -2198,9 +2205,9 @@ private:
     int  WantedFsrKind() const;                                   // E_Upscaler the settings ask for; DEFAULT = none
     void ApplyPendingUpscalerChange();                            // OnBeginFrame: idles + drops a context of another kind
     void EnsureFsrReady();                                        // lazy build, from AdvanceJitter
-    bool CreateFsrOutput( INT2 size );                            // display-res HDR UAV target + its SRV
+    bool CreateFsrOutput( INT2 size, bool drawn = false );                            // display-res HDR UAV target + its SRV
     bool CreateFsrContext( int kind, INT2 renderSize, INT2 upscaleSize ); // FFX interface + context (+ FSR 3 shared)
-    bool CreateFsr3SharedResources();                             // the three application-owned FSR 3 resources
+    bool CreateFsr3SharedResources( const D3D12_RESOURCE_DESC* descs );                           // the three application-owned FSR 3 resources
     bool CreateFsrReactiveMask( INT2 size );                      // render-res R8 RTV the rain draw writes
     bool BindFsrReactiveTarget();                                 // clears + binds scene colour and mask for the rain draw
     void DestroyFsrContext();                                     // requires an idle GPU (FFX frees immediately)

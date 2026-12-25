@@ -62,6 +62,16 @@ namespace Rhi {
     class CommandSignature : public Object {};
     /** GPU timestamps (Device::CreateTimestampHeap). */
     class QueryHeap : public Object {};
+    /** An FFX upscaler that lives with the device (Device::CreateFsrContext, the 64-bit render host). */
+    class FsrContext : public Object {};
+    struct FsrContextDesc { UINT Version = 0; UINT RenderWidth = 0, RenderHeight = 0, UpscaleWidth = 0, UpscaleHeight = 0; };   // Version 2 or 3
+    /** Inputs in NON_PIXEL_SHADER_RESOURCE, Output in PIXEL_SHADER_RESOURCE before and after. Unused ones stay null. */
+    struct FsrDispatch {
+        Resource *Color = nullptr, *Depth = nullptr, *Velocity = nullptr, *Reactive = nullptr, *Output = nullptr;
+        UINT RenderWidth = 0, RenderHeight = 0, UpscaleWidth = 0, UpscaleHeight = 0;
+        UINT Sharpen = 0, Reset = 0;
+        float JitterX = 0, JitterY = 0, Sharpness = 0, FrameTimeDelta = 0, CameraFar = 0, FovY = 0;
+    };
     /** Placement heap for aliased transient textures. */
     class Heap : public Object {};
 
@@ -232,6 +242,9 @@ namespace Rhi {
         /** Debug marker scopes (PIX / debug-utils labels). */
         virtual void BeginEvent( const wchar_t* wide, UINT wideLength, const char* narrow ) = 0;
         virtual void EndEvent() = 0;
+
+        /** Returns the FFX error code of the last dispatch that ran. Rebind heaps, root signatures and pipelines afterwards. */
+        virtual int32_t DispatchFsr( FsrContext* /*context*/, const FsrDispatch& /*dispatch*/ ) { return E_NOTIMPL; }
 
         // --- GPU timestamps (direct lists); the heap comes from Device::CreateTimestampHeap ---
         virtual bool IsDirect() const { return true; }
@@ -432,6 +445,8 @@ namespace Rhi {
         virtual HRESULT CreateCommandList( D3D12_COMMAND_LIST_TYPE type, CommandAllocator* allocator, PipelineState* initialState,
             CommandList** outList ) = 0;
         virtual HRESULT CreateFence( UINT64 initialValue, Fence** outFence ) = 0;
+        /** FSR `desc.Version` 1-3 next to the device; `shared` receives the textures FSR 3 wants from the caller. */
+        virtual HRESULT CreateFsrContext( const FsrContextDesc& /*desc*/, FsrContext** /*outContext*/ ) { return E_NOTIMPL; }
         /** `count` timestamps for the direct queue, and its ticks per second. */
         virtual HRESULT CreateTimestampHeap( UINT /*count*/, QueryHeap** /*outHeap*/, UINT64* /*frequency*/ ) { return E_NOTIMPL; }
         virtual HRESULT CreateSwapchain( const SwapchainDesc& desc, Swapchain** outSwapchain ) = 0;
