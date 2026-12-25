@@ -48,21 +48,24 @@ namespace LoadProfiler {
             return a < it->End ? &*it : nullptr;
         }
 
-        // True when the bytes before a are a call instruction (E8 rel32, FF /2 forms).
+        // True when a call instruction ends at p (E8 rel32, FF /2 forms). The bytes may be unreadable.
+        __declspec(noinline) bool HasCallBytesBefore( const uint8_t* p ) {
+            if ( p[-5] == 0xE8 ) return true;
+            if ( p[-6] == 0xFF && ( ( p[-5] >> 3 ) & 7 ) == 2 ) return true;   // FF 15 / FF 9x disp32
+            if ( p[-3] == 0xFF && ( ( p[-2] >> 3 ) & 7 ) == 2 && ( p[-2] >> 6 ) == 1 ) return true;   // disp8
+            if ( p[-2] == 0xFF && ( ( p[-1] >> 3 ) & 7 ) == 2 && ( ( p[-1] >> 6 ) == 3 || ( p[-1] >> 6 ) == 0 ) ) return true;
+            if ( p[-7] == 0xFF && ( ( p[-6] >> 3 ) & 7 ) == 2 && ( p[-6] >> 6 ) == 2 ) return true;   // disp32 + SIB
+            return p[-4] == 0xFF && ( ( p[-3] >> 3 ) & 7 ) == 2 && ( p[-3] >> 6 ) == 1;   // disp8 + SIB
+        }
+
+        // The bytes are read in a function of their own because Clang's __try only catches faults in called functions.
         bool IsCallPreceded( uintptr_t a, const Module& m ) {
             if ( a < m.Base + 8 ) return false;
             __try {
-                const uint8_t* p = reinterpret_cast<const uint8_t*>( a );
-                if ( p[-5] == 0xE8 ) return true;
-                if ( p[-6] == 0xFF && ( ( p[-5] >> 3 ) & 7 ) == 2 ) return true;   // FF 15 / FF 9x disp32
-                if ( p[-3] == 0xFF && ( ( p[-2] >> 3 ) & 7 ) == 2 && ( p[-2] >> 6 ) == 1 ) return true;   // disp8
-                if ( p[-2] == 0xFF && ( ( p[-1] >> 3 ) & 7 ) == 2 && ( ( p[-1] >> 6 ) == 3 || ( p[-1] >> 6 ) == 0 ) ) return true;
-                if ( p[-7] == 0xFF && ( ( p[-6] >> 3 ) & 7 ) == 2 && ( p[-6] >> 6 ) == 2 ) return true;   // disp32 + SIB
-                if ( p[-4] == 0xFF && ( ( p[-3] >> 3 ) & 7 ) == 2 && ( p[-3] >> 6 ) == 1 ) return true;   // disp8 + SIB
+                return HasCallBytesBefore( reinterpret_cast<const uint8_t*>( a ) );
             } __except ( EXCEPTION_EXECUTE_HANDLER ) {
                 return false;
             }
-            return false;
         }
 
         void SnapshotModules() {
