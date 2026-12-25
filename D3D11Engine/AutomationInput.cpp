@@ -13,6 +13,7 @@
 #include "D3D12Engine/D3D12ShaderBackend.h"
 #include "D3D12Engine/UploadPeaks.h"
 #include "D3D12Engine/GpuMemoryReport.h"
+#include "RenderHost/RenderHostClient.h"
 #include "vendor/renderdoc_app.h"
 #include "ImGuiSettingsWindow.h"
 #include "ImGuiShim.h"
@@ -232,7 +233,10 @@ namespace AutomationInput {
 
         /** The steps only this renderer has; an empty answer = not ours, GothicAutomation.dll handles it. */
         std::string Execute( const std::string& cmd, const std::string& arg ) {
-            if ( cmd == "gpumem" ) return GpuMemoryReport::Write( ( g_Dir + "auto_gpumem.txt" ).c_str() );
+            if ( cmd == "gpumem" ) {
+                const std::string path = g_Dir + "auto_gpumem.txt";
+                return RenderHostClient::Requested() ? RenderHostClient::MemoryReport( path.c_str() ) : GpuMemoryReport::Write( path.c_str() );
+            }
             if ( cmd == "uploadpeaks" ) return "OK " + UploadPeaks::TakeReport();
             if ( cmd == "rdoccapture" ) {
                 if ( !g_RenderDoc ) return "ERR RenderDoc not loaded (-RENDERDOCLOAD)";

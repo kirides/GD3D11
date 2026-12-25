@@ -13,6 +13,8 @@ namespace RenderHostClient {
     Microsoft::WRL::ComPtr<Rhi::Device> CreateDevice();
     /** Ends the game with a message: there is no other renderer to fall back to. */
     [[noreturn]] void Fatal( const char* what );
+    /** GpuMemoryReport::Write in the host, which owns the memory. */
+    std::string MemoryReport( const char* path );
     /** The DirectStorageQueue of the host; any thread, one at a time. */
     bool StorageInit();
     HRESULT StorageLoad( const wchar_t* path, Rhi::Resource* texture, const DirectStorageQueue::Request* requests, uint32_t count, uint64_t value );
