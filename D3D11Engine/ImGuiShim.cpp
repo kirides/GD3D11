@@ -1817,6 +1817,7 @@ void RenderAdvancedColumn1( GothicRendererSettings& settings, GothicAPI* gapi ) 
         ImGui::DragFloat( "Kr", &atmosphereSettings.Kr, 0.0001f, 0.01f );
         ImGui::InputInt( "Samples", &atmosphereSettings.Samples );
         ImGui::DragFloat3( "WaveLengths", &atmosphereSettings.WaveLengths.x, 0.01f );
+        ImGui::SetItemTooltip( "Tint of the sky. Not saved: every world's sky sets its own." );
         ImGui::DragFloat( "SphereOffset.y", &atmosphereSettings.SphereOffsetY, 1.0f, 0.0f, 0.0f, "%.0f" );
         ImGui::Checkbox( "ReplaceSunDirection", &settings.ReplaceSunDirection );
         ImGui::SetItemTooltip( "Outer Radius of the fake-planet" );

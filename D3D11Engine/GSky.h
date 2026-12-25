@@ -148,6 +148,9 @@ public:
     /** returns atmosphere settings */
     AtmosphereSettings& GetAtmoshpereSettings() { return Atmosphere; }
 
+    /** Defaults of the sky values kept in the ini. WaveLengths comes from the sky texture, LightDirection from the sun. */
+    void ResetSavedSettings();
+
     /** Returns the current sky-light color */
     float4 GetSkylightColor();
 
