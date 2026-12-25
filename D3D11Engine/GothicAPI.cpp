@@ -8028,7 +8028,12 @@ void GothicAPI::AddThunderPolyStrip( zCPolyStrip* polyStrip ) {
 
 /** Returns wether the camera is underwater or not */
 bool GothicAPI::IsUnderWater() {
-    zCSkyController_Outdoor* skyController = GetSceneSkyController();
+    zCWorld* world = GetSceneWorld();
+    if ( !world ) return false;
+
+    // The camera sets the flag on the sky controller ZenGin picks by BSP mode
+    zCSkyController* skyController = world->GetBspTree()->GetBspTreeMode() == zBSP_MODE_INDOOR
+        ? world->GetSkyControllerIndoor() : world->GetSkyControllerOutdoor();
     return skyController && skyController->GetUnderwaterFX() != 0;
 }
 

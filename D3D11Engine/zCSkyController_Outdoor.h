@@ -88,7 +88,12 @@ public:
         zCSkyControllerRenderSkyPost fn = reinterpret_cast<zCSkyControllerRenderSkyPost>(vtbl[GothicMemoryLocations::zCSkyController::VTBL_RenderSkyPost]);
         fn( this, 1 );
     }
-    
+
+    int GetUnderwaterFX() {
+        return reinterpret_cast<int( __fastcall* )( zCSkyController* )>
+            ( GothicMemoryLocations::zCSkyController_Outdoor::GetUnderwaterFX )( this );
+    }
+
 #if defined(BUILD_GOTHIC_1_08k) || defined(BUILD_GOTHIC_2_6_fix)
 #define OPT_MANAGE_SKY_EFFECTS_SUPPORTED
 
@@ -327,11 +332,6 @@ public:
     /** Returns the master-time wrapped between 0 and 1 */
     float GetMasterTime() {
         return *reinterpret_cast<float*>(THISPTR_OFFSET( GothicMemoryLocations::zCSkyController_Outdoor::Offset_MasterTime ));
-    }
-
-    int GetUnderwaterFX() {
-        return reinterpret_cast<int( __fastcall* )( zCSkyController_Outdoor* )>
-            ( GothicMemoryLocations::zCSkyController_Outdoor::GetUnderwaterFX )( this );
     }
 
     static zColor ChangeSaturation( zColor color, float sat )
