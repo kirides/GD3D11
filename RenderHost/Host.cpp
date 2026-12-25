@@ -2,6 +2,7 @@
 // Started by D3D11Engine/RenderHost/RenderHostClient.cpp as "GD3D11RenderHost64.exe <section> <game process> <game command line>".
 #include "../D3D11Engine/pch.h"
 #include "../D3D11Engine/D3D12Engine/D3D12Rhi.h"
+#include "../D3D11Engine/D3D12Engine/GpuMemoryReport.h"
 #include "../D3D11Engine/RHI/ShaderNames.h"
 #include "../D3D11Engine/RenderHost/RenderHostProtocol.h"
 #include "Fsr.h"
@@ -681,6 +682,11 @@ namespace {
             const std::vector<uint8_t> geometries = ReadGame( c.Geometries );
             if ( geometries.size() != c.Geometries.Bytes ) return E_FAIL;
             g_Device->GetRaytracingAccelerationStructurePrebuildInfo( AsInputs( c.Inputs, reinterpret_cast<const D3D12_RAYTRACING_GEOMETRY_DESC*>( geometries.data() ) ), c.Info );
+            return S_OK;
+        }
+        case CallKind::MemoryReport: {
+            CallMemoryReport& c = *static_cast<CallMemoryReport*>( payload );
+            strncpy_s( c.Result, GpuMemoryReport::Write( c.Path ).c_str(), _TRUNCATE );
             return S_OK;
         }
         case CallKind::StorageInit: {

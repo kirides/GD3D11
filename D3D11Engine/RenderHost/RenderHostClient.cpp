@@ -479,7 +479,7 @@ namespace {
     /** Records into its own buffer and passes it on in pieces, so the host replays while the game still records. */
     class RemoteCommandList final : public Remote<Rhi::CommandList> {
     public:
-        RemoteCommandList( uint32_t id, bool direct ) : Remote( id ), m_Direct( direct ), m_Data( new uint64_t[kChunk / 8] ), m_Markers( GpuDebug::D3D12Gbv() || GpuDebug::CommandLineHas( "-RENDERHOSTMARKERS" ) ) {}
+        RemoteCommandList( uint32_t id, bool direct ) : Remote( id ), m_Direct( direct ), m_Data( new uint64_t[kChunk / 8] ), m_Markers( !GpuDebug::CommandLineHas( "-RENDERHOSTNOMARKERS" ) ) {}
 
         HRESULT Close() override {
             FlushCommands();
@@ -1352,6 +1352,11 @@ namespace RenderHostClient {
         g_C->Fatal( what );
     }
 
+    std::string MemoryReport( const char* path ) {
+        Connection::Call<CallMemoryReport> call( *g_C, CallKind::MemoryReport );
+        GetFullPathNameA( path, _countof( call->Path ), call->Path, nullptr );
+        return SUCCEEDED( call.Run() ) ? std::string( call->Result ) : std::string( "ERR no report from the render host" );
+    }
     bool StorageInit() { return SUCCEEDED( Connection::Call<uint32_t>( *g_C, CallKind::StorageInit ).Run() ); }
     HRESULT StorageLoad( const wchar_t* path, Rhi::Resource* texture, const DirectStorageQueue::Request* requests, uint32_t count, uint64_t value ) {
         Connection::Call<CallStorageLoad> call( *g_C, CallKind::StorageLoad );
@@ -1393,7 +1398,7 @@ namespace RenderHostClient {
         s_lastQpc = now;
         if ( calls > 200 ) {
             static constexpr const char* kNames[] = { "resource", "shared buffer", "heap", "placed target", "allocation info", "footprints", "descriptor heap", "root signature",
-                "graphics pipeline", "compute pipeline", "command signature", "allocator", "fence", "sample counts", "hdr output", "timestamps", "reserved texture", "tiling", "prebuild info", "storage init", "storage load", "storage submit", "storage poll",
+                "graphics pipeline", "compute pipeline", "command signature", "allocator", "fence", "sample counts", "hdr output", "timestamps", "reserved texture", "tiling", "prebuild info", "storage init", "storage load", "storage submit", "storage poll", "memory report",
                 "command list", "swapchain" };
             line += " | calls so far:";
             for ( size_t i = 0; i < _countof( kNames ); ++i )
