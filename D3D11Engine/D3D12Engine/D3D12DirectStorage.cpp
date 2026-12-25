@@ -1,5 +1,8 @@
 #include "../pch.h"
 #include "D3D12DirectStorage.h"
+#include "DirectStorageQueue.h"
+#include "D3D12GraphicsEngine.h"
+#include "../RenderHost/RenderHostClient.h"
 #include "D3D12Texture.h"
 #include "D3D12Rhi.h"
 #include "../Engine.h"
@@ -20,28 +23,45 @@ using Microsoft::WRL::ComPtr;
 
 namespace D3D12DirectStorage {
     namespace {
-        constexpr uint32_t kMaxInFlight = 256;           // textures enqueued and not finished (one status slot each)
+        constexpr uint32_t kMaxInFlight = DirectStorageQueue::kMaxInFlight;
         constexpr uint64_t kMaxInFlightBytes = 96ull << 20;   // their compressed bytes; workers wait above either
         constexpr uint32_t kBatchTextures = 32;          // Submit at once at this many queued textures...
         constexpr uint64_t kBatchBytes = 16ull << 20;    // ...or bytes; else the completion thread submits within 2 ms
-        constexpr uint32_t kStagingBytes = 8u << 20;     // frames are <= 256 KiB; keep the mapped VA small
         constexpr uint32_t kMaxFailures = 4;             // then DirectStorage is switched off for the session
         constexpr auto kTimeout = std::chrono::seconds( 10 );
 
-        ComPtr<ID3D12Device> g_Device;
-        ComPtr<IDStorageFactory1> g_Factory;
-        ComPtr<IDStorageQueue2> g_Queue;
-        ComPtr<IDStorageStatusArray> g_Status;
-        ComPtr<ID3D12Fence> g_Fence;
-        HANDLE g_FenceEvent = nullptr;
+        ComPtr<Rhi::Device> g_Rhi;
+        ComPtr<ID3D12Device> g_Device;   // null in the render host's client
 
-        /** One texture whose requests are enqueued: done when the fence reaches Value. Holds the file and the
-            resource, so neither goes while DirectStorage still reads or writes them. */
+        std::wstring DllDir() {
+            wchar_t exe[MAX_PATH] = {};
+            GetModuleFileNameW( nullptr, exe, MAX_PATH );
+            return std::filesystem::path( exe ).parent_path().wstring() + L"\\GD3D11\\DirectStorage\\";
+        }
+
+        /** The queue: in this process, or in the 64-bit render host. */
+        std::unique_ptr<DirectStorageQueue> g_Local;
+        bool QueueInit() {
+            if ( RenderHostClient::Requested() ) return RenderHostClient::StorageInit();
+            g_Local = std::make_unique<DirectStorageQueue>();
+            if ( g_Local->Init( g_Device.Get(), DllDir() ) ) return true;
+            g_Local.reset();
+            return false;
+        }
+        HRESULT QueueLoad( const wchar_t* path, Rhi::Resource* texture, const std::vector<DirectStorageQueue::Request>& requests, uint64_t value ) {
+            const uint32_t n = static_cast<uint32_t>( requests.size() );
+            return g_Local ? g_Local->Load( path, D3D12Rhi::Native( texture ), requests.data(), n, value )
+                           : RenderHostClient::StorageLoad( path, texture, requests.data(), n, value );
+        }
+        void QueueSubmit() { if ( g_Local ) g_Local->Submit(); else RenderHostClient::StorageSubmit(); }
+        void QueuePoll( uint64_t oldest, DirectStorageQueue::Status& s ) { if ( g_Local ) g_Local->Poll( oldest, s ); else RenderHostClient::StoragePoll( oldest, s ); }
+
+        /** One texture whose requests are enqueued: done when the queue has completed Value. Holds the resource, so
+            it doesn't go while DirectStorage still writes it. */
         struct Pending {
             uint64_t Value;
             uint64_t Bytes;
-            ComPtr<IDStorageFile> File;
-            ComPtr<ID3D12Resource> Resource;
+            ComPtr<Rhi::Resource> Resource;
             std::shared_ptr<std::atomic<uint8_t>> State;
             std::string Name;
             std::chrono::steady_clock::time_point Enqueued;
@@ -57,14 +77,9 @@ namespace D3D12DirectStorage {
         std::atomic<uint32_t> g_Failures{ 0 };
         std::atomic<bool> g_Disabled{ false }, g_LoggedLayout{ false };
 
-        std::wstring DllDir() {
-            wchar_t exe[MAX_PATH] = {};
-            GetModuleFileNameW( nullptr, exe, MAX_PATH );
-            return std::filesystem::path( exe ).parent_path().wstring() + L"\\GD3D11\\DirectStorage\\";
-        }
-
         /** Adapter name and UMD version, for driver-related decode failures. */
         std::string AdapterInfo() {
+            if ( !g_Device && g_Rhi ) return g_Rhi->GetDescription();
             ComPtr<IDXGIFactory4> factory;
             ComPtr<IDXGIAdapter1> adapter;
             if ( !g_Device || FAILED( CreateDXGIFactory1( IID_PPV_ARGS( &factory ) ) ) ||
@@ -91,7 +106,7 @@ namespace D3D12DirectStorage {
         }
 
         /** Our footprint table against the device's (they must match, or DirectStorage writes rows to the wrong place). */
-        bool FootprintsMatch( ID3D12Resource* res, const TextureZstd::View& v, uint32_t skip, uint32_t count ) {
+        bool FootprintsMatch( Rhi::Resource* res, const TextureZstd::View& v, uint32_t skip, uint32_t count ) {
             thread_local std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> t_Fp;
             thread_local std::vector<UINT> t_Rows;
             thread_local std::vector<UINT64> t_RowBytes;
@@ -100,7 +115,7 @@ namespace D3D12DirectStorage {
             t_RowBytes.resize( count );
             const D3D12_RESOURCE_DESC desc = res->GetDesc();
             UINT64 total = 0;
-            g_Device->GetCopyableFootprints( &desc, 0, count, 0, t_Fp.data(), t_Rows.data(), t_RowBytes.data(), &total );
+            g_Rhi->GetCopyableFootprints( &desc, 0, count, 0, t_Fp.data(), t_Rows.data(), t_RowBytes.data(), &total );
             const uint64_t base = v.Subs[skip].Offset;
             for ( uint32_t i = 0; i < count; ++i ) {
                 const TextureZstd::Subresource& s = v.Subs[skip + i];
@@ -130,33 +145,33 @@ namespace D3D12DirectStorage {
                     loggedBatches = batches;
                 }
                 uint64_t waitFor = 0;
+                static DirectStorageQueue::Status status;   // this thread only
                 {
                     std::scoped_lock lock( g_Mutex );
                     if ( g_Unsubmitted ) {
-                        g_Queue->Submit();
+                        QueueSubmit();
                         g_Unsubmitted = 0;
                         g_UnsubmittedBytes = 0;
                         ++g_Batches;
                     }
-                    const uint64_t done = g_Fence->GetCompletedValue();
+                    status.Completed = 0;
+                    if ( !g_Pending.empty() ) QueuePoll( g_Pending.front().Value, status );
+                    const uint64_t done = status.Completed;
                     bool freed = false;
                     while ( !g_Pending.empty() && g_Pending.front().Value <= done ) {
                         Pending& p = g_Pending.front();
-                        const HRESULT hr = g_Status->GetHResult( static_cast<uint32_t>( p.Value % kMaxInFlight ) );
+                        const HRESULT hr = status.Results[p.Value % kMaxInFlight];
                         if ( FAILED( hr ) ) {
-                            DSTORAGE_ERROR_RECORD rec{};
-                            g_Queue->RetrieveErrorRecord( &rec );
                             p.State->store( 2, std::memory_order_release );   // never shown; see Fail
                             Fail( std::format( "request failed (hr 0x{:08X}, first failure 0x{:08X}, {}; {})", static_cast<uint32_t>( hr ),
-                                static_cast<uint32_t>( rec.FirstFailure.HResult ),
-                                SupportText( g_Queue->GetCompressionSupport( DSTORAGE_COMPRESSION_FORMAT_ZSTD ) ), p.Name ) );
+                                static_cast<uint32_t>( status.FirstError ),
+                                SupportText( static_cast<DSTORAGE_COMPRESSION_SUPPORT>( status.Support ) ), p.Name ) );
                         } else {
                             p.State->store( 0, std::memory_order_release );
                         }
                         g_LatencyMicros += static_cast<uint64_t>( std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::steady_clock::now() - p.Enqueued ).count() );
                         ++g_Completed;
-                        p.File->Close();
                         g_InFlightBytes -= p.Bytes;
                         g_Pending.pop_front();
                         freed = true;
@@ -175,12 +190,8 @@ namespace D3D12DirectStorage {
                     }
                     if ( g_Stop && g_Disabled ) return;   // a hung request: nothing more will finish
                 }
-                if ( waitFor ) {
-                    g_Fence->SetEventOnCompletion( waitFor, g_FenceEvent );
-                    WaitForSingleObject( g_FenceEvent, 2 );
-                } else {
-                    Sleep( 2 );
-                }
+                if ( waitFor && g_Local ) g_Local->Wait( waitFor, 2 );
+                else Sleep( 2 );
             }
         }
 
@@ -226,22 +237,40 @@ namespace D3D12DirectStorage {
                 delete tex;
                 return nullptr;
             }
-            ID3D12Resource* res = D3D12Rhi::Native( D3D12Texture::From( tex )->GetResource() );
+            Rhi::Resource* res = D3D12Texture::From( tex )->GetResource();
             if ( !res || !FootprintsMatch( res, v, skip, count ) ) {
                 if ( !g_LoggedLayout.exchange( true ) ) Logging::Wrn( "DirectStorage: footprint layout differs from the device's ({}).", *a.Name );
                 delete tex;
                 return nullptr;
             }
-            ComPtr<IDStorageFile> file;
-            if ( FAILED( g_Factory->OpenFile( a.PhysicalPath->c_str(), IID_PPV_ARGS( &file ) ) ) ) {
-                delete tex;
-                return nullptr;
-            }
 
             uint64_t bytes = 0;
+            thread_local std::vector<DirectStorageQueue::Request> t_Requests;
+            t_Requests.clear();
             for ( uint32_t i = 0; i < h.FrameCount; ++i ) {
                 const Frame& f = v.Frames[i];
-                if ( f.FirstSubresource + ( f.Dest == DestRows ? 1 : f.SubresourceCount ) > skip ) bytes += f.CompressedBytes;
+                const uint32_t last = f.FirstSubresource + ( f.Dest == DestRows ? 1 : f.SubresourceCount );
+                if ( last <= skip ) continue;
+                bytes += f.CompressedBytes;
+                DirectStorageQueue::Request r{};
+                r.FileOffset = a.EnvelopeOffset + f.FileOffset;
+                r.CompressedBytes = f.CompressedBytes;
+                r.UncompressedBytes = f.UncompressedBytes;
+                r.Zstd = f.Codec == CodecZstd;
+                r.Transform = f.Transform;   // same values as DirectStorage's
+                r.FirstSubresource = f.FirstSubresource - skip;
+                if ( f.Dest == DestRows ) {
+                    const Subresource& s = v.Subs[f.FirstSubresource];
+                    const uint32_t bh = bc ? 4 : 1;
+                    r.Top = f.FirstRow * bh;
+                    r.Front = f.Slice;
+                    r.Right = s.Width;
+                    r.Bottom = std::min( ( f.FirstRow + f.RowCount ) * bh, s.Height );
+                    r.Back = f.Slice + 1u;
+                } else {
+                    r.SubresourceCount = f.SubresourceCount;
+                }
+                t_Requests.push_back( r );
             }
             auto state = std::make_shared<std::atomic<uint8_t>>( uint8_t( 1 ) );
             {
@@ -253,42 +282,16 @@ namespace D3D12DirectStorage {
                     delete tex;
                     return nullptr;
                 }
-                for ( uint32_t i = 0; i < h.FrameCount; ++i ) {
-                    const Frame& f = v.Frames[i];
-                    const uint32_t last = f.FirstSubresource + ( f.Dest == DestRows ? 1 : f.SubresourceCount );
-                    if ( last <= skip ) continue;
-                    DSTORAGE_REQUEST r{};
-                    r.Options.CompressionFormat = f.Codec == CodecZstd ? DSTORAGE_COMPRESSION_FORMAT_ZSTD : DSTORAGE_COMPRESSION_FORMAT_NONE;
-                    r.Options.GaclTransformType = static_cast<DSTORAGE_GACL_SHUFFLE_TRANSFORM_TYPE>( f.Transform );   // same values
-                    r.Options.SourceType = DSTORAGE_REQUEST_SOURCE_FILE;
-                    r.Source.File.Source = file.Get();
-                    r.Source.File.Offset = a.EnvelopeOffset + f.FileOffset;
-                    r.Source.File.Size = f.CompressedBytes;
-                    r.UncompressedSize = f.UncompressedBytes;
-                    if ( f.Dest == DestRows ) {
-                        const Subresource& s = v.Subs[f.FirstSubresource];
-                        const uint32_t bh = bc ? 4 : 1;
-                        r.Options.DestinationType = DSTORAGE_REQUEST_DESTINATION_TEXTURE_REGION;
-                        r.Destination.Texture.Resource = res;
-                        r.Destination.Texture.SubresourceIndex = f.FirstSubresource - skip;
-                        r.Destination.Texture.Region = D3D12_BOX{ 0, f.FirstRow * bh, f.Slice, s.Width,
-                            std::min( ( f.FirstRow + f.RowCount ) * bh, s.Height ), static_cast<UINT>( f.Slice + 1u ) };
-                    } else {
-                        r.Options.DestinationType = DSTORAGE_REQUEST_DESTINATION_MULTIPLE_SUBRESOURCES_RANGE;
-                        r.Destination.MultipleSubresourcesRange.Resource = res;
-                        r.Destination.MultipleSubresourcesRange.FirstSubresource = f.FirstSubresource - skip;
-                        r.Destination.MultipleSubresourcesRange.NumSubresources = f.SubresourceCount;
-                    }
-                    g_Queue->EnqueueRequest( &r );
+                if ( FAILED( QueueLoad( a.PhysicalPath->c_str(), res, t_Requests, g_FenceValue + 1 ) ) ) {
+                    delete tex;
+                    return nullptr;
                 }
                 const uint64_t value = ++g_FenceValue;
-                g_Queue->EnqueueStatus( g_Status.Get(), static_cast<uint32_t>( value % kMaxInFlight ) );
-                g_Queue->EnqueueSignal( g_Fence.Get(), value );
-                g_Pending.push_back( Pending{ value, bytes, file, res, state, *a.Name, std::chrono::steady_clock::now() } );
+                g_Pending.push_back( Pending{ value, bytes, res, state, *a.Name, std::chrono::steady_clock::now() } );
                 g_InFlightBytes += bytes;
                 g_UnsubmittedBytes += bytes;
                 if ( ++g_Unsubmitted >= kBatchTextures || g_UnsubmittedBytes >= kBatchBytes ) {
-                    g_Queue->Submit();
+                    QueueSubmit();
                     g_Unsubmitted = 0;
                     g_UnsubmittedBytes = 0;
                     ++g_Batches;
@@ -301,61 +304,26 @@ namespace D3D12DirectStorage {
         }
     }
 
-    void Init( ID3D12Device* device ) {
-        if ( !device ) return;
+    void Init( Rhi::Device* device ) {
         if ( GpuDebug::CommandLineHas( "-NODSTORAGE" ) ) {
             Logging::Inf( "DirectStorage: off (-NODSTORAGE); .ZTX textures decode on the CPU." );
             return;
         }
-        const std::wstring dir = DllDir();
-        // Altered search path: dstorage.dll finds dstoragecore.dll next to itself.
-        HMODULE dll = LoadLibraryExW( ( dir + L"dstorage.dll" ).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH );
-        if ( !dll ) {
-            Logging::Inf( "DirectStorage: GD3D11\\DirectStorage\\dstorage.dll not loaded (error {}); .ZTX textures decode on the CPU.", GetLastError() );
-            return;
-        }
-        using GetFactoryFn = HRESULT( WINAPI* )( REFIID, void** );
-        auto getFactory = reinterpret_cast<GetFactoryFn>( GetProcAddress( dll, "DStorageGetFactory" ) );
-        ComPtr<IDStorageFactory1> factory;
-        if ( !getFactory || FAILED( getFactory( IID_PPV_ARGS( &factory ) ) ) ) {
-            Logging::Wrn( "DirectStorage: no IDStorageFactory1 (DirectStorage 1.4 needed); .ZTX textures decode on the CPU." );
-            return;
-        }
-        factory->SetStagingBufferSize( kStagingBytes );
-
-        DSTORAGE_QUEUE_DESC1 qd{};
-        qd.SourceType = DSTORAGE_REQUEST_SOURCE_FILE;
-        qd.Capacity = 1024;
-        qd.Priority = DSTORAGE_PRIORITY_NORMAL;
-        qd.Name = "GD3D11 ZTX";
-        qd.Device = device;
-        qd.CompressionFormat = DSTORAGE_COMPRESSION_FORMAT_ZSTD;
-        qd.UsesGaclShuffleTransform = TRUE;
-        ComPtr<IDStorageQueue2> queue;
-        ComPtr<IDStorageStatusArray> status;
-        ComPtr<ID3D12Fence> fence;
-        HRESULT hr = factory->CreateQueue1( &qd, IID_PPV_ARGS( &queue ) );
-        if ( SUCCEEDED( hr ) ) hr = factory->CreateStatusArray( kMaxInFlight, "GD3D11 ZTX", IID_PPV_ARGS( &status ) );
-        if ( SUCCEEDED( hr ) ) hr = device->CreateFence( 0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS( &fence ) );
-        if ( FAILED( hr ) ) {
-            g_Device = device;
-            Logging::Wrn( "DirectStorage: queue creation failed (hr 0x{:08X}) on {}; .ZTX textures decode on the CPU.",
-                static_cast<uint32_t>( hr ), AdapterInfo() );
+        g_Rhi = device;
+        g_Device = device->GetCaps().NativeAccess ? D3D12Rhi::NativeDevice( device ) : nullptr;
+        if ( ( !g_Device && !RenderHostClient::Requested() ) || !QueueInit() ) {
             g_Device.Reset();
+            g_Rhi.Reset();
             return;
         }
-        g_Device = device;
-        g_Factory = factory;
-        g_Queue = queue;
-        g_Status = status;
-        g_Fence = fence;
+        DirectStorageQueue::Status status;
+        QueuePoll( 1, status );
         g_FenceValue = 0;
         g_Failures = 0;
         g_Disabled = false;
         g_Stop = false;
-        g_FenceEvent = CreateEventW( nullptr, FALSE, FALSE, nullptr );
         g_Completion = std::thread( CompletionLoop );
-        Logging::Inf( "DirectStorage: ready, zstd decode on {} ({}).", SupportText( queue->GetCompressionSupport( DSTORAGE_COMPRESSION_FORMAT_ZSTD ) ),
+        Logging::Inf( "DirectStorage: ready, zstd decode on {} ({}).", SupportText( static_cast<DSTORAGE_COMPRESSION_SUPPORT>( status.Support ) ),
             AdapterInfo() );
         TextureZstdLoader::SetGpuLoader( &LoadGpu );
     }
@@ -370,16 +338,11 @@ namespace D3D12DirectStorage {
             g_SpaceCv.notify_all();
             g_Completion.join();   // after the last texture in flight finished
         }
-        if ( g_FenceEvent ) CloseHandle( g_FenceEvent );
-        g_FenceEvent = nullptr;
         if ( const uint64_t n = g_Completed.load() )
             Logging::Inf( "DirectStorage: {} textures in {} batches, {:.1f} ms from enqueue to done on average.", n, g_Batches.load(),
                 g_LatencyMicros.load() / 1000.0 / n );
-        g_Status.Reset();
-        g_Queue.Reset();
-        g_Factory.Reset();
-        g_Fence.Reset();
+        g_Local.reset();
         g_Device.Reset();
-        // dstorage.dll stays loaded: its worker threads may still be winding down.
+        g_Rhi.Reset();
     }
 }

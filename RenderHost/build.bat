@@ -16,7 +16,7 @@ set INC=/I"%E%" /I"%E%\vendor\D3D12MemoryAllocator\include" /I"%E%\include" /I"%
 call "%VC%\vcvarsall.bat" x64 >nul
 pushd "%OBJ%"
 cl /nologo /MP /std:c++latest /O2 /EHsc /MD /Zi /W3 /wd4005 /wd4244 /wd4267 /wd4530 /wd4577 /Zc:__cplusplus %DEF% %INC% ^
-  "%~dp0Host.cpp" "%~dp0Support.cpp" "%~dp0Fsr.cpp" "%E%\D3D12Engine\D3D12Rhi.cpp" "%E%\D3D12Engine\D3D12Device.cpp" "%E%\D3D12Engine\D3D12Barrier.cpp" ^
+  "%~dp0Host.cpp" "%~dp0Support.cpp" "%~dp0Fsr.cpp" "%E%\D3D12Engine\D3D12Rhi.cpp" "%E%\D3D12Engine\D3D12Device.cpp" "%E%\D3D12Engine\D3D12Barrier.cpp" "%E%\D3D12Engine\DirectStorageQueue.cpp" ^
   "%E%\RHI\ShaderNames.cpp" "%E%\vendor\D3D12MemoryAllocator\src\D3D12MemAlloc.cpp" ^
   /Fe:GD3D11RenderHost64.exe /link /DEBUG /OPT:REF /SUBSYSTEM:CONSOLE dxgi.lib dxguid.lib dcomp.lib user32.lib psapi.lib
 if errorlevel 1 (popd & exit /b 1)

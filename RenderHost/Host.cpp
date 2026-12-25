@@ -570,6 +570,9 @@ namespace {
         return false;
     }
 
+    std::mutex g_StorageMutex;
+    std::unique_ptr<DirectStorageQueue> g_Storage;
+
     bool Ordered( CallKind kind ) { return kind >= CallKind::CreateCommandList; }
 
     HRESULT Answer( CallKind kind, void* payload ) {
@@ -678,6 +681,35 @@ namespace {
             const std::vector<uint8_t> geometries = ReadGame( c.Geometries );
             if ( geometries.size() != c.Geometries.Bytes ) return E_FAIL;
             g_Device->GetRaytracingAccelerationStructurePrebuildInfo( AsInputs( c.Inputs, reinterpret_cast<const D3D12_RAYTRACING_GEOMETRY_DESC*>( geometries.data() ) ), c.Info );
+            return S_OK;
+        }
+        case CallKind::StorageInit: {
+            wchar_t exe[MAX_PATH] = {};
+            GetModuleFileNameW( nullptr, exe, MAX_PATH );
+            const std::wstring path( exe );
+            std::lock_guard<std::mutex> lock( g_StorageMutex );
+            g_Storage = std::make_unique<DirectStorageQueue>();
+            if ( g_Storage->Init( g_Native, path.substr( 0, path.find_last_of( L'\\' ) + 1 ) + L"GD3D11\\DirectStorage\\" ) ) return S_OK;
+            g_Storage.reset();
+            return E_NOTIMPL;
+        }
+        case CallKind::StorageLoad: {
+            CallStorageLoad& c = *static_cast<CallStorageLoad*>( payload );
+            const std::vector<uint8_t> requests = ReadGame( c.Requests );
+            if ( requests.size() != c.Requests.Bytes ) return E_FAIL;
+            std::lock_guard<std::mutex> lock( g_StorageMutex );
+            return g_Storage->Load( c.Path, D3D12Rhi::Native( Res( c.Resource ) ), reinterpret_cast<const DirectStorageQueue::Request*>( requests.data() ),
+                static_cast<uint32_t>( requests.size() / sizeof( DirectStorageQueue::Request ) ), c.Value );
+        }
+        case CallKind::StorageSubmit: {
+            std::lock_guard<std::mutex> lock( g_StorageMutex );
+            g_Storage->Submit();
+            return S_OK;
+        }
+        case CallKind::StoragePoll: {
+            CallStoragePoll& c = *static_cast<CallStoragePoll*>( payload );
+            std::lock_guard<std::mutex> lock( g_StorageMutex );
+            g_Storage->Poll( c.Oldest, c.Status );
             return S_OK;
         }
         case CallKind::HdrOutput: hdr.Ok = g_Device->GetHdrOutput( hdr.MaxNits, hdr.MinNits, hdr.MaxFullFrameNits ); return S_OK;

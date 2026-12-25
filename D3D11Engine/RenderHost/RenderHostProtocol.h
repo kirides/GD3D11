@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include "../RHI/Rhi.h"
+#include "../D3D12Engine/DirectStorageQueue.h"
 
 namespace RenderHostWire {
     constexpr uint32_t kMagic = 0x34364852;   // "RH64"
@@ -118,7 +119,7 @@ namespace RenderHostWire {
     enum class CallKind : uint32_t {
         CreateResource, CreateSharedBuffer, CreateHeap, CreatePlacedRenderTarget, AllocationInfo, Footprints, CreateDescriptorHeap,
         CreateRootSignature, CreateGraphicsPipeline, CreateComputePipeline, CreateCommandSignature, CreateAllocator, CreateFence,
-        SampleCounts, HdrOutput, CreateTimestampHeap, CreateReservedResource, ResourceTiling, PrebuildInfo,
+        SampleCounts, HdrOutput, CreateTimestampHeap, CreateReservedResource, ResourceTiling, PrebuildInfo, StorageInit, StorageLoad, StorageSubmit, StoragePoll,
         // Ordered with the stream (sent as Op::Call):
         CreateCommandList, CreateSwapchain, SwapchainBuffer, SwapchainResize, SwapchainLatency, SwapchainHdr, SwapchainOutputHdr, Drain, CreateFsr,
     };
@@ -179,6 +180,9 @@ namespace RenderHostWire {
         D3D12_TILE_SHAPE Shape;
         D3D12_SUBRESOURCE_TILING Tilings[kMaxTilings];
     };
+    struct CallStorageLoad { uint64_t Value; uint32_t Resource, Pad; WireBlob Requests; wchar_t Path[1024]; };
+    struct CallStoragePoll { uint64_t Oldest; DirectStorageQueue::Status Status; };
+    static_assert( sizeof( DirectStorageQueue::Status ) == 1040 );
     struct CallFsr { uint32_t Id, Version, RenderWidth, RenderHeight, UpscaleWidth, UpscaleHeight; };
     struct CallSampleCounts { uint32_t Format, DepthStencil, Mask; };
     struct CallHdr { uint32_t Swapchain, Ok; float MaxNits, MinNits, MaxFullFrameNits; uint32_t HasMetadata; DXGI_HDR_METADATA_HDR10 Metadata; };
