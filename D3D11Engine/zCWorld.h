@@ -309,6 +309,11 @@ public:
         CGameManager::ApplySomeSettings (closing a menu) would call into a deleted controller. */
     void ReleaseActiveSkyController();
 
+    /** skyControlerIndoor is the member before skyControlerOutdoor */
+    zCSkyController* GetSkyControllerIndoor() {
+        return reinterpret_cast<zCSkyController**>(THISPTR_OFFSET( GothicMemoryLocations::zCWorld::Offset_SkyControllerOutdoor ))[-1];
+    }
+
     zCSkyController_Outdoor* GetSkyControllerOutdoor() {
         return *reinterpret_cast<zCSkyController_Outdoor**>(THISPTR_OFFSET( GothicMemoryLocations::zCWorld::Offset_SkyControllerOutdoor ));
     }
