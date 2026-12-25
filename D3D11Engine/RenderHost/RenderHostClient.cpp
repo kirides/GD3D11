@@ -13,6 +13,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 
 using Microsoft::WRL::ComPtr;
 using namespace RenderHostWire;
@@ -465,6 +466,15 @@ namespace {
 
     // ---- Command list -----------------------------------------------------------------------------
 
+    WireAsInputs AsInputs( const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& in ) {
+        const bool top = in.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+        return { static_cast<uint32_t>( in.Type ), static_cast<uint32_t>( in.Flags ), in.NumDescs, 0, top ? in.InstanceDescs : 0 };
+    }
+    void CopyGeometries( const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& in, D3D12_RAYTRACING_GEOMETRY_DESC* to ) {
+        if ( in.DescsLayout == D3D12_ELEMENTS_LAYOUT_ARRAY ) { memcpy( to, in.pGeometryDescs, in.NumDescs * sizeof( *to ) ); return; }
+        for ( UINT i = 0; i < in.NumDescs; ++i ) to[i] = *in.ppGeometryDescs[i];
+    }
+
     /** Records into its own buffer and passes it on in pieces, so the host replays while the game still records. */
     class RemoteCommandList final : public Remote<Rhi::CommandList> {
     public:
@@ -624,6 +634,39 @@ namespace {
             c->Dst = Id( dst );
             c->Offset = offset;
         }
+
+        void BuildRaytracingAccelerationStructure( const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC& desc, UINT numPostbuild,
+            const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC* postbuild ) override {
+            const bool bottom = desc.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+            const size_t geometries = bottom ? desc.Inputs.NumDescs * sizeof( D3D12_RAYTRACING_GEOMETRY_DESC ) : 0;
+            const size_t extra = geometries + numPostbuild * sizeof( *postbuild );
+            auto fill = [&]( CmdBuildAs* c ) {
+                c->Inputs = AsInputs( desc.Inputs );
+                c->Dest = desc.DestAccelerationStructureData;
+                c->Source = desc.SourceAccelerationStructureData;
+                c->Scratch = desc.ScratchAccelerationStructureData;
+                D3D12_RAYTRACING_GEOMETRY_DESC* g = reinterpret_cast<D3D12_RAYTRACING_GEOMETRY_DESC*>( c + 1 );
+                if ( bottom ) CopyGeometries( desc.Inputs, g );
+                if ( numPostbuild ) memcpy( reinterpret_cast<uint8_t*>( g ) + geometries, postbuild, numPostbuild * sizeof( *postbuild ) );
+            };
+            const uint32_t bytes = static_cast<uint32_t>( ( sizeof( CmdBuildAs ) + extra + 7 ) & ~size_t( 7 ) );
+            if ( bytes <= kChunk ) { fill( New<CmdBuildAs>( Cmd::BuildAs, numPostbuild, extra ) ); return; }
+            // The world's structure has more geometries than the buffer holds: a chunk of its own.
+            if ( bytes + sizeof( MsgList ) > kMaxMessage ) g_C->Fatal( "an acceleration structure has too many geometries" );
+            FlushCommands();
+            g_C->Send<MsgList>( Op::ListChunk, bytes, [&]( MsgList& m, uint8_t* body ) {
+                m.List = m_Id;
+                CmdBuildAs* c = reinterpret_cast<CmdBuildAs*>( body );
+                c->H = { Cmd::BuildAs, static_cast<uint16_t>( bytes / 8 ), numPostbuild };
+                fill( c );
+            } );
+        }
+        void CopyRaytracingAccelerationStructure( D3D12_GPU_VIRTUAL_ADDRESS dst, D3D12_GPU_VIRTUAL_ADDRESS src, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE mode ) override {
+            CmdCopyAs* c = New<CmdCopyAs>( Cmd::CopyAs, mode );
+            c->Dest = dst;
+            c->Source = src;
+        }
+        void AccelerationStructureBarrier() override { Simple( Cmd::AsBarrier, 0 ); }
 
     private:
         static constexpr uint32_t kChunk = 32u << 10;
@@ -952,6 +995,36 @@ namespace {
                 if ( tilings ) memcpy( tilings, call->Tilings, call->NumTilings * sizeof( *tilings ) );
             }
         }
+        /** The sizes depend on counts and formats, not on addresses, so a rebuilt animated model asks the host only once. */
+        void GetRaytracingAccelerationStructurePrebuildInfo( const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& in,
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO& info ) const override {
+            uint64_t key = 14695981039346656037ull;
+            auto mix = [&]( uint64_t v ) { key = ( key ^ v ) * 1099511628211ull; key ^= key >> 29; };
+            const bool bottom = in.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+            mix( in.Type ); mix( in.Flags ); mix( in.NumDescs );
+            for ( UINT i = 0; bottom && i < in.NumDescs; ++i ) {
+                const D3D12_RAYTRACING_GEOMETRY_DESC& g = in.DescsLayout == D3D12_ELEMENTS_LAYOUT_ARRAY ? in.pGeometryDescs[i] : *in.ppGeometryDescs[i];
+                mix( g.Type ); mix( g.Flags );
+                if ( g.Type != D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES ) { mix( g.AABBs.AABBCount ); continue; }
+                mix( g.Triangles.Transform3x4 != 0 ); mix( g.Triangles.IndexFormat ); mix( g.Triangles.VertexFormat );
+                mix( g.Triangles.IndexCount ); mix( g.Triangles.VertexCount ); mix( g.Triangles.IndexBuffer != 0 );
+                mix( g.Triangles.VertexBuffer.StrideInBytes );
+            }
+            {
+                std::lock_guard<std::mutex> lock( m_InfoMutex );
+                if ( const auto it = m_Prebuild.find( key ); it != m_Prebuild.end() ) { info = it->second; return; }
+            }
+            std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries( bottom ? in.NumDescs : 0 );
+            if ( bottom ) CopyGeometries( in, geometries.data() );
+            Connection::Call<CallPrebuildInfo> call( *g_C, CallKind::PrebuildInfo );
+            call->Inputs = AsInputs( in );
+            call->Geometries = { U32( geometries.data() ), static_cast<uint32_t>( geometries.size() * sizeof( D3D12_RAYTRACING_GEOMETRY_DESC ) ) };
+            info = {};
+            if ( FAILED( call.Run() ) ) return;
+            info = call->Info;
+            std::lock_guard<std::mutex> lock( m_InfoMutex );
+            m_Prebuild.emplace( key, info );
+        }
         HRESULT CreateHeap( const D3D12_HEAP_DESC* desc, Rhi::Heap** out ) override {
             Connection::Call<CallHeap> call( *g_C, CallKind::CreateHeap );
             call->Id = g_C->NewId();
@@ -1214,6 +1287,7 @@ namespace {
         Rhi::Caps m_Caps;
         mutable std::mutex m_InfoMutex;
         mutable std::vector<CallAllocationInfo> m_Infos;
+        mutable std::unordered_map<uint64_t, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO> m_Prebuild;
         mutable std::atomic<UINT> m_SampleCounts[256] = {};
         ComPtr<Rhi::CommandQueue> m_Direct, m_Copy;
         std::atomic<uint32_t> m_NextHandle{ kSrvHandleBase };
@@ -1266,7 +1340,7 @@ namespace RenderHostClient {
         s_lastQpc = now;
         if ( calls > 200 ) {
             static constexpr const char* kNames[] = { "resource", "shared buffer", "heap", "placed target", "allocation info", "footprints", "descriptor heap", "root signature",
-                "graphics pipeline", "compute pipeline", "command signature", "allocator", "fence", "sample counts", "hdr output", "timestamps", "reserved texture", "tiling", "command list", "swapchain" };
+                "graphics pipeline", "compute pipeline", "command signature", "allocator", "fence", "sample counts", "hdr output", "timestamps", "reserved texture", "tiling", "prebuild info", "command list", "swapchain" };
             line += " | calls so far:";
             for ( size_t i = 0; i < _countof( kNames ); ++i )
                 if ( const uint64_t n = g_Stats.KindCount[i].load() ) line += std::format( " {} {},", kNames[i], n );
