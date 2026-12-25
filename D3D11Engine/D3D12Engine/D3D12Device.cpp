@@ -334,7 +334,7 @@ bool D3D12Device::Init() {
 #endif
     // -D3D12GBV: debug layer + GPU-based validation in any build (needs D3D12SDKLayers.dll).
     const bool gbv = GpuDebug::D3D12Gbv();
-    const bool debugLayer = kDebugBuild || gbv;
+    const bool debugLayer = kDebugBuild || gbv || GpuDebug::CommandLineHas( "-D3D12DEBUGLAYER" );
 
     // Debug layer + DRED must be configured before device creation. A factory-made (Agility) device reads
     // them from the factory's configuration interfaces, not the global D3D12GetDebugInterface state.

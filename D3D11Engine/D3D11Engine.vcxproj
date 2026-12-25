@@ -1266,6 +1266,8 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="RHI\PipelineCompileGate.h" />
     <ClInclude Include="DriverCache.h" />
     <ClInclude Include="ImGuiPreviewSheet.h" />
+    <ClInclude Include="RenderHost\RenderHostClient.h" />
+    <ClInclude Include="RenderHost\RenderHostProtocol.h" />
     <ClInclude Include="D3D12Engine\D3D12Device.h" />
     <ClInclude Include="D3D12Engine\D3D12GraphicsEngine.h" />
     <ClInclude Include="D3D12Engine\D3D12EngineCommon.h" />
@@ -1553,6 +1555,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D12Engine\D3D12OptionalTargets.cpp" />
     <ClCompile Include="TextureMipCache.cpp" />
     <ClCompile Include="DriverCache.cpp" />
+    <ClCompile Include="RenderHost\RenderHostClient.cpp" />
     <ClCompile Include="D3D12Engine\D3D12Device.cpp" />
     <ClCompile Include="HookedFunctions.cpp" />
     <ClCompile Include="include\meshoptimizer\src\indexgenerator.cpp">

@@ -112,6 +112,9 @@
     <Filter Include="Engine\Water">
       <UniqueIdentifier>{1fca7bd0-11c5-43a7-9864-f9491209ec3c}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Engine\RenderHost">
+      <UniqueIdentifier>{decfc08d-f806-4325-9b65-c29eb8f972b2}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="pch.h" />
@@ -1029,6 +1032,12 @@
     <ClInclude Include="ImGuiPreviewSheet.h">
       <Filter>Engine</Filter>
     </ClInclude>
+    <ClInclude Include="RenderHost\RenderHostClient.h">
+      <Filter>Engine\RenderHost</Filter>
+    </ClInclude>
+    <ClInclude Include="RenderHost\RenderHostProtocol.h">
+      <Filter>Engine\RenderHost</Filter>
+    </ClInclude>
     <ClInclude Include="D3D12Engine\D3D12Device.h">
       <Filter>Engine\D3D12</Filter>
     </ClInclude>
@@ -1529,6 +1538,9 @@
     </ClCompile>
     <ClCompile Include="DriverCache.cpp">
       <Filter>Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="RenderHost\RenderHostClient.cpp">
+      <Filter>Engine\RenderHost</Filter>
     </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12Device.cpp">
       <Filter>Engine\D3D12</Filter>

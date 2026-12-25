@@ -475,6 +475,7 @@ bool D3D12GraphicsEngine::BindFsrReactiveTarget() {
 /** The FFX backend interface (its scratch must outlive the context) and the context of one upscaler. */
 bool D3D12GraphicsEngine::CreateFsrContext( int kind, INT2 renderSize, INT2 upscaleSize ) {
     DestroyFsrContext();
+    if ( !m_Rhi->GetCaps().NativeAccess ) return false;
     if ( !g_Ffx.Load( m_Api ) ) return false;
 
     const size_t maxContexts = MaxContexts( kind );

@@ -974,6 +974,12 @@ namespace {
                 asyncQueried ? static_cast<int>( asyncCommands.Impl ) : -1, m_Caps.AsyncClears ? "on"
                     : asyncCommands.Impl == D3D12_ASYNC_COMMANDS_IMPL_NATIVE ? "off (-D3D12ASYNCCLEAR turns them on)" : "off",
                 fenceQueried ? static_cast<int>( fenceBarriers.FenceBarriersTier ) : -1, m_Caps.FenceBarriers ? "on" : "off" );
+            // What the 64-bit render host does not forward; the same switch-off in this process makes the two comparable.
+            if ( GpuDebug::CommandLineHas( "-GRENDERHOST" ) || GpuDebug::CommandLineHas( "-RENDERHOSTPARITY" ) ) {
+                m_Caps.NativeAccess = false;
+                m_Caps.GpuUploadHeap = m_Caps.RayQuery = m_Caps.AsyncClears = false;
+                m_Caps.TiledResourcesTier = 0;
+            }
             return true;
         }
 
@@ -1384,6 +1390,12 @@ namespace D3D12Rhi {
     ComPtr<Rhi::Resource> WrapResource( ID3D12Resource* resource, D3D12MA::Allocation* allocation ) {
         ComPtr<Rhi::Resource> wrapped;
         if ( resource ) wrapped.Attach( new ResourceImpl( resource, allocation ) );
+        return wrapped;
+    }
+
+    ComPtr<Rhi::Swapchain> WrapSwapchain( IDXGISwapChain3* swapchain ) {
+        ComPtr<Rhi::Swapchain> wrapped;
+        if ( swapchain ) wrapped.Attach( new SwapchainImpl( swapchain ) );
         return wrapped;
     }
 

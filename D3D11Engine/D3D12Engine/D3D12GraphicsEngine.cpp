@@ -1,6 +1,7 @@
 // D3D12GraphicsEngine — core: device/queues/swapchain/frame/present/uploads/resources.
 #include "../pch.h"
 #include "D3D12GraphicsEngine.h"
+#include "../RenderHost/RenderHostClient.h"
 #include "UploadPeaks.h"
 #include <thread>
 #include <bit>
@@ -201,13 +202,15 @@ D3D12GraphicsEngine::~D3D12GraphicsEngine() {
 }
 
 XRESULT D3D12GraphicsEngine::Init() {
-    m_Rhi = m_Api == Rhi::Backend::Vulkan ? VulkanRhi::CreateDevice() : D3D12Rhi::CreateDevice();
+    m_Rhi = m_Api == Rhi::Backend::Vulkan ? VulkanRhi::CreateDevice()
+        : RenderHostClient::Requested() ? RenderHostClient::CreateDevice() : D3D12Rhi::CreateDevice();
     if ( !m_Rhi ) {
         Logging::Err( "D3D12GraphicsEngine::Init: device creation failed." );
         return XR_FAILED;
     }
     RequireSwapChainSupport();
-    if ( m_Api == Rhi::Backend::D3D12 ) InitGpuScopeMarkers();
+    const bool native12 = m_Api == Rhi::Backend::D3D12 && m_Rhi->GetCaps().NativeAccess;
+    if ( native12 ) InitGpuScopeMarkers();
 
     const Rhi::Caps& caps = m_Rhi->GetCaps();
     m_DeviceCapabilities.DeviceDescription = m_Rhi->GetDescription();
@@ -266,7 +269,7 @@ XRESULT D3D12GraphicsEngine::Init() {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to initialize the copy queue." );
         return XR_FAILED;
     }
-    if ( m_Api == Rhi::Backend::D3D12 ) D3D12DirectStorage::Init( GetD3DDevice() );
+    if ( native12 ) D3D12DirectStorage::Init( GetD3DDevice() );
     LogAddressSpace( "init: after the copy queue", false );
     if ( !CreateSrvHeap() ) {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to create SRV heap." );
@@ -2521,7 +2524,7 @@ bool D3D12GraphicsEngine::CreateSwapChain( INT2 size ) {
 
     // Bring up the ImGui overlay on the D3D12 backend (mirrors D3D11's OnResize-time init). ImGui
     // texture SRVs are allocated out of our shader-visible heap via callbacks; drawn each Present().
-    if ( Engine::ImGuiHandle && !Engine::ImGuiHandle->Initiated && m_SrvHeap ) {
+    if ( Engine::ImGuiHandle && !Engine::ImGuiHandle->Initiated && m_SrvHeap && m_Rhi->GetCaps().NativeAccess ) {
         // The overlay draws into the display target (m_HdrDisplay when HDR output is up), so it must be
         // built for that RTV format, not the swapchain's. It needs no HDR awareness beyond that: the display
         // buffer holds the same gamma-encoded values it would write to an SDR swapchain.
@@ -3227,7 +3230,7 @@ void D3D12GraphicsEngine::PollAddressSpace() {
 void D3D12GraphicsEngine::HandleDeviceRemoved( HRESULT removedReason, const char* context ) {
     // Best-effort: the device may itself be in a state where this queries nothing, but DiagnoseErrors
     // handles that (logs and returns) rather than crashing here on top of the original failure.
-    if ( m_Api == Rhi::Backend::D3D12 ) DiagnoseErrors( D3D12Rhi::NativeDevice( m_Rhi.Get() ) );
+    if ( m_Api == Rhi::Backend::D3D12 && m_Rhi->GetCaps().NativeAccess ) DiagnoseErrors( D3D12Rhi::NativeDevice( m_Rhi.Get() ) );
 
     const bool vulkan = m_Api == Rhi::Backend::Vulkan;
     LogAddressSpace( "at device removal" );
@@ -3244,6 +3247,7 @@ void D3D12GraphicsEngine::HandleDeviceRemoved( HRESULT removedReason, const char
 
 XRESULT D3D12GraphicsEngine::Present() {
     if ( !m_SwapChainReady || !m_FrameOpen ) return XR_SUCCESS;
+    if ( RenderHostClient::Requested() ) RenderHostClient::LogStats();
 
     // Publish this frame's state-cache tally into the shared stats block the ImGui overlay reads
     // ("StateChanges"). Issued = binds that actually reached the driver, across the main list and every

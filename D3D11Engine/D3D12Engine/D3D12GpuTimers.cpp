@@ -54,6 +54,7 @@ bool D3D12GpuTimers::Init( Rhi::Device* device, UINT frameSlots, bool vulkan ) {
         Logging::Inf( "Vulkan: GPU timers on ({} zones per frame).", kMaxZones );
         return true;
     }
+    if ( !device->GetCaps().NativeAccess ) return false;
     ID3D12Device* native = D3D12Rhi::NativeDevice( device );
     ID3D12CommandQueue* queue = D3D12Rhi::Native( device->GetDirectQueue() );
     if ( !native || !queue || frameSlots == 0 ) return false;

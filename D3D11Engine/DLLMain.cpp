@@ -20,6 +20,7 @@
 #include "AutomationInput.h"
 #include "ZTexGztxHooks.h"
 #include "../GDX_Fixes/GdxFixes.h"
+#include "RenderHost/RenderHostClient.h"
 
 #include <shlwapi.h>
 #include <psapi.h>
@@ -649,6 +650,7 @@ static void PreloadGameFolderDlls() {
     // dxil.dll first: dxcompiler.dll then resolves it by name to the already-loaded module.
     preload( "dxil.dll" );
     preload( "dxcompiler.dll" );
+    if ( RenderHostClient::Requested() ) return;   // the D3D12 runtime stays out of this process
     preload( "ffx_fsr3upscaler_dx12_x86.dll" );
 
     // Agility SDK core, same location D3D12Device.cpp hands to CreateDeviceFactory.

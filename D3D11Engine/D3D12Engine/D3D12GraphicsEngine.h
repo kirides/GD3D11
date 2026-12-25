@@ -222,7 +222,7 @@ public:
     }
 
     /** Native device for the D3D12 resource classes (D3D12Texture / D3D12VertexBuffer). */
-    ID3D12Device* GetD3DDevice() const { return D3D12Rhi::NativeDevice( m_Rhi.Get() ); }
+    ID3D12Device* GetD3DDevice() const { return m_Rhi && m_Rhi->GetCaps().NativeAccess ? D3D12Rhi::NativeDevice( m_Rhi.Get() ) : nullptr; }
     /** The RHI device every renderer object is created through. */
     Rhi::Device* GetRhi() const { return m_Rhi.Get(); }
 
@@ -344,7 +344,7 @@ public:
     void OnWorldMeshReset() override;
 void DrawVobSingle( VobInfo* vob, zCCamera& camera ) override;  // inventory item preview (GInventory), drawn straight onto the backbuffer
     void DrawVobSingle( SkeletalVobInfo* vob, zCCamera& camera ) override;  // same, for a skinned item visual
-    D3D12MA::Allocator* GetAllocator() const { return D3D12Rhi::NativeAllocator( m_Rhi.Get() ); }
+    D3D12MA::Allocator* GetAllocator() const { return m_Rhi && m_Rhi->GetCaps().NativeAccess ? D3D12Rhi::NativeAllocator( m_Rhi.Get() ) : nullptr; }
 
     /** Savegame-thumbnail / screenshot readback (MyDirectDrawSurface7::Lock's DDLOCK_READONLY hack).
         Re-tonemaps the just-rendered HDR scene into a CPU-readable 32bpp BGRA8 buffer at either 256x256
