@@ -18,8 +18,10 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <filesystem>
 #include <map>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -184,7 +186,7 @@ namespace {
             if ( caps.RayQuery ) m_List.As( &m_List4 );
             if ( caps.AsyncClears ) m_List.As( &m_List12 );
             if ( caps.FenceBarriers ) m_List.As( &m_List11 );
-            if ( !GpuDebug::D3D12GbvPasses().empty() ) m_List.As( &m_GbvDebug );   // null without the debug layer
+            if ( !GpuDebug::D3D12GbvPasses().empty() || !GpuDebug::D3D12GbvSkips().empty() ) m_List.As( &m_GbvDebug );   // null without the debug layer
         }
 
         HRESULT Close() override {
@@ -209,7 +211,7 @@ namespace {
             if ( m_GbvDebug ) {
                 m_GbvScopes.clear();
                 m_GbvSelectedDepth = 0;
-                SetGbvPatchMode( false );
+                SetGbvPatchMode( !GpuDebug::D3D12GbvSkips().empty() );   // -GBVSKIP: validated until a skipped scope opens
             }
             return hr;
         }
@@ -405,9 +407,12 @@ namespace {
         void BeginEvent( const wchar_t* wide, UINT wideLength, const char* ) override {
             BeginDXMarker( m_List.Get(), wide, wideLength );
             if ( m_GbvDebug ) {
-                const bool selected = GpuDebug::D3D12GbvPassSelected( wide, wideLength );
+                if ( GpuDebug::TakeGbvSkipScope( wide, wideLength ) ) Logging::Wrn( "D3D12: {}", std::filesystem::path( std::wstring( wide, wideLength ) ).string() );
+                const bool skips = !GpuDebug::D3D12GbvSkips().empty();
+                const bool selected = GpuDebug::ScopeMatches( skips ? GpuDebug::D3D12GbvSkips() : GpuDebug::D3D12GbvPasses(), wide, wideLength );
                 m_GbvScopes.push_back( selected );
-                if ( selected && m_GbvSelectedDepth++ == 0 ) SetGbvPatchMode( true );
+                if ( selected && m_GbvSelectedDepth++ == 0 ) SetGbvPatchMode( !skips );
+                if ( selected && skips ) LogUnpatched( wide, wideLength );
             }
         }
         void EndEvent() override {
@@ -415,8 +420,16 @@ namespace {
             if ( m_GbvDebug && !m_GbvScopes.empty() ) {   // a scope opened on an earlier recording is not ours
                 const bool selected = m_GbvScopes.back();
                 m_GbvScopes.pop_back();
-                if ( selected && m_GbvSelectedDepth > 0 && --m_GbvSelectedDepth == 0 ) SetGbvPatchMode( false );
+                if ( selected && m_GbvSelectedDepth > 0 && --m_GbvSelectedDepth == 0 ) SetGbvPatchMode( !GpuDebug::D3D12GbvSkips().empty() );
             }
+        }
+        /** Each scope -GBVSKIP leaves unvalidated, once. */
+        static void LogUnpatched( const wchar_t* wide, UINT length ) {
+            static std::mutex mutex;
+            static std::set<std::wstring> seen;
+            std::lock_guard lock( mutex );
+            if ( const auto [it, added] = seen.emplace( wide, length ); added )
+                Logging::Wrn( "D3D12: -GBVSKIP: scope {} runs with unpatched shaders.", std::filesystem::path( *it ).string() );
         }
         /** -D3D12GBVPASSES: draws and dispatches recorded inside a selected scope are validated, the rest are not. */
         void SetGbvPatchMode( bool selected ) {

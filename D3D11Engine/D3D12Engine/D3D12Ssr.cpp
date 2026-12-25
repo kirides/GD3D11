@@ -149,6 +149,20 @@ void D3D12GraphicsEngine::RunSsrGate( Rhi::PipelineState* pso, UINT mode ) {
 /** Clears this frame's "a pixel wants SSR" flag and carries "last frame took a snapshot" into the word the march reads. */
 void D3D12GraphicsEngine::BeginSsrGateFrame() {
     if ( !m_FrameOpen || !m_CmdList || !SsrGateReady() ) return;
+    if ( const std::string skips = std::exchange( GpuDebug::PendingGbvSkips(), {} ); !skips.empty() ) {
+        const std::string scope = "-GBVSKIP=" + skips;
+        const std::wstring wide( scope.begin(), scope.end() );
+        m_CmdList.Get()->BeginEvent( wide.c_str(), static_cast<UINT>( wide.size() ), scope.c_str() );
+        m_CmdList.Get()->EndEvent();
+    }
+    if ( m_Pipelines.SsrGate.SelfTestPSO && GpuDebug::GbvPlantError().exchange( false ) ) {
+        Logging::Wrn( "D3D12: -GBVSELFTEST: planting one descriptor type error." );
+        {   // the first dispatch: with -GBVSKIP=water only the second one may be reported
+            DX_ZONE( m_CmdList.Get(), "Water self-test" );
+            RunSsrGate( m_Pipelines.SsrGate.SelfTestPSO.Get(), 0u );
+        }
+        RunSsrGate( m_Pipelines.SsrGate.SelfTestPSO.Get(), 0u );
+    }
     RunSsrGate( m_Pipelines.SsrGate.BeginPSO.Get(), m_SsrGateResetPending ? 1u : 0u );
     m_SsrGateResetPending = false;
 }

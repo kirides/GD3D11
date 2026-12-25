@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 /** Command-line switches for GPU fault hunting (D3D12 and Vulkan). All off by default; each costs GPU time. */
@@ -36,44 +37,60 @@ namespace GpuDebug {
     /** D3D12: -D3D12GBVPASSES="GPU scene,Visibility buffer" validates only inside GPU scopes whose name contains one
         of the comma-separated parts (case-insensitive); everything else records unpatched. Patching costs 20-30 MB of
         address space per pipeline, so this is what makes -D3D12GBVSTATE / -D3D12GBVFULL fit in the 32-bit game. */
-    inline const std::vector<std::string>& D3D12GbvPasses() {
-        static const std::vector<std::string> s_parts = [] {
-            std::vector<std::string> parts;
-            const std::string line = GetCommandLineA();
-            std::string upper = line;
-            for ( char& c : upper ) c = static_cast<char>( toupper( static_cast<unsigned char>( c ) ) );
-            const size_t at = upper.find( "-D3D12GBVPASSES=" );
-            if ( at == std::string::npos ) return parts;
-            size_t i = at + strlen( "-D3D12GBVPASSES=" );
-            std::string value;
-            if ( at > 0 && line[at - 1] == '"' ) {   // the whole argument quoted: "-D3D12GBVPASSES=a b"
-                const size_t end = line.find( '"', i );
-                value = line.substr( i, end == std::string::npos ? std::string::npos : end - i );
-            } else if ( i < line.size() && line[i] == '"' ) {   // only the value quoted: -D3D12GBVPASSES="a b"
-                const size_t end = line.find( '"', i + 1 );
-                value = line.substr( i + 1, end == std::string::npos ? std::string::npos : end - i - 1 );
-            } else {
-                const size_t end = line.find_first_of( " \t", i );
-                value = line.substr( i, end == std::string::npos ? std::string::npos : end - i );
-            }
-            size_t start = 0;
-            while ( start <= value.size() ) {
-                size_t comma = value.find( ',', start );
-                if ( comma == std::string::npos ) comma = value.size();
-                std::string part = value.substr( start, comma - start );
-                while ( !part.empty() && part.front() == ' ' ) part.erase( part.begin() );
-                while ( !part.empty() && part.back() == ' ' ) part.pop_back();
-                for ( char& c : part ) c = static_cast<char>( tolower( static_cast<unsigned char>( c ) ) );
-                if ( !part.empty() ) parts.push_back( part );
-                start = comma + 1;
-            }
-            return parts;
-        }();
-        return s_parts;
+    inline std::vector<std::string> ScopeList( const char* flag ) {   // the switch in upper case, with its '='
+        std::vector<std::string> parts;
+        const std::string line = GetCommandLineA();
+        std::string upper = line;
+        for ( char& c : upper ) c = static_cast<char>( toupper( static_cast<unsigned char>( c ) ) );
+        const size_t at = upper.find( flag );
+        if ( at == std::string::npos ) return parts;
+        size_t i = at + strlen( flag );
+        std::string value;
+        if ( at > 0 && line[at - 1] == '"' ) {   // the whole argument quoted: "-D3D12GBVPASSES=a b"
+            const size_t end = line.find( '"', i );
+            value = line.substr( i, end == std::string::npos ? std::string::npos : end - i );
+        } else if ( i < line.size() && line[i] == '"' ) {   // only the value quoted: -D3D12GBVPASSES="a b"
+            const size_t end = line.find( '"', i + 1 );
+            value = line.substr( i + 1, end == std::string::npos ? std::string::npos : end - i - 1 );
+        } else {
+            const size_t end = line.find_first_of( " \t", i );
+            value = line.substr( i, end == std::string::npos ? std::string::npos : end - i );
+        }
+        size_t start = 0;
+        while ( start <= value.size() ) {
+            size_t comma = value.find( ',', start );
+            if ( comma == std::string::npos ) comma = value.size();
+            std::string part = value.substr( start, comma - start );
+            while ( !part.empty() && part.front() == ' ' ) part.erase( part.begin() );
+            while ( !part.empty() && part.back() == ' ' ) part.pop_back();
+            for ( char& c : part ) c = static_cast<char>( tolower( static_cast<unsigned char>( c ) ) );
+            if ( !part.empty() ) parts.push_back( part );
+            start = comma + 1;
+        }
+        return parts;
     }
-    /** True when the GPU scope `name` is one -D3D12GBVPASSES selects. */
-    inline bool D3D12GbvPassSelected( const wchar_t* name, size_t length ) {
-        const auto& parts = D3D12GbvPasses();
+    inline const std::vector<std::string>& D3D12GbvPasses() { static const std::vector<std::string> s = ScopeList( "-D3D12GBVPASSES=" ); return s; }
+    /** D3D12: the opposite, -GBVSKIP=water: everything is validated except inside GPU scopes with such a name. */
+    inline std::atomic<const std::vector<std::string>*>& GbvSkipList() { static std::atomic<const std::vector<std::string>*> s{ new std::vector<std::string>( ScopeList( "-GBVSKIP=" ) ) }; return s; }
+    inline const std::vector<std::string>& D3D12GbvSkips() { return *GbvSkipList().load(); }
+    /** Automation `gbvskip a,b` replaces the list: it travels as an empty GPU scope "-GBVSKIP=a,b", so it also reaches the render host.
+        Lists are few and may still be in use by a recording thread, so none is freed. */
+    inline std::string& PendingGbvSkips() { static std::string s; return s; }   // render thread
+    inline bool TakeGbvSkipScope( const wchar_t* name, size_t length ) {
+        constexpr std::wstring_view prefix = L"-GBVSKIP=";
+        const std::wstring_view scope( name ? name : L"", name ? length : 0 );
+        if ( scope.substr( 0, prefix.size() ) != prefix ) return false;
+        auto* list = new std::vector<std::string>( 1 );
+        for ( const wchar_t c : scope.substr( prefix.size() ) ) {
+            if ( c == L',' ) list->emplace_back();
+            else list->back() += c < 128 ? static_cast<char>( tolower( static_cast<int>( c ) ) ) : '?';
+        }
+        std::erase_if( *list, []( const std::string& part ) { return part.empty(); } );
+        GbvSkipList().store( list );
+        return true;
+    }
+    /** True when the GPU scope `name` contains one of `parts`. */
+    inline bool ScopeMatches( const std::vector<std::string>& parts, const wchar_t* name, size_t length ) {
         if ( parts.empty() || !name ) return false;
         std::string lower( length, ' ' );
         for ( size_t i = 0; i < length; ++i )
@@ -82,6 +99,14 @@ namespace GpuDebug {
             if ( lower.find( part ) != std::string::npos ) return true;
         return false;
     }
+    /** D3D12: one dispatch reads a buffer through a descriptor of the wrong type, which -D3D12GBV must report (harmless on
+        the GPU). A validation run without that message proves nothing. */
+    inline bool GbvSelfTest() { static const bool s = CommandLineHas( "-GBVSELFTEST" ); return s; }
+    /** Plants that error in the next frame: once at the start, again with automation `gbvplant` (the end of a run). */
+    inline std::atomic<bool>& GbvPlantError() { static std::atomic<bool> s{ GbvSelfTest() }; return s; }
+    /** D3D12/Vulkan: no water surfaces are drawn. For -D3D12GBV runs where a water shader faults.
+        Automation `nowater on|off` at runtime. */
+    inline std::atomic<bool>& NoWater() { static std::atomic<bool> s{ CommandLineHas( "-GPUNOWATER" ) }; return s; }
     /** D3D12, with lean -D3D12GBV: patch every pipeline's shaders when it is created instead of on first use. */
     inline bool D3D12GbvFrontLoad() { static const bool s = CommandLineHas( "-D3D12GBVFRONTLOAD" ); return s; }
     /** D3D12: memory telemetry. Every 500 ms one log line (when anything moved) with the process's private bytes, used
