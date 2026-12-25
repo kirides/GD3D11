@@ -560,6 +560,8 @@ public:
         Microsoft::WRL::ComPtr<ID3DBlob>            RcasPsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> EasuPSO;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> RcasPSO;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> EasuHdrPSO;   // on the linear scene, render host only
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> RcasHdrPSO;
     };
 
     // Final brightness/contrast correction on the finished image, UI included (D3D11 does this in its last

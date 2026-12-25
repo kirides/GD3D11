@@ -4,6 +4,7 @@
 #include "../D3D11Engine/D3D12Engine/D3D12Rhi.h"
 #include "../D3D11Engine/RHI/ShaderNames.h"
 #include "../D3D11Engine/RenderHost/RenderHostProtocol.h"
+#include "Fsr.h"
 #include <dcomp.h>
 #include <dxgi1_6.h>
 #include <mutex>
@@ -354,6 +355,29 @@ namespace {
                 list->CopyRaytracingAccelerationStructure( c.Dest, c.Source, static_cast<D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE>( h.A ) );
                 break;
             }
+            case Cmd::Fsr: {
+                const CmdFsr& c = *reinterpret_cast<const CmdFsr*>( p );
+                Rhi::FsrDispatch d;
+                d.Color = Res( c.Color );
+                d.Depth = Res( c.Depth );
+                d.Velocity = Res( c.Velocity );
+                d.Reactive = Res( c.Reactive );
+                d.Output = Res( c.Output );
+                d.RenderWidth = c.RenderWidth;
+                d.RenderHeight = c.RenderHeight;
+                d.UpscaleWidth = c.UpscaleWidth;
+                d.UpscaleHeight = c.UpscaleHeight;
+                d.Sharpen = c.Sharpen;
+                d.Reset = c.Reset;
+                d.JitterX = c.JitterX;
+                d.JitterY = c.JitterY;
+                d.Sharpness = c.Sharpness;
+                d.FrameTimeDelta = c.FrameTimeDelta;
+                d.CameraFar = c.CameraFar;
+                d.FovY = c.FovY;
+                S->FsrResult.store( HostFsr::Dispatch( list, g_Objects.Get<Rhi::FsrContext>( h.A ), d ), std::memory_order_relaxed );
+                break;
+            }
             case Cmd::AsBarrier: list->AccelerationStructureBarrier(); break;
             case Cmd::Timestamp: list->WriteTimestamp( g_Objects.Get<Rhi::QueryHeap>( h.A ), s.B ); break;
             case Cmd::ResolveTimestamps: {
@@ -682,6 +706,14 @@ namespace {
         case CallKind::SwapchainHdr: hdr.Ok = swapchainOf( hdr.Swapchain )->SetHdr10( hdr.HasMetadata ? &hdr.Metadata : nullptr ); return S_OK;
         case CallKind::SwapchainOutputHdr: hdr.Ok = WindowOutputHdr( hdr ); return S_OK;
         case CallKind::Drain: return S_OK;
+        case CallKind::CreateFsr: {
+            CallFsr& c = *static_cast<CallFsr*>( payload );
+            const Rhi::FsrContextDesc desc = { c.Version, c.RenderWidth, c.RenderHeight, c.UpscaleWidth, c.UpscaleHeight };
+            Rhi::FsrContext* context = nullptr;
+            const HRESULT hr = HostFsr::Create( g_Device.Get(), desc, &context );
+            S->FsrResult.store( 0 );
+            return Keep( hr, c.Id, context );
+        }
         }
         Fail( std::format( "unknown call {}", static_cast<uint32_t>( kind ) ) );
     }
