@@ -13,6 +13,8 @@ namespace D3D12Rhi {
     /** Adopts a native resource created outside the RHI (swapchain buffers, FFX interop). */
     Microsoft::WRL::ComPtr<Rhi::Resource> WrapResource( ID3D12Resource* resource, D3D12MA::Allocation* allocation = nullptr );
 
+    Microsoft::WRL::ComPtr<Rhi::Swapchain> WrapSwapchain( IDXGISwapChain3* swapchain );
+
     // Escape hatches for the D3D12-only code paths (FSR3, DRED, imgui_impl_dx12, Tracy, PIX markers). Only
     // valid on objects of the D3D12 backend.
     ID3D12Resource*            Native( Rhi::Resource* resource );

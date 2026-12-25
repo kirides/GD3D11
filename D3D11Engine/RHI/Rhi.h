@@ -312,6 +312,9 @@ namespace Rhi {
         /** ConstantBuffer<T> can be read from the bindless heap. Vulkan without update-after-bind uniform buffers for the
             whole heap (GTX 10xx: 90) has none: GD_HEAP_CB reads those CBVs as StructuredBuffer<T> instead. */
         bool HeapConstantBuffers = true;
+        /** The backend's native escape hatches (D3D12Rhi::Native*) may be used. False when the device lives in the 64-bit
+            render host (-GRENDERHOST), or with -RENDERHOSTPARITY to compare the same feature set in this process. */
+        bool NativeAccess = true;
         /** Root signature 1.1 (per-parameter data-static promises reach the driver). */
         bool RootSignature11 = false;
         bool GpuUploadHeap = false;

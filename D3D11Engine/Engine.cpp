@@ -10,6 +10,7 @@
 #include "ImGuiShim.h"
 #include "D3D12Engine/D3D12Device.h"
 #include "D3D12Engine/D3D12GraphicsEngine.h"
+#include "RenderHost/RenderHostClient.h"
 #include "SqliteBlobStore.h"
 #include "Toolbox.h"
 #include "AutomationInput.h"
@@ -61,6 +62,9 @@ namespace Engine {
             else if ( upper.find( "-GD3D11" ) != std::string::npos )
                 requested = GothicRendererSettings::GRAPHICS_API_D3D11;
         }
+
+        // The 64-bit render process is a D3D12 device; nothing else may be picked instead.
+        if ( RenderHostClient::Requested() ) requested = GothicRendererSettings::GRAPHICS_API_D3D12;
 
         // For implementation purposes force dx12
         // requested = GothicRendererSettings::GRAPHICS_API_D3D12;
@@ -122,6 +126,7 @@ namespace Engine {
                 initialized = true;
                 IsD3D12Backend = true;
             } else {
+                if ( RenderHostClient::Requested() ) RenderHostClient::Fatal( "the renderer could not start on it" );
                 SAFE_DELETE( GraphicsEngine );
                 
                 Logging::Wrn( "The Direct3D 12 backend failed to initialize. Falling back to Direct3D 11." );
