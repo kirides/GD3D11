@@ -992,7 +992,6 @@ namespace {
             if ( GpuDebug::CommandLineHas( "-GRENDERHOST" ) || GpuDebug::CommandLineHas( "-RENDERHOSTPARITY" ) ) {
                 m_Caps.NativeAccess = false;
                 m_Caps.GpuUploadHeap = m_Caps.RayQuery = m_Caps.AsyncClears = false;
-                m_Caps.TiledResourcesTier = 0;
             }
             return true;
         }
