@@ -23,6 +23,7 @@
 #include "../MaterialFx.h"
 #include "../zCTexture.h"
 #include "../zCVob.h"          // CollectTransparencyQueue: decal world positions
+#include "../zCDecal.h"        // CollectTransparencyQueue: multiply decals drew earlier
 #include "../zCVisual.h"       // -BACKDROPLOG particle names
 #include "../zCClassDef.h"     // -BACKDROPLOG particle names
 #include "../zCQuadMark.h"     // CollectTransparencyQueue: quad-mark connected vob
@@ -541,6 +542,7 @@ void D3D12GraphicsEngine::CollectTransparencyQueue() {
         }
         const std::vector<zCVob*>& decals = m_FrameDecalsReady ? FrameDecals() : ownDecals;
         for ( zCVob* decal : decals ) {
+            if ( static_cast<zCDecal*>( decal->GetVisual() )->IsMultiply() ) continue;   // drawn with the opaque scene
             float distanceSq;
             XMStoreFloat( &distanceSq, XMVector3LengthSq( decal->GetPositionWorldXM() - camPos ) );
             queue.AddDecal( distanceSq, decal );

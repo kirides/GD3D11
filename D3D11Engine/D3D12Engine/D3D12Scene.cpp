@@ -2346,9 +2346,10 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 		const bool plainBlend = !lighting && ( shadeLit || drawAlphaFunc == zMAT_ALPHA_FUNC_ADD ) && GetStaticLightFarField().UsesEngineLight();
 		const float shadeMode = plainBlend ? 2.0f : shadeLit ? 1.0f : 0.0f;
 		inst.Color = XMFLOAT4( shadeMode, 1.0f, 0.0f, ghostAlpha );
-		// Blended decals draw after the fog pass and fog themselves (Decal.hlsl fogBits)
+		// Blended decals draw after the fog pass and fog themselves (Decal.hlsl fogBits), multiply ones draw before it
 		if ( !lighting ) {
-			const uint32_t fogBits = ( m_TransparencyFrameIndex != UINT_MAX ? m_TransparencyFrameIndex + 1 : 0u ) | ( TransparencyFogModeForAlphaFunc( drawAlphaFunc ) << 28 );
+			const bool selfFog = m_TransparencyFrameIndex != UINT_MAX && !static_cast<zCDecal*>( vob->GetVisual() )->IsMultiply();
+			const uint32_t fogBits = ( selfFog ? m_TransparencyFrameIndex + 1 : 0u ) | ( TransparencyFogModeForAlphaFunc( drawAlphaFunc ) << 28 );
 			memcpy( &inst.Color.z, &fogBits, sizeof( fogBits ) );
 		}
 		gpu.push_back( inst );
@@ -2470,6 +2471,10 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 			// The ani texture re-derived a mode this pass doesn't draw (NONE/TEST belong to the lit pass).
 			// D3D11 skips those too rather than falling back to alpha blending.
 			default: continue;
+			}
+			if ( meta[i].alphaFunc == zMAT_ALPHA_FUNC_MUL || meta[i].alphaFunc == zMAT_ALPHA_FUNC_MUL2 ) {
+				blend.SrcBlendAlpha = GothicBlendStateInfo::BF_ZERO;   // scene alpha still holds the GI bounce weight here
+				blend.DestBlendAlpha = GothicBlendStateInfo::BF_ONE;
 			}
 			pso = m_Pipelines.GetOrCreateDecalBlendPipeline( blend );
 			if ( !pso ) continue;
@@ -3486,6 +3491,16 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		DX_ZONE( m_CmdList.Get(), "Draw decals (opaque)" );
 		TracyD3D12ZoneCGX( m_CmdList.Get(), "Draw decals (opaque)" );
 		DrawDecalList( frameDecals, true );
+
+		// Before water, fog and mist, so those cover a multiply decal exactly like the surface it lies on
+		if ( Engine::GAPI->GetRendererState().RendererSettings.DrawParticleEffects ) {
+			static std::vector<zCVob*> multiplyDecals;   // static to get around reallocations; emptied below
+			for ( zCVob* vob : frameDecals ) {
+				if ( static_cast<zCDecal*>( vob->GetVisual() )->IsMultiply() ) multiplyDecals.push_back( vob );
+			}
+			DrawDecalList( multiplyDecals, false );
+			multiplyDecals.clear();
+		}
 	}
 	// Footprints and actor probes (D3D12SnowTracks.h): after every opaque pass that reads the footprint map, so the
 	// whole next frame (prepass, tessellation, lit, resolves) sees the same map; after the rain map of this frame.

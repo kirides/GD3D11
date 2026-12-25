@@ -396,6 +396,9 @@ public:
     /** Draws the given list of decals */
     void DrawDecalList( const std::vector<zCVob*>& decals, bool lighting );
 
+    /** Draws the visible multiply decals over the lit opaque scene, before water and fog */
+    void DrawMultiplyDecals();
+
     /** Draws underwater effects */
     void DrawUnderwaterEffects();
 
