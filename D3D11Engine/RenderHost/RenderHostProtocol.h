@@ -11,7 +11,7 @@
 
 namespace RenderHostWire {
     constexpr uint32_t kMagic = 0x34364852;   // "RH64"
-    constexpr uint32_t kVersion = 1;
+    constexpr uint32_t kVersion = 2;   // the fields up to State never move; BuildId covers the rest
     constexpr uint32_t kRingBytes = 16u << 20;
     constexpr uint32_t kMaxMessage = 480u << 10;   // the largest single stream message
     constexpr uint32_t kCallSlots = 16;
@@ -210,10 +210,11 @@ namespace RenderHostWire {
 
     // ---- The shared block -------------------------------------------------------------------------
 
-    enum HostState : uint32_t { HOST_STARTING = 0, HOST_READY = 1, HOST_FAILED = 2 };
+    enum HostState : uint32_t { HOST_STARTING = 0, HOST_READY = 1, HOST_FAILED = 2, HOST_WRONG_BUILD = 3 };
     struct Shared {
         uint32_t Magic, Version, Bytes;
         std::atomic<uint32_t> State;
+        char BuildId[64];                  // RENDER_HOST_BUILD_ID of ddraw.dll
         uint32_t RingEvent;                // handle in the game: wakes the replay thread
         std::atomic<int32_t> FsrResult;    // FFX error of the last dispatch
         Rhi::Caps Caps;
@@ -231,5 +232,5 @@ namespace RenderHostWire {
         CallSlot Slots[kCallSlots];
         alignas( 64 ) uint8_t Ring[kRingBytes];
     };
-    static_assert( offsetof( Shared, Head ) == 256 && offsetof( Shared, Fences ) == 704 );
+    static_assert( offsetof( Shared, Head ) == 320 && offsetof( Shared, Fences ) == 768 );
 }

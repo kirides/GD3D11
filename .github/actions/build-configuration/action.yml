@@ -14,6 +14,10 @@ inputs:
     description: "Name of the uploaded artifact (defaults to the configuration)"
     required: false
     default: ''
+  platform:
+    description: "MSBuild platform"
+    required: false
+    default: 'Win32'
 
 runs:
   using: composite
@@ -88,7 +92,7 @@ runs:
         $msbuildArgs = @(
           "${{ inputs.project }}",
           "/p:Configuration=${{ inputs.configuration }}",
-          "/p:Platform=Win32",
+          "/p:Platform=${{ inputs.platform }}",
           "/p:TargetName=$outputName",
           "/p:OutDir=$outputDir",
           "/p:GD3D11_DISABLE_ANALYZE=true"
@@ -97,13 +101,14 @@ runs:
         msbuild @msbuildArgs
 
         "artifact-base-path=$outputDir$outputName" >> $env:GITHUB_OUTPUT
+        "artifact-path=${outputDir}${{ inputs.output-file }}" >> $env:GITHUB_OUTPUT
 
     - name: Upload artifacts
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.artifact-name || inputs.configuration }}
         path: |
-          ${{ steps.build.outputs.artifact-base-path }}.dll
+          ${{ steps.build.outputs.artifact-path }}
           ${{ steps.build.outputs.artifact-base-path }}.pdb
         if-no-files-found: error
         compression-level: 1

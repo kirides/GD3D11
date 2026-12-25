@@ -5,6 +5,7 @@
 #include "../D3D11Engine/D3D12Engine/GpuMemoryReport.h"
 #include "../D3D11Engine/RHI/ShaderNames.h"
 #include "../D3D11Engine/RenderHost/RenderHostProtocol.h"
+#include "../D3D11Engine/RenderHost/RenderHostBuildId.h"
 #include "Fsr.h"
 #include <dcomp.h>
 #include <dxgi1_6.h>
@@ -938,7 +939,13 @@ int main( int argc, char** argv ) {
     g_Game = ULongToHandle( strtoul( argv[2], nullptr, 10 ) );
     S = static_cast<Shared*>( MapViewOfFile( section, FILE_MAP_ALL_ACCESS, 0, 0, 0 ) );
     if ( !S ) Fail( "the shared memory can't be mapped" );
-    if ( S->Magic != kMagic || S->Version != kVersion || S->Bytes != sizeof( Shared ) ) Fail( "ddraw.dll and GD3D11RenderHost64.exe are from different builds" );
+    if ( S->Magic != kMagic || S->Version != kVersion || S->Bytes != sizeof( Shared )
+        || strncmp( S->BuildId, RENDER_HOST_BUILD_ID, sizeof( S->BuildId ) ) != 0 ) {
+        Logging::Err( "Render host stops: it is build {}, ddraw.dll is another one.", RENDER_HOST_BUILD_ID );
+        Logging::Shutdown();
+        if ( S->Magic == kMagic ) S->State.store( HOST_WRONG_BUILD );   // the fields up to State never move
+        return 4;
+    }
     std::thread( [] { WaitForSingleObject( g_Game, INFINITE ); Logging::Inf( "Render host: the game ended." ); Logging::Shutdown(); TerminateProcess( GetCurrentProcess(), 0 ); } ).detach();
 
     g_Device = D3D12Rhi::CreateDevice();

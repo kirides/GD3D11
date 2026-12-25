@@ -27,7 +27,7 @@
 namespace Engine {
 
     /** Reads the requested graphics backend before the full settings load runs.
-        INI: [Display] GraphicsAPI=D3D11|D3D12|Vulkan (absent -> D3D11). CLI: -GD3D12 / -GD3D11 / -GVULKAN override. */
+        INI: [Display] GraphicsAPI=D3D11|D3D12|Vulkan (absent -> D3D11, or D3D12 with the 64-bit renderer package). CLI: -GD3D12 / -GD3D11 / -GVULKAN override. */
     /** UserSettings.ini resolved from the exe (<game>\System\Gothic2.exe -> <game>\), since the CWD isn't the game root yet. */
     static std::string MenuSettingsIniPath() {
         std::string ini( MAX_PATH, '\0' );
@@ -43,11 +43,12 @@ namespace Engine {
     }
 
     static GothicRendererSettings::E_GraphicsAPI ReadRequestedGraphicsAPI() {
-        auto requested = GothicRendererSettings::GRAPHICS_API_D3D11;
+        const char* fallback = RenderHostClient::Installed() ? "D3D12" : "D3D11";
+        auto requested = GothicRendererSettings::ParseGraphicsAPI( fallback );
 
         if ( const std::string ini = MenuSettingsIniPath(); !ini.empty() ) {
             char apiBuf[64] = {};
-            ::GetPrivateProfileStringA( "Display", "GraphicsAPI", "D3D11", apiBuf, sizeof( apiBuf ), ini.c_str() );
+            ::GetPrivateProfileStringA( "Display", "GraphicsAPI", fallback, apiBuf, sizeof( apiBuf ), ini.c_str() );
             requested = GothicRendererSettings::ParseGraphicsAPI( apiBuf );
         }
 
@@ -64,7 +65,7 @@ namespace Engine {
         }
 
         // The 64-bit render process is a D3D12 device; nothing else may be picked instead.
-        if ( RenderHostClient::Requested() ) requested = GothicRendererSettings::GRAPHICS_API_D3D12;
+        if ( RenderHostClient::Switch() ) requested = GothicRendererSettings::GRAPHICS_API_D3D12;
 
         // For implementation purposes force dx12
         // requested = GothicRendererSettings::GRAPHICS_API_D3D12;
@@ -96,6 +97,7 @@ namespace Engine {
         IsVulkanBackend = false;
         bool initialized = false;   // set when the chosen backend's Init() has already run below
         const auto requestedApi = ReadRequestedGraphicsAPI();
+        RenderHostClient::LogInstalled( requestedApi == GothicRendererSettings::GRAPHICS_API_D3D12 );
 
         // First run (no ini yet): the modern renderer starts from the same defaults its reset button gives.
         auto& settings = GAPI->GetRendererState().RendererSettings;

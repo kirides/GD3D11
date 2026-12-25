@@ -1873,6 +1873,21 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <Copy SourceFiles="..\GothicAutomation\Release\GothicAutomation.dll" DestinationFolder="$(AutomationDeployDir)" SkipUnchangedFiles="true" ContinueOnError="true" />
   </Target>
   <Import Project="$(VCPKG_ROOT)\scripts\buildsystems\msbuild\vcpkg.targets" />
+  <Import Project="..\RenderHost\BuildId.targets" />
+  <!-- The 64-bit render host (-GRENDERHOST) is opt-in: GD3D11_BUILD_RENDERHOST=true (property or environment variable) builds it
+       and deploys it with its runtime DLLs, which tools/fetch_render_host_runtime.ps1 downloads once. -->
+  <Target Name="BuildRenderHost" AfterTargets="CustomBuildStep" Condition="'$(GD3D11_BUILD_RENDERHOST)' == 'true'">
+    <MSBuild Projects="..\RenderHost\RenderHost.vcxproj" Properties="Configuration=Release;Platform=x64" RemoveProperties="OutDir;TargetName" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\tools\fetch_render_host_runtime.ps1&quot;" />
+    <ItemGroup>
+      <_RenderHostFile Include="..\RenderHost\x64\Release\GD3D11RenderHost64.exe;..\RenderHost\x64\Release\GD3D11RenderHost64.pdb" />
+      <_RenderHostRuntime Include="..\RenderHost\runtime\**\*.*" />
+      <_RenderHostShader Include="..\RenderHost\shaders\**\*.*" />
+    </ItemGroup>
+    <Copy Condition="'$(AutomationDeployDir)' != ''" SourceFiles="@(_RenderHostFile)" DestinationFolder="$(AutomationDeployDir)\GD3D11\RenderHost\" SkipUnchangedFiles="true" />
+    <Copy Condition="'$(AutomationDeployDir)' != ''" SourceFiles="@(_RenderHostRuntime)" DestinationFolder="$(AutomationDeployDir)\GD3D11\RenderHost\%(RecursiveDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="'$(AutomationDeployDir)' != ''" SourceFiles="@(_RenderHostShader)" DestinationFolder="$(AutomationDeployDir)\GD3D11\shaders\%(RecursiveDir)" SkipUnchangedFiles="true" />
+  </Target>
   <!-- vcpkg's classic MSBuild integration only adds the flat "include" root; DirectXTK,
        XAudio2Redist and the D3D12 headers install into namespaced subfolders to avoid
        colliding with directxtk12/legacy XAudio2/the Windows SDK, so those subfolders need

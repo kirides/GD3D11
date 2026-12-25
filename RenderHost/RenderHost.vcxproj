@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GD3D11RenderHost64.exe (-GRENDERHOST). D3D11Engine.vcxproj builds and deploys it with every ddraw.dll; it needs that
+     project's vcpkg headers (x86 tree) and, to run, the x64 runtime DLLs vcpkg puts into x64-windows. -->
+<Project DefaultTargets="Build" ToolsVersion="16.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{8D1C52E7-0B4A-4E63-9F0C-6A2B7C41D9E8}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <RootNamespace>RenderHost</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <PreferredToolArchitecture>x64</PreferredToolArchitecture>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <TargetName Condition="'$(TargetName)' == '' or '$(TargetName)' == '$(ProjectName)'">GD3D11RenderHost64</TargetName>
+    <OutDir Condition="'$(OutDir)' == '' or $(OutDir.EndsWith('x64\Release\'))">$(ProjectDir)x64\Release\</OutDir>
+    <IntDir>$(ProjectDir)obj\</IntDir>
+    <LinkIncremental>false</LinkIncremental>
+    <VcpkgEnabled>false</VcpkgEnabled>
+    <EngineDir>$(ProjectDir)..\D3D11Engine\</EngineDir>
+    <HeaderDir>$(ProjectDir)..\vcpkg_installed\x86-windows-static-md\include\</HeaderDir>
+    <HeaderDir Condition="!Exists('$(HeaderDir)')">$(ProjectDir)..\vcpkg_installed\x86-windows-static-md\x86-windows-static-md\include\</HeaderDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <DisableSpecificWarnings>4005;4244;4267;4530;4577;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <Optimization>MaxSpeed</Optimization>
+      <PreprocessorDefinitions>PUBLIC_RELEASE;BUILD_GOTHIC_2_6_fix;_USE_MATH_DEFINES;_CRT_SECURE_NO_WARNINGS;NDEBUG;NOMINMAX;WINVER=0x0A00;_WIN32_WINNT=0x0A00;_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(EngineDir);$(EngineDir)vendor\D3D12MemoryAllocator\include;$(EngineDir)include;$(HeaderDir);$(HeaderDir)directx;$(HeaderDir)directxtk;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <!-- Static CRT: players need no x64 VC++ redistributable. -->
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <LanguageStandard>stdcpplatest</LanguageStandard>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <AdditionalOptions>/Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <OptimizeReferences>true</OptimizeReferences>
+      <AdditionalDependencies>dxgi.lib;dxguid.lib;dcomp.lib;user32.lib;psapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClInclude Include="Fsr.h" />
+    <ClInclude Include="$(EngineDir)RenderHost\RenderHostProtocol.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="Host.cpp" />
+    <ClCompile Include="Support.cpp" />
+    <ClCompile Include="Fsr.cpp" />
+    <ClCompile Include="$(EngineDir)D3D12Engine\D3D12Rhi.cpp" />
+    <ClCompile Include="$(EngineDir)D3D12Engine\D3D12Device.cpp" />
+    <ClCompile Include="$(EngineDir)D3D12Engine\D3D12Barrier.cpp" />
+    <ClCompile Include="$(EngineDir)D3D12Engine\DirectStorageQueue.cpp" />
+    <ClCompile Include="$(EngineDir)RHI\ShaderNames.cpp" />
+    <ClCompile Include="$(EngineDir)vendor\D3D12MemoryAllocator\src\D3D12MemAlloc.cpp" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Import Project="BuildId.targets" />
+</Project>

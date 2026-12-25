@@ -105,9 +105,70 @@ jobs:
         id: package-artifacts
         uses: ./.github/actions/package-artifacts
 
+  # The 64-bit renderer: its own self-contained package, made from a copy of the normal one, which it leaves alone.
+  package-render-host:
+    needs: package-artifacts
+    runs-on: windows-2025-vs2026
+
+    outputs:
+      artifact-id-release: ${{ steps.upload-release.outputs.artifact-id }}
+      artifact-id-debug: ${{ steps.upload-debug.outputs.artifact-id }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build the 64-bit render process
+        uses: ./.github/actions/build-configuration
+        with:
+          configuration: Release
+          platform: x64
+          project: RenderHost/RenderHost.vcxproj
+          output-file: GD3D11RenderHost64.exe
+          artifact-name: RenderHost
+
+      - name: Download the normal package (with PDBs)
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.package-artifacts.outputs.artifact-id-debug }}
+          path: normal-package
+
+      - name: Cache the x64 runtime DLLs
+        uses: actions/cache@v6
+        with:
+          path: RenderHost/runtime*
+          key: render-host-runtime-${{ hashFiles('tools/fetch_render_host_runtime.ps1', '.github/actions/package-artifacts/action.yml') }}
+
+      - name: Package the 64-bit renderer
+        id: package
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "git-" + $env:GITHUB_SHA.Substring(0, 9) }
+          $name = "GD3D11-$version-64bit-renderer"
+          $normal = (Get-ChildItem normal-package -Recurse -Directory -Filter System | Select-Object -First 1).Parent.FullName
+          ./tools/package_render_host.ps1 -Package $normal -HostBuild outputs -Destination $name
+          ./tools/package_render_host.ps1 -Package $normal -HostBuild outputs -Destination "$name-debug" -Pdbs
+          "name=$name" >> $env:GITHUB_OUTPUT
+
+      - name: Upload release artifact (no PDBs)
+        id: upload-release
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.name }}
+          if-no-files-found: error
+
+      - name: Upload debug artifact (with PDBs)
+        id: upload-debug
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.name }}-debug
+          path: ${{ steps.package.outputs.name }}-debug
+          if-no-files-found: error
+
   create-release:
     if: github.event_name == 'push' && (github.ref_name == 'master' || github.ref_type == 'tag')
-    needs: package-artifacts
+    needs: [package-artifacts, package-render-host]
     runs-on: ubuntu-latest
 
     steps:
@@ -123,4 +184,5 @@ jobs:
           nightly: ${{ github.ref_type != 'tag' }}
           artifact-id-release: ${{ needs.package-artifacts.outputs.artifact-id-release }}
           artifact-id-debug: ${{ needs.package-artifacts.outputs.artifact-id-debug }}
+          artifact-ids-extra: ${{ needs.package-render-host.outputs.artifact-id-release }},${{ needs.package-render-host.outputs.artifact-id-debug }}
           token: ${{ secrets.GITHUB_TOKEN }}
