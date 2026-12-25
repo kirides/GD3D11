@@ -17,6 +17,7 @@ function(gd3d11_collect_vcxproj_sources vcxproj out_var)
 
   foreach(_line IN LISTS _compile_lines)
     string(REGEX REPLACE ".*<ClCompile Include=\"([^\"]+)\".*" "\\1" _source "${_line}")
+    string(REPLACE "\\" "/" _source "${_source}")
     cmake_path(SET _source NORMALIZE "${_source}")
     list(APPEND _sources "${_source}")
   endforeach()
@@ -81,6 +82,10 @@ function(gd3d11_validate_compiler_selection)
 endfunction()
 
 function(gd3d11_apply_windows_sdk_includes target_name)
+  if(CMAKE_CROSSCOMPILING)
+    return() # msvc-clang-linux.cmake passes the SDK through /winsysroot
+  endif()
+
   gd3d11_detect_compiler_family(_compiler_family)
 
   set(_gnu_like_windows_toolchain FALSE)
