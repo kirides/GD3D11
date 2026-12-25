@@ -1241,6 +1241,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="WorldTessOverrides.h" />
     <ClInclude Include="AutomationInput.h" />
     <ClInclude Include="D3D12Engine\D3D12Fsr1Late.h" />
+    <ClInclude Include="ImGuiRhi.h" />
     <ClInclude Include="D3D12Engine\D3D12GpuTimers.h" />
     <ClInclude Include="D3D12Engine\D3D12VisPick.h" />
     <ClInclude Include="D3D12Engine\D3D12VisOutline.h" />
@@ -1404,6 +1405,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
+    <ClCompile Include="ImGuiRhi.cpp" />
     <ClCompile Include="ImGuiShim.cpp" />
     <ClCompile Include="WorldConverter.cpp" />
     <ClCompile Include="include\ImGuizmo\src\ImGuizmo.cpp">

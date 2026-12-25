@@ -960,6 +960,9 @@
     <ClInclude Include="D3D12Engine\D3D12Fsr1Late.h">
       <Filter>Engine\D3D12</Filter>
     </ClInclude>
+    <ClInclude Include="ImGuiRhi.h">
+      <Filter>Engine</Filter>
+    </ClInclude>
     <ClInclude Include="D3D12Engine\D3D12GpuTimers.h">
       <Filter>Engine\D3D12</Filter>
     </ClInclude>
@@ -1790,6 +1793,9 @@
     </ClCompile>
     <ClCompile Include="D3D11CShader.cpp">
       <Filter>Engine\D3D11</Filter>
+    </ClCompile>
+    <ClCompile Include="ImGuiRhi.cpp">
+      <Filter>Engine</Filter>
     </ClCompile>
     <ClCompile Include="ImGuiShim.cpp">
       <Filter>Engine</Filter>

@@ -19,6 +19,7 @@
 #include <ShellScalingApi.h>
 
 #include "ImGuiEditorView.h"
+#include "ImGuiRhi.h"
 #include "ImGuiSettingsWindow.h"
 #include "ImGuiWidgets.h"
 #include "MorphGpu.h"
@@ -238,6 +239,28 @@ void ImGuiShim::InitD3D12(
     FinishImGuiInit( Window, Resolutions, m_EditorView );
 }
 
+void ImGuiShim::InitRhi( HWND Window, D3D12GraphicsEngine* engine, Rhi::Device* device, UINT framesInFlight, DXGI_FORMAT rtvFormat )
+{
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = NULL;
+    io.LogFilename = NULL;
+    OutputWindow = Window;
+    ImGui_ImplWin32_Init( OutputWindow );
+    m_Rhi = std::make_unique<ImGuiRhi>();
+    if ( !m_Rhi->Init( engine, device, framesInFlight, rtvFormat ) ) {
+        m_Rhi.reset();
+        ImGui_ImplWin32_Shutdown();
+        ImGui::DestroyContext();
+        return;
+    }
+    m_Backend = Backend::D3D12;
+
+    Initiated = true;
+    FinishImGuiInit( Window, Resolutions, m_EditorView );
+}
+
 void ImGuiShim::InitVulkan( HWND Window, Rhi::Device* rhi, int colorFormat, uint32_t minImageCount, uint32_t imageCount )
 {
     VulkanDevice& device = VulkanRhi::NativeDevice( rhi );
@@ -356,7 +379,9 @@ ImGuiShim::~ImGuiShim()
 {
     if ( Initiated ) {
         ImPreview::Reset(); // the preview texture belongs to the graphics engine, which outlives us
-        if ( m_Backend == Backend::D3D12 ) {
+        if ( m_Rhi ) {
+            m_Rhi->Shutdown();
+        } else if ( m_Backend == Backend::D3D12 ) {
             ImGui_ImplDX12_Shutdown();
         } else if ( m_Backend == Backend::Vulkan ) {
             for ( auto* list : { &m_VulkanTextures, &m_VulkanRetired } ) {   // the pool goes with the shutdown
@@ -908,6 +933,19 @@ void ImGuiShim::RenderLoopD3D12( ID3D12GraphicsCommandList* commandList )
 
     ImGui::Render();
     ImGui_ImplDX12_RenderDrawData( ImGui::GetDrawData(), commandList );
+
+    CallEndFrameScript();
+}
+
+void ImGuiShim::RenderLoopRhi( Rhi::CmdList& commandList )
+{
+    ImGui_ImplWin32_NewFrame();
+    ImGui::NewFrame();
+
+    BuildFrameUI();
+
+    ImGui::Render();
+    m_Rhi->Render( ImGui::GetDrawData(), commandList );
 
     CallEndFrameScript();
 }

@@ -2524,13 +2524,15 @@ bool D3D12GraphicsEngine::CreateSwapChain( INT2 size ) {
 
     // Bring up the ImGui overlay on the D3D12 backend (mirrors D3D11's OnResize-time init). ImGui
     // texture SRVs are allocated out of our shader-visible heap via callbacks; drawn each Present().
-    if ( Engine::ImGuiHandle && !Engine::ImGuiHandle->Initiated && m_SrvHeap && m_Rhi->GetCaps().NativeAccess ) {
+    if ( Engine::ImGuiHandle && !Engine::ImGuiHandle->Initiated && m_SrvHeap ) {
         // The overlay draws into the display target (m_HdrDisplay when HDR output is up), so it must be
         // built for that RTV format, not the swapchain's. It needs no HDR awareness beyond that: the display
         // buffer holds the same gamma-encoded values it would write to an SDR swapchain.
         if ( m_Api == Rhi::Backend::Vulkan ) {
             Engine::ImGuiHandle->InitVulkan( m_OutputWindow, m_Rhi.Get(), VulkanRhi::VkFormatOf( m_Pipelines.DisplayFormat ),
                 kBackBufferCount, std::max( kBackBufferCount, m_SwapChainImageCount ) );
+        } else if ( !m_Rhi->GetCaps().NativeAccess ) {
+            Engine::ImGuiHandle->InitRhi( m_OutputWindow, this, m_Rhi.Get(), kBackBufferCount, m_Pipelines.DisplayFormat );
         } else {
             Engine::ImGuiHandle->InitD3D12( m_OutputWindow, this, D3D12Rhi::NativeDevice( m_Rhi.Get() ),
                 D3D12Rhi::Native( m_Rhi->GetDirectQueue() ), kBackBufferCount, m_Pipelines.DisplayFormat, D3D12Rhi::Native( m_SrvHeap.Get() ) );
@@ -3284,6 +3286,8 @@ XRESULT D3D12GraphicsEngine::Present() {
             std::lock_guard<std::mutex> lock( VulkanRhi::QueueMutex( m_Rhi.Get() ) );   // imgui_impl_vulkan submits texture uploads itself
             Engine::ImGuiHandle->RenderLoopVulkan( cmd );
             VulkanRhi::EndNativeRendering( m_CmdList.Get() );
+        } else if ( !m_Rhi->GetCaps().NativeAccess ) {
+            Engine::ImGuiHandle->RenderLoopRhi( m_CmdList );
         } else {
             Engine::ImGuiHandle->RenderLoopD3D12( D3D12Rhi::Native( m_CmdList.Get() ) );
         }
