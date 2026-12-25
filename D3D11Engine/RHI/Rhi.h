@@ -60,6 +60,8 @@ namespace Rhi {
     class RootSignature : public Object {};
     class PipelineState : public Object {};
     class CommandSignature : public Object {};
+    /** GPU timestamps (Device::CreateTimestampHeap). */
+    class QueryHeap : public Object {};
     /** Placement heap for aliased transient textures. */
     class Heap : public Object {};
 
@@ -230,6 +232,12 @@ namespace Rhi {
         /** Debug marker scopes (PIX / debug-utils labels). */
         virtual void BeginEvent( const wchar_t* wide, UINT wideLength, const char* narrow ) = 0;
         virtual void EndEvent() = 0;
+
+        // --- GPU timestamps (direct lists); the heap comes from Device::CreateTimestampHeap ---
+        virtual bool IsDirect() const { return true; }
+        virtual void WriteTimestamp( QueryHeap* /*heap*/, UINT /*index*/ ) {}
+        /** Copies `count` ticks (uint64_t each) into the readback buffer `dst`. */
+        virtual void ResolveTimestamps( QueryHeap* /*heap*/, UINT /*first*/, UINT /*count*/, Resource* /*dst*/, UINT64 /*dstOffset*/ ) {}
 
         // --- Inline ray tracing; only called when Caps::RayQuery is set ---
         virtual void BuildRaytracingAccelerationStructure( const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC& /*desc*/,
@@ -424,6 +432,8 @@ namespace Rhi {
         virtual HRESULT CreateCommandList( D3D12_COMMAND_LIST_TYPE type, CommandAllocator* allocator, PipelineState* initialState,
             CommandList** outList ) = 0;
         virtual HRESULT CreateFence( UINT64 initialValue, Fence** outFence ) = 0;
+        /** `count` timestamps for the direct queue, and its ticks per second. */
+        virtual HRESULT CreateTimestampHeap( UINT /*count*/, QueryHeap** /*outHeap*/, UINT64* /*frequency*/ ) { return E_NOTIMPL; }
         virtual HRESULT CreateSwapchain( const SwapchainDesc& desc, Swapchain** outSwapchain ) = 0;
     };
 

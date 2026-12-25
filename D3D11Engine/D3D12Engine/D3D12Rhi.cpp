@@ -168,6 +168,12 @@ namespace {
 
     ID3D12Resource* N( Rhi::Resource* r ) { return r ? static_cast<ResourceImpl*>( r )->m_Resource.Get() : nullptr; }
 
+    class QueryHeapImpl final : public Rhi::QueryHeap {
+    public:
+        explicit QueryHeapImpl( ComPtr<ID3D12QueryHeap> heap ) : m_Heap( std::move( heap ) ) {}
+        ComPtr<ID3D12QueryHeap> m_Heap;
+    };
+
     // ---- Command list ---------------------------------------------------------------------------
 
     class CommandListImpl final : public Rhi::CommandList {
@@ -419,6 +425,14 @@ namespace {
                 : GpuDebug::D3D12GbvFull() ? D3D12_GPU_BASED_VALIDATION_SHADER_PATCH_MODE_GUARDED_VALIDATION
                 : D3D12_GPU_BASED_VALIDATION_SHADER_PATCH_MODE_UNGUARDED_VALIDATION;
             m_GbvDebug->SetDebugParameter( D3D12_DEBUG_COMMAND_LIST_PARAMETER_GPU_BASED_VALIDATION_SETTINGS, &settings, sizeof( settings ) );
+        }
+
+        bool IsDirect() const override { return m_List->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT; }
+        void WriteTimestamp( Rhi::QueryHeap* heap, UINT index ) override {
+            m_List->EndQuery( static_cast<QueryHeapImpl*>( heap )->m_Heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, index );
+        }
+        void ResolveTimestamps( Rhi::QueryHeap* heap, UINT first, UINT count, Rhi::Resource* dst, UINT64 dstOffset ) override {
+            m_List->ResolveQueryData( static_cast<QueryHeapImpl*>( heap )->m_Heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first, count, N( dst ), dstOffset );
         }
 
         void BuildRaytracingAccelerationStructure( const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC& desc,
@@ -1254,6 +1268,14 @@ namespace {
                 IID_PPV_ARGS( list.GetAddressOf() ) );
             if ( g_MemLog.On ) g_MemLog.CommandLists.fetch_add( 1, std::memory_order_relaxed );
             if ( SUCCEEDED( hr ) ) *outList = new CommandListImpl( std::move( list ), static_cast<CommandAllocatorImpl*>( allocator ), m_Caps );
+            return hr;
+        }
+        HRESULT CreateTimestampHeap( UINT count, Rhi::QueryHeap** outHeap, UINT64* frequency ) override {
+            const D3D12_QUERY_HEAP_DESC desc = { D3D12_QUERY_HEAP_TYPE_TIMESTAMP, count };
+            ComPtr<ID3D12QueryHeap> heap;
+            HRESULT hr = D3D12Rhi::Native( m_DirectQueue.Get() )->GetTimestampFrequency( frequency );
+            if ( SUCCEEDED( hr ) ) hr = Native()->CreateQueryHeap( &desc, IID_PPV_ARGS( heap.GetAddressOf() ) );
+            if ( SUCCEEDED( hr ) ) *outHeap = new QueryHeapImpl( std::move( heap ) );
             return hr;
         }
         HRESULT CreateFence( UINT64 initialValue, Rhi::Fence** outFence ) override {

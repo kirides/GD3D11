@@ -21,7 +21,7 @@ public:
 
     bool Init( Rhi::Device* device, UINT frameSlots, bool vulkan = false );
     ~D3D12GpuTimers();
-    bool IsActive() const { return m_Heap != nullptr || m_VkPool != 0; }
+    bool IsActive() const { return m_Heap != nullptr || m_RhiHeap != nullptr || m_VkPool != 0; }
 
     /** After the slot's fence wait: accumulate what the slot measured last time round. */
     void BeginFrame( UINT frameIndex );
@@ -54,6 +54,7 @@ private:
     void LogTree( double frames );
 
     Microsoft::WRL::ComPtr<ID3D12QueryHeap> m_Heap;
+    Microsoft::WRL::ComPtr<Rhi::QueryHeap> m_RhiHeap;   // instead of m_Heap on a device without native access
     uint64_t m_VkPool = 0;            // Vulkan: VkQueryPool, copied into m_Readback and reset on the GPU
     Rhi::Device* m_Device = nullptr;
     std::vector<uint64_t> m_VkTimes;
