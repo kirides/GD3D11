@@ -2210,21 +2210,59 @@ void WorldConverter::ExtractSkeletalMeshFromVob( zCModel* model, std::span<zCMes
 
 /** Extracts a zCProgMeshProto from a zCModel */
 namespace {
+    /** A softskin's vertices in the model's current pose, indexed like its position list. */
+    struct SoftSkinPose {
+        std::vector<XMFLOAT3> Positions;
+        std::vector<XMFLOAT3> Normals;
+    };
+
+    /** Skins 'skin' on the CPU with the model-space node transforms. False if there is nothing to draw. */
+    bool PoseSoftSkin( zCMeshSoftSkin* skin, const std::vector<XMFLOAT4X4>& nodeTransforms, SoftSkinPose& pose ) {
+        if ( !skin || !skin->GetSubmeshes() || !skin->GetVertWeightStream() ) return false;
+
+        const int numPositions = skin->GetPositionList()->NumInArray;
+        const zCArrayAdapt<float3>* normals = skin->GetNormalsList();
+        pose.Positions.resize( numPositions );
+        pose.Normals.resize( numPositions );
+
+        const char* stream = skin->GetVertWeightStream();   // per position: int count, then count zTWeightEntry
+        for ( int i = 0; i < numPositions; i++ ) {
+            const int numNodes = *reinterpret_cast<const int*>(stream);
+            stream += sizeof( int );
+
+            XMVECTOR position = XMVectorZero();
+            XMVECTOR normal = XMVectorZero();
+            for ( int n = 0; n < numNodes; n++, stream += sizeof( zTWeightEntry ) ) {
+                const zTWeightEntry entry = *reinterpret_cast<const zTWeightEntry*>(stream);
+                if ( entry.NodeIndex >= nodeTransforms.size() ) continue;
+
+                const XMMATRIX trafo = XMMatrixTranspose( XMLoadFloat4x4( &nodeTransforms[entry.NodeIndex] ) );
+                position += entry.Weight * XMVector3TransformCoord( XMLoadFloat3( &entry.VertexPosition ), trafo );
+                // The normal is stored in the first node's space only (see VS_ExSkeletal.hlsl).
+                if ( n == 0 && i < normals->NumInArray )
+                    normal = XMVector3TransformNormal( XMLoadFloat3( &normals->Array[i] ), trafo );
+            }
+            XMStoreFloat3( &pose.Positions[i], position );
+            XMStoreFloat3( &pose.Normals[i], normal );
+        }
+        return true;
+    }
+
     /** Converts one node's submeshes (indices/vertices, meshopt optimization, buffer creation) and appends
         the result into meshInfo/vertexBuffers/indexBuffers/meshInfos. Shared by ExtractProgMeshProtoFromModel
-        (main thread) and ExtractProgMeshProtoFromModelAsync's worker job - 'nodeTrafoObjToCam' is a snapshot
-        of node->TrafoObjToCam rather than the live node, since the async path may run this after the node
+        (main thread) and ExtractProgMeshProtoFromModelAsync's worker job - 'nodeTrafoObjToModel' is
+        a snapshot rather than the live node, since the async path may run this after the node
         list has moved on (see ExtractProgMeshProtoFromModelAsync). Nothing in here touches ZENGIN state,
         matching what Extract3DSMeshFromVisual2 (also worker-called) already relies on for CreateVertexBuffer/
-        GetRendererState/GetMaterialInfoFrom. */
-    void ConvertModelNodeSubmeshes( zCProgMeshProto* visual, const XMFLOAT4X4& nodeTrafoObjToCam,
+        GetRendererState/GetMaterialInfoFrom. 'pose' replaces the positions and normals of a softskin. */
+    void ConvertModelNodeSubmeshes( zCProgMeshProto* visual, const XMFLOAT4X4& nodeTrafoObjToModel,
             const std::string& visualName, MeshVisualInfo* meshInfo,
             std::list<std::vector<ExVertexStruct>*>& vertexBuffers,
             std::list<std::vector<VERTEX_INDEX>*>& indexBuffers,
             std::list<MeshInfo*>& meshInfos,
-            XMFLOAT3& bbmin, XMFLOAT3& bbmax ) {
-        XMFLOAT3* posList = visual->GetPositionList()->Array;
-        XMMATRIX nodeTrafo = XMMatrixTranspose( XMLoadFloat4x4( &nodeTrafoObjToCam ) );
+            XMFLOAT3& bbmin, XMFLOAT3& bbmax, const SoftSkinPose* pose = nullptr ) {
+        const XMFLOAT3* posList = pose ? pose->Positions.data() : visual->GetPositionList()->Array;
+        XMMATRIX nodeTrafo = XMMatrixTranspose( XMLoadFloat4x4( &nodeTrafoObjToModel ) );
 
         std::vector<ExVertexStruct> vertices;
         std::vector<VERTEX_INDEX> indices;
@@ -2261,7 +2299,8 @@ namespace {
                 // CSM shadow test's occlusion sampling and the direct sun term) come out wrong/near-zero regardless
                 // of the attachment's actual orientation or shadow state, leaving only the flat ambient floor visible
                 // — exactly "same brightness in sun or in shadow".
-                XMStoreFloat3( &vx.Normal, XMVector3Normalize( XMVector3TransformNormal( XMLoadFloat3( &wedge.normal ), nodeTrafo ) ) );
+                const XMFLOAT3& normal = pose ? pose->Normals[wedge.position] : wedge.normal;
+                XMStoreFloat3( &vx.Normal, XMVector3Normalize( XMVector3TransformNormal( XMLoadFloat3( &normal ), nodeTrafo ) ) );
                 vx.Color = 0xFFFFFFFF;
 
                 // Check bounding box
@@ -2388,6 +2427,8 @@ void WorldConverter::ExtractProgMeshProtoFromModel( zCModel* model, MeshVisualIn
 
     const std::string visualName( model->GetModelName() );
     zCArray<zCModelNodeInst*>* nodeList = model->GetNodeList();
+    std::vector<XMFLOAT4X4> nodeTransforms;
+    model->GetBoneTransformsTo( nodeTransforms );
     for ( int i = 0; i < nodeList->NumInArray; i++ ) {
         zCModelNodeInst* node = nodeList->Array[i];
         if ( !node->NodeVisual )
@@ -2404,16 +2445,18 @@ void WorldConverter::ExtractProgMeshProtoFromModel( zCModel* model, MeshVisualIn
             visual = reinterpret_cast<zCMorphMesh*>(node->NodeVisual)->GetMorphMesh();
         }
 
-        // Calculate transform for this node
-        zCModelNodeInst* parent = node->ParentNode;
-        if ( parent ) {
-            XMStoreFloat4x4( &node->TrafoObjToCam, XMLoadFloat4x4( &parent->TrafoObjToCam ) * XMLoadFloat4x4( &node->Trafo ) );
-        } else {
-            node->TrafoObjToCam = node->Trafo;
-        }
-
-        ConvertModelNodeSubmeshes( visual, node->TrafoObjToCam, visualName, meshInfo,
+        ConvertModelNodeSubmeshes( visual, nodeTransforms[i], visualName, meshInfo,
             vertexBuffers, indexBuffers, meshInfos, bbmin, bbmax );
+    }
+
+    XMFLOAT4X4 identity;
+    XMStoreFloat4x4( &identity, XMMatrixIdentity() );
+    SoftSkinPose pose;
+    const zCArray<zCMeshSoftSkin*>* softSkins = model->GetMeshSoftSkinList();
+    for ( int i = 0; i < softSkins->NumInArray; i++ ) {
+        if ( !PoseSoftSkin( softSkins->Array[i], nodeTransforms, pose ) ) continue;
+        ConvertModelNodeSubmeshes( softSkins->Array[i], identity, visualName, meshInfo,
+            vertexBuffers, indexBuffers, meshInfos, bbmin, bbmax, &pose );
     }
 
     FinishProgMeshProtoFromModel( meshInfo, model, visualName, vertexBuffers, indexBuffers, meshInfos, bbmin, bbmax );
@@ -2811,9 +2854,8 @@ void WorldConverter::ExtractProgMeshProtoFromModelAsync( zCModel* model, MeshVis
     model->UpdateAttachedVobs();
     model->UpdateMeshLibTexAniState();
 
-    // Snapshot every eligible node's (visual, bind-pose transform) up front: node->TrafoObjToCam is
-    // ZENGIN state that must be computed here on the game thread, but reading it back out of the node
-    // later from a worker would race the animation system. The submesh conversion itself only reads
+    // Snapshot every eligible node's (visual, model-space transform) up front: reading the nodes from a
+    // worker would race the animation system. The submesh conversion itself only reads
     // the visual's own wedge/position arrays, which - like Extract3DSMeshFromVisual2's - are written
     // once at load and safe to read off-thread.
     struct ModelNodeMeshSource {
@@ -2824,6 +2866,8 @@ void WorldConverter::ExtractProgMeshProtoFromModelAsync( zCModel* model, MeshVis
 
     const std::string visualName( model->GetModelName() );
     zCArray<zCModelNodeInst*>* nodeList = model->GetNodeList();
+    std::vector<XMFLOAT4X4> nodeTransforms;
+    model->GetBoneTransformsTo( nodeTransforms );
     for ( int i = 0; i < nodeList->NumInArray; i++ ) {
         zCModelNodeInst* node = nodeList->Array[i];
         if ( !node->NodeVisual )
@@ -2840,14 +2884,7 @@ void WorldConverter::ExtractProgMeshProtoFromModelAsync( zCModel* model, MeshVis
             visual = reinterpret_cast<zCMorphMesh*>(node->NodeVisual)->GetMorphMesh();
         }
 
-        zCModelNodeInst* parent = node->ParentNode;
-        if ( parent ) {
-            XMStoreFloat4x4( &node->TrafoObjToCam, XMLoadFloat4x4( &parent->TrafoObjToCam ) * XMLoadFloat4x4( &node->Trafo ) );
-        } else {
-            node->TrafoObjToCam = node->Trafo;
-        }
-
-        sources.push_back( { visual, node->TrafoObjToCam } );
+        sources.push_back( { visual, nodeTransforms[i] } );
     }
 
     meshInfo->Ready.store( false, std::memory_order_relaxed );

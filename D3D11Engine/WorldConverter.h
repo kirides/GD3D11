@@ -97,7 +97,7 @@ public:
 
     /** Same as ExtractProgMeshProtoFromModel, but hands the expensive part (vertex unpacking, meshoptimizer,
         buffer creation) for every node to a worker thread, same idea as ExtractNodeVisualAsync. The ZENGIN-
-        mutating part (UpdateAttachedVobs/UpdateMeshLibTexAniState/node->TrafoObjToCam) still runs here on
+        mutating part (UpdateAttachedVobs/UpdateMeshLibTexAniState) still runs here on
         the game thread; only a snapshot of each node's resolved visual + transform crosses over. Sets
         meshInfo->Ready false immediately and flips it true when the worker finishes - callers must not draw
         from meshInfo until then. Falls back to the synchronous call when there is no worker pool. */
@@ -126,7 +126,7 @@ public:
         skip drawing any attachment whose MeshVisualInfo::Ready is still false, which typically means the
         attachment pops in a frame or two after the NPC does instead of hitching the frame it spawns on.
         Falls back to the synchronous path for .MDS/.ASC node visuals - ExtractProgMeshProtoFromModel
-        writes back into ZENGIN state (UpdateAttachedVobs/UpdateMeshLibTexAniState/node->TrafoObjToCam),
+        writes back into ZENGIN state (UpdateAttachedVobs/UpdateMeshLibTexAniState),
         which must not run while the game thread animates the same model. */
     static void ExtractNodeVisualAsync( int index, zCModelNodeInst* node, SkeletalNodeAttachments& attachments );
 
