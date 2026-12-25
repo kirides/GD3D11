@@ -225,10 +225,9 @@ function(gd3d11_apply_common_compile_settings target_name)
     target_compile_definitions(${target_name} PRIVATE "TRACY_CALLSTACK=${GD3D11_TRACY_CALLSTACK}")
   endif()
 
-  if(MSVC)
+  if(MSVC) # also true for clang-cl
     target_compile_options(${target_name} PRIVATE
       /W3
-      /MP
       /fp:fast
       /Zi
       /EHsc
@@ -239,6 +238,15 @@ function(gd3d11_apply_common_compile_settings target_name)
       /wd6322
       /wd26812
     )
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+      target_compile_options(${target_name} PRIVATE /MP)
+    else()
+      target_compile_options(${target_name} PRIVATE
+        /clang:-fno-finite-math-only # unlike MSVC, Clang's /fp:fast removes isfinite/isnan checks
+        -Wno-unused-function
+        -Wno-defaulted-function-deleted
+      )
+    endif()
 
     set_property(TARGET ${target_name} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
 
@@ -254,8 +262,17 @@ function(gd3d11_apply_common_compile_settings target_name)
       target_compile_options(${target_name} PRIVATE /Od /Ob1)
       target_link_options(${target_name} PRIVATE /OPT:NOREF /OPT:NOICF /DEBUG:FULL)
     else()
-      target_compile_options(${target_name} PRIVATE /O2 /Ob2 /GL)
-      target_link_options(${target_name} PRIVATE /LTCG /OPT:REF /OPT:ICF /DEBUG:FULL)
+      target_compile_options(${target_name} PRIVATE /O2 /Ob2)
+      target_link_options(${target_name} PRIVATE /OPT:REF /OPT:ICF /DEBUG:FULL)
+      if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        target_compile_options(${target_name} PRIVATE /GL)
+        target_link_options(${target_name} PRIVATE /LTCG)
+      elseif(GD3D11_CLANG_LTO STREQUAL "THIN")
+        target_compile_options(${target_name} PRIVATE -flto=thin)
+        target_link_options(${target_name} PRIVATE "/lldltocache:${CMAKE_BINARY_DIR}/lto-cache")
+      elseif(GD3D11_CLANG_LTO STREQUAL "FULL")
+        target_compile_options(${target_name} PRIVATE -flto)
+      endif()
     endif()
   elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     if(WIN32)
