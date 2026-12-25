@@ -116,7 +116,7 @@ and each renderer only wraps its own resources around it. The same goes for the 
   `RootLayout_*.hlsli` (must match `D3D12RootLayout` on the C++ side; `VulkanSpirvReflect.h` only reads SPIR-V).
   Indirect draws use draw-only command signatures (per-draw data in a command stream, the DECIDED note in
   `Shaders/D3D12/include/WorldCmdStream.hlsl`): native `vkCmdDrawIndexed*Indirect*`; the Vulkan RHI rejects any
-  other signature. Vulkan 1.3 plus the zero vertex-attribute divisor (1.4 core or the KHR/EXT extension) is the
+  other signature. Vulkan 1.3 plus push descriptors and the zero vertex-attribute divisor (both as extensions, never 1.4 core) is the
   floor. Native descriptor heaps
   (`VK_EXT_descriptor_heap`) are opt-in with `-VKDESCHEAP` (slower on RDNA3). Validation is on in dev builds when
   a 32-bit layer is registered (`-VKVALIDATION`/`-VKNOVALIDATION`); messages go to Log.txt. Never read host-visible
