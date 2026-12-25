@@ -38,7 +38,7 @@ namespace {
         std::atomic<uint64_t> StreamBytes{ 0 }, Messages{ 0 }, Commands{ 0 }, Presents{ 0 };
         std::atomic<uint64_t> Calls{ 0 }, OrderedCalls{ 0 }, CallTicks{ 0 }, RingFullTicks{ 0 };
         std::atomic<uint64_t> SharedBuffers{ 0 }, SharedBytes{ 0 }, MappedBytes{ 0 };
-        std::atomic<uint64_t> KindCount[32] = {};
+        std::atomic<uint64_t> KindCount[40] = {};
     };
     Stats g_Stats;
 
@@ -1352,6 +1352,24 @@ namespace RenderHostClient {
         g_C->Fatal( what );
     }
 
+    bool StorageInit() { return SUCCEEDED( Connection::Call<uint32_t>( *g_C, CallKind::StorageInit ).Run() ); }
+    HRESULT StorageLoad( const wchar_t* path, Rhi::Resource* texture, const DirectStorageQueue::Request* requests, uint32_t count, uint64_t value ) {
+        Connection::Call<CallStorageLoad> call( *g_C, CallKind::StorageLoad );
+        if ( wcslen( path ) >= _countof( call->Path ) ) return E_INVALIDARG;
+        wcscpy_s( call->Path, path );
+        call->Value = value;
+        call->Resource = Id( texture );
+        call->Requests = { static_cast<uint32_t>( reinterpret_cast<uintptr_t>( requests ) ), static_cast<uint32_t>( count * sizeof( *requests ) ) };
+        return call.Run();
+    }
+    void StorageSubmit() { Connection::Call<uint32_t>( *g_C, CallKind::StorageSubmit ).Run(); }
+    void StoragePoll( uint64_t oldestPending, DirectStorageQueue::Status& status ) {
+        Connection::Call<CallStoragePoll> call( *g_C, CallKind::StoragePoll );
+        call->Oldest = oldestPending;
+        call.Run();
+        status = call->Status;
+    }
+
     void LogStats() {
         if ( !g_C || !g_C->S ) return;
         static uint64_t s_last[12] = {};
@@ -1375,7 +1393,8 @@ namespace RenderHostClient {
         s_lastQpc = now;
         if ( calls > 200 ) {
             static constexpr const char* kNames[] = { "resource", "shared buffer", "heap", "placed target", "allocation info", "footprints", "descriptor heap", "root signature",
-                "graphics pipeline", "compute pipeline", "command signature", "allocator", "fence", "sample counts", "hdr output", "timestamps", "reserved texture", "tiling", "prebuild info", "command list", "swapchain" };
+                "graphics pipeline", "compute pipeline", "command signature", "allocator", "fence", "sample counts", "hdr output", "timestamps", "reserved texture", "tiling", "prebuild info", "storage init", "storage load", "storage submit", "storage poll",
+                "command list", "swapchain" };
             line += " | calls so far:";
             for ( size_t i = 0; i < _countof( kNames ); ++i )
                 if ( const uint64_t n = g_Stats.KindCount[i].load() ) line += std::format( " {} {},", kNames[i], n );

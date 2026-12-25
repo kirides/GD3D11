@@ -1017,6 +1017,12 @@
     <ClInclude Include="D3D12Engine\D3D12DirectStorage.h">
       <Filter>Engine\D3D12</Filter>
     </ClInclude>
+    <ClInclude Include="D3D12Engine\DirectStorageQueue.h">
+      <Filter>Engine\D3D12</Filter>
+    </ClInclude>
+    <ClInclude Include="D3D12Engine\FsrDescs.h">
+      <Filter>Engine\D3D12</Filter>
+    </ClInclude>
     <ClInclude Include="D3D12Engine\D3D12SnowShell.h">
       <Filter>Engine\D3D12</Filter>
     </ClInclude>
@@ -1522,6 +1528,9 @@
       <Filter>Engine</Filter>
     </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12DirectStorage.cpp">
+      <Filter>Engine\D3D12</Filter>
+    </ClCompile>
+    <ClCompile Include="D3D12Engine\DirectStorageQueue.cpp">
       <Filter>Engine\D3D12</Filter>
     </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12SnowShell.cpp">

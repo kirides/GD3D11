@@ -1261,6 +1261,8 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="..\Shared\ZTexGztx.h" />
     <ClInclude Include="..\Shared\TextureZstd.h" />
     <ClInclude Include="D3D12Engine\D3D12DirectStorage.h" />
+    <ClInclude Include="D3D12Engine\DirectStorageQueue.h" />
+    <ClInclude Include="D3D12Engine\FsrDescs.h" />
     <ClInclude Include="D3D12Engine\D3D12SnowShell.h" />
     <ClInclude Include="VdfsLock.h" />
     <ClInclude Include="TextureMipCache.h" />
@@ -1551,6 +1553,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="TextureZstdLoader.cpp" />
     <ClCompile Include="ZTexGztxHooks.cpp" />
     <ClCompile Include="D3D12Engine\D3D12DirectStorage.cpp" />
+    <ClCompile Include="D3D12Engine\DirectStorageQueue.cpp" />
     <ClCompile Include="D3D12Engine\D3D12SnowShell.cpp" />
     <ClCompile Include="VdfsLock.cpp" />
     <ClCompile Include="D3D12Engine\D3D12Msaa.cpp" />

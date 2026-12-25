@@ -269,7 +269,7 @@ XRESULT D3D12GraphicsEngine::Init() {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to initialize the copy queue." );
         return XR_FAILED;
     }
-    if ( native12 ) D3D12DirectStorage::Init( GetD3DDevice() );
+    if ( m_Api == Rhi::Backend::D3D12 ) D3D12DirectStorage::Init( m_Rhi.Get() );
     LogAddressSpace( "init: after the copy queue", false );
     if ( !CreateSrvHeap() ) {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to create SRV heap." );
