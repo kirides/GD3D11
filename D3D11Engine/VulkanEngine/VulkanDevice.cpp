@@ -386,7 +386,7 @@ namespace {
                 && Has( VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME ) && UntypedPointers.shaderUntypedPointers
                 && Features12.bufferDeviceAddress;
         }
-        uint32_t MaxPushDescriptors() const { return PushDescriptorCore() ? Props14.maxPushDescriptors : PushProps.maxPushDescriptors; }
+        uint32_t MaxPushDescriptors() const { return PushProps.maxPushDescriptors ? PushProps.maxPushDescriptors : Props14.maxPushDescriptors; }
     };
 
     const char* DeviceTypeName( VkPhysicalDeviceType type ) {
@@ -425,8 +425,9 @@ namespace {
         info.Props11.pNext = &info.Props12;
         info.Props12.pNext = &info.Props13;
         void** propsTail = &info.Props13.pNext;
-        if ( info.Core14() ) { *propsTail = &info.Props14; propsTail = &info.Props14.pNext; }
+        // Not both: 32-bit Wine up to 11.0 hands the driver garbage layout pointers with the 1.4 struct and crashes.
         if ( info.Has( VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME ) ) { *propsTail = &info.PushProps; propsTail = &info.PushProps.pNext; }
+        else if ( info.Core14() ) { *propsTail = &info.Props14; propsTail = &info.Props14.pNext; }
         if ( info.Has( VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME ) ) { *propsTail = &info.HeapProps; propsTail = &info.HeapProps.pNext; }
         vkGetPhysicalDeviceProperties2( device, &info.Props );
 
