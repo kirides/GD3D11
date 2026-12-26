@@ -165,10 +165,15 @@ void D3D12GraphicsEngine::OnMeshVisualInfoDestroyed( MeshVisualInfo* visual ) {
     if ( m_VisPick ) m_VisPick->Invalidate();
 }
 
+bool D3D12GraphicsEngine::IsBuildingPipelines() const {
+    return m_MsaaBuildThread.joinable() || m_PipelineBuildThread.joinable() || ( m_SnowShell && m_SnowShell->IsBuildingPipelines() );
+}
+
 void D3D12GraphicsEngine::FinishPipelineBuilds() {
     D3D12ShaderBackend::CancelPrecompile();
     if ( m_PipelineBuildThread.joinable() ) m_PipelineBuildThread.join();
     if ( m_MsaaBuildThread.joinable() ) m_MsaaBuildThread.join();
+    if ( m_SnowShell ) m_SnowShell->CancelBuild();
 }
 
 D3D12GraphicsEngine::~D3D12GraphicsEngine() {
@@ -2841,6 +2846,8 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     // Same spot, same reasoning, for a pending shader hot-reload request (ReloadShaders only records it —
     // see ApplyPendingShaderReload's comment for the GPU-flush + rollback-on-failure this does).
     ApplyPendingShaderReload();
+    // Ahead of the first snowfall: built when it starts, the pipelines would stall that frame (D3D12SnowShell.h)
+    if ( m_SceneEnabled && m_SnowShell ) m_SnowShell->UpdatePipelines();
 
     // Same spot, same reasoning, for the shadow-map quality setting (mirrors D3D11ShadowMap::PrepareRender's
     // per-frame settings check). Clamp+snap here too so the ImGui slider/ini can't leave an in-between size.

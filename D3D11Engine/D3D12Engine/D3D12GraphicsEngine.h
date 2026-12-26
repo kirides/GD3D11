@@ -419,7 +419,7 @@ private:
     // --- MSAA of the opaque scene (RendererSettings.MSAASamples, D3D12Msaa.cpp) ------------------------------
     UINT SupportedMsaaSamples( UINT wanted ) const;
     void ApplyPendingMsaaChange();
-    bool IsBuildingPipelines() const override { return m_MsaaBuildThread.joinable() || m_PipelineBuildThread.joinable(); }
+    bool IsBuildingPipelines() const override;
     bool CreateMsaaTargets( INT2 size, UINT samples, bool vis );
     void ReleaseMsaaTargets();
     void InvalidateMsaaPipelines();
