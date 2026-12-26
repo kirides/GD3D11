@@ -17,6 +17,8 @@
 #include "D3D7/MyDirect3DVertexBuffer7.h"
 
 #include <algorithm>
+#include <map>
+#include <utility>
 #include "TextureStreamer.h"
 #include "TextureMipCache.h"
 #include "TextureZstdLoader.h"
@@ -39,6 +41,44 @@ namespace Engine {
             ini.append( "\\" ).append( MENU_SETTINGS_FILE );
         }
         return ini;
+    }
+
+    /** Every "section, key" -> value of an ini file */
+    using IniValues = std::map<std::pair<std::string, std::string>, std::string>;
+    static IniValues s_SavedUserSettings;
+
+    static IniValues ReadIniValues( const std::string& ini ) {
+        IniValues values;
+        std::vector<char> names( 1 << 16 ), lines( 1 << 16 );   // both hold null-separated strings
+        GetPrivateProfileSectionNamesA( names.data(), static_cast<DWORD>( names.size() ), ini.c_str() );
+        for ( const char* section = names.data(); *section; section += strlen( section ) + 1 ) {
+            GetPrivateProfileSectionA( section, lines.data(), static_cast<DWORD>( lines.size() ), ini.c_str() );
+            for ( const char* line = lines.data(); *line; line += strlen( line ) + 1 ) {
+                if ( const char* eq = strchr( line, '=' ) )
+                    values.try_emplace( { section, std::string( line, eq ) }, eq + 1 );
+            }
+        }
+        return values;
+    }
+
+    void RememberUserSettings() {
+        if ( const std::string ini = MenuSettingsIniPath(); !ini.empty() ) s_SavedUserSettings = ReadIniValues( ini );
+    }
+
+    void RestoreUserSettings() {
+        const IniValues saved = std::exchange( s_SavedUserSettings, {} );
+        if ( saved.empty() ) return;
+
+        const std::string ini = MenuSettingsIniPath();
+        for ( const auto& [name, value] : ReadIniValues( ini ) ) {
+            const auto it = saved.find( name );
+            if ( it == saved.end() || it->second == value ) continue;   // not saved by the player: the plugin's value stays
+            const auto& [section, key] = name;
+            if ( WritePrivateProfileStringA( section.c_str(), key.c_str(), it->second.c_str(), ini.c_str() ) )
+                Logging::Inf( "UserSettings: a plugin or mod set [{}] {}={} at startup, restored the saved {}", section, key, value, it->second );
+            else
+                Logging::Wrn( "UserSettings: could not restore [{}] {}={} (error {})", section, key, it->second, GetLastError() );
+        }
     }
 
     static GothicRendererSettings::E_GraphicsAPI ReadRequestedGraphicsAPI() {
