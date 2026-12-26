@@ -7068,7 +7068,8 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "Display", "Height", to_string_locale_independent( res.y ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "ResolutionScale", to_string_locale_independent( s.ResolutionScalePercent ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "Upscaler", to_string_locale_independent( static_cast<int>(s.Upscaler) ).c_str(), ini.c_str() );
-    WritePrivateProfileStringA( "Display", "FrameGeneration", to_string_locale_independent( s.FrameGeneration ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "FrameGeneration", to_string_locale_independent( static_cast<int>( s.FrameGeneration ) ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "DlssFrameMultiplier", to_string_locale_independent( s.DlssFrameMultiplier ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "AntiLag2", to_string_locale_independent( s.AntiLag2 ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "Reflex", to_string_locale_independent( static_cast<int>( s.Reflex ) ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "Display", "VSync", to_string_locale_independent( s.EnableVSync ? TRUE : FALSE ).c_str(), ini.c_str() );
@@ -7467,7 +7468,9 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         res.y = GetPrivateProfileIntA( "Display", "Height", desktopRect.bottom, ini.c_str() );
         s.ResolutionScalePercent = std::clamp<int>( GetPrivateProfileIntA( "Display", "ResolutionScale", ds.ResolutionScalePercent, ini.c_str() ), 25, 200 );
         s.Upscaler = (GothicRendererSettings::E_Upscaler)std::clamp<int>( GetPrivateProfileIntA( "Display", "Upscaler", ds.Upscaler, ini.c_str() ), 0, GothicRendererSettings::E_Upscaler::_UPSCALER_NUM_MODES - 1 );
-        s.FrameGeneration = GetPrivateProfileBoolA( "Display", "FrameGeneration", ds.FrameGeneration, ini );
+        s.FrameGeneration = static_cast<GothicRendererSettings::E_FrameGeneration>( std::clamp<int>( GetPrivateProfileIntA( "Display", "FrameGeneration", ds.FrameGeneration, ini.c_str() ), 0, GothicRendererSettings::FRAME_GENERATION_DLSS ) );
+        s.DlssFrameMultiplier = std::clamp<int>( GetPrivateProfileIntA( "Display", "DlssFrameMultiplier", ds.DlssFrameMultiplier, ini.c_str() ), 0, 6 );
+        if ( s.DlssFrameMultiplier == 1 ) s.DlssFrameMultiplier = 2;
         s.AntiLag2 = GetPrivateProfileBoolA( "Display", "AntiLag2", ds.AntiLag2, ini );
         s.Reflex = static_cast<GothicRendererSettings::E_Reflex>( std::clamp<int>( GetPrivateProfileIntA( "Display", "Reflex", ds.Reflex, ini.c_str() ), 0, GothicRendererSettings::REFLEX_BOOST ) );
         s.EnableVSync = GetPrivateProfileBoolA( "Display", "VSync", ds.EnableVSync, ini );

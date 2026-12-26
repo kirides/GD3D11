@@ -105,6 +105,7 @@ namespace RenderHostWire {
         uint32_t Color, Depth, Velocity, Reactive, Output, Pad;
         uint32_t RenderWidth, RenderHeight, UpscaleWidth, UpscaleHeight, Sharpen, Reset;
         float JitterX, JitterY, Sharpness, FrameTimeDelta, CameraFar, FovY;
+        Rhi::CameraView Camera;
     };
     struct CmdFrameGen { CmdHeader H; uint32_t Depth, Velocity, Hudless, Pad; Rhi::FrameGenerationView View; };   // A = swapchain
     struct CmdAddress { CmdHeader H; uint64_t Address; };
@@ -196,7 +197,7 @@ namespace RenderHostWire {
         uint32_t OnWindow;                 // in: present on the window itself (debug) instead of a composition surface
         uint32_t Surface;                  // out: the DirectComposition surface handle, in the game
         uint32_t Waitable;                 // out: the frame latency waitable, in the game
-        uint32_t Index, BufferId, MaxLatency, FrameGeneration;   // Index: in for SwapchainBuffer, else out. FrameGeneration: 0/1, in
+        uint32_t Index, BufferId, MaxLatency, FrameGeneration;   // Index: in for SwapchainBuffer, else out. FrameGeneration: Rhi::FrameGen, in
         D3D12_RESOURCE_DESC Desc;
     };
 
@@ -236,6 +237,7 @@ namespace RenderHostWire {
         // Anti-Lag 2 or Reflex: its own thread in the host, since it blocks until the best moment to read input.
         alignas( 64 ) std::atomic<uint32_t> AntiLagAsked, AntiLagDone, LowLatency;   // LowLatency: 0 off, 1 on, 2 Reflex with boost
         std::atomic<uint32_t> InputFrame;   // the frame that input is for: 1 + Presents so far
+        std::atomic<uint32_t> DlssFgMax, DlssFgDynamic;   // what the card can do: generated pictures per rendered one; 0 = not known yet
         uint32_t AntiLagAskEvent, AntiLagDoneEvent;   // handles in the game
         std::atomic<uint64_t> InputLagTicks, InputLagFrames;   // from reading the input to the end of that frame on the GPU
 

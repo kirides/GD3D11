@@ -296,7 +296,8 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_FLOAT( SunLightStrength );
     GDX_INT( ResolutionScalePercent ).Range( 25, 200 );
     GDX_ENUM( Upscaler, RS::UPSCALER_DEFAULT, RS::UPSCALER_DLSS );
-    GDX_BOOL( FrameGeneration );
+    GDX_ENUM( FrameGeneration, RS::FRAME_GENERATION_OFF, RS::FRAME_GENERATION_DLSS );
+    GDX_INT( DlssFrameMultiplier ).Range( 0, 6 );
     GDX_BOOL( AntiLag2 );
     GDX_ENUM( Reflex, RS::REFLEX_OFF, RS::REFLEX_BOOST );
 

@@ -580,6 +580,7 @@ namespace {
                 d.FrameTimeDelta = c.FrameTimeDelta;
                 d.CameraFar = c.CameraFar;
                 d.FovY = c.FovY;
+                d.Camera = c.Camera;
                 Rhi::FsrContext* context = g_Objects.Get<Rhi::FsrContext>( h.A );
                 const int32_t result = HostDlss::Owns( context ) ? HostDlss::Dispatch( list, d, g_Frame ) : HostFsr::Dispatch( list, context, d );
                 if ( result ) S->FsrResult.store( result, std::memory_order_relaxed );
@@ -587,7 +588,9 @@ namespace {
             }
             case Cmd::FrameGen: {
                 const CmdFrameGen& c = *reinterpret_cast<const CmdFrameGen*>( p );
-                HostFrameGen::Prepare( list, g_Objects.Get<Rhi::Swapchain>( h.A ), Res( c.Depth ), Res( c.Velocity ), Res( c.Hudless ), c.View );
+                Rhi::Swapchain* swapchain = g_Objects.Get<Rhi::Swapchain>( h.A );
+                if ( HostDlssFg::Owns( swapchain ) ) HostDlssFg::Prepare( list, Res( c.Depth ), Res( c.Velocity ), Res( c.Hudless ), c.View, g_Frame );
+                else HostFrameGen::Prepare( list, swapchain, Res( c.Depth ), Res( c.Velocity ), Res( c.Hudless ), c.View );
                 break;
             }
             case Cmd::AsBarrier: list->AccelerationStructureBarrier(); break;
@@ -735,6 +738,13 @@ namespace {
 
     HWND g_Window = nullptr;   // the game's, for the monitor it is on
 
+    void PublishDlssFgLimits() {
+        uint32_t most = 0, dynamic = 0;
+        HostDlssFg::Limits( most, dynamic );
+        S->DlssFgMax.store( most, std::memory_order_relaxed );
+        S->DlssFgDynamic.store( dynamic, std::memory_order_relaxed );
+    }
+
     /** The swapchain draws into a composition surface that the game shows on its window (the documented way across
         processes). -RENDERHOSTHWND presents on the window itself, to compare; neither falls back to the other. */
     HRESULT CreateSwapchain( CallSwapchain& c ) {
@@ -747,32 +757,36 @@ namespace {
         desc.Flags = c.Flags;
         Rhi::Swapchain* swapchain = nullptr;
         HRESULT hr = S_OK;
+        const auto kind = static_cast<Rhi::FrameGen>( c.FrameGeneration );
+        DXGI_SWAP_CHAIN_DESC1 sd = {};
+        sd.Width = c.Width;
+        sd.Height = c.Height;
+        sd.Format = desc.Format;
+        sd.SampleDesc.Count = 1;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.BufferCount = c.BufferCount;
+        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        sd.Scaling = DXGI_SCALING_STRETCH;
+        sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        sd.Flags = c.Flags;
+        bool usedSurface = !c.OnWindow;
         if ( c.OnWindow ) {
-            hr = g_Device->CreateSwapchain( desc, &swapchain );
+            if ( kind == Rhi::FrameGen::Dlss ) hr = HostDlssFg::CreateSwapchain( g_Device.Get(), g_Window, nullptr, sd, &swapchain, usedSurface );
+            else hr = g_Device->CreateSwapchain( desc, &swapchain );
             if ( FAILED( hr ) ) { Logging::Err( "Render host: no swapchain on the game's window (0x{:08X}).", static_cast<uint32_t>( hr ) ); return hr; }
         } else {
             HANDLE surface = nullptr;
             ComPtr<IDXGIFactoryMedia> factory;
             ComPtr<IDXGISwapChain1> swapchain1;
             ComPtr<IDXGISwapChain3> swapchain3;
-            DXGI_SWAP_CHAIN_DESC1 sd = {};
-            sd.Width = c.Width;
-            sd.Height = c.Height;
-            sd.Format = desc.Format;
-            sd.SampleDesc.Count = 1;
-            sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-            sd.BufferCount = c.BufferCount;
-            sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-            sd.Scaling = DXGI_SCALING_STRETCH;
-            sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-            sd.Flags = c.Flags;
             hr = DCompositionCreateSurfaceHandle( COMPOSITIONOBJECT_ALL_ACCESS, nullptr, &surface );
-            if ( SUCCEEDED( hr ) && c.FrameGeneration ) hr = HostFrameGen::CreateSwapchain( g_Device.Get(), g_Window, surface, sd, &swapchain );
+            if ( SUCCEEDED( hr ) && kind == Rhi::FrameGen::Fsr ) hr = HostFrameGen::CreateSwapchain( g_Device.Get(), g_Window, surface, sd, &swapchain );
+            if ( SUCCEEDED( hr ) && kind == Rhi::FrameGen::Dlss ) hr = HostDlssFg::CreateSwapchain( g_Device.Get(), g_Window, surface, sd, &swapchain, usedSurface );
             if ( SUCCEEDED( hr ) && !swapchain ) hr = CreateDXGIFactory1( IID_PPV_ARGS( factory.GetAddressOf() ) );
             if ( SUCCEEDED( hr ) && !swapchain ) hr = factory->CreateSwapChainForCompositionSurfaceHandle( D3D12Rhi::Native( g_Device->GetDirectQueue() ), surface, &sd, nullptr, swapchain1.GetAddressOf() );
             if ( SUCCEEDED( hr ) && !swapchain ) hr = swapchain1.As( &swapchain3 );
             if ( SUCCEEDED( hr ) ) {
-                c.Surface = ToGame( surface );
+                if ( usedSurface ) c.Surface = ToGame( surface );
                 if ( !swapchain ) swapchain = D3D12Rhi::WrapSwapchain( HostDlss::HookPresent( swapchain3.Get() ).Get() ).Detach();
             }
             if ( surface ) CloseHandle( surface );
@@ -785,8 +799,9 @@ namespace {
             CloseHandle( waitable );
         }
         g_Objects.Set( c.Id, swapchain );
-        Logging::Inf( "Render host: swapchain {}x{}, {} buffers, format {}, flags 0x{:x}, {}.", c.Width, c.Height, c.BufferCount, c.Format, c.Flags,
-            c.FrameGeneration ? "composition surface with frame generation" : c.Surface ? "composition surface" : "on the game's window" );
+        constexpr const char* names[] = { "", " with FSR frame generation", " with DLSS frame generation" };
+        Logging::Inf( "Render host: swapchain {}x{}, {} buffers, format {}, flags 0x{:x}, {}{}.", c.Width, c.Height, c.BufferCount, c.Format, c.Flags,
+            c.Surface ? "composition surface" : "on the game's window", names[c.FrameGeneration] );
         return S_OK;
     }
 
@@ -1152,6 +1167,7 @@ namespace {
             HostReflex::BeforePresent( g_Frame );
             const HRESULT hr = swapchain->Present( m.SyncInterval, m.Flags );
             HostReflex::AfterPresent( g_Frame++ );
+            if ( HostDlssFg::Owns( swapchain ) ) PublishDlssFgLimits();
             S->PresentResult.store( hr );
             S->Presents.fetch_add( 1, std::memory_order_relaxed );
             if ( FAILED( hr ) ) Logging::Err( "Render host: Present failed (0x{:08X}).", static_cast<uint32_t>( hr ) );
@@ -1257,6 +1273,8 @@ int main( int argc, char** argv ) {
     caps.FrameGeneration = HostFrameGen::Available() && !GpuDebug::CommandLineHas( "-RENDERHOSTHWND" );
     caps.Dlss = HostDlss::Load( g_Device.Get() );
     caps.Reflex = HostReflex::Available();
+    caps.DlssFrameGeneration = HostDlssFg::State();
+    PublishDlssFgLimits();
     caps.AntiLag2 = HostAntiLag::Init( g_Native );
     g_VideoCopies = GpuDebug::CommandLineHas( "-RENDERHOSTVRAM" );
     g_VerifyMirrors = GpuDebug::CommandLineHas( "-RENDERHOSTVERIFY" );

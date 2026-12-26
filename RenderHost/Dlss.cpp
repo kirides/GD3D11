@@ -1,14 +1,16 @@
-// DLSS upscaling and Reflex through NVIDIA Streamline, loaded from files the player adds. Only Streamline's MIT-licensed headers are used.
+// DLSS upscaling, DLSS frame generation and Reflex through NVIDIA Streamline, loaded from files the player adds. Only Streamline's MIT-licensed headers are used.
 #include "../D3D11Engine/pch.h"
 #include "../D3D11Engine/D3D12Engine/D3D12Rhi.h"
 #include "../D3D11Engine/RHI/GpuDebug.h"
 #include <Streamline/sl.h>
 #include <Streamline/sl_dlss.h>
+#include <Streamline/sl_dlss_g.h>
 #include <Streamline/sl_reflex.h>
 #include <filesystem>
 #include <softpub.h>
 #include <wintrust.h>
 #include "Dlss.h"
+#include "SurfaceFactory.h"
 #pragma comment(lib, "wintrust.lib")
 #pragma comment(lib, "crypt32.lib")
 
@@ -17,6 +19,7 @@ using Microsoft::WRL::ComPtr;
 namespace {
     constexpr const wchar_t* kFiles[] = { L"sl.interposer.dll", L"sl.common.dll", L"sl.dlss.dll", L"nvngx_dlss.dll" };
     constexpr const wchar_t* kReflexFiles[] = { L"sl.reflex.dll", L"sl.pcl.dll" };   // optional
+    constexpr const wchar_t* kFrameGenFiles[] = { L"sl.dlss_g.dll", L"nvngx_dlssg.dll" };   // optional
     const sl::ViewportHandle kViewport( 0u );
 
     struct {
@@ -32,6 +35,10 @@ namespace {
         PFun_slUpgradeInterface* UpgradeInterface;
         PFun_slDLSSSetOptions* SetOptions;
         PFun_slDLSSGetOptimalSettings* GetOptimalSettings;
+        PFun_slSetFeatureLoaded* SetFeatureLoaded;
+        PFun_slSetTagForFrame* SetTagForFrame;
+        PFun_slDLSSGSetOptions* FgSetOptions;
+        PFun_slDLSSGGetState* FgGetState;
         PFun_slReflexGetState* ReflexGetState;
         PFun_slReflexSetOptions* ReflexSetOptions;
         PFun_slReflexSleep* ReflexSleep;
@@ -51,6 +58,50 @@ namespace {
             if ( g_Sl.GetNewFrameToken( t.Token, &frame ) != sl::Result::eOk ) t.Token = nullptr;
         }
         return t.Token;
+    }
+
+    /** Camera and motion data of a frame. Streamline takes them once per frame, so the upscaler and frame generation share them. */
+    sl::Result SetFrameConstants( const sl::FrameToken& token, uint32_t frame, const Rhi::CameraView& camera, float fovY, float nearPlane, float aspect, const sl::float2& jitter, bool reset ) {
+        static uint32_t s_frame = 0;
+        static Rhi::CameraView s_camera;
+        static XMFLOAT4X4 s_viewToClip;
+        if ( s_frame == frame ) return sl::Result::eOk;   // also a second picture before the Present
+        const float y = 1.0f / std::tan( fovY * 0.5f ), x = y / aspect, n = nearPlane;
+        const XMFLOAT4X4 viewToClip( x, 0, 0, 0,  0, y, 0, 0,  0, 0, 0, 1,  0, 0, n, 0 );   // inverted depth, infinite far plane
+        const XMFLOAT4X4 clipToView( 1 / x, 0, 0, 0,  0, 1 / y, 0, 0,  0, 0, 0, 1 / n,  0, 0, 1, 0 );
+        if ( !s_frame ) { s_camera = camera; s_viewToClip = viewToClip; }
+        // Around the current camera: world coordinates are too large for exact floats.
+        const auto toWorld = [&camera]( const Rhi::CameraView& c ) {
+            return XMMATRIX( c.Right[0], c.Right[1], c.Right[2], 0, c.Up[0], c.Up[1], c.Up[2], 0, c.Forward[0], c.Forward[1], c.Forward[2], 0,
+                c.Position[0] - camera.Position[0], c.Position[1] - camera.Position[1], c.Position[2] - camera.Position[2], 1 );
+        };
+        const XMMATRIX viewToPrevious = toWorld( camera ) * XMMatrixInverse( nullptr, toWorld( s_camera ) );
+        const XMMATRIX clipToPrevious = XMLoadFloat4x4( &clipToView ) * viewToPrevious * XMLoadFloat4x4( &s_viewToClip );
+        const auto store = []( sl::float4x4& out, FXMMATRIX m ) { static_assert( sizeof( out ) == sizeof( XMFLOAT4X4 ) ); XMStoreFloat4x4( reinterpret_cast<XMFLOAT4X4*>( &out ), m ); };
+        const auto vec = []( const float( &v )[3] ) { return sl::float3( v[0], v[1], v[2] ); };
+        sl::Constants c;
+        store( c.cameraViewToClip, XMLoadFloat4x4( &viewToClip ) );
+        store( c.clipToCameraView, XMLoadFloat4x4( &clipToView ) );
+        store( c.clipToPrevClip, clipToPrevious );
+        store( c.prevClipToClip, XMMatrixInverse( nullptr, clipToPrevious ) );
+        c.jitterOffset = jitter;
+        c.mvecScale = { 1.0f, 1.0f };   // velocity is in UVs
+        c.cameraPinholeOffset = { 0, 0 };
+        c.cameraPos = vec( camera.Position );
+        c.cameraUp = vec( camera.Up );
+        c.cameraRight = vec( camera.Right );
+        c.cameraFwd = vec( camera.Forward );
+        c.cameraNear = n;
+        c.cameraFar = 1e6f;
+        c.cameraFOV = fovY;
+        c.cameraAspectRatio = aspect;
+        c.depthInverted = sl::Boolean::eTrue;
+        c.cameraMotionIncluded = sl::Boolean::eTrue;
+        c.motionVectors3D = sl::Boolean::eFalse;
+        c.reset = reset ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+        const sl::Result r = g_Sl.SetConstants( c, token, kViewport );
+        if ( r == sl::Result::eOk ) { s_frame = frame; s_camera = camera; s_viewToClip = viewToClip; }
+        return r;
     }
 
     std::string Narrow( const wchar_t* text ) { return std::filesystem::path( text ).string(); }
@@ -157,6 +208,220 @@ namespace {
             static_cast<int>( state ), g_ReflexState.lowLatencyAvailable );
     }
 
+    // ---- Frame generation -------------------------------------------------------------------------
+
+    Rhi::DlssFgState g_FgState = Rhi::DlssFgState::NoDlss;
+    uint32_t g_FgMax = 0, g_FgDynamic = 0;
+
+    void LoadFrameGeneration( const sl::AdapterInfo& adapter ) {
+        using S = Rhi::DlssFgState;
+        const sl::Result r = g_Sl.IsFeatureSupported( sl::kFeatureDLSS_G, adapter );
+        if ( r != sl::Result::eOk ) {
+            g_FgState = r == sl::Result::eErrorOSDisabledHWS ? S::SchedulingOff : r == sl::Result::eErrorOSOutOfDate ? S::WindowsTooOld
+                : r == sl::Result::eErrorDriverOutOfDate ? S::DriverTooOld
+                : r == sl::Result::eErrorNoSupportedAdapterFound || r == sl::Result::eErrorAdapterNotSupported || r == sl::Result::eErrorFeatureNotSupported ? S::CardTooOld : S::Failed;
+            Logging::Wrn( "Render host: no DLSS frame generation: the check of the system failed (Streamline result {}).", static_cast<int>( r ) );
+            return;
+        }
+        if ( !g_Reflex ) { g_FgState = S::NoReflex; Logging::Wrn( "Render host: no DLSS frame generation: it needs Reflex." ); return; }
+        if ( !GetFrom( sl::kFeatureDLSS_G, "slDLSSGSetOptions", g_Sl.FgSetOptions ) || !GetFrom( sl::kFeatureDLSS_G, "slDLSSGGetState", g_Sl.FgGetState ) ) {
+            g_FgState = S::Failed;
+            Logging::Wrn( "Render host: no DLSS frame generation: sl.dlss_g.dll did not load." );
+            return;
+        }
+        sl::DLSSGState state;
+        const sl::Result asked = g_Sl.FgGetState( kViewport, state, nullptr );
+        if ( asked == sl::Result::eOk ) { g_FgMax = state.numFramesToGenerateMax; g_FgDynamic = state.bIsDynamicMFGSupported == sl::Boolean::eTrue; }
+        g_FgState = S::Ready;
+        Logging::Inf( "Render host: DLSS frame generation is available (state {}: up to {} generated pictures per frame, dynamic {}, V-Sync {}).", static_cast<int>( asked ),
+            state.numFramesToGenerateMax, static_cast<int>( state.bIsDynamicMFGSupported ), static_cast<int>( state.bIsVsyncSupportAvailable ) );
+    }
+
+    std::atomic<HRESULT> g_FgError = S_OK;
+    void OnPresentError( const sl::APIError& e ) { g_FgError = e.hres; }
+
+    class DlssFgSwapchain;
+    DlssFgSwapchain* g_FgCurrent = nullptr;   // replay thread only
+
+    /** Streamline's swapchain waits on the frame latency object itself, so the game must not get it; Reflex paces the game. */
+    class DlssFgSwapchain final : public Rhi::Swapchain {
+    public:
+        DlssFgSwapchain( ID3D12Device* device, const DXGI_SWAP_CHAIN_DESC1& desc ) : m_Device( device ), m_Width( desc.Width ), m_Height( desc.Height ) {}
+        ~DlssFgSwapchain() override {   // the game waited for the GPU
+            if ( g_FgCurrent == this ) g_FgCurrent = nullptr;
+            if ( m_Inner ) {
+                SetMode( 0, false );
+                if ( const sl::FrameToken* token = m_TaggedFrame ? Token( m_TaggedFrame ) : nullptr ) {
+                    const sl::ResourceTag none[] = { { nullptr, sl::kBufferTypeDepth, kLife }, { nullptr, sl::kBufferTypeMotionVectors, kLife }, { nullptr, sl::kBufferTypeHUDLessColor, kLife } };
+                    g_Sl.SetTagForFrame( *token, kViewport, none, static_cast<uint32_t>( std::size( none ) ), nullptr );
+                }
+                g_Sl.FreeResources( sl::kFeatureDLSS_G, kViewport );
+            }
+            m_Inner.Reset();
+            g_Sl.SetFeatureLoaded( sl::kFeatureDLSS_G, false );   // it slows down every Present while it is loaded
+            Logging::Inf( "Render host: DLSS frame generation: {} pictures shown for {} frames, {} of them with generated ones, {} errors.", m_Shown, m_Frames, m_Generated, m_Errors );
+        }
+        HRESULT Init( ID3D12CommandQueue* queue, HWND window, HANDLE surface, DXGI_SWAP_CHAIN_DESC1 desc, bool& usedSurface ) {
+            sl::Result r = g_Sl.SetFeatureLoaded( sl::kFeatureDLSS_G, true );
+            if ( r != sl::Result::eOk ) { Logging::Err( "Render host: DLSS frame generation did not load (Streamline result {}).", static_cast<int>( r ) ); return E_FAIL; }
+            ComPtr<SurfaceFactory> own;
+            ComPtr<IDXGIFactory2> plain, proxy;
+            HRESULT hr = surface ? SurfaceFactory::Create( surface, own.GetAddressOf() ) : CreateDXGIFactory1( IID_PPV_ARGS( plain.GetAddressOf() ) );
+            if ( FAILED( hr ) ) return hr;
+            IDXGIFactory2* base = surface ? static_cast<IDXGIFactory2*>( own.Get() ) : plain.Get();
+            void* upgraded = base;
+            r = g_Sl.UpgradeInterface( &upgraded );
+            if ( r != sl::Result::eOk || upgraded == base ) { Logging::Err( "Render host: Streamline did not take the DXGI factory ({}).", static_cast<int>( r ) ); return E_FAIL; }
+            ComPtr<IUnknown> wrapped;
+            wrapped.Attach( static_cast<IUnknown*>( upgraded ) );
+            hr = wrapped.As( &proxy );   // Streamline's wrapper forwards only the interfaces it was asked for
+            if ( FAILED( hr ) ) return hr;
+            desc.Flags &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+            ComPtr<IDXGISwapChain1> swapchain1;
+            ComPtr<IDXGISwapChain3> swapchain3;
+            hr = proxy->CreateSwapChainForHwnd( queue, window, &desc, nullptr, nullptr, swapchain1.GetAddressOf() );
+            if ( SUCCEEDED( hr ) ) hr = swapchain1.As( &swapchain3 );
+            usedSurface = own && own->Created.BufferCount != 0;
+            Logging::Inf( "Render host: DLSS frame generation swapchain: 0x{:08X}, {}.", static_cast<uint32_t>( hr ), usedSurface
+                ? std::format( "on our composition surface ({} buffers, format {}, flags 0x{:x})", own->Created.BufferCount, static_cast<int>( own->Created.Format ), own->Created.Flags )
+                : surface ? "NVIDIA's code went past our factory, so it is on the game's window" : "on the game's window" );
+            if ( FAILED( hr ) ) return hr;
+            m_Inner = D3D12Rhi::WrapSwapchain( swapchain3.Get() );
+            return S_OK;
+        }
+
+        HRESULT GetBuffer( UINT index, Rhi::Resource** out ) override { return m_Inner->GetBuffer( index, out ); }
+        UINT GetBufferCount() override { return m_Inner->GetBufferCount(); }
+        UINT GetCurrentBackBufferIndex() override { return m_Inner->GetCurrentBackBufferIndex(); }
+        HRESULT Present( UINT syncInterval, UINT flags ) override {
+            const bool on = std::exchange( m_Prepared, false );
+            SetMode( on ? m_Wanted : 0, on && m_Dynamic );
+            const HRESULT hr = m_Inner->Present( syncInterval, flags );
+            ++m_Frames;
+            m_Generated += on;
+            ReadState( on );
+            return hr;
+        }
+        HRESULT ResizeBuffers( UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags ) override {
+            m_Prepared = false;
+            SetMode( 0, false );
+            const HRESULT hr = m_Inner->ResizeBuffers( count, width, height, format, flags & ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT );
+            if ( SUCCEEDED( hr ) ) { m_Width = width; m_Height = height; }
+            return hr;
+        }
+        HANDLE GetFrameLatencyWaitableObject() override { return nullptr; }
+        HRESULT SetMaximumFrameLatency( UINT ) override { return S_OK; }
+        void WaitForFrameLatency( DWORD ) override {}
+        bool SetHdr10( const DXGI_HDR_METADATA_HDR10* metadata ) override { return m_Inner->SetHdr10( metadata ); }
+        bool GetContainingOutputHdr( float&, float&, float& ) override { return false; }
+
+        void Prepare( ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D12Resource* velocity, ID3D12Resource* hudless, const Rhi::FrameGenerationView& v, uint32_t frame ) {
+            const sl::FrameToken* token = m_Prepared ? nullptr : Token( frame );
+            if ( !token ) return;
+            // Copies, because the originals are in use again before the Present.
+            if ( !Copy( list, depth, m_Depth, L"DLSS-G depth" ) || !Copy( list, velocity, m_Velocity, L"DLSS-G velocity" ) ) return;
+            sl::Result r = SetFrameConstants( *token, frame, v.Camera, v.FovY, v.CameraFar, static_cast<float>( m_Width ) / static_cast<float>( m_Height ), { v.JitterX, v.JitterY }, v.Reset != 0 );
+            const auto wrap = []( ID3D12Resource* resource ) { return sl::Resource( sl::ResourceType::eTex2d, resource, D3D12_RESOURCE_STATE_COMMON ); };
+            sl::Resource d = wrap( m_Depth.Get() ), m = wrap( m_Velocity.Get() ), h = wrap( hudless );
+            const sl::Extent in = { 0, 0, v.RenderWidth, v.RenderHeight }, out = { 0, 0, m_Width, m_Height };
+            const sl::ResourceTag tags[] = { { &d, sl::kBufferTypeDepth, kLife, &in }, { &m, sl::kBufferTypeMotionVectors, kLife, &in }, { &h, sl::kBufferTypeHUDLessColor, kLife, &out } };
+            if ( r == sl::Result::eOk ) r = g_Sl.SetTagForFrame( *token, kViewport, tags, static_cast<uint32_t>( std::size( tags ) ), list );
+            if ( r != sl::Result::eOk ) {
+                if ( !m_Errors++ ) Logging::Err( "Render host: preparing DLSS frame generation failed ({}).", static_cast<int>( r ) );
+                return;
+            }
+            m_TaggedFrame = frame;
+            m_Dynamic = v.Generate == 0 && g_FgDynamic;
+            m_Wanted = std::clamp( v.Generate, 1u, std::max( 1u, g_FgMax ) );
+            m_Prepared = true;
+        }
+
+    private:
+        static constexpr auto kLife = sl::ResourceLifecycle::eValidUntilPresent;
+
+        /** `original` in COPY_SOURCE; the copy rests in COMMON. */
+        bool Copy( ID3D12GraphicsCommandList* list, ID3D12Resource* original, ComPtr<ID3D12Resource>& copy, const wchar_t* name ) {
+            D3D12_RESOURCE_DESC desc = original->GetDesc();
+            if ( desc.Format == DXGI_FORMAT_R32_TYPELESS ) desc.Format = DXGI_FORMAT_R32_FLOAT;
+            desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+            const D3D12_RESOURCE_DESC have = copy ? copy->GetDesc() : D3D12_RESOURCE_DESC{};
+            if ( have.Width != desc.Width || have.Height != desc.Height || have.Format != desc.Format ) {   // the game waited for the GPU to change its size
+                const D3D12_HEAP_PROPERTIES heap = { D3D12_HEAP_TYPE_DEFAULT };
+                const HRESULT hr = m_Device->CreateCommittedResource( &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS( copy.ReleaseAndGetAddressOf() ) );
+                if ( FAILED( hr ) ) {
+                    if ( !m_Errors++ ) Logging::Err( "Render host: no memory for DLSS frame generation (0x{:08X}).", static_cast<uint32_t>( hr ) );
+                    return false;
+                }
+                copy->SetName( name );
+            }
+            D3D12_RESOURCE_BARRIER b = {};
+            b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b.Transition = { copy.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST };
+            list->ResourceBarrier( 1, &b );
+            list->CopyResource( copy.Get(), original );
+            std::swap( b.Transition.StateBefore, b.Transition.StateAfter );
+            list->ResourceBarrier( 1, &b );
+            return true;
+        }
+
+        void SetMode( uint32_t generate, bool dynamic ) {
+            if ( generate == m_Mode && dynamic == m_ModeDynamic ) return;
+            sl::DLSSGOptions o;
+            o.mode = !generate ? sl::DLSSGMode::eOff : dynamic ? sl::DLSSGMode::eDynamic : sl::DLSSGMode::eOn;
+            o.numFramesToGenerate = std::max( 1u, generate );
+            o.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;   // it goes off for every menu
+            if ( m_OnlyGenerated ) o.flags |= sl::DLSSGFlags::eShowOnlyInterpolatedFrame;
+            o.onErrorCallback = &OnPresentError;
+            const sl::Result r = g_Sl.FgSetOptions( kViewport, o );
+            if ( r != sl::Result::eOk && !m_Errors++ ) Logging::Err( "Render host: slDLSSGSetOptions failed ({}).", static_cast<int>( r ) );
+            if ( generate && ( generate != m_LoggedMode || dynamic != m_ModeDynamic ) )
+                Logging::Inf( "Render host: DLSS frame generation {} (Streamline result {}).", dynamic ? std::string( "dynamic" ) : std::format( "{}x", generate + 1 ), static_cast<int>( r ) );
+            if ( generate ) m_LoggedMode = generate;
+            m_Mode = generate;
+            m_ModeDynamic = dynamic;
+        }
+
+        void ReadState( bool on ) {
+            sl::DLSSGState s;
+            const sl::Result r = g_Sl.FgGetState( kViewport, s, nullptr );
+            if ( r != sl::Result::eOk ) { if ( !m_Errors++ ) Logging::Err( "Render host: slDLSSGGetState failed ({}).", static_cast<int>( r ) ); return; }
+            if ( const HRESULT hr = g_FgError.exchange( S_OK ); FAILED( hr ) && m_Errors++ < 5 ) Logging::Err( "Render host: NVIDIA's presenter reports 0x{:08X}.", static_cast<uint32_t>( hr ) );
+            if ( s.numFramesToGenerateMax != g_FgMax || ( s.bIsDynamicMFGSupported == sl::Boolean::eTrue ) != ( g_FgDynamic != 0 ) ) {
+                g_FgMax = s.numFramesToGenerateMax;
+                g_FgDynamic = s.bIsDynamicMFGSupported == sl::Boolean::eTrue;
+                Logging::Inf( "Render host: DLSS frame generation: up to {} generated pictures per frame, dynamic {}, V-Sync {}.", g_FgMax, g_FgDynamic, static_cast<int>( s.bIsVsyncSupportAvailable ) );
+            }
+            if ( on && s.status != m_Status ) {
+                m_Status = s.status;
+                if ( m_Status != sl::DLSSGStatus::eOk ) ++m_Errors;
+                Logging::Inf( "Render host: DLSS frame generation status {} (0 is fine, 1 = picture below {} pixels, 2 = Reflex missing, 4 = HDR format, 8 = camera data, 16 = buffer index).",
+                    static_cast<uint32_t>( m_Status ), s.minWidthOrHeight );
+            }
+            m_Shown += s.numFramesActuallyPresented;
+            m_ShownSince += s.numFramesActuallyPresented;
+            m_FramesSince += on;
+            const ULONGLONG now = GetTickCount64();
+            if ( !on ) { m_Since = 0; return; }
+            if ( !m_Since ) { m_Since = now; m_ShownSince = m_FramesSince = 0; return; }
+            if ( now - m_Since < 5000 ) return;
+            const double seconds = ( now - m_Since ) / 1000.0;
+            Logging::Inf( "Render host: DLSS frame generation: {:.1f} rendered, {:.1f} shown pictures per second.", m_FramesSince / seconds, m_ShownSince / seconds );
+            m_Since = now;
+            m_ShownSince = m_FramesSince = 0;
+        }
+
+        ID3D12Device* m_Device;
+        ComPtr<Rhi::Swapchain> m_Inner;
+        ComPtr<ID3D12Resource> m_Depth, m_Velocity;
+        UINT m_Width, m_Height;
+        uint32_t m_Wanted = 0, m_Mode = 0, m_LoggedMode = 0, m_TaggedFrame = 0;
+        bool m_Prepared = false, m_Dynamic = false, m_ModeDynamic = false;
+        sl::DLSSGStatus m_Status = sl::DLSSGStatus::eOk;
+        uint64_t m_Frames = 0, m_Generated = 0, m_Shown = 0, m_Errors = 0, m_ShownSince = 0, m_FramesSince = 0;
+        ULONGLONG m_Since = 0;
+        const bool m_OnlyGenerated = GpuDebug::CommandLineHas( "-RENDERHOSTFGONLY" );
+    };
+
     Rhi::DlssState LoadFrom( const std::filesystem::path& dir, Rhi::Device* device ) {
         std::string missing;
         std::error_code ec;
@@ -169,6 +434,9 @@ namespace {
         const auto there = [&]( const wchar_t* name ) { return std::filesystem::exists( dir / name, ec ); };
         const bool wantReflex = std::ranges::all_of( kReflexFiles, there );
         if ( !wantReflex ) Logging::Inf( "Render host: no Reflex: it needs sl.reflex.dll and sl.pcl.dll next to the DLSS files." );
+        const bool wantFrameGen = wantReflex && std::ranges::all_of( kFrameGenFiles, there );
+        g_FgState = Rhi::DlssFgState::FilesMissing;
+        if ( !wantFrameGen ) Logging::Inf( "Render host: no DLSS frame generation: it needs sl.dlss_g.dll and nvngx_dlssg.dll next to those of Reflex." );
         // Every DLL in the folder, since Streamline looks for plugins there itself. Kept open without write sharing, so a
         // checked file cannot be exchanged before it is loaded.
         for ( const auto& entry : std::filesystem::directory_iterator( dir, ec ) ) {
@@ -185,7 +453,8 @@ namespace {
         if ( !dll || !Get( dll, "slInit", g_Sl.Init ) || !Get( dll, "slShutdown", g_Sl.Shutdown ) || !Get( dll, "slSetD3DDevice", g_Sl.SetD3DDevice ) || !Get( dll, "slIsFeatureSupported", g_Sl.IsFeatureSupported )
             || !Get( dll, "slGetFeatureFunction", g_Sl.GetFeatureFunction ) || !Get( dll, "slGetNewFrameToken", g_Sl.GetNewFrameToken )
             || !Get( dll, "slSetConstants", g_Sl.SetConstants ) || !Get( dll, "slEvaluateFeature", g_Sl.EvaluateFeature )
-            || !Get( dll, "slFreeResources", g_Sl.FreeResources ) || !Get( dll, "slUpgradeInterface", g_Sl.UpgradeInterface ) ) {
+            || !Get( dll, "slFreeResources", g_Sl.FreeResources ) || !Get( dll, "slUpgradeInterface", g_Sl.UpgradeInterface )
+            || !Get( dll, "slSetFeatureLoaded", g_Sl.SetFeatureLoaded ) || !Get( dll, "slSetTagForFrame", g_Sl.SetTagForFrame ) ) {
             Logging::Err( "Render host: no DLSS: sl.interposer.dll was not loaded or lacks functions (error {}).", GetLastError() );
             return Rhi::DlssState::Failed;
         }
@@ -197,10 +466,10 @@ namespace {
         pref.numPathsToPlugins = 1;
         pref.logMessageCallback = &Message;
         // Asks for no updates. The DLSS override in the player's own driver settings can still bring newer NVIDIA files.
-        pref.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking;
-        const sl::Feature features[] = { sl::kFeatureDLSS, sl::kFeatureReflex };
+        pref.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking | sl::PreferenceFlags::eUseFrameBasedResourceTagging;
+        const sl::Feature features[] = { sl::kFeatureDLSS, sl::kFeatureReflex, sl::kFeatureDLSS_G };
         pref.featuresToLoad = features;
-        pref.numFeaturesToLoad = wantReflex ? 2 : 1;
+        pref.numFeaturesToLoad = wantFrameGen ? 3 : wantReflex ? 2 : 1;
         pref.engineVersion = "1.0";
         pref.projectId = "6f0c1c5e-0a4b-4c0e-9a57-3b2f7d1e8c46";
         pref.renderAPI = sl::RenderAPI::eD3D12;
@@ -226,6 +495,10 @@ namespace {
         g_Ready = true;
         Logging::Inf( "Render host: DLSS is available." );
         if ( wantReflex ) LoadReflex( adapter );
+        if ( wantFrameGen ) {
+            LoadFrameGeneration( adapter );
+            g_Sl.SetFeatureLoaded( sl::kFeatureDLSS_G, false );   // back with its swapchain
+        }
         return Rhi::DlssState::Ready;
     }
 }
@@ -276,32 +549,9 @@ namespace HostDlss {
         const sl::FrameToken* token = Token( frame );
         if ( !token ) return static_cast<int32_t>( sl::Result::eErrorInvalidState );
 
-        // DLSS reads the motion vectors, jitter, reset and depth direction; the camera is only there because Streamline wants it filled in.
-        const float aspect = static_cast<float>( d.UpscaleWidth ) / static_cast<float>( d.UpscaleHeight );
-        const float y = 1.0f / std::tan( d.FovY * 0.5f ), x = y / aspect, n = d.CameraFar;
-        const sl::float4 X( 1, 0, 0, 0 ), Y( 0, 1, 0, 0 ), Z( 0, 0, 1, 0 ), W( 0, 0, 0, 1 );
-        sl::Constants c;
-        c.cameraViewToClip = { { { x, 0, 0, 0 }, { 0, y, 0, 0 }, { 0, 0, 0, 1 }, { 0, 0, n, 0 } } };
-        c.clipToCameraView = { { { 1 / x, 0, 0, 0 }, { 0, 1 / y, 0, 0 }, { 0, 0, 0, 1 / n }, { 0, 0, 1, 0 } } };
-        c.clipToPrevClip = { { X, Y, Z, W } };
-        c.prevClipToClip = { { X, Y, Z, W } };
-        c.jitterOffset = { d.JitterX, d.JitterY };
-        c.mvecScale = { 1.0f, 1.0f };   // velocity is in UVs
-        c.cameraPinholeOffset = { 0, 0 };
-        c.cameraPos = { 0, 0, 0 };
-        c.cameraUp = { 0, 1, 0 };
-        c.cameraRight = { 1, 0, 0 };
-        c.cameraFwd = { 0, 0, 1 };
-        c.cameraNear = n;
-        c.cameraFar = 1e6f;
-        c.cameraFOV = d.FovY;
-        c.cameraAspectRatio = aspect;
-        c.depthInverted = sl::Boolean::eTrue;
-        c.cameraMotionIncluded = sl::Boolean::eTrue;
-        c.motionVectors3D = sl::Boolean::eFalse;
-        c.reset = d.Reset ? sl::Boolean::eTrue : sl::Boolean::eFalse;
-        sl::Result r = g_Sl.SetConstants( c, *token, kViewport );
-        if ( r != sl::Result::eOk && r != sl::Result::eErrorDuplicatedConstants ) return static_cast<int32_t>( r );   // a second picture before the Present
+        sl::Result r = SetFrameConstants( *token, frame, d.Camera, d.FovY, d.CameraFar, static_cast<float>( d.UpscaleWidth ) / static_cast<float>( d.UpscaleHeight ),
+            { d.JitterX, d.JitterY }, d.Reset != 0 );
+        if ( r != sl::Result::eOk ) return static_cast<int32_t>( r );
 
         // The states Streamline asks for itself, so it adds no legacy barriers: the inputs are tracked with enhanced ones.
         constexpr uint32_t kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -309,7 +559,7 @@ namespace HostDlss {
         sl::Resource color = wrap( d.Color, kRead ), depth = wrap( d.Depth, kRead ), velocity = wrap( d.Velocity, kRead ), reactive = wrap( d.Reactive, kRead ),
             output = wrap( d.Output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
         const sl::Extent in = { 0, 0, d.RenderWidth, d.RenderHeight }, out = { 0, 0, d.UpscaleWidth, d.UpscaleHeight };
-        constexpr auto kLife = sl::ResourceLifecycle::eValidUntilEvaluate;
+        constexpr auto kLife = sl::ResourceLifecycle::eValidUntilPresent;   // or Streamline copies them for frame generation, too
         const sl::ResourceTag tags[] = { { &color, sl::kBufferTypeScalingInputColor, kLife, &in }, { &output, sl::kBufferTypeScalingOutputColor, kLife, &out },
             { &depth, sl::kBufferTypeDepth, kLife, &in }, { &velocity, sl::kBufferTypeMotionVectors, kLife, &in }, { &reactive, sl::kBufferTypeBiasCurrentColorHint, kLife, &in } };
         const sl::BaseStructure* inputs[] = { &kViewport, &tags[0], &tags[1], &tags[2], &tags[3], &tags[4] };
@@ -324,6 +574,29 @@ namespace HostDlss {
         native->ResourceBarrier( 1, &b );
         return r == sl::Result::eWarnOutOfVRAM ? 0 : static_cast<int32_t>( r );
     }
+}
+
+namespace HostDlssFg {
+    Rhi::DlssFgState State() { return g_FgState; }
+
+    HRESULT CreateSwapchain( Rhi::Device* device, HWND window, HANDLE surface, DXGI_SWAP_CHAIN_DESC1 desc, Rhi::Swapchain** out, bool& usedSurface ) {
+        if ( g_FgState != Rhi::DlssFgState::Ready ) return E_NOTIMPL;
+        ComPtr<DlssFgSwapchain> swapchain;
+        swapchain.Attach( new DlssFgSwapchain( D3D12Rhi::NativeDevice( device ), desc ) );
+        const HRESULT hr = swapchain->Init( D3D12Rhi::Native( device->GetDirectQueue() ), window, surface, desc, usedSurface );
+        if ( FAILED( hr ) ) return hr;
+        g_FgCurrent = swapchain.Get();
+        *out = swapchain.Detach();
+        return S_OK;
+    }
+
+    bool Owns( const Rhi::Swapchain* swapchain ) { return swapchain && swapchain == g_FgCurrent; }
+
+    void Prepare( Rhi::CommandList* list, Rhi::Resource* depth, Rhi::Resource* velocity, Rhi::Resource* hudless, const Rhi::FrameGenerationView& view, uint32_t frame ) {
+        if ( g_FgCurrent ) g_FgCurrent->Prepare( D3D12Rhi::Native( list ), D3D12Rhi::Native( depth ), D3D12Rhi::Native( velocity ), D3D12Rhi::Native( hudless ), view, frame );
+    }
+
+    void Limits( uint32_t& most, uint32_t& dynamic ) { most = g_FgMax; dynamic = g_FgDynamic; }
 }
 
 namespace HostReflex {

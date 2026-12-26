@@ -56,6 +56,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="Fsr.h" />
+    <ClInclude Include="SurfaceFactory.h" />
     <ClInclude Include="$(EngineDir)RenderHost\RenderHostProtocol.h" />
   </ItemGroup>
   <ItemGroup>

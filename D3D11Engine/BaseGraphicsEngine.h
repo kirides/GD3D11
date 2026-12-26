@@ -9,7 +9,7 @@
 #include "GraphicsDeviceCapabilities.h"
 #include "widenarrow.h"
 
-namespace Rhi { enum class DlssState : uint32_t; }
+namespace Rhi { enum class DlssState : uint32_t; enum class DlssFgState : uint32_t; }
 
 class BaseLineRenderer;
 class BaseShadowedPointLight;
@@ -270,8 +270,13 @@ public:
         to show what was actually detected, since monitor metadata is often wrong or missing. */
     virtual bool GetHdrOutputInfo( float& maxNits, float& minNits, float& maxFullFrameNits ) const { return false; }
 
-    /** RendererSettings.FrameGeneration works here: the 64-bit render host with AMD's DLL next to it. */
+    /** FRAME_GENERATION_FSR works here: the 64-bit render host with AMD's DLL next to it. */
     virtual bool SupportsFrameGeneration() const { return false; }
+
+    /** Whether FRAME_GENERATION_DLSS works here, or why not. */
+    virtual Rhi::DlssFgState GetDlssFrameGenerationState() const { return Rhi::DlssFgState{}; }   // NoDlss
+    /** How many pictures it can generate per rendered one (at least 1), and whether it can choose that itself. */
+    virtual void GetDlssFrameGenerationLimits( uint32_t& most, bool& dynamic ) const { most = 1; dynamic = false; }
 
     /** Right before Gothic polls mouse and keyboard, which it can do several times per frame. */
     virtual void OnBeforeInput() {}

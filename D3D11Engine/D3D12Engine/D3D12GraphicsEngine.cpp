@@ -2575,7 +2575,7 @@ void D3D12GraphicsEngine::RequireSwapChainSupport() {
 }
 
 
-bool D3D12GraphicsEngine::CreateNativeSwapChain( INT2 size, bool frameGeneration ) {
+bool D3D12GraphicsEngine::CreateNativeSwapChain( INT2 size, Rhi::FrameGen frameGeneration ) {
     if ( m_FrameLatencyWaitableObject ) CloseHandle( m_FrameLatencyWaitableObject );
     m_FrameLatencyWaitableObject = nullptr;
     Rhi::SwapchainDesc scd;
@@ -2588,10 +2588,10 @@ bool D3D12GraphicsEngine::CreateNativeSwapChain( INT2 size, bool frameGeneration
         | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     scd.FrameGeneration = frameGeneration;
     HRESULT hr = m_Rhi->CreateSwapchain( scd, m_SwapChain.ReleaseAndGetAddressOf() );
-    if ( FAILED( hr ) && frameGeneration ) {
+    if ( FAILED( hr ) && frameGeneration != Rhi::FrameGen::None ) {
         Logging::Err( "D3D12: no swapchain with frame generation (0x{:08X}); it stays off.", static_cast<uint32_t>( hr ) );
-        m_FrameGenFailed = true;
-        scd.FrameGeneration = false;
+        ( frameGeneration == Rhi::FrameGen::Dlss ? m_DlssFgFailed : m_FrameGenFailed ) = true;
+        scd.FrameGeneration = Rhi::FrameGen::None;
         hr = m_Rhi->CreateSwapchain( scd, m_SwapChain.ReleaseAndGetAddressOf() );
     }
     m_FrameGenSwapchain = scd.FrameGeneration;

@@ -4,7 +4,7 @@
 #include <wrl/client.h>
 
 /** DLSS upscaling through NVIDIA Streamline. We ship no NVIDIA file: the player puts four of Streamline's into the DLSS folder
-    next to the host, two more for Reflex. All calls come from the replay thread, Load from the start. A frame is counted by
+    next to the host, two more for Reflex and two for frame generation. All calls come from the replay thread, Load from the start. A frame is counted by
     its Present, from 1. */
 namespace HostDlss {
     /** Checks the card, the files and their signatures, then loads them. */
@@ -16,6 +16,18 @@ namespace HostDlss {
     bool Owns( const Rhi::FsrContext* context );
     /** 0 or Streamline's error code. Output: PIXEL_SHADER_RESOURCE before and after. */
     int32_t Dispatch( Rhi::CommandList* list, const Rhi::FsrDispatch& d, uint32_t frame );
+}
+
+/** DLSS frame generation: a swapchain that shows one or more generated pictures between two rendered ones. Needs Reflex. */
+namespace HostDlssFg {
+    Rhi::DlssFgState State();
+    /** On our composition surface, or on the window without one. `usedSurface`: NVIDIA's code went along with that. */
+    HRESULT CreateSwapchain( Rhi::Device* device, HWND window, HANDLE surface, DXGI_SWAP_CHAIN_DESC1 desc, Rhi::Swapchain** out, bool& usedSurface );
+    bool Owns( const Rhi::Swapchain* swapchain );
+    /** The next Present then shows generated pictures; one without it does not. */
+    void Prepare( Rhi::CommandList* list, Rhi::Resource* depth, Rhi::Resource* velocity, Rhi::Resource* hudless, const Rhi::FrameGenerationView& view, uint32_t frame );
+    /** Generated pictures per rendered one, 0 = not known yet. */
+    void Limits( uint32_t& most, uint32_t& dynamic );
 }
 
 /** NVIDIA Reflex: delays the game before it reads its input so that frames don't queue. */

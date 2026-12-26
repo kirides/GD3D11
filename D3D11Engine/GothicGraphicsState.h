@@ -698,6 +698,7 @@ struct GothicRendererSettings {
         _UPSCALER_NUM_MODES
     };
 
+    enum E_FrameGeneration { FRAME_GENERATION_OFF = 0, FRAME_GENERATION_FSR = 1, FRAME_GENERATION_DLSS = 2 };
     enum E_Reflex { REFLEX_OFF = 0, REFLEX_ON = 1, REFLEX_BOOST = 2 };
 
     enum E_ShadowFilterMode {
@@ -1087,7 +1088,8 @@ struct GothicRendererSettings {
 
         ResolutionScalePercent = 100;
         Upscaler = E_Upscaler::UPSCALER_FSR_1;
-        FrameGeneration = false;
+        FrameGeneration = FRAME_GENERATION_OFF;
+        DlssFrameMultiplier = 2;
         AntiLag2 = false;
         Reflex = REFLEX_OFF;
 
@@ -1579,8 +1581,10 @@ struct GothicRendererSettings {
     INT2 LoadedResolution;
     int ResolutionScalePercent;
     E_Upscaler Upscaler;
-    /** FSR frame generation, 64-bit render host only (BaseGraphicsEngine::SupportsFrameGeneration). */
-    bool FrameGeneration;
+    /** 64-bit render host only (BaseGraphicsEngine::SupportsFrameGeneration, GetDlssFrameGenerationState). */
+    E_FrameGeneration FrameGeneration;
+    /** DLSS: pictures shown per rendered one, 2 to 6 as the card allows; 0 = DLSS chooses. */
+    int DlssFrameMultiplier;
     /** AMD Anti-Lag 2, 64-bit render host only (BaseGraphicsEngine::SupportsAntiLag2). */
     bool AntiLag2;
     /** NVIDIA Reflex, 64-bit render host only (BaseGraphicsEngine::SupportsReflex). */

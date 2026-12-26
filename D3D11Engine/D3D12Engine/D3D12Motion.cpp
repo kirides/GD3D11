@@ -258,7 +258,7 @@ bool D3D12GraphicsEngine::MotionGBufferNeeded() const {
     // leave the barrier state machine unpaired.
     if ( IsTaaEnabled() ) return true;
     if ( IsTemporalFsrEnabled() ) return true;   // FSR 2/3 reproject through the same velocity target TAA does
-    if ( m_FrameGenSwapchain ) return true;
+    if ( m_FrameGenSwapchain != Rhi::FrameGen::None ) return true;
     if ( IsGtaoEnabled() ) return true;   // wants the real normals over its depth-derived fallback
     if ( Engine::GAPI->GetRendererState().RendererSettings.SsgiSettings.Enabled ) return true;   // SSGI traces against the normals
     if ( m_Pipelines.VisBuffer ) return true;   // the visibility buffer rides the same prepass targets

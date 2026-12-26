@@ -214,6 +214,8 @@ public:
     const std::string& GetGraphicsDeviceName() override { return m_DeviceCapabilities.DeviceDescription; }
 
     bool SupportsFrameGeneration() const override;
+    Rhi::DlssFgState GetDlssFrameGenerationState() const override;
+    void GetDlssFrameGenerationLimits( uint32_t& most, bool& dynamic ) const override;
     Rhi::DlssState GetDlssState() const override;
     void OnBeforeInput() override;
     bool SupportsAntiLag2() const override;
@@ -2223,14 +2225,17 @@ private:
 
     int  WantedFsrKind() const;                                   // E_Upscaler the settings ask for; DEFAULT = none
     // --- Frame generation (D3D12FrameGen.cpp) ---
-    bool FrameGenerationWanted() const;
+    Rhi::FrameGen FrameGenerationWanted() const;
+    /** The game camera for the upscaler and frame generation. */
+    static Rhi::CameraView CameraForUpscaling();
     void ApplyPendingFrameGenerationChange();
     bool EnsureFrameGenHudless();
     void PrepareFrameGeneration();
-    bool CreateNativeSwapChain( INT2 size, bool frameGeneration );   // m_SwapChain and its latency waitable
+    bool CreateNativeSwapChain( INT2 size, Rhi::FrameGen frameGeneration );   // m_SwapChain and its latency waitable
     Microsoft::WRL::ComPtr<Rhi::Resource> m_FrameGenHudless;   // the finished image without the HUD, in the back buffer's format
     D3D12_CPU_DESCRIPTOR_HANDLE m_FrameGenHudlessRtv = {};
-    bool m_FrameGenSwapchain = false;   // m_SwapChain can generate frames
+    Rhi::FrameGen m_FrameGenSwapchain = Rhi::FrameGen::None;   // what m_SwapChain can generate
+    bool m_DlssFgFailed = false;
     bool m_FrameGenPrepared = false;    // this frame's Present will
     bool m_FrameGenReset = true;        // the last frame showed another world
     bool m_FrameGenFailed = false;

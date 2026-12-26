@@ -751,6 +751,7 @@ void D3D12GraphicsEngine::RenderFsrUpscale() {
         d.FrameTimeDelta = frameTimeDelta;
         d.CameraFar = cameraFar;
         d.FovY = fovY;
+        d.Camera = CameraForUpscaling();
         err = m_CmdList.Get()->DispatchFsr( m_RhiFsr.Get(), d );
     } else {
         FsrDescs::Frame f;

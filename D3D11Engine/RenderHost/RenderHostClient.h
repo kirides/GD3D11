@@ -42,6 +42,8 @@ namespace RenderHostClient {
     /** Right before the game reads its input. First waits for AMD's or NVIDIA's driver, never longer than 100 ms, if `lowLatency`
         (1 on, 2 Reflex with boost) or `always`: Reflex wants to be asked while it is off, too. */
     void BeforeInput( uint32_t lowLatency, bool always );
+    /** How many pictures DLSS can generate per rendered one (at least 1), and whether it can choose that itself. */
+    void DlssFrameGenerationLimits( uint32_t& most, bool& dynamic );
     /** The game starts drawing the world, after it read the input (a marker for Reflex). */
     void RenderStart();
     /** Once per frame: transport counters to the log every 5 seconds. */

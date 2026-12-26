@@ -154,7 +154,8 @@ constexpr const char* kNvidiaFiles =
     "github.com/NVIDIA-RTX/Streamline/releases and copy these files from its bin\\x64 folder\n"
     "(not from bin\\x64\\development) to System\\GD3D11\\RenderHost\\DLSS, then restart the game:\n"
     "DLSS: sl.interposer.dll, sl.common.dll, sl.dlss.dll, nvngx_dlss.dll\n"
-    "NVIDIA Reflex: also sl.reflex.dll, sl.pcl.dll";
+    "NVIDIA Reflex: also sl.reflex.dll, sl.pcl.dll\n"
+    "DLSS frame generation: also sl.dlss_g.dll, nvngx_dlssg.dll";
 
 /** One line on why DLSS is not there; null when it is, or without the 64-bit renderer. */
 const char* DlssHint( Rhi::DlssState state ) {
@@ -165,6 +166,59 @@ const char* DlssHint( Rhi::DlssState state ) {
     case Rhi::DlssState::DriverTooOld: return "DLSS: needs a newer NVIDIA driver.";
     case Rhi::DlssState::Failed:       return "DLSS: did not start, see GD3D11\\RenderHost\\RenderHost.log.";
     default:                           return nullptr;
+    }
+}
+
+/** The same for DLSS frame generation; only where DLSS itself works. */
+const char* DlssFgHint( Rhi::DlssFgState state ) {
+    using S = Rhi::DlssFgState;
+    switch ( state ) {
+    case S::FilesMissing:  return "DLSS frame generation: more of NVIDIA's files are needed (point here).";
+    case S::NoReflex:      return "DLSS frame generation: needs NVIDIA Reflex, which did not start.";
+    case S::CardTooOld:    return "DLSS frame generation: needs an RTX 40 series card or newer.";
+    case S::SchedulingOff: return "DLSS frame generation: turn on Hardware-accelerated GPU scheduling in Windows.";
+    case S::WindowsTooOld: return "DLSS frame generation: needs a newer Windows.";
+    case S::DriverTooOld:  return "DLSS frame generation: needs a newer NVIDIA driver.";
+    case S::Failed:        return "DLSS frame generation: did not start, see GD3D11\\RenderHost\\RenderHost.log.";
+    default:               return nullptr;
+    }
+}
+
+void RenderFrameGeneration( GothicRendererSettings& settings, bool dlssReady ) {
+    using FG = GothicRendererSettings::E_FrameGeneration;
+    if ( !Engine::GraphicsEngine ) return;
+    const Rhi::DlssFgState state = Engine::GraphicsEngine->GetDlssFrameGenerationState();
+    const bool fsr = Engine::GraphicsEngine->SupportsFrameGeneration(), dlss = state == Rhi::DlssFgState::Ready;
+    static constexpr const char* tooltip =
+        "Shows computed pictures between the rendered ones. Looks smoother, but adds some input delay. Best from about\n"
+        "60 rendered frames per second and with a monitor of 120 Hz or more. Pauses in menus. Frame rates shown by the\n"
+        "game count rendered frames only.";
+    static constexpr ListItem<FG> all[] = {
+        { "Off", FG::FRAME_GENERATION_OFF },
+        { "FSR", FG::FRAME_GENERATION_FSR, "AMD FidelityFX Super Resolution 3: one computed picture between every two rendered ones, on any card." },
+        { "DLSS", FG::FRAME_GENERATION_DLSS, "NVIDIA DLSS: one or more computed pictures, for RTX 40 series cards and newer. Turns NVIDIA Reflex on." },
+    };
+    static constexpr ListItem<FG> onlyFsr[] = { all[0], all[1] };
+    static constexpr ListItem<FG> onlyDlss[] = { all[0], all[2] };
+    if ( fsr && dlss ) ComboRow( "Frame Generation", "##FrameGeneration", all, &settings.FrameGeneration, tooltip );
+    else if ( fsr ) ComboRow( "Frame Generation", "##FrameGeneration", onlyFsr, &settings.FrameGeneration, tooltip );
+    else if ( dlss ) ComboRow( "Frame Generation", "##FrameGeneration", onlyDlss, &settings.FrameGeneration, tooltip );
+    if ( const char* hint = dlssReady ? DlssFgHint( state ) : nullptr ) {
+        ImGui::TextDisabled( "%s", hint );
+        if ( state == Rhi::DlssFgState::FilesMissing ) ImGui::SetItemTooltip( "%s", kNvidiaFiles );
+    }
+    if ( !dlss || settings.FrameGeneration != FG::FRAME_GENERATION_DLSS ) return;
+
+    uint32_t most = 1;
+    bool dynamic = false;
+    Engine::GraphicsEngine->GetDlssFrameGenerationLimits( most, dynamic );
+    bool chooses = dynamic && settings.DlssFrameMultiplier == 0;
+    if ( dynamic && CheckRow( "DLSS Chooses The Number", &chooses, "Generates as many pictures as the monitor can show." ) )
+        settings.DlssFrameMultiplier = chooses ? 0 : 2;
+    if ( !chooses && most > 1 ) {
+        int times = std::clamp( settings.DlssFrameMultiplier, 2, static_cast<int>( most ) + 1 );
+        if ( SliderIntRow( "DLSS Multi Frame", "##DlssFrameMultiplier", &times, 2, static_cast<int>( most ) + 1, "%dx",
+            "How many pictures are shown for every rendered one." ) ) settings.DlssFrameMultiplier = times;
     }
 }
 
@@ -326,13 +380,7 @@ void RenderDisplayTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
         if ( dlssState == Rhi::DlssState::FilesMissing || dlssState == Rhi::DlssState::NotSigned ) ImGui::SetItemTooltip( "%s", kNvidiaFiles );
     }
 
-    if ( Engine::GraphicsEngine && Engine::GraphicsEngine->SupportsFrameGeneration() ) {
-        CheckRow( "Frame Generation", &settings.FrameGeneration,
-            "FidelityFX Super Resolution 3 frame generation: shows a computed picture between every two rendered ones.\n"
-            "Looks smoother, but adds some input delay. Best from about 60 rendered frames per second and with a\n"
-            "monitor of 120 Hz or more: with V-Sync, half of its refreshes show generated pictures.\n"
-            "Pauses in menus. Frame rates shown by the game count rendered frames only." );
-    }
+    RenderFrameGeneration( settings, dlssState == Rhi::DlssState::Ready );
 
     if ( Engine::GraphicsEngine && Engine::GraphicsEngine->SupportsAntiLag2() ) {
         CheckRow( "Anti-Lag 2", &settings.AntiLag2,
@@ -347,7 +395,7 @@ void RenderDisplayTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
         };
         ComboRow( "NVIDIA Reflex", "##Reflex", modes, &settings.Reflex,
             "Waits before reading mouse and keyboard instead of queueing frames, so the game reacts sooner when the\n"
-            "graphics card is the limit. Useful together with Frame Generation." );
+            "graphics card is the limit. Always on during DLSS frame generation." );
     } else if ( dlssState == Rhi::DlssState::Ready ) {
         ImGui::TextDisabled( "NVIDIA Reflex: two more of NVIDIA's files are needed (point here)." );
         ImGui::SetItemTooltip( "%s", kNvidiaFiles );

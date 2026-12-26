@@ -71,18 +71,25 @@ namespace Rhi {
     struct FsrContextDesc { UINT Version = 0; UINT RenderWidth = 0, RenderHeight = 0, UpscaleWidth = 0, UpscaleHeight = 0; };   // Version 2, 3 or kDlssVersion
     /** Why DLSS is there or not. NVIDIA's files come from the player, so the settings window explains it. */
     enum class DlssState : uint32_t { NoRenderHost, Ready, NoRtxCard, FilesMissing, NotSigned, DriverTooOld, Failed };
+    enum class FrameGen : uint32_t { None, Fsr, Dlss };
+    /** The same for DLSS frame generation. */
+    enum class DlssFgState : uint32_t { NoDlss, Ready, FilesMissing, NoReflex, CardTooOld, SchedulingOff, WindowsTooOld, DriverTooOld, Failed };
+    /** In world space. */
+    struct CameraView { float Position[3] = {}, Up[3] = {}, Right[3] = {}, Forward[3] = {}; };
     /** Inputs in NON_PIXEL_SHADER_RESOURCE, Output in PIXEL_SHADER_RESOURCE before and after. Unused ones stay null. */
     struct FsrDispatch {
         Resource *Color = nullptr, *Depth = nullptr, *Velocity = nullptr, *Reactive = nullptr, *Output = nullptr;
         UINT RenderWidth = 0, RenderHeight = 0, UpscaleWidth = 0, UpscaleHeight = 0;
         UINT Sharpen = 0, Reset = 0;
         float JitterX = 0, JitterY = 0, Sharpness = 0, FrameTimeDelta = 0, CameraFar = 0, FovY = 0;
+        CameraView Camera;
     };
-    /** One frame for Swapchain frame generation. Vectors in world space, FrameTimeDelta in ms. Plain data: crosses to the render host. */
+    /** One frame for Swapchain frame generation. FrameTimeDelta in ms. Plain data: crosses to the render host. */
     struct FrameGenerationView {
         UINT RenderWidth = 0, RenderHeight = 0, Reset = 0;
+        UINT Generate = 1;   // DLSS: pictures per rendered one, 0 = as many as fit the monitor
         float JitterX = 0, JitterY = 0, FrameTimeDelta = 0, CameraFar = 0, FovY = 0;
-        float Position[3] = {}, Up[3] = {}, Right[3] = {}, Forward[3] = {};
+        CameraView Camera;
     };
     /** Placement heap for aliased transient textures. */
     class Heap : public Object {};
@@ -258,7 +265,7 @@ namespace Rhi {
         /** Returns the FFX error code of the last dispatch that ran. Rebind heaps, root signatures and pipelines afterwards. */
         virtual int32_t DispatchFsr( FsrContext* /*context*/, const FsrDispatch& /*dispatch*/ ) { return E_NOTIMPL; }
         /** The next Present of a SwapchainDesc::FrameGeneration swapchain shows a generated picture before this one. Depth and
-            velocity in NON_PIXEL_SHADER_RESOURCE; `hudless`, the final image without the HUD, in COMMON until after that Present. */
+            velocity in FrameGenInputState; `hudless`, the final image without the HUD, in COMMON until after that Present. */
         virtual int32_t PrepareFrameGeneration( class Swapchain* /*swapchain*/, Resource* /*depth*/, Resource* /*velocity*/, Resource* /*hudless*/,
             const FrameGenerationView& /*view*/ ) { return E_NOTIMPL; }
 
@@ -302,9 +309,13 @@ namespace Rhi {
         DXGI_FORMAT Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         /** DXGI_SWAP_CHAIN_FLAG_* bits (ALLOW_TEARING, FRAME_LATENCY_WAITABLE_OBJECT). */
         UINT        Flags = 0;
-        /** Needs Caps::FrameGeneration. */
-        bool        FrameGeneration = false;
+        /** Needs Caps::FrameGeneration or Caps::DlssFrameGeneration. */
+        FrameGen    FrameGeneration = FrameGen::None;
     };
+    /** AMD's code reads the inputs itself, for NVIDIA's the host copies them. */
+    constexpr D3D12_RESOURCE_STATES FrameGenInputState( FrameGen kind ) {
+        return kind == FrameGen::Dlss ? D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    }
 
     class Swapchain : public Object {
     public:
@@ -370,6 +381,7 @@ namespace Rhi {
         /** NVIDIA Reflex works in the 64-bit render host. */
         bool Reflex = false;
         DlssState Dlss = DlssState::NoRenderHost;
+        DlssFgState DlssFrameGeneration = DlssFgState::NoDlss;
         /** Inline ray queries from compute (DXR tier 1.1). */
         bool RayQuery = false;
         /** Vertex and pixel shaders may write UAVs (always on D3D12; Vulkan needs the stores-and-atomics features). */

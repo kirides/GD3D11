@@ -700,6 +700,7 @@ namespace {
             c->FrameTimeDelta = d.FrameTimeDelta;
             c->CameraFar = d.CameraFar;
             c->FovY = d.FovY;
+            c->Camera = d.Camera;
             return g_C->S->FsrResult.load( std::memory_order_relaxed );   // a frame or two late, but no waiting
         }
         int32_t PrepareFrameGeneration( Rhi::Swapchain* swapchain, Rhi::Resource* depth, Rhi::Resource* velocity, Rhi::Resource* hudless, const Rhi::FrameGenerationView& view ) override {
@@ -1345,7 +1346,7 @@ namespace {
             call->BufferCount = desc.BufferCount;
             call->Format = desc.Format;
             call->Flags = desc.Flags;
-            call->FrameGeneration = desc.FrameGeneration;
+            call->FrameGeneration = static_cast<uint32_t>( desc.FrameGeneration );
             call->OnWindow = GpuDebug::CommandLineHas( "-RENDERHOSTHWND" );   // for comparison only: not a documented route
             HRESULT hr = call.Run( true, true );
             if ( FAILED( hr ) ) return hr;
@@ -1484,6 +1485,12 @@ namespace RenderHostClient {
     static std::atomic<int64_t> s_waitTicks[WAIT_COUNT];
     WaitScope::WaitScope( Wait kind ) : m_Kind( kind ), m_Start( g_C ? Qpc() : 0 ) {}
     WaitScope::~WaitScope() { if ( m_Start ) s_waitTicks[m_Kind].fetch_add( Qpc() - m_Start, std::memory_order_relaxed ); }
+
+    void DlssFrameGenerationLimits( uint32_t& most, bool& dynamic ) {
+        const Shared* S = g_C ? g_C->S : nullptr;
+        most = std::max( 1u, S ? S->DlssFgMax.load( std::memory_order_relaxed ) : 0u );
+        dynamic = S && S->DlssFgDynamic.load( std::memory_order_relaxed );
+    }
 
     void RenderStart() {
         if ( g_C && g_C->S && g_C->S->Caps.Reflex ) g_C->Send<MsgCall>( Op::RenderStart, 0, []( MsgCall& m, uint8_t* ) { m.Slot = 0; } );

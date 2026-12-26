@@ -20,7 +20,7 @@ uint32_t D3D12GraphicsEngine::WantedOptionalTargets() const {
     if ( s.AntiAliasingMode == GothicRendererSettings::AA_TAA ) wanted |= OPT_TAA | OPT_MOTION;
     if ( s.SsgiSettings.Enabled ) wanted |= OPT_SSGI | OPT_MOTION;
     if ( GothicRendererSettings::IsTemporalUpscaler( static_cast<GothicRendererSettings::E_Upscaler>( WantedFsrKind() ) ) ) wanted |= OPT_MOTION;
-    if ( FrameGenerationWanted() ) wanted |= OPT_MOTION;
+    if ( FrameGenerationWanted() != Rhi::FrameGen::None ) wanted |= OPT_MOTION;
     if ( m_Pipelines.VisBuffer || s.DebugSettings.TAA.DisplayVelocity || s.DebugSettings.TAA.DisplayNormals ) wanted |= OPT_MOTION;
     if ( m_Pipelines.GammaCorrect.PSO && GetDisplayCorrection().Active ) wanted |= OPT_DISPLAY_CORRECTION;
     return wanted;

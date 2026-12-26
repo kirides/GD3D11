@@ -1,5 +1,4 @@
-// FidelityFX frame generation. AMD's swapchain only knows windows; it creates the real one through the DXGI factory it is
-// given, so SurfaceFactory hands it one on our composition surface.
+// FidelityFX frame generation, on our composition surface through SurfaceFactory.
 #include "../D3D11Engine/pch.h"
 #include "../D3D11Engine/D3D12Engine/D3D12Rhi.h"
 #include <FidelityFX/api/include/dx12/ffx_api_dx12.h>
@@ -17,68 +16,11 @@
 #include "Dlss.h"
 #include "FrameGen.h"
 #include "Fsr.h"
+#include "SurfaceFactory.h"
 
 using Microsoft::WRL::ComPtr;
 
 namespace {
-    class SurfaceFactory final : public IDXGIFactory5 {
-    public:
-        SurfaceFactory( ComPtr<IDXGIFactory5> factory, ComPtr<IDXGIFactoryMedia> media, HANDLE surface )
-            : m_Factory( std::move( factory ) ), m_Media( std::move( media ) ), m_Surface( surface ) {}
-        HRESULT STDMETHODCALLTYPE CreateSwapChainForHwnd( IUnknown* queue, HWND, const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*,
-            IDXGIOutput*, IDXGISwapChain1** out ) override {
-            return m_Media->CreateSwapChainForCompositionSurfaceHandle( queue, m_Surface, desc, nullptr, out );
-        }
-
-        HRESULT STDMETHODCALLTYPE QueryInterface( REFIID id, void** out ) override {
-            if ( !out ) return E_POINTER;
-            if ( id != __uuidof( IUnknown ) && id != __uuidof( IDXGIObject ) && id != __uuidof( IDXGIFactory ) && id != __uuidof( IDXGIFactory1 )
-                && id != __uuidof( IDXGIFactory2 ) && id != __uuidof( IDXGIFactory3 ) && id != __uuidof( IDXGIFactory4 ) && id != __uuidof( IDXGIFactory5 ) ) {
-                *out = nullptr;
-                return E_NOINTERFACE;
-            }
-            *out = static_cast<IDXGIFactory5*>( this );
-            AddRef();
-            return S_OK;
-        }
-        ULONG STDMETHODCALLTYPE AddRef() override { return ++m_Refs; }
-        ULONG STDMETHODCALLTYPE Release() override {
-            const ULONG refs = --m_Refs;
-            if ( !refs ) delete this;
-            return refs;
-        }
-        HRESULT STDMETHODCALLTYPE SetPrivateData( REFGUID a, UINT b, const void* c ) override { return m_Factory->SetPrivateData( a, b, c ); }
-        HRESULT STDMETHODCALLTYPE SetPrivateDataInterface( REFGUID a, const IUnknown* b ) override { return m_Factory->SetPrivateDataInterface( a, b ); }
-        HRESULT STDMETHODCALLTYPE GetPrivateData( REFGUID a, UINT* b, void* c ) override { return m_Factory->GetPrivateData( a, b, c ); }
-        HRESULT STDMETHODCALLTYPE GetParent( REFIID a, void** b ) override { return m_Factory->GetParent( a, b ); }
-        HRESULT STDMETHODCALLTYPE EnumAdapters( UINT a, IDXGIAdapter** b ) override { return m_Factory->EnumAdapters( a, b ); }
-        HRESULT STDMETHODCALLTYPE MakeWindowAssociation( HWND, UINT ) override { return S_OK; }   // the window belongs to the game
-        HRESULT STDMETHODCALLTYPE GetWindowAssociation( HWND* a ) override { return m_Factory->GetWindowAssociation( a ); }
-        HRESULT STDMETHODCALLTYPE CreateSwapChain( IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain** ) override { return E_NOTIMPL; }
-        HRESULT STDMETHODCALLTYPE CreateSoftwareAdapter( HMODULE a, IDXGIAdapter** b ) override { return m_Factory->CreateSoftwareAdapter( a, b ); }
-        HRESULT STDMETHODCALLTYPE EnumAdapters1( UINT a, IDXGIAdapter1** b ) override { return m_Factory->EnumAdapters1( a, b ); }
-        BOOL STDMETHODCALLTYPE IsCurrent() override { return m_Factory->IsCurrent(); }
-        BOOL STDMETHODCALLTYPE IsWindowedStereoEnabled() override { return m_Factory->IsWindowedStereoEnabled(); }
-        HRESULT STDMETHODCALLTYPE CreateSwapChainForCoreWindow( IUnknown*, IUnknown*, const DXGI_SWAP_CHAIN_DESC1*, IDXGIOutput*, IDXGISwapChain1** ) override { return E_NOTIMPL; }
-        HRESULT STDMETHODCALLTYPE GetSharedResourceAdapterLuid( HANDLE a, LUID* b ) override { return m_Factory->GetSharedResourceAdapterLuid( a, b ); }
-        HRESULT STDMETHODCALLTYPE RegisterStereoStatusWindow( HWND a, UINT b, DWORD* c ) override { return m_Factory->RegisterStereoStatusWindow( a, b, c ); }
-        HRESULT STDMETHODCALLTYPE RegisterStereoStatusEvent( HANDLE a, DWORD* b ) override { return m_Factory->RegisterStereoStatusEvent( a, b ); }
-        void STDMETHODCALLTYPE UnregisterStereoStatus( DWORD a ) override { m_Factory->UnregisterStereoStatus( a ); }
-        HRESULT STDMETHODCALLTYPE RegisterOcclusionStatusWindow( HWND a, UINT b, DWORD* c ) override { return m_Factory->RegisterOcclusionStatusWindow( a, b, c ); }
-        HRESULT STDMETHODCALLTYPE RegisterOcclusionStatusEvent( HANDLE a, DWORD* b ) override { return m_Factory->RegisterOcclusionStatusEvent( a, b ); }
-        void STDMETHODCALLTYPE UnregisterOcclusionStatus( DWORD a ) override { m_Factory->UnregisterOcclusionStatus( a ); }
-        HRESULT STDMETHODCALLTYPE CreateSwapChainForComposition( IUnknown*, const DXGI_SWAP_CHAIN_DESC1*, IDXGIOutput*, IDXGISwapChain1** ) override { return E_NOTIMPL; }
-        UINT STDMETHODCALLTYPE GetCreationFlags() override { return m_Factory->GetCreationFlags(); }
-        HRESULT STDMETHODCALLTYPE EnumAdapterByLuid( LUID a, REFIID b, void** c ) override { return m_Factory->EnumAdapterByLuid( a, b, c ); }
-        HRESULT STDMETHODCALLTYPE EnumWarpAdapter( REFIID a, void** b ) override { return m_Factory->EnumWarpAdapter( a, b ); }
-        HRESULT STDMETHODCALLTYPE CheckFeatureSupport( DXGI_FEATURE a, void* b, UINT c ) override { return m_Factory->CheckFeatureSupport( a, b, c ); }
-    private:
-        ComPtr<IDXGIFactory5> m_Factory;
-        ComPtr<IDXGIFactoryMedia> m_Media;
-        HANDLE m_Surface;   // only used while the swapchain is created
-        std::atomic<ULONG> m_Refs = 1;
-    };
-
     FfxApiResource Input( Rhi::Resource* resource, uint32_t state = FFX_API_RESOURCE_STATE_COMPUTE_READ ) { return ffxApiGetResourceDX12( D3D12Rhi::Native( resource ), state ); }
 
     /** Runs on AMD's presenter for every generated picture. */
@@ -104,13 +46,9 @@ namespace {
             Logging::Inf( "Render host: frame generation: {} pictures shown for {} frames, {} of them with a generated one, {} errors.", shown, m_Frame, m_Generated, m_Failures );
         }
         HRESULT Init( HWND window, HANDLE surface, DXGI_SWAP_CHAIN_DESC1 desc ) {
-            ComPtr<IDXGIFactory5> factory;
-            ComPtr<IDXGIFactoryMedia> media;
-            HRESULT hr = CreateDXGIFactory1( IID_PPV_ARGS( factory.GetAddressOf() ) );
-            if ( SUCCEEDED( hr ) ) hr = factory.As( &media );
-            if ( FAILED( hr ) ) return hr;
             ComPtr<SurfaceFactory> proxy;
-            proxy.Attach( new SurfaceFactory( factory, media, surface ) );
+            const HRESULT hr = SurfaceFactory::Create( surface, proxy.GetAddressOf() );
+            if ( FAILED( hr ) ) return hr;
 
             ffxCreateBackendDX12Desc backend = {};
             backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
@@ -185,10 +123,10 @@ namespace {
             p.viewSpaceToMetersFactor = 0.01f; // world units are centimetres
             p.depth = Input( depth );
             p.motionVectors = Input( velocity );
-            std::copy_n( v.Position, 3, p.cameraPosition );
-            std::copy_n( v.Up, 3, p.cameraUp );
-            std::copy_n( v.Right, 3, p.cameraRight );
-            std::copy_n( v.Forward, 3, p.cameraForward );
+            std::copy_n( v.Camera.Position, 3, p.cameraPosition );
+            std::copy_n( v.Camera.Up, 3, p.cameraUp );
+            std::copy_n( v.Camera.Right, 3, p.cameraRight );
+            std::copy_n( v.Camera.Forward, 3, p.cameraForward );
             const ffxReturnCode_t err = HostFfx::Load()->Dispatch( &m_Generator, &p.header );
             if ( err != FFX_API_RETURN_OK ) {
                 if ( !m_Failures++ ) Logging::Err( "Render host: preparing frame generation failed ({}).", static_cast<int>( err ) );
