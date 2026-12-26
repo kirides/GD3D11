@@ -95,6 +95,7 @@ copy /y "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\$(TargetName).pdb"
     <ClCompile Include="Fixes\VdfReadAhead.cpp" />
     <ClCompile Include="Fixes\OctreeBuild.cpp" />
     <ClCompile Include="Fixes\NpcCleanUpModel.cpp" />
+    <ClCompile Include="Fixes\HeroFloorReset.cpp" />
     <ClCompile Include="Fixes\ZSpyBroadcast.cpp" />
     <ClCompile Include="Fixes\LowFpsNaNCheck.cpp" />
     <ClCompile Include="Fixes\IntegerOverflowCrash.cpp" />

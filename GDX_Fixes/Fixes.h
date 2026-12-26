@@ -10,6 +10,7 @@ namespace Gdx::Fixes {
     extern const FixDef LowFpsNaNCheck;
     extern const FixDef ZSpyBroadcast;
     extern const FixDef NpcCleanUpModel;
+    extern const FixDef HeroFloorReset;
     extern const FixDef OctreeBuild;
     extern const FixDef VdfReadAhead;
     extern const FixDef SaveWriteBuffer;
