@@ -3,6 +3,7 @@
 #include "../D3D11Engine/pch.h"
 #include "../D3D11Engine/D3D12Engine/D3D12Rhi.h"
 #include "../D3D11Engine/D3D12Engine/GpuMemoryReport.h"
+#include "../D3D11Engine/RHI/GpuDebug.h"
 #include "../D3D11Engine/RHI/ShaderNames.h"
 #include "../D3D11Engine/RenderHost/RenderHostProtocol.h"
 #include "../D3D11Engine/RenderHost/RenderHostBuildId.h"
@@ -11,6 +12,7 @@
 #include <dxgi1_6.h>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -121,6 +123,29 @@ namespace {
     };
     ViewPool g_Rtvs, g_Dsvs;   // view 0 stays unused
 
+    // The scope names of each list's latest recordings, for LogBreadcrumbs: only with -D3D12GBV. DRED gives no names for legacy events.
+    std::mutex g_ScopeNamesLock;
+    std::unordered_map<const void*, std::vector<std::string>> g_ScopeNames;
+
+    /** The scopes open at breadcrumb `at` of a list that recorded the same scopes last time. */
+    std::string OpenScopes( const D3D12_AUTO_BREADCRUMB_NODE1& n, UINT at ) {
+        std::lock_guard lock( g_ScopeNamesLock );
+        // DRED's list pointer is the one behind the debug layer's: take the recording with as many scopes instead
+        const size_t scopes = std::count( n.pCommandHistory, n.pCommandHistory + n.BreadcrumbCount, D3D12_AUTO_BREADCRUMB_OP_BEGINEVENT );
+        std::vector<std::string> names;
+        for ( const auto& [list, recorded] : g_ScopeNames )
+            if ( recorded.size() == scopes ) names = recorded;
+        std::vector<size_t> open;
+        size_t next = 0;
+        for ( UINT i = 0; i < at && i < n.BreadcrumbCount; ++i ) {
+            if ( n.pCommandHistory[i] == D3D12_AUTO_BREADCRUMB_OP_BEGINEVENT ) open.push_back( next++ );
+            else if ( n.pCommandHistory[i] == D3D12_AUTO_BREADCRUMB_OP_ENDEVENT && !open.empty() ) open.pop_back();
+        }
+        std::string text;
+        for ( const size_t i : open ) text += ( text.empty() ? "" : " > " ) + ( i < names.size() ? names[i] : std::string( "?" ) );
+        return text;
+    }
+
     /** The unfinished command lists and the faulting address, after a removed device. */
     void LogBreadcrumbs() {
         ComPtr<ID3D12DeviceRemovedExtendedData1> dred;
@@ -131,12 +156,12 @@ namespace {
             for ( const D3D12_AUTO_BREADCRUMB_NODE1* n = crumbs.pHeadAutoBreadcrumbNode; n; n = n->pNext ) {
                 const UINT done = n->pLastBreadcrumbValue ? *n->pLastBreadcrumbValue : 0;
                 if ( done == 0 || done >= n->BreadcrumbCount ) continue;   // not started, or finished
-                const wchar_t* scope = L"?";
-                for ( UINT i = 0; i < n->BreadcrumbContextsCount; ++i )
-                    if ( n->pBreadcrumbContexts[i].BreadcrumbIndex <= done ) scope = n->pBreadcrumbContexts[i].pContextString;
-                const std::wstring list = n->pCommandListDebugNameW ? n->pCommandListDebugNameW : L"?", text = scope ? scope : L"?";
-                Logging::Err( "Render host: list '{}' stopped at command {} of {} (operation {}), last scope '{}'.", std::string( list.begin(), list.end() ),
-                    done, n->BreadcrumbCount, static_cast<int>( n->pCommandHistory[done] ), std::string( text.begin(), text.end() ) );
+                const std::wstring list = n->pCommandListDebugNameW ? n->pCommandListDebugNameW : L"?";
+                std::string operations;   // the ones around the stop; the GPU may still be busy with earlier draws at a barrier
+                for ( UINT i = done > 12 ? done - 12 : 0; i < std::min( done + 6, n->BreadcrumbCount ); ++i )
+                    operations += std::format( "{}{}{}", i ? " " : "", i == done ? ">" : "", static_cast<int>( n->pCommandHistory[i] ) );
+                Logging::Err( "Render host: list '{}' stopped at command {} of {} in scope '{}', operations: {}.", std::string( list.begin(), list.end() ),
+                    done, n->BreadcrumbCount, OpenScopes( *n, done ), operations );
             }
         if ( FAILED( dred->GetPageFaultAllocationOutput1( &fault ) ) || !fault.PageFaultVA ) return;
         Logging::Err( "Render host: page fault at 0x{:x}.", fault.PageFaultVA );
@@ -335,6 +360,10 @@ namespace {
                 wchar_t wide[128] = {};   // D3D12 wants the terminating zero, which is not sent
                 memcpy( wide, text, std::min<uint32_t>( h.A, 127 ) * sizeof( wchar_t ) );
                 for ( uint32_t i = 0; i < h.A && i < 127; ++i ) narrow[i] = static_cast<char>( text[i] );
+                if ( GpuDebug::D3D12Gbv() ) {
+                    std::lock_guard lock( g_ScopeNamesLock );
+                    g_ScopeNames[D3D12Rhi::Native( list )].push_back( narrow );
+                }
                 list->BeginEvent( wide, std::min<uint32_t>( h.A, 127 ), narrow );
                 break;
             }
@@ -792,6 +821,10 @@ namespace {
         case Op::ListReset: {
             const MsgList& m = *reinterpret_cast<const MsgList*>( p );
             std::erase_if( g_Tokens, [&]( const SplitToken& t ) { return t.List == m.List; } );
+            if ( GpuDebug::D3D12Gbv() ) {
+                std::lock_guard lock( g_ScopeNamesLock );
+                g_ScopeNames[D3D12Rhi::Native( g_Objects.Get<Rhi::CommandList>( m.List ) )].clear();
+            }
             const HRESULT hr = g_Objects.Get<Rhi::CommandList>( m.List )->Reset( g_Objects.Get<Rhi::CommandAllocator>( m.Allocator ), g_Objects.Get<Rhi::PipelineState>( m.Pso ) );
             if ( FAILED( hr ) ) Logging::Err( "Render host: command list Reset failed (0x{:08X}).", static_cast<uint32_t>( hr ) );
             return;
