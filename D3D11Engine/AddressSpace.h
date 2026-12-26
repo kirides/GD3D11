@@ -43,6 +43,13 @@ namespace AddressSpace {
         return GlobalMemoryStatusEx( &status ) ? status.ullAvailVirtual : 0;
     }
 
+    /** True when the exe lacks the Large Address Aware flag: half the address space, whatever RAM the PC has. */
+    inline bool IsLimitedTo2GB() {
+        SYSTEM_INFO si = {};
+        GetSystemInfo( &si );
+        return reinterpret_cast<uintptr_t>( si.lpMaximumApplicationAddress ) < 0x80000000u;
+    }
+
     inline unsigned Mib( uint64_t bytes ) { return static_cast<unsigned>( bytes >> 20 ); }
 
     /** Threads created without an explicit stack size reserve the exe's SizeOfStackReserve, which Windows reads
