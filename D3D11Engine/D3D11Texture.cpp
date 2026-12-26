@@ -6,6 +6,7 @@
 #include <DDSTextureLoader.h>
 #include "RenderToTextureBuffer.h"
 #include "D3D11_Helpers.h"
+#include "DDSFormat.h"
 #include "TextureConversions.h"
 #include "zCTexture.h"
 #include "zFILE_VDFS.h"
@@ -329,6 +330,8 @@ UINT D3D11Texture::GetRowPitchBytes( int mip ) {
         return Toolbox::GetDDSRowPitchSize( px, TextureFormat == DXGI_FORMAT_BC1_UNORM );
     } else if ( TextureFormat == DXGI_FORMAT_R16G16B16A16_FLOAT ) {
         return px * 8;
+    } else if ( DDS::IsBC( TextureFormat ) ) { // BC4..BC7 replacement maps
+        return DDS::RowPitch( TextureFormat, std::max( 1, px ) );
     } else { // Use B8G8R8A8
         return px * 4;
     }
@@ -350,6 +353,8 @@ UINT D3D11Texture::GetSizeInBytes( int mip ) {
         return Toolbox::GetDDSStorageRequirements( px, py, TextureFormat == DXGI_FORMAT_BC1_UNORM );
     } else if ( TextureFormat == DXGI_FORMAT_R16G16B16A16_FLOAT ) {
         return px * py * 8;
+    } else if ( DDS::IsBC( TextureFormat ) ) { // BC4..BC7 replacement maps
+        return DDS::SurfaceBytes( TextureFormat, std::max( 1, px ), std::max( 1, py ) );
     } else { // Use B8G8R8A8
         return px * py * 4;
     }
