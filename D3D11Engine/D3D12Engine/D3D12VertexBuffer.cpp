@@ -159,7 +159,7 @@ XRESULT D3D12VertexBuffer::Init( void* initData, unsigned int sizeInBytes, EBind
         // --- Dynamic path: Persistently Mapped UPLOAD Heap, one copy per frame-in-flight ---
         for ( UINT i = 0; i < m_NumCopies; ++i ) {
             D3D12MA::ALLOCATION_DESC allocDesc = {};
-            allocDesc.HeapType = useGpuUpload ? D3D12_HEAP_TYPE_GPU_UPLOAD : D3D12_HEAP_TYPE_UPLOAD;
+            allocDesc.HeapType = useGpuUpload ? D3D12_HEAP_TYPE_GPU_UPLOAD : device->GetCaps().MappedReadHeap();
 
             HRESULT hr = device->CreateResource( allocDesc.HeapType, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m_Copies[i].Resource.ReleaseAndGetAddressOf() );
 
@@ -182,6 +182,7 @@ XRESULT D3D12VertexBuffer::Init( void* initData, unsigned int sizeInBytes, EBind
             // Replicate initData into EVERY copy — whichever frame-slot the first draw picks up (before any
             // UpdateBuffer has run for that slot) must already hold valid data, not garbage.
             if ( initData ) memcpy( m_Copies[i].MappedPtr, initData, sizeInBytes );
+            m_Copies[i].Resource->NoteWrite( 0, sizeInBytes );
             m_Copies[i].Resource->SetNameA( debugName.c_str(), static_cast<UINT>( debugName.size() ) );
         }
     }
@@ -223,6 +224,7 @@ XRESULT D3D12VertexBuffer::UpdateBuffer( void* data, unsigned int size ) {
     if ( !cur.MappedPtr || !data ) return XR_FAILED;
     if ( size == 0 || size > m_SizeInBytes ) size = m_SizeInBytes;
     memcpy( cur.MappedPtr, data, size );
+    cur.Resource->NoteWrite( 0, size );
     m_LastWriteSlot = CurrentSlot();
     return XR_SUCCESS;
 }
@@ -261,6 +263,7 @@ XRESULT D3D12VertexBuffer::Map( int /*flags*/, void** dataPtr, unsigned int* siz
     }
     if ( dataPtr ) *dataPtr = cur.MappedPtr;
     if ( size ) *size = m_SizeInBytes;
+    cur.Resource->NoteWrite( 0, m_SizeInBytes );   // taken at the next submit: the caller has written by then
     // Every Map() here is a write-map (the upload heap is write-only) — treat it as the current copy
     // becoming the freshest one, so DrawVertexBufferFF can bind it straight off the IA.
     m_LastWriteSlot = CurrentSlot();

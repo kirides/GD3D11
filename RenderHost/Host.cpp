@@ -10,6 +10,9 @@
 #include "Fsr.h"
 #include <dcomp.h>
 #include <dxgi1_6.h>
+#include <algorithm>
+#include <array>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -173,6 +176,154 @@ namespace {
         };
         list( "alive", fault.pHeadExistingAllocationNode );
         list( "recently freed", fault.pHeadRecentFreedAllocationNode );
+    }
+
+    // ---- The host's own copies of the buffers the game writes every frame --------------------------
+    // Shared memory is a cross-adapter heap to D3D12, which a driver may make slow for the GPU to read. A mirrored buffer
+    // (CallResource::Mirror) is therefore two: the game writes the shared one, every command and address means the host's
+    // own UPLOAD one, and each submit first moves the written bytes over. That late, so writes after a list was recorded
+    // are in it. -RENDERHOSTVRAM: the own buffer is in video memory, filled by a copy list in front of the submit.
+
+    struct Mirror {
+        ComPtr<Rhi::Resource> Shared, Own;   // Shared only with -RENDERHOSTVRAM
+        uint8_t* Mapped = nullptr;         // Own, unless in video memory
+        const uint8_t* View = nullptr;
+        uint32_t Bytes = 0;
+        bool Fresh = true;                 // nothing copied yet
+        bool Noted = false;                // the game names its writes; until it does, Last finds them
+        std::vector<uint8_t> Last;         // what the GPU's copy holds; kept for noted buffers only with -RENDERHOSTVERIFY
+        uint32_t SuspectAt = UINT32_MAX;   // -RENDERHOSTVERIFY: an unnamed write
+        int SuspectAge = 0;                // submits since it was seen
+        uint64_t Copied = 0;               // in all, for the -RENDERHOSTVERIFY list
+        std::string Name;
+        ~Mirror() { if ( View ) UnmapViewOfFile( View ); }
+    };
+    std::mutex g_MirrorMutex;
+    std::unordered_map<uint32_t, std::unique_ptr<Mirror>> g_Mirrors;
+    bool g_VerifyMirrors = false, g_VideoCopies = false;
+
+    // Replay thread only.
+    struct CopyRange { Mirror* Target; uint32_t Offset, Bytes; };
+    struct CopyAllocator { ComPtr<Rhi::CommandAllocator> Allocator; ComPtr<Rhi::Fence> Fence; uint64_t Value = 0; };
+    std::vector<WireRange> g_WrittenRanges;
+    std::vector<CopyRange> g_Copies;
+    std::vector<Rhi::ResourceTransition> g_CopyBarriers;
+    std::vector<CopyAllocator> g_CopyAllocators;
+    ComPtr<Rhi::CommandList> g_CopyList;
+    ComPtr<Rhi::Fence> g_CopyFence;
+    uint64_t g_CopyFenceValue = 0;
+
+    /** First and last block of a buffer that differ from `last`; false when nothing does. */
+    bool ChangedBytes( const Mirror& m, uint32_t& first, uint32_t& end ) {
+        constexpr uint32_t kBlock = 256;
+        const uint8_t* now = m.View;
+        const uint8_t* last = m.Last.data();
+        first = 0;
+        while ( first < m.Bytes && memcmp( now + first, last + first, std::min( kBlock, m.Bytes - first ) ) == 0 ) first += kBlock;
+        if ( first >= m.Bytes ) return false;
+        end = m.Bytes;
+        for ( uint32_t at = ( m.Bytes - 1 ) / kBlock * kBlock; at > first && memcmp( now + at, last + at, end - at ) == 0; at -= kBlock ) end = at;
+        return true;
+    }
+
+    /** -RENDERHOSTVERIFY: the game writes ahead of what is replayed here, so a write is a missing NoteWrite only when nothing
+        names that byte for some submits. */
+    void VerifyMirror( Mirror& m ) {
+        if ( m.SuspectAt == UINT32_MAX ) {
+            uint32_t first, end;
+            if ( !ChangedBytes( m, first, end ) ) return;
+            while ( first < m.Bytes && m.View[first] == m.Last[first] ) ++first;
+            if ( first >= m.Bytes ) return;
+            m.SuspectAt = first;
+            m.SuspectAge = 0;
+        } else if ( ++m.SuspectAge >= 30 ) {
+            static int s_logged = 0;
+            if ( ++s_logged <= 20 ) Logging::Err( "Render host: buffer '{}' ({} bytes) was written at {} without NoteWrite.", m.Name, m.Bytes, m.SuspectAt );
+            memcpy( m.Last.data(), m.View, m.Bytes );
+            m.SuspectAt = UINT32_MAX;
+        }
+    }
+
+    /** -RENDERHOSTVERIFY: what the copies are made of, once. */
+    void LogMirrors() {
+        std::map<std::string, std::array<uint64_t, 4>> byName;
+        for ( const auto& [id, m] : g_Mirrors ) {
+            auto& sum = byName[m->Name];
+            sum[0] += 1; sum[1] += m->Bytes; sum[2] += m->Copied; sum[3] += m->Noted ? 0 : m->Bytes;
+        }
+        for ( const auto& [name, sum] : byName )
+            Logging::Inf( "Render host: own buffers '{}': {}, {} bytes, {} copied so far, {} bytes compared at each submit.", name, sum[0], sum[1], sum[2], sum[3] );
+    }
+
+    /** Moves everything written since the last submit; with -RENDERHOSTVRAM the closed copy list to run first, else null. */
+    Rhi::CommandList* UpdateMirrors( Rhi::Fence* fence, uint64_t value ) {
+        const int64_t start = Qpc();
+        std::lock_guard<std::mutex> lock( g_MirrorMutex );
+        g_Copies.clear();
+        uint64_t bytes = 0;
+        auto add = [&]( Mirror& m, uint32_t offset, uint32_t count ) {
+            if ( offset >= m.Bytes ) return;
+            count = std::min( count, m.Bytes - offset );
+            if ( !count ) return;
+            m.Copied += count;
+            if ( m.SuspectAt >= offset && m.SuspectAt - offset < count ) m.SuspectAt = UINT32_MAX;
+            if ( !m.Last.empty() ) memcpy( m.Last.data() + offset, m.View + offset, count );
+            if ( m.Mapped ) memcpy( m.Mapped + offset, m.View + offset, count );
+            else g_Copies.push_back( { &m, offset, count } );
+            bytes += count;
+        };
+        for ( const WireRange& r : g_WrittenRanges ) {
+            const auto it = g_Mirrors.find( r.Resource );
+            if ( it == g_Mirrors.end() ) continue;   // destroyed since
+            Mirror& m = *it->second;
+            if ( !m.Noted ) {
+                m.Noted = true;
+                if ( !g_VerifyMirrors ) { m.Last.clear(); m.Last.shrink_to_fit(); }
+            }
+            if ( !m.Fresh ) add( m, r.Offset, r.Bytes );
+        }
+        g_WrittenRanges.clear();
+        static int s_submits = 0;
+        if ( g_VerifyMirrors && ++s_submits == 1200 ) LogMirrors();
+        for ( auto& [id, mirror] : g_Mirrors ) {
+            Mirror& m = *mirror;
+            uint32_t first = 0, end = m.Bytes;
+            if ( m.Fresh ) { m.Fresh = false; add( m, 0, m.Bytes ); }
+            else if ( !m.Noted ) { if ( ChangedBytes( m, first, end ) ) add( m, first, end - first ); }
+            else if ( g_VerifyMirrors ) VerifyMirror( m );
+        }
+        S->MirrorBytes.fetch_add( bytes, std::memory_order_relaxed );
+        if ( g_Copies.empty() ) { S->MirrorTicks.fetch_add( Qpc() - start, std::memory_order_relaxed ); return nullptr; }
+
+        CopyAllocator* allocator = nullptr;
+        for ( CopyAllocator& a : g_CopyAllocators ) if ( a.Fence->GetCompletedValue() >= a.Value ) { allocator = &a; break; }
+        if ( allocator ) allocator->Allocator->Reset();
+        else {
+            allocator = &g_CopyAllocators.emplace_back();   // a handful at the start, then they go round
+            if ( FAILED( g_Device->CreateCommandAllocator( D3D12_COMMAND_LIST_TYPE_DIRECT, allocator->Allocator.GetAddressOf() ) ) ) Fail( "no allocator for the video memory copies" );
+        }
+        allocator->Fence = fence;
+        allocator->Value = value;
+        HRESULT hr = S_OK;
+        if ( g_CopyList ) hr = g_CopyList->Reset( allocator->Allocator.Get(), nullptr );
+        else {
+            hr = g_Device->CreateCommandList( D3D12_COMMAND_LIST_TYPE_DIRECT, allocator->Allocator.Get(), nullptr, g_CopyList.GetAddressOf() );
+            if ( SUCCEEDED( hr ) ) g_CopyList->SetName( L"RenderHostCopies" );
+        }
+        if ( FAILED( hr ) ) Fail( std::format( "the video memory copies can't be recorded (0x{:08X})", static_cast<uint32_t>( hr ) ) );
+        // Every submit starts with buffers in COMMON, which promotes to COPY_DEST; the lists behind this one read.
+        std::sort( g_Copies.begin(), g_Copies.end(), []( const CopyRange& a, const CopyRange& b ) { return a.Target != b.Target ? a.Target < b.Target : a.Offset < b.Offset; } );
+        g_CopyBarriers.clear();
+        for ( const CopyRange& c : g_Copies ) {
+            g_CopyList->CopyBufferRegion( c.Target->Own.Get(), c.Offset, c.Target->Shared.Get(), c.Offset, c.Bytes );
+            if ( g_CopyBarriers.empty() || g_CopyBarriers.back().Resource != c.Target->Own.Get() )
+                g_CopyBarriers.push_back( { c.Target->Own.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_GENERIC_READ } );
+        }
+        g_CopyList->TransitionBarriers( g_CopyBarriers.data(), static_cast<UINT>( g_CopyBarriers.size() ) );
+        hr = g_CopyList->Close();
+        if ( FAILED( hr ) ) Logging::Err( "Render host: the video memory copies failed to record (0x{:08X}).", static_cast<uint32_t>( hr ) );
+        S->MirrorTicks.fetch_add( Qpc() - start, std::memory_order_relaxed );
+        return SUCCEEDED( hr ) ? g_CopyList.Get() : nullptr;
     }
 
     // ---- Fences -----------------------------------------------------------------------------------
@@ -440,26 +591,54 @@ namespace {
         return hr;
     }
 
+    /** The host's own buffer for a mirrored one; false: the GPU reads the shared memory instead. */
+    bool CreateMirror( CallResource& c, HANDLE section, Rhi::Resource* shared ) {
+        auto mirror = std::make_unique<Mirror>();
+        const D3D12_HEAP_TYPE heap = shared ? D3D12_HEAP_TYPE_DEFAULT : D3D12_HEAP_TYPE_UPLOAD;
+        HRESULT hr = g_Device->CreateResource( heap, &c.Desc, shared ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+            mirror->Own.GetAddressOf(), 0 );
+        const D3D12_RANGE noRead = {};
+        if ( SUCCEEDED( hr ) && !shared ) hr = mirror->Own->Map( 0, &noRead, reinterpret_cast<void**>( &mirror->Mapped ) );
+        if ( SUCCEEDED( hr ) && !( mirror->View = static_cast<const uint8_t*>( MapViewOfFile( section, FILE_MAP_READ, 0, 0, 0 ) ) ) ) hr = E_OUTOFMEMORY;
+        if ( FAILED( hr ) ) {
+            Logging::Wrn( "Render host: no own buffer for {} shared bytes (0x{:08X}); the GPU reads them directly.", c.Desc.Width, static_cast<uint32_t>( hr ) );
+            return false;
+        }
+        mirror->Shared = shared;
+        mirror->Bytes = static_cast<uint32_t>( c.Desc.Width );
+        mirror->Last.resize( mirror->Bytes );
+        c.GpuAddress = mirror->Own->GetGPUVirtualAddress();
+        g_Objects.Set( c.Id, ComPtr<Rhi::Resource>( mirror->Own ).Detach() );
+        std::lock_guard<std::mutex> lock( g_MirrorMutex );
+        g_Mirrors.emplace( c.Id, std::move( mirror ) );
+        return true;
+    }
+
     /** A committed-size heap over the game's section and one buffer on it: both processes write the same pages. */
     HRESULT CreateSharedBuffer( CallResource& c ) {
         const HANDLE section = FromGame( c.Section );
         if ( !section ) return E_HANDLE;
+        if ( c.Mirror && !g_VideoCopies && CreateMirror( c, section, nullptr ) ) { CloseHandle( section ); return S_OK; }
         ComPtr<ID3D12Device3> device3;
         ComPtr<ID3D12Heap> heap;
         HRESULT hr = g_Native->QueryInterface( IID_PPV_ARGS( device3.GetAddressOf() ) );
         if ( SUCCEEDED( hr ) ) hr = device3->OpenExistingHeapFromFileMapping( section, IID_PPV_ARGS( heap.GetAddressOf() ) );
-        CloseHandle( section );
-        if ( FAILED( hr ) ) { Logging::Err( "Render host: OpenExistingHeapFromFileMapping of {} bytes failed (0x{:08X}).", c.SectionBytes, static_cast<uint32_t>( hr ) ); return hr; }
+        if ( FAILED( hr ) ) { CloseHandle( section ); Logging::Err( "Render host: OpenExistingHeapFromFileMapping of {} bytes failed (0x{:08X}).", c.SectionBytes, static_cast<uint32_t>( hr ) ); return hr; }
         D3D12_RESOURCE_DESC desc = c.Desc;
         desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
         ComPtr<ID3D12Resource> buffer;
         hr = g_Native->CreatePlacedResource( heap.Get(), 0, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS( buffer.GetAddressOf() ) );
-        if ( FAILED( hr ) ) { Logging::Err( "Render host: a shared buffer of {} bytes was refused (0x{:08X}).", desc.Width, static_cast<uint32_t>( hr ) ); return hr; }
+        if ( FAILED( hr ) ) { CloseHandle( section ); Logging::Err( "Render host: a shared buffer of {} bytes was refused (0x{:08X}).", desc.Width, static_cast<uint32_t>( hr ) ); return hr; }
         // The heap lives as long as its buffer.
         static constexpr GUID kHeapGuid = { 0x6f1c2b0e, 0x4a51, 0x4d0f, { 0x9a, 0x35, 0x52, 0x48, 0x36, 0x34, 0x48, 0x50 } };
         buffer->SetPrivateDataInterface( kHeapGuid, heap.Get() );
+        ComPtr<Rhi::Resource> shared = D3D12Rhi::WrapResource( buffer.Get() );
+        const bool mirrored = c.Mirror && g_VideoCopies && CreateMirror( c, section, shared.Get() );
+        CloseHandle( section );
+        c.Mirror = mirrored;
+        if ( mirrored ) return S_OK;
         c.GpuAddress = buffer->GetGPUVirtualAddress();
-        g_Objects.Set( c.Id, D3D12Rhi::WrapResource( buffer.Get() ).Detach() );
+        g_Objects.Set( c.Id, shared.Detach() );
         return S_OK;
     }
 
@@ -851,16 +1030,31 @@ namespace {
         }
         case Op::Execute: {
             const MsgExecute& m = *reinterpret_cast<const MsgExecute*>( p );
-            Rhi::CommandList* lists[17];
-            for ( uint32_t i = 0; i < m.Count; ++i ) lists[i] = g_Objects.Get<Rhi::CommandList>( m.Lists[i] );
-            if ( !m.Fence ) { queueOf( m.Queue )->ExecuteCommandLists( m.Count, lists ); return; }
-            Rhi::Fence* fence = g_Objects.Get<Rhi::Fence>( m.Fence );
+            Rhi::CommandList* lists[18];
+            uint32_t count = 0;
+            Rhi::Fence* fence = m.Fence ? g_Objects.Get<Rhi::Fence>( m.Fence ) : nullptr;
+            const bool mirrored = m.Queue == 0 && S->Caps.MirroredReads;
+            const uint64_t copyValue = fence || !mirrored ? m.Value : ++g_CopyFenceValue;
+            if ( mirrored )
+                if ( Rhi::CommandList* copies = UpdateMirrors( fence ? fence : g_CopyFence.Get(), copyValue ) ) lists[count++] = copies;
+            for ( uint32_t i = 0; i < m.Count; ++i ) lists[count++] = g_Objects.Get<Rhi::CommandList>( m.Lists[i] );
+            if ( !fence ) {
+                queueOf( m.Queue )->ExecuteCommandLists( count, lists );
+                if ( mirrored ) queueOf( m.Queue )->Signal( g_CopyFence.Get(), copyValue );
+                return;
+            }
             if ( m.Queue == 0 ) {
                 std::lock_guard<std::mutex> lock( g_FenceMutex );
                 g_Submits.push_back( { fence, m.Value, Qpc() } );
             }
-            queueOf( m.Queue )->ExecuteCommandListsAndSignal( m.Count, lists, fence, m.Value );
+            queueOf( m.Queue )->ExecuteCommandListsAndSignal( count, lists, fence, m.Value );
             WatchValue( fence, m.Value );
+            return;
+        }
+        case Op::Written: {
+            const MsgWritten& m = *reinterpret_cast<const MsgWritten*>( p );
+            const WireRange* ranges = reinterpret_cast<const WireRange*>( &m + 1 );
+            g_WrittenRanges.insert( g_WrittenRanges.end(), ranges, ranges + m.Count );
             return;
         }
         case Op::Signal:
@@ -889,12 +1083,24 @@ namespace {
         case Op::Rtv: { const MsgRtv& m = *reinterpret_cast<const MsgRtv*>( p ); g_Device->CreateRenderTargetView( Res( m.Resource ), m.HasDesc ? &m.Desc : nullptr, g_Rtvs.At( m.View ) ); return; }
         case Op::Dsv: { const MsgDsv& m = *reinterpret_cast<const MsgDsv*>( p ); g_Device->CreateDepthStencilView( Res( m.Resource ), m.HasDesc ? &m.Desc : nullptr, g_Dsvs.At( m.View ) ); return; }
         case Op::Cbv: { const MsgCbv& m = *reinterpret_cast<const MsgCbv*>( p ); g_Device->CreateConstantBufferView( m.HasDesc ? &m.Desc : nullptr, Cpu( m.Dest ) ); return; }
-        case Op::Destroy: g_Objects.Release( reinterpret_cast<const MsgObject*>( p )->Object ); return;
+        case Op::Destroy: {
+            const uint32_t id = reinterpret_cast<const MsgObject*>( p )->Object;
+            {
+                std::lock_guard<std::mutex> lock( g_MirrorMutex );
+                g_Mirrors.erase( id );
+            }
+            g_Objects.Release( id );
+            return;
+        }
         case Op::Name: {
             const MsgObject& m = *reinterpret_cast<const MsgObject*>( p );
             wchar_t name[128] = {};
             memcpy( name, &m + 1, std::min<size_t>( m.Length, 127 ) * sizeof( wchar_t ) );
             g_Objects.Get<Rhi::Object>( m.Object )->SetName( name );
+            if ( g_VerifyMirrors ) {
+                std::lock_guard<std::mutex> lock( g_MirrorMutex );
+                if ( const auto it = g_Mirrors.find( m.Object ); it != g_Mirrors.end() ) it->second->Name.assign( name, name + wcslen( name ) );
+            }
             return;
         }
         case Op::Present: {
@@ -1000,7 +1206,15 @@ int main( int argc, char** argv ) {
     g_Native = D3D12Rhi::NativeDevice( g_Device.Get() );
     g_Rtvs.Init( D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kRtvPool );
     g_Dsvs.Init( D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kDsvPool );
-    S->Caps = g_Device->GetCaps();
+    Rhi::Caps caps = g_Device->GetCaps();
+    // -RENDERHOSTSHARED: the GPU reads the shared memory itself, for comparison.
+    caps.MirroredReads = !GpuDebug::CommandLineHas( "-RENDERHOSTSHARED" );
+    g_VideoCopies = GpuDebug::CommandLineHas( "-RENDERHOSTVRAM" );
+    g_VerifyMirrors = GpuDebug::CommandLineHas( "-RENDERHOSTVERIFY" );
+    if ( FAILED( g_Device->CreateFence( 0, g_CopyFence.GetAddressOf() ) ) ) Fail( "no fence" );
+    S->Caps = caps;
+    Logging::Inf( "Render host: the GPU reads the per-frame buffers {}.", !caps.MirroredReads ? "straight from the memory shared with the game (-RENDERHOSTSHARED)"
+        : g_VideoCopies ? "from copies in video memory (-RENDERHOSTVRAM)" : "from the host's own upload buffers (-RENDERHOSTSHARED: from the shared memory)" );
     strncpy_s( S->Description, g_Device->GetDescription(), _TRUNCATE );
 
     g_FenceEvent = CreateEventW( nullptr, FALSE, FALSE, nullptr );

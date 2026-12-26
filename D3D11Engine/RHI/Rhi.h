@@ -48,6 +48,9 @@ namespace Rhi {
         virtual D3D12_GPU_VIRTUAL_ADDRESS GetGPUVirtualAddress() const = 0;
         virtual HRESULT Map( UINT subresource, const D3D12_RANGE* readRange, void** data ) = 0;
         virtual void Unmap( UINT subresource, const D3D12_RANGE* writtenRange ) = 0;
+        /** Caps::MirroredReads: these bytes of a mapped CreateGpuReadRing buffer were just written. A buffer that says it once
+            (0 bytes do) must say it for every write; one that never does is compared at each submit, fine for small ones. */
+        virtual void NoteWrite( UINT64 /*offset*/, UINT64 /*bytes*/ ) {}
     };
 
     class DescriptorHeap : public Object {
@@ -339,6 +342,11 @@ namespace Rhi {
         /** Root signature 1.1 (per-parameter data-static promises reach the driver). */
         bool RootSignature11 = false;
         bool GpuUploadHeap = false;
+        /** Render host: a GPU_UPLOAD buffer is memory shared with the game plus the host's own buffer the GPU reads, filled
+            from it at each submit. */
+        bool MirroredReads = false;
+        /** The heap for a mapped buffer the GPU reads in place, not just copies from. */
+        D3D12_HEAP_TYPE MappedReadHeap() const { return MirroredReads ? D3D12_HEAP_TYPE_GPU_UPLOAD : D3D12_HEAP_TYPE_UPLOAD; }
         bool TearingSupported = false;
         /** Inline ray queries from compute (DXR tier 1.1). */
         bool RayQuery = false;

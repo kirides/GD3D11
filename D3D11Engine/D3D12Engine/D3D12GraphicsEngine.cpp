@@ -2977,6 +2977,7 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     m_LineOverflowLogged = false;
     m_FxVertexBufferOffset = 0;
     m_FxOverflowLogged = false;
+    std::fill( std::begin( m_RingNoted ), std::end( m_RingNoted ), 0u );
     m_VobInstanceBufferOffset = 0;
     m_VobInstanceOverflowLogged = false;
     // The shadow ring has no shared cursor to reset (each slot's cursor is local to its UploadVobs call), just
@@ -3436,6 +3437,7 @@ XRESULT D3D12GraphicsEngine::Present() {
     lists[listCount++] = m_CmdList.Get();
     NoteGpuHeadroom();   // before the signal below, so it still asks about the PREVIOUS frame
     WaitPreviousFrameIfSerialized();
+    NoteRingWrites();
     m_Rhi->GetDirectQueue()->ExecuteCommandListsAndSignal( listCount, lists, m_Fence.Get(), frameFenceValue );
     m_LastDirectSignal.store( frameFenceValue );
 
@@ -3631,6 +3633,7 @@ void D3D12GraphicsEngine::FlushCommandListSync() {
     UINT listCount = TakeDeferredLists( lists, kMaxDeferredLists );
     lists[listCount++] = m_CmdList.Get();
     const UINT64 waitValue = ++m_FenceValues[m_FrameIndex];
+    NoteRingWrites();
     if ( SUCCEEDED( m_Rhi->GetDirectQueue()->ExecuteCommandListsAndSignal( listCount, lists, m_Fence.Get(), waitValue ) ) ) {
         m_LastDirectSignal.store( waitValue );
         WaitOnFrameFence( waitValue, "FlushCommandListSync" );
@@ -3703,6 +3706,7 @@ void D3D12GraphicsEngine::SubmitRecordedCommandsAndReopen( Rhi::CommandList* con
     if ( closed ) lists[count++] = m_CmdList.Get();
     for ( UINT i = 0; i < afterCount && count < std::size( lists ); ++i ) lists[count++] = after[i];
     if ( count ) {
+        NoteRingWrites();
         const UINT64 splitValue = m_LastSplitSignal.load() + 1;
         if ( m_SplitFence && SUCCEEDED( m_Rhi->GetDirectQueue()->ExecuteCommandListsAndSignal( count, lists, m_SplitFence.Get(), splitValue ) ) )
             m_LastSplitSignal.store( splitValue );
@@ -3754,6 +3758,7 @@ UINT D3D12GraphicsEngine::TakeDeferredLists( Rhi::CommandList** out, UINT capaci
 
 
 D3D12_HEAP_TYPE D3D12GraphicsEngine::GpuReadRingHeap( GpuRing ring ) const {
+    if ( m_Rhi->GetCaps().MirroredReads ) return D3D12_HEAP_TYPE_GPU_UPLOAD;
     const GothicRendererSettings& s = Engine::GAPI->GetRendererState().RendererSettings;
     bool wanted = false;
     switch ( ring ) {
@@ -3776,7 +3781,8 @@ HRESULT D3D12GraphicsEngine::CreateGpuReadRing( const D3D12_RESOURCE_DESC& desc,
         const HRESULT hr = m_Rhi->CreateResource( D3D12_HEAP_TYPE_GPU_UPLOAD, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
             out.ReleaseAndGetAddressOf(), 0 );
         if ( SUCCEEDED( hr ) ) {
-            if ( !s_logged[idx].exchange( true ) ) Logging::Inf( "GPU upload: {} rings use GPU_UPLOAD (VRAM) memory.", kNames[idx] );
+            if ( ring != GpuRing::Constants ) out->NoteWrite( 0, 0 );
+            if ( !m_Rhi->GetCaps().MirroredReads && !s_logged[idx].exchange( true ) ) Logging::Inf( "GPU upload: {} rings use GPU_UPLOAD (VRAM) memory.", kNames[idx] );
             return hr;
         }
         Logging::Wrn( "GPU upload: a GPU_UPLOAD {} ring failed to allocate (0x{:08X}); falling back to UPLOAD.",
@@ -3852,6 +3858,26 @@ bool D3D12GraphicsEngine::CreateUploadRing( UploadRing ring, UINT capacity ) {
     }
     *cap = capacity;
     return true;
+}
+
+
+void D3D12GraphicsEngine::NoteRingWrites() {
+    if ( !m_Rhi->GetCaps().MirroredReads ) return;
+    const UINT f = m_FrameIndex;
+    const struct { UploadRing Ring; Rhi::Resource* Buffer; UINT Used; } rings[] = {
+        { UploadRing::UI, m_UIVertexBuffer[f].Get(), m_UIVertexBufferOffset },
+        { UploadRing::Lines, m_LineVertexBuffer[f].Get(), m_LineVertexBufferOffset },
+        { UploadRing::Fx, m_FxVertexBuffer[f].Get(), m_FxVertexBufferOffset },
+        { UploadRing::VobInstances, m_VobInstanceBuffer[f].Get(), m_VobInstanceBufferOffset },
+        { UploadRing::Skeletal, m_SkeletalCBBuffer[f].Get(), m_SkeletalCBBufferOffset },
+        { UploadRing::Particles, m_ParticleInstanceBuffer[f].Get(), m_ParticleInstanceBufferOffset },
+        { UploadRing::Decals, m_DecalInstanceBuffer[f].Get(), m_DecalInstanceBufferOffset },
+    };
+    for ( const auto& r : rings ) {
+        UINT& noted = m_RingNoted[static_cast<size_t>( r.Ring )];
+        if ( r.Buffer && r.Used > noted ) r.Buffer->NoteWrite( noted, r.Used - noted );
+        noted = std::max( noted, r.Used );
+    }
 }
 
 

@@ -188,6 +188,7 @@ bool D3D12PointShadows::Init() {
 		if ( FAILED( m_E->CreateGpuReadRing( cbDesc, m_FaceCB[i], GpuRing::Constants ) ) )
 			return false;
 		m_FaceCB[i]->SetName( L"PointShadowFaceCB" );
+		m_FaceCB[i]->NoteWrite( 0, 0 );   // too large to compare
 		D3D12_RANGE noRead = { 0, 0 };
 		void* mapped = nullptr;
 		if ( FAILED( m_FaceCB[i]->Map( 0, &noRead, &mapped ) ) ) return false;
@@ -635,6 +636,7 @@ namespace {
 		uint8_t* instBase = nullptr;                    // this frame's tight VOB-instance ring
 		D3D12_GPU_VIRTUAL_ADDRESS instGpu = 0;
 		PointShadowCasterCommand* casterCmds = nullptr; // this frame's caster command ring
+		Rhi::Resource* casterArgs = nullptr;            // ...and its buffer
 		UINT casterCount = 0, casterCapacity = 0;
 		bool casterStream = false;                      // the ring's commands carry their own index (CUBE_CMD_STREAM)
 		bool gpuVobs = false, gpuWorld = false;         // ScheduleGpuBakes recorded the GPU culls
@@ -737,6 +739,8 @@ namespace {
 		if ( alpha && g_In.casterCmds ) memcpy( g_In.casterCmds + run.first + opaque, s_alphaCmds.data(), alpha * sizeof( PointShadowCasterCommand ) );
 		run.opaque = opaque;
 		run.count = opaque + alpha;
+		if ( run.count && g_In.casterArgs )
+			g_In.casterArgs->NoteWrite( static_cast<UINT64>( run.first ) * sizeof( PointShadowCasterCommand ), run.count * sizeof( PointShadowCasterCommand ) );
 		g_In.casterCount += run.count;
 		s_opaqueCmds.clear();
 		s_alphaCmds.clear();
@@ -992,6 +996,7 @@ bool D3D12PointShadows::BeginPrepare() {
 	g_In.casterStream = m_CasterStreamCmdSig && m_E->m_VertexPullWorld && pipe.CasterSkeletalPSOStream && pipe.CasterVobPSOStream;
 	g_PsCasterStream = g_In.casterStream;
 	g_In.casterCmds = g_In.casterStream ? reinterpret_cast<PointShadowCasterCommand*>( m_CasterArgsPtr[g_In.frame] ) : nullptr;
+	g_In.casterArgs = m_CasterArgs[g_In.frame].Get();
 	g_In.casterCapacity = kMaxCasterCommands;
 	s_diffuseSlots.clear();
 	s_casterMaterials.clear();
@@ -1148,6 +1153,7 @@ D3D12_GPU_VIRTUAL_ADDRESS D3D12PointShadows::WriteFaceCb( const FrameLight& ps )
 	if ( ps.dynSlot >= 0 ) tiles( cb[1], static_cast<UINT>( ps.dynSlot ), kDynCubeSize );
 	const size_t offset = static_cast<size_t>( ps.staticSlot ) * kFaceCbStride;
 	memcpy( m_FaceCBMapped[g_In.frame] + offset, cb, sizeof( cb ) );
+	m_FaceCB[g_In.frame]->NoteWrite( offset, sizeof( cb ) );
 	return m_FaceCBGpu[g_In.frame] + offset;
 }
 
@@ -1268,6 +1274,7 @@ void D3D12PointShadows::BakeVobs( const FrameLight& ps ) {
 		for ( ; next < s_byVisual.size() && s_byVisual[next]->VisualIndex == visualKey; ++next ) {
 			if ( overflow || ( overflow = InstanceRingFull( "static" ) ) ) continue;
 			memcpy( g_In.instBase + m_VobInstOffset, &s_byVisual[next]->WorldMatrix, sizeof( XMFLOAT4X4 ) );
+			m_VobInst[g_In.frame]->NoteWrite( m_VobInstOffset, sizeof( XMFLOAT4X4 ) );
 			m_VobInstOffset += sizeof( XMFLOAT4X4 );
 			bakedVobs.push_back( s_byVisual[next]->Vob );
 			++count;
@@ -1392,6 +1399,7 @@ void D3D12PointShadows::ResolveOverlay( const FrameLight& ps ) {
 			XMFLOAT4X4 world;
 			XMStoreFloat4x4( &world, vi->Vob->GetWorldMatrixXM() );
 			memcpy( g_In.instBase + instOffset, &world, sizeof( XMFLOAT4X4 ) );
+			m_VobInst[g_In.frame]->NoteWrite( instOffset, sizeof( XMFLOAT4X4 ) );
 			m_VobInstOffset += sizeof( XMFLOAT4X4 );
 			const D3D12_VERTEX_BUFFER_VIEW instView = { g_In.instGpu + instOffset, sizeof( XMFLOAT4X4 ), sizeof( XMFLOAT4X4 ) };
 			AppendVobDraws( g_PsDynItemDraws, visual, instView, 1, nullptr );

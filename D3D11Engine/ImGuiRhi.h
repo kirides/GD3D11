@@ -29,7 +29,7 @@ private:
     struct Frame { Buffer Vertices, Indices, Texels; };
     struct Texture { Microsoft::WRL::ComPtr<Rhi::Resource> Resource; UINT Slot = UINT_MAX; };
 
-    bool Reserve( Buffer& buffer, UINT bytes, UINT extra );
+    bool Reserve( Buffer& buffer, UINT bytes, UINT extra, D3D12_HEAP_TYPE heap );
     void UploadTextures( ImDrawData* drawData, Rhi::CmdList& cmd, Frame& frame );
     void DestroyTexture( ImTextureData* tex );
     void Bind( const ImDrawData* drawData, Rhi::CmdList& cmd, const Frame& frame );

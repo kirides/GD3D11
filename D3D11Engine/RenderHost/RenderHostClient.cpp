@@ -374,10 +374,45 @@ namespace {
     using RemoteQueryHeap = Remote<Rhi::QueryHeap>;
     using RemoteFsrContext = Remote<Rhi::FsrContext>;
 
+    /** What the game wrote to mirrored buffers since the last submit (Rhi::Resource::NoteWrite). */
+    class WrittenRanges {
+    public:
+        void Add( uint32_t resource, uint32_t offset, uint32_t bytes ) {
+            std::lock_guard<std::mutex> lock( m_Mutex );
+            // Mostly the next piece of a buffer noted just before: extend that range.
+            const size_t oldest = m_Ranges.size() > 16 ? m_Ranges.size() - 16 : 0;
+            for ( size_t i = m_Ranges.size(); i-- > oldest; ) {
+                WireRange& r = m_Ranges[i];
+                if ( r.Resource != resource || offset > r.Offset + r.Bytes || r.Offset > offset + bytes ) continue;
+                const uint32_t end = std::max( r.Offset + r.Bytes, offset + bytes );
+                r.Offset = std::min( r.Offset, offset );
+                r.Bytes = end - r.Offset;
+                return;
+            }
+            m_Ranges.push_back( { resource, offset, bytes } );
+        }
+        void Send() {
+            std::lock_guard<std::mutex> lock( m_Mutex );
+            constexpr size_t kMax = kMaxMessage / sizeof( WireRange ) / 2;
+            for ( size_t at = 0; at < m_Ranges.size(); at += kMax ) {
+                const uint32_t n = static_cast<uint32_t>( std::min( m_Ranges.size() - at, kMax ) );
+                g_C->Send<MsgWritten>( Op::Written, n * sizeof( WireRange ), [&]( MsgWritten& m, uint8_t* ranges ) {
+                    m.Count = n;
+                    memcpy( ranges, m_Ranges.data() + at, n * sizeof( WireRange ) );
+                } );
+            }
+            m_Ranges.clear();
+        }
+    private:
+        std::mutex m_Mutex;
+        std::vector<WireRange> m_Ranges;   // keeps its capacity
+    };
+    WrittenRanges g_Written;
+
     class RemoteResource final : public Remote<Rhi::Resource> {
     public:
-        RemoteResource( uint32_t id, const D3D12_RESOURCE_DESC& desc, uint64_t address, HANDLE section = nullptr )
-            : Remote( id ), m_Desc( desc ), m_Address( address ), m_Section( section ) {}
+        RemoteResource( uint32_t id, const D3D12_RESOURCE_DESC& desc, uint64_t address, HANDLE section = nullptr, bool mirrored = false )
+            : Remote( id ), m_Desc( desc ), m_Address( address ), m_Section( section ), m_Mirrored( mirrored ) {}
         ~RemoteResource() override {
             if ( m_View ) UnmapViewOfFile( m_View );
             if ( m_Section ) {
@@ -409,6 +444,9 @@ namespace {
             m_View = nullptr;
             g_Stats.MappedBytes.fetch_sub( m_Desc.Width, std::memory_order_relaxed );
         }
+        void NoteWrite( UINT64 offset, UINT64 bytes ) override {
+            if ( m_Mirrored ) g_Written.Add( m_Id, static_cast<uint32_t>( offset ), static_cast<uint32_t>( bytes ) );
+        }
         void SetNameA( const char* name, UINT length ) override {
             wchar_t wide[121];
             length = std::min<UINT>( length, 120 );
@@ -419,6 +457,7 @@ namespace {
         D3D12_RESOURCE_DESC m_Desc;
         uint64_t m_Address;
         HANDLE m_Section;
+        const bool m_Mirrored;
         std::mutex m_MapMutex;
         void* m_View = nullptr;
         uint32_t m_MapCount = 0;
@@ -802,6 +841,7 @@ namespace {
         void Execute( UINT count, Rhi::CommandList* const* lists, uint32_t fence, UINT64 value ) {
             constexpr UINT kMax = 16;
             UINT at = 0;
+            if ( m_Index == 0 ) g_Written.Send();   // as late as possible: also what was written after recording
             do {
                 const UINT n = std::min( count - at, kMax );
                 g_C->Send<MsgExecute>( Op::Execute, 0, [&]( MsgExecute& m, uint8_t* ) {
@@ -996,7 +1036,8 @@ namespace {
 
         HRESULT CreateResource( D3D12_HEAP_TYPE heapType, const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES state,
             const D3D12_CLEAR_VALUE* clear, Rhi::Resource** out, uint32_t flags ) override {
-            const bool shared = heapType == D3D12_HEAP_TYPE_UPLOAD || heapType == D3D12_HEAP_TYPE_READBACK;
+            const bool mirror = heapType == D3D12_HEAP_TYPE_GPU_UPLOAD && m_Caps.MirroredReads;
+            const bool shared = mirror || heapType == D3D12_HEAP_TYPE_UPLOAD || heapType == D3D12_HEAP_TYPE_READBACK;
             HANDLE section = nullptr;
             Connection::Call<CallResource> call( *g_C, shared ? CallKind::CreateSharedBuffer : CallKind::CreateResource );
             if ( shared ) {
@@ -1006,6 +1047,7 @@ namespace {
                 call->Section = U32( section );
             }
             Fill( *call, heapType, desc, state, clear, flags );
+            call->Mirror = mirror;
             const HRESULT hr = call.Run();
             if ( FAILED( hr ) ) {
                 if ( section ) CloseHandle( section );
@@ -1015,7 +1057,7 @@ namespace {
                 g_Stats.SharedBuffers.fetch_add( 1, std::memory_order_relaxed );
                 g_Stats.SharedBytes.fetch_add( desc->Width, std::memory_order_relaxed );
             }
-            *out = new RemoteResource( call->Id, shared ? *desc : call->Desc, call->GpuAddress, section );
+            *out = new RemoteResource( call->Id, shared ? *desc : call->Desc, call->GpuAddress, section, call->Mirror != 0 );
             return hr;
         }
         HRESULT CreateReservedResource( const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES state, Rhi::Resource** out ) override {
@@ -1439,15 +1481,15 @@ namespace RenderHostClient {
         const uint64_t commands = delta( 3, g_Stats.Commands ), calls = delta( 4, g_Stats.Calls ), callTicks = delta( 5, g_Stats.CallTicks );
         const uint64_t full = delta( 6, g_Stats.RingFullTicks ), replay = delta( 7, g_C->S->ReplayTicks ), lag = delta( 8, g_C->S->PresentLagTicks );
         const uint64_t hostPresents = delta( 9, g_C->S->Presents ), wakes = delta( 10, g_C->S->Wakes );
-        const uint64_t gpuBusy = delta( 11, g_C->S->GpuBusyTicks );
+        const uint64_t gpuBusy = delta( 11, g_C->S->GpuBusyTicks ), mirrored = delta( 12, g_C->S->MirrorBytes ), mirrorTicks = delta( 13, g_C->S->MirrorTicks );
         const uint64_t waitGpu = delta( 14, s_waitTicks[WAIT_GPU] ), waitSwap = delta( 15, s_waitTicks[WAIT_SWAPCHAIN] );
         const double perFrame = frames ? 1.0 / frames : 0.0;
         std::string line = std::format( "Render host: {} frames in {:.1f} s | per frame: {:.1f} KiB, {:.0f} messages, {:.0f} commands, host replay {:.3f} ms, "
             "present reaches DXGI {:.3f} ms after the game's call, {:.1f} wakes, GPU busy {:.2f} ms, game waits {:.2f} ms for the GPU and {:.2f} ms for the "
-            "swapchain | {} calls ({:.1f} ms), ring full {:.1f} ms | {} shared buffers, {:.1f} MiB, "
+            "swapchain, {:.1f} KiB copied for the GPU ({:.3f} ms) | {} calls ({:.1f} ms), ring full {:.1f} ms | {} shared buffers, {:.1f} MiB, "
             "{:.1f} MiB mapped | index mismatches {}", frames, ( now - s_lastQpc ) * toMs / 1000.0, bytes * perFrame / 1024.0, messages * perFrame, commands * perFrame,
             replay * toMs * perFrame, hostPresents ? lag * toMs / hostPresents : 0.0, wakes * perFrame, gpuBusy * toMs * perFrame, waitGpu * toMs * perFrame, waitSwap * toMs * perFrame,
-            calls, callTicks * toMs, full * toMs,
+            mirrored * perFrame / 1024.0, mirrorTicks * toMs * perFrame, calls, callTicks * toMs, full * toMs,
             g_Stats.SharedBuffers.load(), g_Stats.SharedBytes.load() / 1048576.0, g_Stats.MappedBytes.load() / 1048576.0, g_C->S->IndexMismatches.load() );
         s_lastQpc = now;
         if ( calls > 200 ) {

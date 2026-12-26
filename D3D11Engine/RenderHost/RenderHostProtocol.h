@@ -54,7 +54,7 @@ namespace RenderHostWire {
 
     enum class Op : uint32_t {
         Pad, ListChunk, ListReset, ListClose, AllocatorReset, Execute, Signal, Wait, SetEvent,
-        Srv, Uav, Rtv, Dsv, Cbv, Destroy, Name, Present, Call, Bye, TileMappings,
+        Srv, Uav, Rtv, Dsv, Cbv, Destroy, Name, Present, Call, Bye, TileMappings, Written,
     };
 
     struct MsgHeader {
@@ -64,6 +64,9 @@ namespace RenderHostWire {
     struct MsgList { MsgHeader H; uint32_t List, Allocator, Pso, Pad; };   // ListChunk: the recorded commands follow
     struct MsgAllocator { MsgHeader H; uint32_t Allocator, Pad; };
     struct MsgExecute { MsgHeader H; uint32_t Queue, Fence; uint64_t Value; uint32_t Count, Lists[17]; };
+    /** Bytes of mirrored buffers written since the last Execute on the direct queue, sent right before it; WireRange follow. */
+    struct MsgWritten { MsgHeader H; uint32_t Count, Pad; };
+    struct WireRange { uint32_t Resource, Offset, Bytes; };
     struct MsgFence { MsgHeader H; uint32_t Queue, Fence; uint64_t Value; uint32_t Event, Pad; };
     struct MsgSrv { MsgHeader H; uint32_t Dest, Resource, HasDesc, Pad; D3D12_SHADER_RESOURCE_VIEW_DESC Desc; };
     struct MsgUav { MsgHeader H; uint32_t Dest, Resource, HasDesc, Counter; D3D12_UNORDERED_ACCESS_VIEW_DESC Desc; };
@@ -129,7 +132,7 @@ namespace RenderHostWire {
         uint64_t HeapOffset, SectionBytes;
         D3D12_RESOURCE_DESC Desc;          // in/out: the runtime fills in mip count and alignment
         D3D12_CLEAR_VALUE Clear;
-        uint32_t Pad2;
+        uint32_t Mirror;                   // shared buffer: the GPU reads the host's own copy, filled at each Execute
         uint64_t GpuAddress;               // out
     };
     struct CallHeap { uint32_t Id, Pad; D3D12_HEAP_DESC Desc; };
@@ -226,11 +229,11 @@ namespace RenderHostWire {
         alignas( 64 ) std::atomic<uint64_t> Tail;   // bytes replayed by the host
 
         // Measurements, written by the host.
-        alignas( 64 ) std::atomic<uint64_t> ReplayTicks, PresentLagTicks, Presents, Wakes, IndexMismatches, GpuBusyTicks;
+        alignas( 64 ) std::atomic<uint64_t> ReplayTicks, PresentLagTicks, Presents, Wakes, IndexMismatches, GpuBusyTicks, MirrorBytes, MirrorTicks;
         alignas( 64 ) std::atomic<uint64_t> Fences[kMaxFences];   // completed values
 
         CallSlot Slots[kCallSlots];
         alignas( 64 ) uint8_t Ring[kRingBytes];
     };
-    static_assert( offsetof( Shared, Head ) == 320 && offsetof( Shared, Fences ) == 832 );
+    static_assert( offsetof( Shared, Head ) == 320 && offsetof( Shared, Fences ) == 960 );
 }

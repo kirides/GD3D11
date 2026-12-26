@@ -1223,6 +1223,7 @@ void D3D12ShadowMap::BuildCascade( UINT cascade ) {
 		auto* cmds = reinterpret_cast<D3D12GraphicsEngine::VobDrawCommand*>( m_VobDrawArgsPtr[c][frame] );
 		for ( UINT i = 0; i < m_VobDrawCount[c]; ++i ) cmds[i].Draw.StartInstanceLocation = i;
 	}
+	m_VobDrawArgs[c][frame]->NoteWrite( 0, static_cast<UINT64>( m_VobDrawCount[c] ) * sizeof( D3D12GraphicsEngine::VobDrawCommand ) );
 }
 
 
@@ -1292,6 +1293,8 @@ void D3D12ShadowMap::BuildCascadeSkeletals( UINT cascade ) {
 			false, pull, batchOrder, batchCursor );
 		m_SkelOpaqueDrawCount[c] = opaqueCount;
 		m_SkelDrawCount[c] = opaqueCount + static_cast<UINT>( alphaSkel.size() );
+		m_SkelDrawArgs[c][frame]->NoteWrite( 0, static_cast<UINT64>( m_SkelDrawCount[c] ) * sizeof( SkelCmd ) );
+		if ( batchArgs ) m_SkelBatchArgs[c][frame]->NoteWrite( 0, static_cast<UINT64>( m_SkelBatchCount[c] ) * sizeof( *batchArgs ) );
 	}
 
 	// Attachments: one-instance VobDrawCommands over the attachment arena, StartInstanceLocation = the record's
@@ -1333,6 +1336,7 @@ void D3D12ShadowMap::BuildCascadeSkeletals( UINT cascade ) {
 		// Vertex pulling: StartInstanceLocation names the command (VOB_CMD_STREAM casters; the pulled VS walks InstanceBase).
 		if ( m_E->m_VertexPullWorld )
 			for ( UINT i = 0; i < m_AttachDrawCount[c]; ++i ) cmds[i].Draw.StartInstanceLocation = i;
+		m_AttachDrawArgs[c][frame]->NoteWrite( 0, static_cast<UINT64>( m_AttachDrawCount[c] ) * sizeof( AttachCmd ) );
 	}
 }
 
@@ -1409,6 +1413,8 @@ void D3D12ShadowMap::CullCascade( UINT cascade ) {
 				D3D12GraphicsEngine::kMaxWorldDrawCommands - drawCount )
 			: 0;
 		D3D12GraphicsEngine::SetWorldCommandIndices( cmds, drawCount + m_WorldDepthMergedCount[c] );
+		m_WorldDrawArgs[c][m_E->m_FrameIndex]->NoteWrite( 0,
+			static_cast<UINT64>( drawCount + m_WorldDepthMergedCount[c] ) * sizeof( D3D12GraphicsEngine::WorldDrawCommand ) );
 	}
 
 	// --- Instanced VOBs: collect this cascade's visible set. The instance-ring upload + indirect-arg build

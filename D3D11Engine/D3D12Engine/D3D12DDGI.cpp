@@ -290,6 +290,7 @@ void D3D12GraphicsEngine::GatherRtLights() {
         L.ShadowRange = s_picks[i].range;
     }
     if ( count ) memcpy( m_RtLightPtr[frame], stage.data(), count * sizeof( GPULight ) );
+    m_RtLightBuffer[frame]->NoteWrite( 0, count * sizeof( GPULight ) );
     m_RtLightCount = count;
 }
 
