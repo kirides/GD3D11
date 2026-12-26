@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <dxgiformat.h>
@@ -8,6 +9,13 @@
 #include "Types.h"
 
 enum XRESULT : int;
+
+/** Pixels of a mip chain that is never whole in memory. Read fills `dst` with rows [firstRow, firstRow + rowCount) of
+    `mip` (rows of blocks for BC formats), packed at DDS::RowPitch; false aborts the upload. */
+struct TextureRowSource {
+    std::function<bool( uint32_t mip, uint32_t firstRow, uint32_t rowCount, uint8_t* dst )> Read;
+    bool SmallestFirst = false;   // mip order that reads the file front to back
+};
 
 /** Backend-neutral 2D texture.
     Both D3D11Texture and the future D3D12Texture derive from this. Scene code holds GfxTexture
@@ -36,6 +44,11 @@ public:
 
     /** Initializes the texture object */
     virtual XRESULT Init( INT2 size, ETextureFormat format, unsigned int mipMapCount = 1, const void* data = nullptr, const std::string& fileName = "" ) = 0;
+
+    /** Loader thread: as Init with data, the pixels read from `rows`. This default collects the whole chain first;
+        backends that upload strip by strip override it and StreamsRows. */
+    virtual XRESULT InitFromRows( INT2 size, ETextureFormat format, unsigned int mipMapCount, const TextureRowSource& rows, const std::string& fileName );
+    virtual bool StreamsRows() const { return false; }
 
     /** Initializes the texture from a file / from an in-memory encoded image */
     virtual XRESULT Init( const std::string& file ) = 0;
@@ -75,10 +88,10 @@ public:
         packed tail (the mips that are always resident), or -1 if the backend can't tile. The first StreamInMips must
         start at or before that mip. */
     virtual int CreateTiled( INT2 /*size*/, ETextureFormat /*format*/, unsigned int /*mipCount*/, const std::string& /*name*/ ) { return -1; }
-    /** Loader thread: backs mips first..GetResidentMip()-1 with memory and uploads them from `chain` (largest first;
-        only those mips are read). The first call uploads the packed tail too and makes the texture sampleable from
+    /** Loader thread: backs mips first..GetResidentMip()-1 with memory and uploads them from `rows` (mip 0 is the
+        texture's; only those mips are read). The first call uploads the packed tail too and makes the texture sampleable from
         `first`; after that shaders see new mips only after SetResidentMip(first). */
-    virtual bool StreamInMips( unsigned int /*first*/, const void* /*chain*/ ) { return false; }
+    virtual bool StreamInMips( unsigned int /*first*/, const TextureRowSource& /*rows*/ ) { return false; }
     /** Main thread: shaders sample from mip `first` down. Raising it releases the mips above once frames in flight
         are done with them; lowering it takes effect once the mips' uploads have reached the GPU. */
     virtual void SetResidentMip( unsigned int /*first*/ ) {}

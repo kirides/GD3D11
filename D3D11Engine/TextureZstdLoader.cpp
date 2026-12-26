@@ -166,7 +166,35 @@ namespace TextureZstdLoader {
             }
         }
 
-        // CPU: one read of the span of frames we need (smallest mips come first in the file, so it is one range).
+        thread_local DecodeBuffers t_Buf;
+        Engine::GraphicsEngine->CreateTexture( ppTexture );
+        if ( *ppTexture && ( *ppTexture )->StreamsRows() ) {
+            uint64_t read = 0;
+            RowDecoder decoder( v, t_Buf, [&]( uint64_t offset, uint8_t* dst, uint32_t n ) {
+                const long pos = static_cast<long>( offset ), count = static_cast<long>( n );
+                read += n;
+                return ( file->Pos() == pos || file->Seek( pos ) == zERROR_NONE ) && file->Read( dst, count ) == count;
+            } );
+            const TextureRowSource rows{ [&]( uint32_t mip, uint32_t firstRow, uint32_t rowCount, uint8_t* dst ) {
+                return decoder.Read( skip + mip, firstRow, rowCount, dst ); }, true };
+            const INT2 size( static_cast<int>( MipDim( h.Width, skip ) ), static_cast<int>( MipDim( h.Height, skip ) ) );
+            if ( XR_SUCCESS != ( *ppTexture )->InitFromRows( size, static_cast<GfxTexture::ETextureFormat>( v.Format ), mips - skip, rows, name ) ) {
+                SAFE_DELETE( *ppTexture );
+                Logging::Wrn( "ZstdTextures: decode or upload failed for {}", name );
+                ++g_Failed;
+                return false;
+            }
+            *bytes = TightOffset( v, skip, mips );
+            *skipped = skip;
+            ++g_Cpu.Count;
+            g_Cpu.Read += read + need;
+            g_Cpu.Decoded += *bytes;
+            g_Cpu.Micros += MicrosSince( t0 );
+            return true;
+        }
+        SAFE_DELETE( *ppTexture );
+
+        // D3D11: one read of the span of frames we need (smallest mips come first in the file, so it is one range).
         uint64_t lo = UINT64_MAX, hi = 0;
         for ( uint32_t i = 0; i < h.FrameCount; ++i ) {
             const Frame& f = v.Frames[i];
@@ -175,7 +203,6 @@ namespace TextureZstdLoader {
             hi = std::max( hi, f.FileOffset + f.CompressedBytes );
         }
         if ( lo >= hi ) return false;
-        thread_local DecodeBuffers t_Buf;
         thread_local std::vector<uint8_t> t_Packed;
         t_Packed.resize( static_cast<size_t>( hi - lo ) );
         if ( file->Seek( static_cast<long>( lo ) ) != zERROR_NONE || file->Read( t_Packed.data(), static_cast<long>( hi - lo ) ) != static_cast<long>( hi - lo ) )

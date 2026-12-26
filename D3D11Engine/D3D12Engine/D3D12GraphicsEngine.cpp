@@ -19,6 +19,7 @@
 #include "../ImGuiShim.h"
 #include "../oCGame.h"
 #include "../DXGIHelpers.h"
+#include "../DDSFormat.h"
 #include "../WindAnimation.h"
 #include "../GMeshSimple.h"
 #include "../Toolbox.h"
@@ -72,11 +73,22 @@ namespace {
     static constexpr UINT64 kCopyBatchFlushThresholdBytes = 32ull * 1024 * 1024;
     // Submitted but unfinished staging above this stalls the uploader (dxvk's 32-bit throttle): mapped staging costs VA.
     static constexpr UINT64 kCopyBytesInFlightLimit = 3 * kCopyBatchFlushThresholdBytes;
+    // Texture strips: this much per copy, submitted often enough that chunks return while a large texture still reads.
+    constexpr UINT kTextureStripBytes = 256u * 1024;
+    constexpr UINT kTextureStripRowAlign = 16;   // Vulkan transfer queues only copy whole granules (up to 16 rows)
+    constexpr UINT64 kTextureStripFlushBytes = 8ull * 1024 * 1024;
+    constexpr size_t kTextureStripKeepChunks = 2;   // staging chunks strips leave to buffer uploads
     constexpr UINT kSrvHeapCapacity = 65536;
     // The display chain reads its source from both pixel shaders (SMAA, sharpen) and compute (the underwater
     // blur), so the scratches take one combined read state rather than a per-pass one.
     constexpr D3D12_RESOURCE_STATES kDisplayChainReadState =
         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+    /** Rows of blocks per strip at this pitch. */
+    UINT TextureStripRows( UINT rowPitch ) {
+        const UINT rows = kTextureStripBytes / std::max( 1u, rowPitch );
+        return std::max( kTextureStripRowAlign, rows - rows % kTextureStripRowAlign );
+    }
 }
 
 D3D12GraphicsEngine::D3D12GraphicsEngine( Rhi::Backend api ) : m_Api( api ), m_VobArena( std::make_unique<D3D12VobArena>() ),
@@ -835,7 +847,21 @@ bool D3D12GraphicsEngine::UploadTextureSubresources( Rhi::Resource* dst, const D
         }
     }
 
-    // Bigger than a chunk, or the pool is at its cap: a dedicated staging resource, freed after the batch's fence.
+    // Bigger than a chunk: strip by strip, so no staging buffer as large as the texture.
+    if ( totalBytes > kStagingChunkSize && desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D ) {
+        for ( UINT i = 0; i < numSubresources; ++i ) {
+            const UINT strip = TextureStripRows( layouts[i].Footprint.RowPitch );
+            const auto* src = static_cast<const uint8_t*>( subresources[i].pData );
+            const size_t pitch = static_cast<size_t>( subresources[i].RowPitch );
+            for ( UINT row = 0; row < numRows[i]; row += strip ) {
+                if ( !UploadTextureStrip( dst, firstSubresource + i, layouts[i], rowSizes[i], row, std::min( strip, numRows[i] - row ),
+                    src + pitch * row, pitch ) ) return false;
+            }
+        }
+        return true;
+    }
+
+    // The pool is at its cap: a dedicated staging resource, freed after the batch's fence.
     D3D12_RESOURCE_DESC bufDesc = {};
     bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
     bufDesc.Width = totalBytes;
@@ -869,8 +895,85 @@ bool D3D12GraphicsEngine::UploadTextureSubresources( Rhi::Resource* dst, const D
 }
 
 
+bool D3D12GraphicsEngine::UploadTextureStrip( Rhi::Resource* dst, UINT subresource, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& whole,
+    UINT64 rowBytes, UINT firstRow, UINT rows, const uint8_t* src, size_t srcPitch ) {
+    const UINT pitch = whole.Footprint.RowPitch, blockRows = DDS::IsBC( whole.Footprint.Format ) ? 4u : 1u;
+    const UINT64 bytes = static_cast<UINT64>( pitch ) * rows;
+    uint8_t* cpu = nullptr;
+    bool flush = false;
+    {
+        std::unique_lock lock( m_CopyQueueMutex );
+        Rhi::Resource* staging = nullptr;
+        UINT64 offset = 0;
+        for ( ;; ) {
+            ReleaseCompletedCopyResources( m_CopyFence->GetCompletedValue() );
+            if ( !BeginCopyBatch() ) return false;
+            if ( AcquireStagingSpaceLocked( bytes, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, &staging, &offset, &cpu, kTextureStripKeepChunks ) ) break;
+            if ( !m_CopyBatchStagingChunks.empty() ) {
+                FlushTextureUploadsLocked();
+            } else if ( !m_PendingCopyReleases.empty() ) {
+                const UINT64 oldest = m_PendingCopyReleases.front().FenceValue;
+                lock.unlock();   // other uploads go on meanwhile
+                WaitForCopyFence( oldest );
+                lock.lock();
+            } else {
+                return false;   // no chunk in use anywhere: creating one failed
+            }
+        }
+        Rhi::TextureCopyLocation to = {};
+        to.pResource = dst;
+        to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        to.SubresourceIndex = subresource;
+        Rhi::TextureCopyLocation from = {};
+        from.pResource = staging;
+        from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        from.PlacedFootprint = whole;
+        from.PlacedFootprint.Offset = offset;
+        from.PlacedFootprint.Footprint.Height = std::min( rows * blockRows, whole.Footprint.Height - firstRow * blockRows );
+        m_CopyBatchList->CopyTextureRegion( &to, 0, firstRow * blockRows, 0, &from, nullptr );
+        if ( m_CopyBatchDestResources.empty() || m_CopyBatchDestResources.back().Get() != dst ) m_CopyBatchDestResources.emplace_back( dst );
+        m_CopyBatchBytes += bytes;
+        m_CopyBatchWriters.fetch_add( 1, std::memory_order_relaxed );
+        flush = m_CopyBatchBytes >= kTextureStripFlushBytes;
+    }
+    for ( UINT row = 0; row < rows; ++row )
+        memcpy( cpu + static_cast<size_t>( pitch ) * row, src + srcPitch * row, static_cast<size_t>( rowBytes ) );
+    m_CopyBatchWriters.fetch_sub( 1, std::memory_order_release );
+    if ( flush ) {
+        std::scoped_lock lock( m_CopyQueueMutex );
+        if ( m_CopyBatchBytes >= kTextureStripFlushBytes ) FlushTextureUploadsLocked();
+    }
+    return true;
+}
+
+
+bool D3D12GraphicsEngine::UploadTextureRows( Rhi::Resource* dst, UINT firstMip, UINT mipCount, const TextureRowSource& rows ) {
+    if ( !dst || !rows.Read || mipCount == 0 ) return false;
+    ZoneScopedN( "UploadTextureRows" );
+    const D3D12_RESOURCE_DESC desc = dst->GetDesc();
+    thread_local std::vector<uint8_t> t_Strip;
+    for ( UINT i = 0; i < mipCount; ++i ) {
+        const UINT mip = firstMip + ( rows.SmallestFirst ? mipCount - 1 - i : i );
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout = {};
+        UINT numRows = 0;
+        UINT64 rowBytes = 0, total = 0;
+        m_Rhi->GetCopyableFootprints( &desc, mip, 1, 0, &layout, &numRows, &rowBytes, &total );
+        const UINT strip = TextureStripRows( layout.Footprint.RowPitch );
+        for ( UINT row = 0; row < numRows; row += strip ) {
+            const UINT count = std::min( strip, numRows - row );
+            const size_t bytes = static_cast<size_t>( rowBytes ) * count;
+            if ( t_Strip.size() < bytes ) t_Strip.resize( bytes );
+            // Read before staging is reserved: a flush waits for whoever still fills its chunks.
+            if ( !rows.Read( mip, row, count, t_Strip.data() ) ) return false;
+            if ( !UploadTextureStrip( dst, mip, layout, rowBytes, row, count, t_Strip.data(), static_cast<size_t>( rowBytes ) ) ) return false;
+        }
+    }
+    return true;
+}
+
+
 bool D3D12GraphicsEngine::AcquireStagingSpaceLocked( UINT64 size, UINT64 alignment,
-	Rhi::Resource** outResource, UINT64* outOffset, uint8_t** outCpuPtr ) {
+	Rhi::Resource** outResource, UINT64* outOffset, uint8_t** outCpuPtr, size_t keepChunks ) {
 	// Caller holds m_CopyQueueMutex.
 	if ( size > kStagingChunkSize ) return false;   // too big to pool — dedicated resource instead
 	m_StagingLastUse = GetTickCount64();
@@ -891,6 +994,8 @@ bool D3D12GraphicsEngine::AcquireStagingSpaceLocked( UINT64 size, UINT64 alignme
 	for ( auto it = m_CopyBatchStagingChunks.rbegin(); it != m_CopyBatchStagingChunks.rend(); ++it ) {
 		if ( tryFit( *it ) ) return true;
 	}
+
+	if ( keepChunks && m_FreeStagingChunks.size() + ( kMaxStagingChunks - m_LiveStagingChunks ) <= keepChunks ) return false;
 
 	// Take an idle chunk (its copies have completed — see ReleaseCompletedCopyResources).
 	if ( !m_FreeStagingChunks.empty() ) {
