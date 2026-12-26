@@ -2423,9 +2423,14 @@ INT2 D3D12GraphicsEngine::ComputeRenderResolution( INT2 backbufferSize ) {
     if ( settings.ResolutionScalePercent == 100 ) return backbufferSize;
 
     settings.ResolutionScalePercent = std::clamp( settings.ResolutionScalePercent, 25, 200 );
-    // DLSS Ultra Performance takes exactly a third.
-    const float scale = settings.ResolutionScalePercent == 33 && settings.Upscaler == GothicRendererSettings::UPSCALER_DLSS
-        ? 1.0f / 3.0f : static_cast<float>( settings.ResolutionScalePercent ) / 100.0f;
+    float scale = static_cast<float>( settings.ResolutionScalePercent ) / 100.0f;
+    if ( settings.Upscaler == GothicRendererSettings::UPSCALER_DLSS && settings.ResolutionScalePercent < 100 ) {
+        // The sizes NVIDIA recommends: Quality is two thirds, Ultra Performance one third, to the nearest pixel.
+        if ( settings.ResolutionScalePercent == 67 ) scale = 2.0f / 3.0f;
+        if ( settings.ResolutionScalePercent == 33 ) scale = 1.0f / 3.0f;
+        const auto size = [scale]( int full ) { return std::max( 1, static_cast<int>( std::lround( static_cast<float>( full ) * scale ) ) ); };
+        return INT2{ size( backbufferSize.x ), size( backbufferSize.y ) };
+    }
     return INT2{
         std::max( 1, static_cast<int>( static_cast<float>( backbufferSize.x ) * scale ) ),
         std::max( 1, static_cast<int>( static_cast<float>( backbufferSize.y ) * scale ) )

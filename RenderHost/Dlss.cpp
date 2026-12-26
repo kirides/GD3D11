@@ -95,7 +95,11 @@ namespace {
             sl::DLSSOptimalSettings s;
             if ( g_Sl.GetOptimalSettings( options, s ) != sl::Result::eOk ) continue;
             const auto fits = []( UINT size, UINT optimal, UINT low, UINT high ) { return size + 1 >= std::min( low ? low : optimal, optimal ) && size <= std::max( high, optimal ) + 1; };
-            if ( fits( d.RenderWidth, s.optimalRenderWidth, s.renderWidthMin, s.renderWidthMax ) && fits( d.RenderHeight, s.optimalRenderHeight, s.renderHeightMin, s.renderHeightMax ) ) return mode;
+            if ( fits( d.RenderWidth, s.optimalRenderWidth, s.renderWidthMin, s.renderWidthMax ) && fits( d.RenderHeight, s.optimalRenderHeight, s.renderHeightMin, s.renderHeightMax ) ) {
+                if ( d.RenderWidth != s.optimalRenderWidth || d.RenderHeight != s.optimalRenderHeight )
+                    Logging::Inf( "Render host: DLSS recommends {}x{} here, not {}x{}.", s.optimalRenderWidth, s.optimalRenderHeight, d.RenderWidth, d.RenderHeight );
+                return mode;
+            }
         }
         return M::eOff;
     }
@@ -144,7 +148,8 @@ namespace {
         pref.pathsToPlugins = folders;
         pref.numPathsToPlugins = 1;
         pref.logMessageCallback = &Message;
-        pref.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking;   // no over-the-air updates: only the checked files
+        // Asks for no updates. The DLSS override in the player's own driver settings can still bring newer NVIDIA files.
+        pref.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking;
         pref.featuresToLoad = kFeatures;
         pref.numFeaturesToLoad = static_cast<uint32_t>( std::size( kFeatures ) );
         pref.engineVersion = "1.0";
