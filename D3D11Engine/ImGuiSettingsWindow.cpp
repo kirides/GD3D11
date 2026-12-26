@@ -281,6 +281,14 @@ void RenderDisplayTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
             }
         } );
 
+    if ( Engine::GraphicsEngine && Engine::GraphicsEngine->SupportsFrameGeneration() ) {
+        CheckRow( "Frame Generation", &settings.FrameGeneration,
+            "FidelityFX Super Resolution 3 frame generation: shows a computed picture between every two rendered ones.\n"
+            "Looks smoother, but adds some input delay. Best from about 60 rendered frames per second and with a\n"
+            "monitor of 120 Hz or more: with V-Sync, half of its refreshes show generated pictures.\n"
+            "Pauses in menus. Frame rates shown by the game count rendered frames only." );
+    }
+
     static constexpr ListItem<GothicRendererSettings::E_SharpeningMode> sharpeners[] = {
         { "Disabled", GothicRendererSettings::E_SharpeningMode::SHARPEN_NONE },
         { "Simple", GothicRendererSettings::E_SharpeningMode::SHARPEN_SIMPLE },

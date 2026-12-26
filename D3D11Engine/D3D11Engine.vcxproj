@@ -1484,6 +1484,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="StaticLightFarField.cpp" />
     <ClCompile Include="D3D12Engine\D3D12Cull.cpp" />
     <ClCompile Include="D3D12Engine\D3D12Fsr.cpp" />
+    <ClCompile Include="D3D12Engine\D3D12FrameGen.cpp" />
     <ClCompile Include="D3D12Engine\D3D12PostFX.cpp" />
     <ClCompile Include="PointShadow\PointShadowBatch.cpp" />
     <ClCompile Include="PointLightSlotSelector.cpp" />

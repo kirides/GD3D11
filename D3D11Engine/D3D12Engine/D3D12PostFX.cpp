@@ -856,11 +856,13 @@ void D3D12GraphicsEngine::ApplyDisplayGammaCorrection() {
 	// which is exactly where D3D11 applies it, so the HUD is corrected along with the scene but ImGui is not.
 	// The frame drew into m_CorrectionInput, so one draw from there into the display target does it, without a copy.
 	if ( !m_DrawToCorrectionInput ) return;
+	DrawDisplayGammaCorrection( m_HdrDisplay ? m_HdrDisplayRtv : BackBufferRtv( m_BackBufferIndex ) );
 	m_DrawToCorrectionInput = false;   // from here on (ImGui, the HDR encode) the display target is the real one again
+}
 
+void D3D12GraphicsEngine::DrawDisplayGammaCorrection( D3D12_CPU_DESCRIPTOR_HANDLE target ) {
 	DX_ZONE( m_CmdList.Get(), "Gamma correct" );
 
-	const D3D12_CPU_DESCRIPTOR_HANDLE displayRtv = GetDisplayRtv();
 	m_CmdList->TransitionBarrier( m_CorrectionInput.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
 
 	const DisplayCorrection correction = GetDisplayCorrection();
@@ -891,7 +893,7 @@ void D3D12GraphicsEngine::ApplyDisplayGammaCorrection() {
 	m_CmdList->SetGraphicsRoot32BitConstants( 0, 4, &consts, 0 );
 	// The HDR display buffer is not cleared in such a frame and must be initialized before its first draw.
 	if ( m_HdrDisplay ) m_CmdList->DiscardResource( m_HdrDisplay.Get() );
-	m_CmdList->OMSetRenderTargets( 1, &displayRtv, FALSE, nullptr );
+	m_CmdList->OMSetRenderTargets( 1, &target, FALSE, nullptr );
 	m_CmdList->DrawInstanced( 3, 1, 0, 0 );
 
 	m_CmdList->TransitionBarrier( m_CorrectionInput.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET );

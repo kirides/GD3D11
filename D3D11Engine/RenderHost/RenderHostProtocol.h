@@ -87,7 +87,7 @@ namespace RenderHostWire {
         GraphicsCbv, ComputeCbv, GraphicsSrv, ComputeSrv, ComputeUav, Transitions, UavBarriers, Aliasing,
         BeginTransitions, FinishTransitions, Draw, DrawIndexed, Dispatch, ExecuteIndirect, ClearRtv, ClearDsv,
         ClearBoundRtvs, ClearBoundDsv, Discard, CopyResource, CopyBuffer, CopyTexture, BeginEvent, EndEvent,
-        Timestamp, ResolveTimestamps, BuildAs, CopyAs, AsBarrier, Fsr,
+        Timestamp, ResolveTimestamps, BuildAs, CopyAs, AsBarrier, Fsr, FrameGen,
     };
     struct CmdHeader {
         Cmd      Id;
@@ -106,6 +106,7 @@ namespace RenderHostWire {
         uint32_t RenderWidth, RenderHeight, UpscaleWidth, UpscaleHeight, Sharpen, Reset;
         float JitterX, JitterY, Sharpness, FrameTimeDelta, CameraFar, FovY;
     };
+    struct CmdFrameGen { CmdHeader H; uint32_t Depth, Velocity, Hudless, Pad; Rhi::FrameGenerationView View; };   // A = swapchain
     struct CmdAddress { CmdHeader H; uint64_t Address; };
     struct CmdRenderTargets { CmdHeader H; uint32_t Dsv, Rtvs[9]; };   // A = count; view ids, 0 = none
     struct WireTransition { uint32_t Resource, Before, After, Subresource, SyncBefore, SyncAfter; };
@@ -195,7 +196,7 @@ namespace RenderHostWire {
         uint32_t OnWindow;                 // in: present on the window itself (debug) instead of a composition surface
         uint32_t Surface;                  // out: the DirectComposition surface handle, in the game
         uint32_t Waitable;                 // out: the frame latency waitable, in the game
-        uint32_t Index, BufferId, MaxLatency, Pad;   // Index: in for SwapchainBuffer, else out
+        uint32_t Index, BufferId, MaxLatency, FrameGeneration;   // Index: in for SwapchainBuffer, else out. FrameGeneration: 0/1, in
         D3D12_RESOURCE_DESC Desc;
     };
 

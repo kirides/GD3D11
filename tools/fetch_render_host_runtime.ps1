@@ -2,7 +2,7 @@
 .SYNOPSIS
 Fills RenderHost\runtime with the x64 DLLs GD3D11RenderHost64.exe needs next to it. Downloads only what is missing or wrong.
 .DESCRIPTION
-- AMD FidelityFX SDK (FSR 2/3): AMD's signed DLLs. The v2.4.0 release has no attached files, so they come from the tag's own
+- AMD FidelityFX SDK (FSR 2/3, frame generation): AMD's signed DLLs. The v2.4.0 release has no attached files, so they come from the tag's own
   commit; pinned by commit and SHA-256.
 - D3D12 Agility SDK and DirectStorage: the NuGet packages and versions the normal package uses, read from
   .github\actions\package-artifacts\action.yml.
@@ -19,6 +19,7 @@ $onWindows = $PSVersionTable.PSEdition -ne 'Core' -or $IsWindows
 $ffx = 'https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/'
 $amdFiles = [ordered]@{
     'amd_fidelityfx_loader_dx12.dll'   = 'E2191D3C0828BE45EB8AFFD4E3EC0378F2293ADC345B772A7170EDCF3B021ECB'
+    'amd_fidelityfx_framegeneration_dx12.dll' = 'E6843252F58B0341A0D80F6A20BC0D840643EE95BC48C22CAC08745344577BB6'
     'amd_fidelityfx_upscaler_dx12.dll' = 'AAD4FCCCCB29084A655F9A4F9F613BD22C8C03FB4A0F8840148CC6543B4CCACE'
 }
 $action = Get-Content (Join-Path $repo '.github/actions/package-artifacts/action.yml') -Raw

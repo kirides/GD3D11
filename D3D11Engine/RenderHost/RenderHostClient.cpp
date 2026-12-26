@@ -695,6 +695,14 @@ namespace {
             c->FovY = d.FovY;
             return g_C->S->FsrResult.load( std::memory_order_relaxed );   // a frame or two late, but no waiting
         }
+        int32_t PrepareFrameGeneration( Rhi::Swapchain* swapchain, Rhi::Resource* depth, Rhi::Resource* velocity, Rhi::Resource* hudless, const Rhi::FrameGenerationView& view ) override {
+            CmdFrameGen* c = New<CmdFrameGen>( Cmd::FrameGen, IdOf<Remote<Rhi::Swapchain>>( swapchain ) );
+            c->Depth = Id( depth );
+            c->Velocity = Id( velocity );
+            c->Hudless = Id( hudless );
+            c->View = view;
+            return S_OK;
+        }
         bool IsDirect() const override { return m_Direct; }
         void WriteTimestamp( Rhi::QueryHeap* heap, UINT index ) override { Small( Cmd::Timestamp, IdOf<RemoteQueryHeap>( heap ), index ); }
         void ResolveTimestamps( Rhi::QueryHeap* heap, UINT first, UINT count, Rhi::Resource* dst, UINT64 offset ) override {
@@ -1328,6 +1336,7 @@ namespace {
             call->BufferCount = desc.BufferCount;
             call->Format = desc.Format;
             call->Flags = desc.Flags;
+            call->FrameGeneration = desc.FrameGeneration;
             call->OnWindow = GpuDebug::CommandLineHas( "-RENDERHOSTHWND" );   // for comparison only: not a documented route
             HRESULT hr = call.Run( true, true );
             if ( FAILED( hr ) ) return hr;

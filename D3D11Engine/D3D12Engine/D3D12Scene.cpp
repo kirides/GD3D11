@@ -481,6 +481,7 @@ void D3D12GraphicsEngine::OnLoadWorld()
     m_TaaPrevDepthValid = false;
     // Same for FSR 2/3, whose history lives inside the FFX context: the next dispatch's reset flag drops it.
     m_FsrReset = true;
+    m_FrameGenReset = true;
     // Motion vectors: the previous camera belongs to the old world too, so the first frame here must report
     // zero motion rather than reproject through a camera that no longer means anything.
     m_MotionHistoryValid = false;
@@ -3685,6 +3686,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 
 	postFxGraph.Compile();
 	postFxGraph.Execute( m_CmdList );
+	PrepareFrameGeneration();
 	// Gothic's UI phase (item previews) and the next frame's clear expect a writable depth buffer.
 	TransitionSceneDepth( m_CmdList, D3D12_RESOURCE_STATE_DEPTH_WRITE );
 

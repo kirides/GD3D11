@@ -296,6 +296,7 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_FLOAT( SunLightStrength );
     GDX_INT( ResolutionScalePercent ).Range( 25, 200 );
     GDX_ENUM( Upscaler, RS::UPSCALER_DEFAULT, RS::UPSCALER_FSR_3 );
+    GDX_BOOL( FrameGeneration );
 
     // HDR and exposure
     GDX_FLOAT( TesselationFactor );

@@ -2307,14 +2307,17 @@ bool D3D12GraphicsEngine::CreateHdrDisplayTarget( INT2 size ) {
 	after the 2D UI and the ImGui overlay have composited into the display buffer, with the backbuffer still in
 	RENDER_TARGET (OnBeginFrame transitioned it) and before the transition to PRESENT. */
 void D3D12GraphicsEngine::EncodeHdrDisplayToBackBuffer() {
+	EncodeHdrDisplay( BackBufferRtv( m_BackBufferIndex ) );
+}
+
+void D3D12GraphicsEngine::EncodeHdrDisplay( D3D12_CPU_DESCRIPTOR_HANDLE target ) {
 	if ( !m_HdrOutputActive || !m_HdrDisplay || !m_CmdList ) return;
 	if ( !m_Pipelines.HdrEncode.PSO || !m_Pipelines.HdrEncode.RootSig || m_HdrDisplaySrvSlot == UINT_MAX ) return;
 	DX_ZONE( m_CmdList.Get(), "HDR scanout encode (display->swapchain)" );
 
 	m_CmdList->TransitionBarrier( m_HdrDisplay.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
 
-	const D3D12_CPU_DESCRIPTOR_HANDLE backRtv = BackBufferRtv( m_BackBufferIndex );
-	m_CmdList->OMSetRenderTargets( 1, &backRtv, FALSE, nullptr );
+	m_CmdList->OMSetRenderTargets( 1, &target, FALSE, nullptr );
 
 	// Display->swapchain, both native (the tonemap resolve already upscaled).
 	const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( m_BackbufferResolution.x ), static_cast<float>( m_BackbufferResolution.y ), 0.0f, 1.0f };
@@ -2565,12 +2568,9 @@ void D3D12GraphicsEngine::RequireSwapChainSupport() {
 }
 
 
-bool D3D12GraphicsEngine::CreateSwapChain( INT2 size ) {
-    m_BackbufferResolution = size;
-    m_Resolution = ComputeRenderResolution( size );
-
-    m_TearingSupported = m_Rhi->GetCaps().TearingSupported;
-
+bool D3D12GraphicsEngine::CreateNativeSwapChain( INT2 size, bool frameGeneration ) {
+    if ( m_FrameLatencyWaitableObject ) CloseHandle( m_FrameLatencyWaitableObject );
+    m_FrameLatencyWaitableObject = nullptr;
     Rhi::SwapchainDesc scd;
     scd.Window = m_OutputWindow;
     scd.Width = static_cast<UINT>( size.x );
@@ -2579,24 +2579,43 @@ bool D3D12GraphicsEngine::CreateSwapChain( INT2 size ) {
     scd.Format = m_Pipelines.SwapchainFormat;
     scd.Flags = ( m_TearingSupported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0 )
         | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-    const HRESULT hr = m_Rhi->CreateSwapchain( scd, m_SwapChain.ReleaseAndGetAddressOf() );
+    scd.FrameGeneration = frameGeneration;
+    HRESULT hr = m_Rhi->CreateSwapchain( scd, m_SwapChain.ReleaseAndGetAddressOf() );
+    if ( FAILED( hr ) && frameGeneration ) {
+        Logging::Err( "D3D12: no swapchain with frame generation (0x{:08X}); it stays off.", static_cast<uint32_t>( hr ) );
+        m_FrameGenFailed = true;
+        scd.FrameGeneration = false;
+        hr = m_Rhi->CreateSwapchain( scd, m_SwapChain.ReleaseAndGetAddressOf() );
+    }
+    m_FrameGenSwapchain = scd.FrameGeneration;
     if ( FAILED( hr ) ) {
         Logging::Err( "D3D12: swapchain creation failed (0x{:08X}).", static_cast<uint32_t>( hr ) );
         return false;
     }
     m_BackBufferIndex = m_SwapChain->GetCurrentBackBufferIndex();
-    LogAddressSpace( "swapchain: after the native swapchain", false );
-
     // Cap the swapchain's own render-ahead queue to N queued frames (kBackBufferCount - 1: kBackBufferCount
     // itself counts the 1 frame currently in flight too), matching the single wait we do per loop iteration
     // (CGameManagerRunLoop_PaceFrame / OnBeginFrame fallback via WaitForFrameLatencyWaitable).
-    m_SwapChain->SetMaximumFrameLatency( kBackBufferCount - 1 );
+    // Loading screens present without waiting, so by the time the world is up the waitable has permits to spare and only
+    // the frame fences limit the queue. A swapchain made later gets the same through the largest latency; with
+    // kBackBufferCount - 1 a composed window dropped to two frames per refresh.
+    m_SwapChain->SetMaximumFrameLatency( m_SwapChainReady ? DXGI_MAX_SWAP_CHAIN_BUFFERS : kBackBufferCount - 1 );
     m_FrameLatencyWaitableObject = m_SwapChain->GetFrameLatencyWaitableObject();
     if ( m_FrameLatencyWaitableObject ) {
         // First wait is satisfied immediately (nothing presented yet) - consume it now so the very
         // first real frame doesn't observe a stale signal.
         WaitForSingleObjectEx( m_FrameLatencyWaitableObject, 1000, TRUE );
     }
+    return true;
+}
+
+
+bool D3D12GraphicsEngine::CreateSwapChain( INT2 size ) {
+    m_BackbufferResolution = size;
+    m_Resolution = ComputeRenderResolution( size );
+    m_TearingSupported = m_Rhi->GetCaps().TearingSupported;
+    if ( !CreateNativeSwapChain( size, FrameGenerationWanted() ) ) return false;
+    LogAddressSpace( "swapchain: after the native swapchain", false );
 
     if ( !CreateFrameResources() ) return false;
     LogAddressSpace( "swapchain: after the command allocators and lists", false );
@@ -2644,7 +2663,7 @@ bool D3D12GraphicsEngine::CreateFrameResources() {
     // +3 HDR display, +4/+5 motion/normal G-buffer (D3D12Motion.cpp), +6/+7 LDR display-chain scratches (D3D12PostFX.cpp),
     // +8 FSR reactive mask, +9/+10 FSR 1 late render-res LDR pair (D3D12Fsr.cpp).
     D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc = {};
-    rtvHeapDesc.NumDescriptors = kBackBufferMax + 15;   // +11: the visibility buffer (CreateMotionResources), +12, +13: MSAA colour and visibility buffer (D3D12Msaa.cpp), +14: m_CorrectionInput
+    rtvHeapDesc.NumDescriptors = kBackBufferMax + 16;   // +11: the visibility buffer (CreateMotionResources), +12, +13: MSAA colour and visibility buffer (D3D12Msaa.cpp), +14: m_CorrectionInput, +15: m_FrameGenHudless
     rtvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     rtvHeapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
     if ( FAILED( m_Rhi->CreateDescriptorHeap( &rtvHeapDesc, m_RtvHeap.ReleaseAndGetAddressOf() ) ) )
@@ -2821,6 +2840,10 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
 
     // Same spot, same reasoning, for a change of FSR upscaler (its context frees resources immediately).
     ApplyPendingUpscalerChange();
+
+    // Same spot, same reasoning: frame generation needs a swapchain of its own.
+    ApplyPendingFrameGenerationChange();
+    m_FrameGenPrepared = false;
 
     // Same spot, same reasoning, for an AO-resolution change (ImGui combo / ini).
     ApplyPendingAoResolutionChange();

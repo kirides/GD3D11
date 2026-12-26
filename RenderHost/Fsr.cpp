@@ -11,6 +11,7 @@
 #include <FidelityFX/upscalers/include/ffx_upscale.h>
 #include <cfloat>
 #include <filesystem>
+#include <set>
 #include <unordered_map>
 #include "Fsr.h"
 
@@ -60,8 +61,11 @@ namespace {
         else Logging::Wrn( "Render host: FidelityFX: {}", text );
     }
 
-    /** The loader finds amd_fidelityfx_upscaler_dx12.dll next to itself. */
-    bool Load() {
+}
+
+namespace HostFfx {
+    /** The loader finds amd_fidelityfx_*_dx12.dll next to itself. */
+    const ffxFunctions* Load() {
         static const bool ok = [] {
             wchar_t exe[MAX_PATH] = {};
             GetModuleFileNameW( nullptr, exe, MAX_PATH );
@@ -69,20 +73,19 @@ namespace {
             const HMODULE dll = LoadLibraryExW( path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS );
             if ( !dll ) { Logging::Wrn( "Render host: amd_fidelityfx_loader_dx12.dll was not loaded (error {}); no FSR 2/3.", GetLastError() ); return false; }
             ffxLoadFunctions( &g_Ffx, dll );
-            if ( g_Ffx.CreateContext && g_Ffx.DestroyContext && g_Ffx.Query && g_Ffx.Dispatch ) return true;
+            if ( g_Ffx.CreateContext && g_Ffx.DestroyContext && g_Ffx.Query && g_Ffx.Dispatch && g_Ffx.Configure ) return true;
             Logging::Wrn( "Render host: amd_fidelityfx_loader_dx12.dll lacks the FidelityFX entry points; no FSR 2/3." );
             return false;
         }();
-        return ok;
+        return ok ? &g_Ffx : nullptr;
     }
 
-    /** Newest provider of exactly this FSR generation (0 = none), so a newer one is never picked silently. */
-    uint64_t FindVersion( uint32_t major ) {
+    uint64_t FindVersion( ID3D12Device* device, uint64_t createDescType, uint32_t major ) {
         uint64_t count = 0;
         ffxQueryDescGetVersions query = {};
         query.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
-        query.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-        query.device = g_FfxDevice;
+        query.createDescType = createDescType;
+        query.device = device;
         query.outputCount = &count;
         if ( g_Ffx.Query( nullptr, &query.header ) != FFX_API_RETURN_OK || !count ) return 0;
         std::vector<uint64_t> ids( count );
@@ -104,10 +107,14 @@ namespace {
             best = ids[i];
             bestVersion = v;
         }
-        Logging::Inf( "Render host: FidelityFX offers {}.", all );
+        static std::set<uint64_t> logged;
+        if ( logged.insert( createDescType ).second )
+            Logging::Inf( "Render host: FidelityFX offers {} {}.", createDescType == FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE ? "upscaling" : "frame generation", all );
         return best;
     }
+}
 
+namespace {
     class FsrContextImpl final : public Rhi::FsrContext {
     public:
         ~FsrContextImpl() override { if ( m_Context ) g_Ffx.DestroyContext( &m_Context, nullptr ); }   // the game waited for the GPU before it let go
@@ -131,8 +138,8 @@ namespace HostFsr {
     HRESULT Create( Rhi::Device* device, const Rhi::FsrContextDesc& desc, Rhi::FsrContext** out ) {
         g_FfxDevice = D3D12Rhi::NativeDevice( device );
         g_FfxAllocator = D3D12Rhi::NativeAllocator( device );
-        if ( !Load() ) return E_NOTIMPL;
-        const uint64_t version = FindVersion( desc.Version );
+        if ( !HostFfx::Load() ) return E_NOTIMPL;
+        const uint64_t version = HostFfx::FindVersion( g_FfxDevice, FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, desc.Version );
         if ( !version ) {
             Logging::Err( "Render host: the FidelityFX library has no FSR {} for this GPU.", desc.Version );
             return E_NOTIMPL;

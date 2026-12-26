@@ -7,6 +7,7 @@
 #include "../D3D11Engine/RHI/ShaderNames.h"
 #include "../D3D11Engine/RenderHost/RenderHostProtocol.h"
 #include "../D3D11Engine/RenderHost/RenderHostBuildId.h"
+#include "FrameGen.h"
 #include "Fsr.h"
 #include <dcomp.h>
 #include <dxgi1_6.h>
@@ -570,6 +571,11 @@ namespace {
                 S->FsrResult.store( HostFsr::Dispatch( list, g_Objects.Get<Rhi::FsrContext>( h.A ), d ), std::memory_order_relaxed );
                 break;
             }
+            case Cmd::FrameGen: {
+                const CmdFrameGen& c = *reinterpret_cast<const CmdFrameGen*>( p );
+                HostFrameGen::Prepare( list, g_Objects.Get<Rhi::Swapchain>( h.A ), Res( c.Depth ), Res( c.Velocity ), Res( c.Hudless ), c.View );
+                break;
+            }
             case Cmd::AsBarrier: list->AccelerationStructureBarrier(); break;
             case Cmd::Timestamp: list->WriteTimestamp( g_Objects.Get<Rhi::QueryHeap>( h.A ), s.B ); break;
             case Cmd::ResolveTimestamps: {
@@ -747,12 +753,13 @@ namespace {
             sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
             sd.Flags = c.Flags;
             hr = DCompositionCreateSurfaceHandle( COMPOSITIONOBJECT_ALL_ACCESS, nullptr, &surface );
-            if ( SUCCEEDED( hr ) ) hr = CreateDXGIFactory1( IID_PPV_ARGS( factory.GetAddressOf() ) );
-            if ( SUCCEEDED( hr ) ) hr = factory->CreateSwapChainForCompositionSurfaceHandle( D3D12Rhi::Native( g_Device->GetDirectQueue() ), surface, &sd, nullptr, swapchain1.GetAddressOf() );
-            if ( SUCCEEDED( hr ) ) hr = swapchain1.As( &swapchain3 );
+            if ( SUCCEEDED( hr ) && c.FrameGeneration ) hr = HostFrameGen::CreateSwapchain( g_Device.Get(), g_Window, surface, sd, &swapchain );
+            if ( SUCCEEDED( hr ) && !swapchain ) hr = CreateDXGIFactory1( IID_PPV_ARGS( factory.GetAddressOf() ) );
+            if ( SUCCEEDED( hr ) && !swapchain ) hr = factory->CreateSwapChainForCompositionSurfaceHandle( D3D12Rhi::Native( g_Device->GetDirectQueue() ), surface, &sd, nullptr, swapchain1.GetAddressOf() );
+            if ( SUCCEEDED( hr ) && !swapchain ) hr = swapchain1.As( &swapchain3 );
             if ( SUCCEEDED( hr ) ) {
                 c.Surface = ToGame( surface );
-                swapchain = D3D12Rhi::WrapSwapchain( swapchain3.Get() ).Detach();
+                if ( !swapchain ) swapchain = D3D12Rhi::WrapSwapchain( swapchain3.Get() ).Detach();
             }
             if ( surface ) CloseHandle( surface );
             if ( FAILED( hr ) ) { Logging::Err( "Render host: the composition swapchain failed (0x{:08X}).", static_cast<uint32_t>( hr ) ); return hr; }
@@ -765,7 +772,7 @@ namespace {
         }
         g_Objects.Set( c.Id, swapchain );
         Logging::Inf( "Render host: swapchain {}x{}, {} buffers, format {}, flags 0x{:x}, {}.", c.Width, c.Height, c.BufferCount, c.Format, c.Flags,
-            c.Surface ? "composition surface" : "on the game's window" );
+            c.FrameGeneration ? "composition surface with frame generation" : c.Surface ? "composition surface" : "on the game's window" );
         return S_OK;
     }
 
@@ -1209,6 +1216,7 @@ int main( int argc, char** argv ) {
     Rhi::Caps caps = g_Device->GetCaps();
     // -RENDERHOSTSHARED: the GPU reads the shared memory itself, for comparison.
     caps.MirroredReads = !GpuDebug::CommandLineHas( "-RENDERHOSTSHARED" );
+    caps.FrameGeneration = HostFrameGen::Available() && !GpuDebug::CommandLineHas( "-RENDERHOSTHWND" );
     g_VideoCopies = GpuDebug::CommandLineHas( "-RENDERHOSTVRAM" );
     g_VerifyMirrors = GpuDebug::CommandLineHas( "-RENDERHOSTVERIFY" );
     if ( FAILED( g_Device->CreateFence( 0, g_CopyFence.GetAddressOf() ) ) ) Fail( "no fence" );

@@ -62,6 +62,7 @@
     <ClCompile Include="Host.cpp" />
     <ClCompile Include="Support.cpp" />
     <ClCompile Include="Fsr.cpp" />
+    <ClCompile Include="FrameGen.cpp" />
     <ClCompile Include="$(EngineDir)D3D12Engine\D3D12Rhi.cpp" />
     <ClCompile Include="$(EngineDir)D3D12Engine\D3D12Device.cpp" />
     <ClCompile Include="$(EngineDir)D3D12Engine\D3D12Barrier.cpp" />

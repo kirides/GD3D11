@@ -75,6 +75,12 @@ namespace Rhi {
         UINT Sharpen = 0, Reset = 0;
         float JitterX = 0, JitterY = 0, Sharpness = 0, FrameTimeDelta = 0, CameraFar = 0, FovY = 0;
     };
+    /** One frame for Swapchain frame generation. Vectors in world space, FrameTimeDelta in ms. Plain data: crosses to the render host. */
+    struct FrameGenerationView {
+        UINT RenderWidth = 0, RenderHeight = 0, Reset = 0;
+        float JitterX = 0, JitterY = 0, FrameTimeDelta = 0, CameraFar = 0, FovY = 0;
+        float Position[3] = {}, Up[3] = {}, Right[3] = {}, Forward[3] = {};
+    };
     /** Placement heap for aliased transient textures. */
     class Heap : public Object {};
 
@@ -248,6 +254,10 @@ namespace Rhi {
 
         /** Returns the FFX error code of the last dispatch that ran. Rebind heaps, root signatures and pipelines afterwards. */
         virtual int32_t DispatchFsr( FsrContext* /*context*/, const FsrDispatch& /*dispatch*/ ) { return E_NOTIMPL; }
+        /** The next Present of a SwapchainDesc::FrameGeneration swapchain shows a generated picture before this one. Depth and
+            velocity in NON_PIXEL_SHADER_RESOURCE; `hudless`, the final image without the HUD, in COMMON until after that Present. */
+        virtual int32_t PrepareFrameGeneration( class Swapchain* /*swapchain*/, Resource* /*depth*/, Resource* /*velocity*/, Resource* /*hudless*/,
+            const FrameGenerationView& /*view*/ ) { return E_NOTIMPL; }
 
         // --- GPU timestamps (direct lists); the heap comes from Device::CreateTimestampHeap ---
         virtual bool IsDirect() const { return true; }
@@ -289,6 +299,8 @@ namespace Rhi {
         DXGI_FORMAT Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         /** DXGI_SWAP_CHAIN_FLAG_* bits (ALLOW_TEARING, FRAME_LATENCY_WAITABLE_OBJECT). */
         UINT        Flags = 0;
+        /** Needs Caps::FrameGeneration. */
+        bool        FrameGeneration = false;
     };
 
     class Swapchain : public Object {
@@ -348,6 +360,8 @@ namespace Rhi {
         /** The heap for a mapped buffer the GPU reads in place, not just copies from. */
         D3D12_HEAP_TYPE MappedReadHeap() const { return MirroredReads ? D3D12_HEAP_TYPE_GPU_UPLOAD : D3D12_HEAP_TYPE_UPLOAD; }
         bool TearingSupported = false;
+        /** Render host: AMD's frame generation DLL is there (SwapchainDesc::FrameGeneration). */
+        bool FrameGeneration = false;
         /** Inline ray queries from compute (DXR tier 1.1). */
         bool RayQuery = false;
         /** Vertex and pixel shaders may write UAVs (always on D3D12; Vulkan needs the stores-and-atomics features). */

@@ -213,6 +213,7 @@ public:
     void DrawLines( const std::vector<struct LineVertex>& lines, bool screenSpace, bool overlay = false );
     const std::string& GetGraphicsDeviceName() override { return m_DeviceCapabilities.DeviceDescription; }
 
+    bool SupportsFrameGeneration() const override;
     bool GetHdrOutputInfo( float& maxNits, float& minNits, float& maxFullFrameNits ) const override {
         if ( !m_HdrOutputActive ) return false;
         maxNits = m_HdrMonitorMaxNits;
@@ -469,6 +470,7 @@ private:
     void   DetectHdrOutputCapability();     // fills m_HdrOutputActive + the luminance metadata (best effort)
     void   ApplySwapChainColorSpace();      // SetColorSpace1(G2084/P2020) + SetHDRMetaData; clears m_HdrEncodePQ on refusal
     bool   CreateHdrDisplayTarget( INT2 size );  // FP16 extended-sRGB composite target (+RTV +SRV); recreated on resize
+    void   EncodeHdrDisplay( D3D12_CPU_DESCRIPTOR_HANDLE target );
     void   EncodeHdrDisplayToBackBuffer();  // final fullscreen PQ encode into the swapchain (called from Present)
     float  GetHdrMaxBrightnessNits() const; // the roll-off ceiling: monitor metadata or the user's override
     float  GetHdrPaperWhiteNits() const;    // nit level 1.0 in the display buffer maps to (clamped to the ceiling)
@@ -1899,6 +1901,7 @@ private:
     // Called from Present after the 2D UI and before ImGui. While a slider is off 1.0 the whole frame draws into
     // m_CorrectionInput instead of the display target, and this pass writes the corrected image to the latter.
     void ApplyDisplayGammaCorrection();
+    void DrawDisplayGammaCorrection( D3D12_CPU_DESCRIPTOR_HANDLE target );   // m_CorrectionInput rests in RENDER_TARGET
     struct DisplayCorrection {
         float Brightness = 1.0f;
         float Gamma = 1.0f;
@@ -2213,6 +2216,19 @@ private:
     void RecordFsr1Late( class D3D12RenderGraph& graph );         // adds the passes that replace FSR + resolve + SMAA
 
     int  WantedFsrKind() const;                                   // E_Upscaler the settings ask for; DEFAULT = none
+    // --- Frame generation (D3D12FrameGen.cpp) ---
+    bool FrameGenerationWanted() const;
+    void ApplyPendingFrameGenerationChange();
+    bool EnsureFrameGenHudless();
+    void PrepareFrameGeneration();
+    bool CreateNativeSwapChain( INT2 size, bool frameGeneration );   // m_SwapChain and its latency waitable
+    Microsoft::WRL::ComPtr<Rhi::Resource> m_FrameGenHudless;   // the finished image without the HUD, in the back buffer's format
+    D3D12_CPU_DESCRIPTOR_HANDLE m_FrameGenHudlessRtv = {};
+    bool m_FrameGenSwapchain = false;   // m_SwapChain can generate frames
+    bool m_FrameGenPrepared = false;    // this frame's Present will
+    bool m_FrameGenReset = true;        // the last frame showed another world
+    bool m_FrameGenFailed = false;
+
     void ApplyPendingUpscalerChange();                            // OnBeginFrame: idles + drops a context of another kind
     void EnsureFsrReady();                                        // lazy build, from AdvanceJitter
     bool CreateFsrOutput( INT2 size, bool drawn = false );                            // display-res HDR UAV target + its SRV

@@ -268,6 +268,9 @@ public:
         to show what was actually detected, since monitor metadata is often wrong or missing. */
     virtual bool GetHdrOutputInfo( float& maxNits, float& minNits, float& maxFullFrameNits ) const { return false; }
 
+    /** RendererSettings.FrameGeneration works here: the 64-bit render host with AMD's DLL next to it. */
+    virtual bool SupportsFrameGeneration() const { return false; }
+
     /** Draws a screen fade effects */
     virtual XRESULT DrawScreenFade( void* camera ) { return XR_SUCCESS; }
     virtual void OnAddVob(VobInfo* vi) { }
