@@ -194,16 +194,19 @@ namespace Engine {
         Logging::Shutdown();
     }
 
-    /** Kills the process if it still runs `timeoutMs` from now; ExitProcess ends this thread once the exit succeeds. */
+    /** Kills the process if it still runs `timeoutMs` from now; ExitProcess ends both threads once the exit succeeds. */
     static void StartShutdownWatchdog( UINT exitCode, DWORD timeoutMs, const char* stage ) {
-        std::thread( [exitCode, timeoutMs, stage] {
+        // Started now and calls nothing that can wait: the hung thread may hold the loader lock, which a new thread needs
+        std::thread( [exitCode, timeoutMs] {
+            Sleep( timeoutMs + 1000 );
+            TerminateProcess( GetCurrentProcess(), exitCode );
+        } ).detach();
+        // Closing the blob stores can wait on a running compaction or on the hung thread
+        std::thread( [timeoutMs, stage] {
             Sleep( timeoutMs );
             Logging::Err( "{} did not finish within {} seconds, terminating the process.", stage, timeoutMs / 1000 );
-            // On its own thread: closing the blob stores can wait on a running compaction or on the hung thread
-            std::thread( FlushPersistentState ).detach();
-            Sleep( 1000 );
-            Logging::Shutdown();
-            TerminateProcess( GetCurrentProcess(), exitCode );
+            Logging::Flush();
+            FlushPersistentState();
         } ).detach();
     }
 
