@@ -559,7 +559,10 @@ bool LoadShaderSourceImpl( const std::string& fileName, std::string& outSource, 
 }   // namespace
 
 namespace {
-    std::atomic<uint32_t> g_CompiledSettingsKey{ ~0u };
+    // FreezeSettings: the settings key and, above it, the normal-map macros. One value, so a compile never sees half of it.
+    std::atomic<uint32_t> g_FrozenSettings{ ~0u };
+    constexpr uint32_t kFrozenKeyMask = 0xffffffu;
+    constexpr uint32_t kFrozenNormalModeShift = 24, kFrozenNormalRestoreZ = 1u << 26;
 
     constexpr uint32_t kKeyTuning = 1u << 0, kKeyRtShadows = 1u << 1, kKeyOpaqueSsr = 1u << 2, kKeyWetness = 1u << 3;
     constexpr uint32_t kKeySnow = 1u << 4;
@@ -574,7 +577,7 @@ namespace {
     std::atomic<bool> g_SnowSeen{ false };
 
     // Set on the precompile workers: they compile the permutation of `t_PrecompileKey` (the settings a pending
-    // reload is going to use) and must not claim it as "the key the live shaders were compiled with".
+    // reload is going to use), whatever has been frozen since.
     thread_local bool t_Precompiling = false;
     thread_local uint32_t t_PrecompileKey = 0;
 
@@ -639,30 +642,39 @@ uint32_t D3D12ShaderBackend::SettingsKey( const GothicRendererSettings& s ) {
     return key;
 }
 
-uint32_t D3D12ShaderBackend::CompiledSettingsKey() { return g_CompiledSettingsKey.load(); }
+uint32_t D3D12ShaderBackend::CompiledSettingsKey() {
+    const uint32_t frozen = g_FrozenSettings.load();
+    return frozen == ~0u ? ~0u : frozen & kFrozenKeyMask;
+}
+
+static uint32_t PackSettings( const GothicRendererSettings& s ) {
+    return D3D12ShaderBackend::SettingsKey( s )
+        | static_cast<uint32_t>( std::clamp<int>( s.AllowNormalmaps, 1, 2 ) ) << kFrozenNormalModeShift
+        | ( s.CompressedNormalsSupport ? kFrozenNormalRestoreZ : 0u );
+}
+
+void D3D12ShaderBackend::FreezeSettings( const GothicRendererSettings& s ) { g_FrozenSettings = PackSettings( s ); }
 
 void D3D12ShaderBackend::AppendGlobalMacros( std::vector<D3D_SHADER_MACRO>& list, const std::string& fileName, const char* target ) {
-    const auto& s = Engine::GAPI->GetRendererState().RendererSettings;
+    uint32_t frozen = g_FrozenSettings.load();
+    if ( frozen == ~0u ) frozen = PackSettings( Engine::GAPI->GetRendererState().RendererSettings );
+    // A precompile worker keeps the key of its batch.
+    const uint32_t key = t_Precompiling ? t_PrecompileKey : frozen & kFrozenKeyMask;
 
     // Mirrors the D3D11 ShaderRegistry's normalmappingConfigurationBuilder so a normal map decodes the
     // same way on both backends. AllowNormalmaps: 0 = off (the D3D7 layer never loads a normalmap then,
     // so shaders just see "no normal map"), 1 = OpenGL (Y+), 2 = DirectX (Y-) — clamped into [1,2] here
     // because the shader macro only encodes the *convention*, never the on/off state.
     static const char* const sNums[] = { "0", "1", "2" };
-    list.push_back( { "NORMAL_MAP_RESTORE_Z", s.CompressedNormalsSupport ? "1" : "0" } );
-    list.push_back( { "NORMAL_MAP_MODE", sNums[std::clamp<int>( s.AllowNormalmaps, 1, 2 )] } );
+    list.push_back( { "NORMAL_MAP_RESTORE_Z", ( frozen & kFrozenNormalRestoreZ ) ? "1" : "0" } );
+    list.push_back( { "NORMAL_MAP_MODE", sNums[( frozen >> kFrozenNormalModeShift ) & 3u] } );
     if ( g_SceneColor11 && UsesSceneColorDither( fileName ) ) list.push_back( { "SCENE_COLOR_R11G11B10", "1" } );
     if ( IsSmaaShaderFile( fileName ) ) {
-        // From the key, like the tuning macros: a precompile builds the preset the pending reload is going to use.
-        const uint32_t key = t_Precompiling ? t_PrecompileKey : SettingsKey( s );
-        if ( !t_Precompiling ) g_CompiledSettingsKey = key;
         static const char* const sQuality[] = { "0", "1", "2", "3" };
         list.push_back( { "SMAA_QUALITY", sQuality[3u - ( ( key & kKeySmaaMask ) >> kKeySmaaShift )] } );
         return;
     }
     if ( !IsLitShaderFile( fileName ) || !target || target[0] != 'p' ) return;   // ps_*
-    const uint32_t key = t_Precompiling ? t_PrecompileKey : SettingsKey( s );
-    if ( !t_Precompiling ) g_CompiledSettingsKey = key;
     // Integrated GPUs: the lit shaders pick the cheaper permutations (PBRLighting.hlsl).
     list.push_back( { "IGPU_TUNING", ( key & kKeyTuning ) ? "1" : "0" } );
     if ( key & kKeyPointShadowLite ) list.push_back( { "POINT_SHADOW_LITE", "1" } );

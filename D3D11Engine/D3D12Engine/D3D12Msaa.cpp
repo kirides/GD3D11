@@ -182,7 +182,7 @@ void D3D12GraphicsEngine::ApplyPendingMsaaChange() {
     };
     // The batch reads every source up front; a thread must not go to VDFS itself
     D3D12ShaderBackend::HoldSources( true );
-    if ( !m_ShaderBackend.StartPrecompile( "MSAA", true, D3D12ShaderBackend::SettingsKey( rs ) ) ) {
+    if ( !m_ShaderBackend.StartPrecompile( "MSAA", true, D3D12ShaderBackend::CompiledSettingsKey() ) ) {
         build();
         return;
     }
