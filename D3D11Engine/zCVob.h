@@ -143,9 +143,13 @@ public:
 
     /** Called when this vob is about to change the visual */
     static void __fastcall Hooked_SetVisual( zCVob* thisptr, void* unknwn, zCVisual* visual ) {
+        // A save takes visuals away and gives them back: only a lasting change matters, checked before the next frame
+        const bool saving = Engine::GAPI->IsSavingGameNow();
+        if ( saving ) Engine::GAPI->OnSetVisualWhileSaving( thisptr );
+
         HookedFunctions::OriginalFunctions.original_zCVobSetVisual( thisptr, visual );
 
-        if ( Engine::GAPI->IsSavingGameNow() ) {
+        if ( saving ) {
             return;
         }
 

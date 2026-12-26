@@ -78,6 +78,9 @@ struct GothicAPIState {
     /** The visual each vob was filed under in VobsByVisual - its current visual may differ by removal time. */
     gtl::flat_hash_map<zCVob*, zCVisual*> VobsByVisualKey;
 
+    /** Vobs that got a SetVisual during a save, with the handle of the visual they had before it. */
+    gtl::flat_hash_map<zCVob*, EngineLifetime::Handle> VisualsBeforeSave;   // engine-ptr: managed (OnVobDestroyed erases)
+
     /** Map of textures */
     gtl::flat_hash_map<std::string, MyDirectDrawSurface7*> SurfacesByName;
 
