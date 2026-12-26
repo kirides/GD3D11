@@ -7055,6 +7055,10 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "General", "CreateMissingMips", to_string_locale_independent( s.CreateMissingMips ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "FpsLimit", to_string_locale_independent( s.FpsLimit ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "PausedFpsLimit", to_string_locale_independent( s.PausedFpsLimit ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "FpsDisplay", to_string_locale_independent( static_cast<int>( s.FpsDisplay ) ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "FpsDisplayX", to_string_locale_independent( s.FpsDisplayX ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "FpsDisplayY", to_string_locale_independent( s.FpsDisplayY ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "FpsDisplayLocked", to_string_locale_independent( s.FpsDisplayLocked ? TRUE : FALSE ).c_str(), ini.c_str() );
     
     // The player's chosen resolution, not one the game fell back to because the window is on a smaller monitor.
     auto res = Engine::GraphicsEngine->GetPreferredResolution();
@@ -7385,6 +7389,11 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         // inside the allowed band (0/garbage included) - it can't switch the cap off.
         s.PausedFpsLimit = std::clamp( s.PausedFpsLimit,
             GothicRendererSettings::PausedFpsLimitMin, GothicRendererSettings::PausedFpsLimitMax );
+        s.FpsDisplay = static_cast<GothicRendererSettings::E_FpsDisplay>( std::clamp<int>( GetPrivateProfileIntA( "Display", "FpsDisplay", ds.FpsDisplay, ini.c_str() ),
+            GothicRendererSettings::FPS_DISPLAY_OFF, GothicRendererSettings::FPS_DISPLAY_GRAPH ) );
+        s.FpsDisplayX = std::clamp<int>( GetPrivateProfileIntA( "Display", "FpsDisplayX", ds.FpsDisplayX, ini.c_str() ), 0, GothicRendererSettings::FpsDisplayPosMax );
+        s.FpsDisplayY = std::clamp<int>( GetPrivateProfileIntA( "Display", "FpsDisplayY", ds.FpsDisplayY, ini.c_str() ), 0, GothicRendererSettings::FpsDisplayPosMax );
+        s.FpsDisplayLocked = GetPrivateProfileBoolA( "Display", "FpsDisplayLocked", ds.FpsDisplayLocked, ini );
 
         // override INI settings with GMP minimum values.
         if ( GMPModeActive ) {

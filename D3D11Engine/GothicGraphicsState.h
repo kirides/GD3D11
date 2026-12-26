@@ -683,6 +683,12 @@ struct GothicRendererSettings {
         GRAPHICS_ULTRA
     };
 
+    enum E_FpsDisplay {
+        FPS_DISPLAY_OFF = 0,
+        FPS_DISPLAY_NUMBERS = 1,
+        FPS_DISPLAY_GRAPH = 2,
+    };
+
     enum E_Upscaler {
         UPSCALER_DEFAULT = 0,
         UPSCALER_FSR_1 = 1,
@@ -824,6 +830,10 @@ struct GothicRendererSettings {
 
         FpsLimit = 0;
         PausedFpsLimit = 30;
+        FpsDisplay = FPS_DISPLAY_OFF;
+        FpsDisplayX = 32;
+        FpsDisplayY = 160;
+        FpsDisplayLocked = true;
         DrawVOBs = true;
         DrawWorldMesh = 3;
         DrawSkeletalMeshes = true;
@@ -1341,6 +1351,13 @@ struct GothicRendererSettings {
     int PausedFpsLimit;
     static constexpr int PausedFpsLimitMin = 10;
     static constexpr int PausedFpsLimitMax = 100;
+    /** Fps display (ImGuiFpsOverlay.cpp). The position is on a 4096 x 4096 grid over the screen; the display always stays
+        inside, so 4096 is flush right or bottom. Unlocked, the mouse can drag it while a settings window is open. */
+    E_FpsDisplay FpsDisplay;
+    int FpsDisplayX;
+    int FpsDisplayY;
+    bool FpsDisplayLocked;
+    static constexpr int FpsDisplayPosMax = 4096;
     bool DrawVOBs;
     bool DrawDynamicVOBs;
     int DrawWorldMesh;
