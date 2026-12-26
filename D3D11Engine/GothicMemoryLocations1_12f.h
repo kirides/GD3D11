@@ -418,11 +418,11 @@ struct GothicMemoryLocations {
         static const unsigned int Offset_IsPlaying = 0x20;
         static const unsigned int Offset_SoundOn = 0x24;
         static const unsigned int Offset_VideoHandle = 0x30;
-        static const unsigned int Offset_DoHandleEvents = 0x40;
         static const unsigned int Offset_DisallowInputHandling = 0x84;
 
         static const unsigned int Stop_Offset = 0x20;
 
+        static const unsigned int PlayHandleEvents_Base = 0x00441AB0;
         static const unsigned int PlayHandleEvents_Func = 0x00424960;
         static const unsigned int PlayHandleEvents_Vtable = 0x00813FD8;
         static const unsigned int SetSoundVolume_Func = 0x00441D30;
