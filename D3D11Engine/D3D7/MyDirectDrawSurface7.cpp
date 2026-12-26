@@ -302,11 +302,9 @@ namespace {
     thread: the VDFS is read-only and thread safe, and both backends' GfxTexture::Init only use
     free-threaded device calls (D3D11 CreateDDSTextureFromMemory / D3D12 CreateResource) plus the
     internally-locked D3D12 upload batch — neither touches an immediate context. */
-/** A plain 2D DDS (no cube, volume or array) minus its top `skip` mips: reads only the smaller mips (they follow the
-    larger ones in the file) and uploads them as a smaller texture. False if the file is not one, or the skip does not
-    leave a valid texture; the caller then loads the whole file. */
-static bool LoadResourceSkipping( zFILE_VDFS* file, long size, uint32_t skip, const std::string& name,
-    std::vector<uint8_t>& storage, GfxTexture** ppTexture, uint64_t& bytes, uint32_t& skipped ) {
+/** A plain 2D DDS (no cube, volume or array) minus its top `skip` mips (they come first in the file), uploaded as it is
+    read. False if the file is not one, or nothing is gained over loading the whole file; the caller then does that. */
+static bool LoadResourceRows( zFILE_VDFS* file, long size, uint32_t skip, const std::string& name, GfxTexture** ppTexture, uint64_t& bytes, uint32_t& skipped ) {
     uint8_t hdr[148] = {};
     if ( size < 128 || file->Read( hdr, 128 ) != 128 ) return false;
     auto rd = [&]( size_t off ) { uint32_t v; memcpy( &v, hdr + off, 4 ); return v; };
@@ -334,20 +332,27 @@ static bool LoadResourceSkipping( zFILE_VDFS* file, long size, uint32_t skip, co
     // A block-compressed top mip must stay a multiple of 4 on both sides.
     auto dim = []( uint32_t v, uint32_t m ) { return std::max( 1u, v >> m ); };
     while ( skip > 0 && ( skip >= mips || ( DDS::IsBC( fmt ) && ( dim( width, skip ) % 4 || dim( height, skip ) % 4 ) ) ) ) --skip;
-    if ( skip == 0 ) return false;
+    Engine::GraphicsEngine->CreateTexture( ppTexture );
+    if ( !*ppTexture ) return false;
+    if ( skip == 0 && !( *ppTexture )->StreamsRows() ) {
+        SAFE_DELETE( *ppTexture );
+        return false;
+    }
 
     size_t skippedBytes = 0, kept = 0;
     for ( uint32_t m = 0; m < mips; ++m ) {
         ( m < skip ? skippedBytes : kept ) += DDS::SurfaceBytes( fmt, dim( width, m ), dim( height, m ) );
     }
-    if ( static_cast<size_t>( size ) < offset + skippedBytes + kept ) return false;
-    if ( file->Seek( offset + static_cast<long>( skippedBytes ) ) != zERROR_NONE ) return false;
-    storage.resize( kept );
-    if ( file->Read( storage.data(), static_cast<long>( kept ) ) != static_cast<long>( kept ) ) return false;
-
-    Engine::GraphicsEngine->CreateTexture( ppTexture );
+    const TextureRowSource rows{ [&]( uint32_t mip, uint32_t firstRow, uint32_t rowCount, uint8_t* dst ) {
+        size_t at = static_cast<size_t>( offset );
+        for ( uint32_t m = 0; m < skip + mip; ++m ) at += DDS::SurfaceBytes( fmt, dim( width, m ), dim( height, m ) );
+        const size_t rowBytes = DDS::RowPitch( fmt, dim( width, skip + mip ) );
+        const long pos = static_cast<long>( at + rowBytes * firstRow ), count = static_cast<long>( rowBytes * rowCount );
+        return ( file->Pos() == pos || file->Seek( pos ) == zERROR_NONE ) && file->Read( dst, count ) == count;
+    } };
     const INT2 top( static_cast<int>( dim( width, skip ) ), static_cast<int>( dim( height, skip ) ) );
-    if ( XR_SUCCESS != ( *ppTexture )->Init( top, static_cast<GfxTexture::ETextureFormat>( fmt ), mips - skip, storage.data(), name ) ) {
+    if ( static_cast<size_t>( size ) < offset + skippedBytes + kept
+        || XR_SUCCESS != ( *ppTexture )->InitFromRows( top, static_cast<GfxTexture::ETextureFormat>( fmt ), mips - skip, rows, name ) ) {
         SAFE_DELETE( *ppTexture );
         return false;
     }
@@ -383,15 +388,13 @@ static bool LoadResource(
         return false;
     }
     auto size = file->Size();
-    if ( skipMips > 0 ) {
-        if ( LoadResourceSkipping( file.get(), size, skipMips, name, storage, ppTexture, *bytes, *skipped ) ) {
-            (void)file->Close();
-            return true;
-        }
-        if ( file->Seek( 0 ) != zERROR_NONE ) {
-            (void)file->Close();
-            return false;
-        }
+    if ( LoadResourceRows( file.get(), size, skipMips, name, ppTexture, *bytes, *skipped ) ) {
+        (void)file->Close();
+        return true;
+    }
+    if ( file->Seek( 0 ) != zERROR_NONE ) {
+        (void)file->Close();
+        return false;
     }
     storage.resize(size);
 

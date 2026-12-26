@@ -43,7 +43,7 @@ namespace {
         return dim;
     }
     constexpr uint32_t kItemKeepFrames = 1800;     // an inventory copy goes away this long after its last use
-    constexpr size_t kScratchRetainBytes = 24ull * 1024 * 1024;
+    constexpr size_t kScratchRetainBytes = 4ull * 1024 * 1024;
     constexpr char kCompiledDir[] = R"(\_WORK\DATA\TEXTURES\_COMPILED\)";
 
     enum class State : uint8_t { New, Unsupported, Known };
@@ -200,12 +200,6 @@ namespace {
 
     const GothicRendererSettings& Settings() { return Engine::GAPI->GetRendererState().RendererSettings; }
 
-    /** Reads `bytes` more bytes into `buf`; false on a short read. */
-    bool ReadInto( zFILE_VDFS* file, std::vector<uint8_t>& buf, size_t bytes ) {
-        buf.resize( bytes );
-        return bytes == 0 || file->Read( buf.data(), static_cast<long>( bytes ) ) == static_cast<long>( bytes );
-    }
-
     void TrimScratch( std::vector<uint8_t>& v ) {
         if ( v.capacity() > kScratchRetainBytes ) std::vector<uint8_t>().swap( v );
     }
@@ -219,7 +213,7 @@ namespace {
 
     /** Format 90: the GZTX envelope in the -C.TEX, every format at full quality (never tiled). */
     void RunGztxJob( Job& job, JobResult& r, zFILE_VDFS& file, long fileSize, std::chrono::steady_clock::time_point start ) {
-        thread_local std::vector<uint8_t> t_Tables, t_Packed, t_Chain;
+        thread_local std::vector<uint8_t> t_Tables;
         thread_local TextureZstd::DecodeBuffers t_Bufs;
         TextureZstd::View v;
         if ( !ZTex::ReadGztx( file, fileSize, t_Tables, v ) ) {
@@ -243,26 +237,20 @@ namespace {
             while ( first > 0 && ( TextureZstd::MipDim( g.Width, first ) % 4 || TextureZstd::MipDim( g.Height, first ) % 4 ) ) --first;
         const uint32_t count = g.MipCount - first;
 
-        // One read of the frames those mips need (smallest mips first in the payload).
-        uint64_t lo = UINT64_MAX, hi = 0;
-        for ( uint32_t i = 0; i < g.FrameCount; ++i ) {
-            const TextureZstd::Frame& f = v.Frames[i];
-            if ( f.FirstSubresource + ( f.Dest == TextureZstd::DestRows ? 1 : f.SubresourceCount ) <= first ) continue;
-            lo = std::min( lo, f.FileOffset );
-            hi = std::max( hi, f.FileOffset + f.CompressedBytes );
-        }
-        bool ok = lo < hi && file.Seek( static_cast<long>( sizeof( ZTex::Header ) + lo ) ) == zERROR_NONE &&
-                  ReadInto( &file, t_Packed, static_cast<size_t>( hi - lo ) );
-        auto readFrame = [&]( const TextureZstd::Frame& f, std::vector<uint8_t>& ) -> const uint8_t* { return t_Packed.data() + ( f.FileOffset - lo ); };
-        ok = ok && TextureZstd::DecodeTight( v, first, count, t_Chain, 0, readFrame, t_Bufs );
+        TextureZstd::RowDecoder decoder( v, t_Bufs, [&]( uint64_t offset, uint8_t* dst, uint32_t bytes ) {
+            const long pos = static_cast<long>( sizeof( ZTex::Header ) + offset );
+            return ( file.Pos() == pos || file.Seek( pos ) == zERROR_NONE ) && file.Read( dst, static_cast<long>( bytes ) ) == static_cast<long>( bytes );
+        } );
+        const TextureRowSource rows{ [&]( uint32_t mip, uint32_t firstRow, uint32_t rowCount, uint8_t* dst ) {
+            return decoder.Read( first + mip, firstRow, rowCount, dst ); }, true };
 
         std::unique_ptr<GfxTexture> tex;
         const INT2 size( static_cast<int>( TextureZstd::MipDim( g.Width, first ) ), static_cast<int>( TextureZstd::MipDim( g.Height, first ) ) );
-        if ( ok && ( Engine::GraphicsEngine->CreateTexture( tex ), tex ) &&
-             tex->Init( size, static_cast<GfxTexture::ETextureFormat>( v.Format ), count, t_Chain.data(), job.E->Name ) == XR_SUCCESS ) {
+        Engine::GraphicsEngine->CreateTexture( tex );
+        if ( tex && tex->InitFromRows( size, static_cast<GfxTexture::ETextureFormat>( v.Format ), count, rows, job.E->Name ) == XR_SUCCESS ) {
             r.Texture = std::move( tex );
             r.Dim = static_cast<uint32_t>( std::max( size.x, size.y ) );
-            r.Bytes = t_Chain.size();
+            r.Bytes = TextureZstd::TightOffset( v, first, g.MipCount );
             if ( full ) {
                 r.Maps = ResolveMaps( job, first );
                 r.MapsLoaded = true;
@@ -271,15 +259,13 @@ namespace {
             Logging::Wrn( "TextureStreamer: zstd texture {} failed", job.E->Name );
         }
         ZTexGztxHooks::NoteStreamed( r.Texture != nullptr );
-        TrimScratch( t_Packed );
-        TrimScratch( t_Chain );
         r.Ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - start ).count();
     }
 
     void RunJob( Job& job, JobResult& r ) {
         ZoneScopedN( "TextureStreamer Job" );
-        thread_local std::vector<uint8_t> t_Pixels;
-        thread_local std::vector<uint8_t> t_Chain;
+        thread_local std::vector<uint8_t> t_Pixels;   // whole replacement maps, where the backend can't stream rows
+        thread_local std::vector<uint8_t> t_Convert;
 
         const auto start = std::chrono::steady_clock::now();
         if ( job.Kind == JobKind::Map ) {
@@ -319,19 +305,14 @@ namespace {
         bool created = false;
         if ( TextureMipCache::Wants( layout.Gpu, h.Width, h.Height, h.MipCount ) ) {
             created = TextureMipCache::TryLoad( job.E->Name, layout.Gpu, h.Width, h.Height,
-                [&]( std::vector<uint8_t>& pixels ) { return ReadInto( file.get(), pixels, ZTex::SrcTailBytes( h, layout, 0 ) ); }, t_Mips );
+                [&]( uint8_t* dst, size_t bytes ) { return file->Read( dst, static_cast<long>( bytes ) ) == static_cast<long>( bytes ); }, t_Mips );
             r.MissingMips = !created;
             if ( created ) h.MipCount = TextureMipCache::ChainMips( h.Width, h.Height );
-            file->Seek( sizeof( h ) );
         }
-        auto readTail = [&]( uint32_t firstMip ) {
-            const size_t bytes = ZTex::SrcTailBytes( h, layout, firstMip );
-            if ( !created ) return ReadInto( file.get(), t_Pixels, bytes );
-            t_Pixels.assign( t_Mips.begin(), t_Mips.begin() + std::min( bytes, t_Mips.size() ) );
-            if ( firstMip > 0 ) return true;
-            const size_t top = ZTex::SrcMipBytes( h, layout, 0 );   // mip 0 is all the file has
-            t_Pixels.resize( bytes );
-            return file->Read( t_Pixels.data() + bytes - top, static_cast<long>( top ) ) == static_cast<long>( top );
+        // Rows of the texture whose mip 0 is file mip `base`, read as the upload asks for them.
+        auto rowsFrom = [&]( uint32_t base ) {
+            return TextureRowSource{ [&, base]( uint32_t mip, uint32_t firstRow, uint32_t rowCount, uint8_t* dst ) {
+                return ZTex::ReadRows( *file, h, layout, created ? &t_Mips : nullptr, base + mip, firstRow, rowCount, dst, t_Convert ); }, true };
         };
 
         // Tiled grow: stream the mips from the wanted size up to what the texture has into it.
@@ -342,14 +323,8 @@ namespace {
             r.ResidentMip = first - job.TileBase;
             r.Dim = std::max( ZTex::MipDim( h.Width, first ), ZTex::MipDim( h.Height, first ) );
             bool ok = true;
-            if ( r.ResidentMip < job.Target->GetResidentMip() ) {   // else already there (packed tail): just show it
-                ok = readTail( first );
-                if ( ok ) {
-                    t_Chain.resize( ZTex::GpuChainBytes( h, layout, first ) );
-                    ZTex::BuildChain( h, layout, first, t_Pixels.data(), t_Chain.data() );
-                    ok = job.Target->StreamInMips( r.ResidentMip, t_Chain.data() );
-                }
-            }
+            if ( r.ResidentMip < job.Target->GetResidentMip() )   // else already there (packed tail): just show it
+                ok = job.Target->StreamInMips( r.ResidentMip, rowsFrom( job.TileBase ) );
             file->Close();
             if ( !ok ) {
                 r.Grown = false;
@@ -359,8 +334,7 @@ namespace {
                 r.MapsLoaded = true;
             }
             r.Bytes = job.Target->GetResidentBytes();
-            TrimScratch( t_Pixels );
-            TrimScratch( t_Chain );
+            TrimScratch( t_Mips );
             r.Ms = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - start ).count();
             return;
         }
@@ -395,37 +369,26 @@ namespace {
             }
         }
 
-        // The mips are stored smallest first, so the chain we want is a prefix of the pixel data.
-        const bool ok = readTail( first );
-        file->Close();
-        if ( !ok ) {
-            Logging::Wrn( "TextureStreamer: short read in {}", path );
-            return;
-        }
-
-        t_Chain.resize( ZTex::GpuChainBytes( h, layout, first ) );
-        ZTex::BuildChain( h, layout, first, t_Pixels.data(), t_Chain.data() );
-
         std::unique_ptr<GfxTexture> tex;
         const INT2 size( static_cast<int>( ZTex::MipDim( h.Width, first ) ), static_cast<int>( ZTex::MipDim( h.Height, first ) ) );
         if ( tiled ) {
-            if ( tiled->StreamInMips( r.ResidentMip, t_Chain.data() ) ) {
+            if ( tiled->StreamInMips( r.ResidentMip, rowsFrom( r.TileBase ) ) ) {
                 r.Bytes = tiled->GetResidentBytes();
                 r.Texture = std::move( tiled );
                 r.Dim = static_cast<uint32_t>( std::max( size.x, size.y ) );
             } else {
-                Logging::Wrn( "TextureStreamer: tiled upload failed for {}", job.E->Name );
+                Logging::Wrn( "TextureStreamer: tiled read or upload failed for {}", job.E->Name );
             }
-        } else if ( Engine::GraphicsEngine->CreateTexture( tex ), tex && tex->Init( size, static_cast<GfxTexture::ETextureFormat>( layout.Gpu ),
-                        h.MipCount - first, t_Chain.data(), job.E->Name ) == XR_SUCCESS ) {
+        } else if ( Engine::GraphicsEngine->CreateTexture( tex ), tex && tex->InitFromRows( size, static_cast<GfxTexture::ETextureFormat>( layout.Gpu ),
+                        h.MipCount - first, rowsFrom( first ), job.E->Name ) == XR_SUCCESS ) {
             r.Texture = std::move( tex );
             r.Dim = static_cast<uint32_t>( std::max( size.x, size.y ) );
-            r.Bytes = t_Chain.size();
+            r.Bytes = ZTex::GpuChainBytes( h, layout, first );
         } else {
-            Logging::Wrn( "TextureStreamer: upload failed for {} ({}x{}, format {})", job.E->Name, size.x, size.y, h.Format );
+            Logging::Wrn( "TextureStreamer: read or upload failed for {} ({}x{}, format {})", job.E->Name, size.x, size.y, h.Format );
         }
-        TrimScratch( t_Pixels );
-        TrimScratch( t_Chain );
+        file->Close();
+        TrimScratch( t_Mips );
 
         if ( full && r.Texture ) {
             r.Maps = ResolveMaps( job, first );

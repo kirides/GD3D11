@@ -238,6 +238,9 @@ public:
         completed. */
     bool UploadTextureSubresources( Rhi::Resource* dst, const D3D12_SUBRESOURCE_DATA* subresources, UINT numSubresources,
         UINT firstSubresource = 0 );
+    /** Any thread: uploads mips firstMip..firstMip+mipCount-1 of a 2D texture in strips through the pooled staging
+        chunks, waiting for the GPU while those are full. False if `rows` failed; strips may be recorded then. */
+    bool UploadTextureRows( Rhi::Resource* dst, UINT firstMip, UINT mipCount, const TextureRowSource& rows );
     /** Null unless the device has tier-2 tiled resources (D3D12 only for now). */
     const std::shared_ptr<D3D12TilePool>& GetTilePool() const { return m_TilePool; }
     /** Any thread: issued on the copy queue ahead of the next copy batch, so copies recorded after this call see it. */
@@ -823,11 +826,14 @@ private:
 
     /** Bump-allocates 'size' bytes of persistently-mapped UPLOAD space charged to the currently open
         copy batch. Returns false when the request is bigger than a chunk or the pool is at its cap —
-        the caller then falls back to a dedicated upload resource. Caller holds m_CopyQueueMutex and has
+        the caller then falls back to a dedicated upload resource. `keepChunks` chunks are left to other callers. Caller holds m_CopyQueueMutex and has
         already opened the batch. ('alignment' exists so the texture path can ask for the 512-byte
         D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT its placed footprints require.) */
     bool AcquireStagingSpaceLocked( UINT64 size, UINT64 alignment,
-        Rhi::Resource** outResource, UINT64* outOffset, uint8_t** outCpuPtr );
+        Rhi::Resource** outResource, UINT64* outOffset, uint8_t** outCpuPtr, size_t keepChunks = 0 );
+    /** Copies `rows` rows from `src` to row `firstRow` of a subresource. `whole` is that subresource's footprint. */
+    bool UploadTextureStrip( Rhi::Resource* dst, UINT subresource, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& whole, UINT64 rowBytes,
+        UINT firstRow, UINT rows, const uint8_t* src, size_t srcPitch );
 
 public:
     /** Submits any pending batched texture/buffer uploads to the copy queue and inserts the single

@@ -195,6 +195,12 @@ namespace DDS {
         return (w * bpp + 7) / 8;
     }
 
+    // Rows of one mip surface: rows of blocks for BC formats, else pixel rows.
+    inline uint32_t RowCount( DXGI_FORMAT f, uint32_t height ) {
+        const uint32_t h = height ? height : 1u;
+        return IsBC( f ) ? ( h + 3 ) / 4 : h;
+    }
+
     // Total bytes of one mip surface, block-aware. width/height should be the mip's dims (>=1).
     inline uint32_t SurfaceBytes( DXGI_FORMAT f, uint32_t width, uint32_t height ) {
         const uint32_t h = height ? height : 1u;

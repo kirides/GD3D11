@@ -459,7 +459,9 @@ namespace {
                 info.TimestampQueries = families[i].timestampValidBits > 0;
                 info.GraphicsSparse = ( flags & VK_QUEUE_SPARSE_BINDING_BIT ) != 0;
             }
-            if ( info.TransferFamily == UINT32_MAX && ( flags & VK_QUEUE_TRANSFER_BIT )
+            // Texture strips are 16 rows or more (kTextureStripRowAlign); granularity 0 means whole mips only.
+            const uint32_t granule = families[i].minImageTransferGranularity.height;
+            if ( info.TransferFamily == UINT32_MAX && ( flags & VK_QUEUE_TRANSFER_BIT ) && granule && granule <= 16
                 && !( flags & ( VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT ) ) ) {
                 info.TransferFamily = i;
             }

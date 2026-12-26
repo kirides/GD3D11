@@ -1530,6 +1530,9 @@
     <ClCompile Include="DriverCache.cpp">
       <Filter>Engine</Filter>
     </ClCompile>
+    <ClCompile Include="GfxTexture.cpp">
+      <Filter>Engine</Filter>
+    </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12Device.cpp">
       <Filter>Engine\D3D12</Filter>
     </ClCompile>
