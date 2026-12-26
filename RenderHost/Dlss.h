@@ -28,6 +28,8 @@ namespace HostDlssFg {
     void Prepare( Rhi::CommandList* list, Rhi::Resource* depth, Rhi::Resource* velocity, Rhi::Resource* hudless, const Rhi::FrameGenerationView& view, uint32_t frame );
     /** Generated pictures per rendered one, 0 = not known yet. */
     void Limits( uint32_t& most, uint32_t& dynamic );
+    /** Pictures that reached the screen so far, over all swapchains. */
+    uint32_t Shown();
 }
 
 /** NVIDIA Reflex: delays the game before it reads its input so that frames don't queue. */

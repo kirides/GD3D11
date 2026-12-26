@@ -1498,6 +1498,11 @@ namespace RenderHostClient {
         dynamic = S && S->DlssFgDynamic.load( std::memory_order_relaxed );
     }
 
+    uint32_t ShownPictures() {
+        const Shared* S = g_C ? g_C->S : nullptr;
+        return S ? S->ShownPictures.load( std::memory_order_relaxed ) : 0u;
+    }
+
     void RenderStart() {
         if ( g_C && g_C->S && g_C->S->Caps.Reflex ) g_C->Send<MsgCall>( Op::RenderStart, 0, []( MsgCall& m, uint8_t* ) { m.Slot = 0; } );
     }

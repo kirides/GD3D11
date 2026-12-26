@@ -277,6 +277,8 @@ public:
     virtual Rhi::DlssFgState GetDlssFrameGenerationState() const { return Rhi::DlssFgState{}; }   // NoDlss
     /** How many pictures it can generate per rendered one (at least 1), and whether it can choose that itself. */
     virtual void GetDlssFrameGenerationLimits( uint32_t& most, bool& dynamic ) const { most = 1; dynamic = false; }
+    /** Frame generation is on: how many pictures have reached the screen so far, rendered and generated. */
+    virtual bool GetShownPictures( uint32_t& soFar ) const { return false; }
 
     /** Right before Gothic polls mouse and keyboard, which it can do several times per frame. */
     virtual void OnBeforeInput() {}

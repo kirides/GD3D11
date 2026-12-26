@@ -1169,6 +1169,7 @@ namespace {
             const HRESULT hr = swapchain->Present( m.SyncInterval, m.Flags );
             HostReflex::AfterPresent( g_Frame++ );
             if ( HostDlssFg::Owns( swapchain ) ) PublishDlssFgLimits();
+            S->ShownPictures.store( HostFrameGen::Shown() + HostDlssFg::Shown(), std::memory_order_relaxed );
             S->PresentResult.store( hr );
             S->Presents.fetch_add( 1, std::memory_order_relaxed );
             if ( FAILED( hr ) ) Logging::Err( "Render host: Present failed (0x{:08X}).", static_cast<uint32_t>( hr ) );

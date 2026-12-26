@@ -238,6 +238,7 @@ namespace RenderHostWire {
         alignas( 64 ) std::atomic<uint32_t> AntiLagAsked, AntiLagDone, LowLatency;   // LowLatency: 0 off, 1 on, 2 Reflex with boost
         std::atomic<uint32_t> InputFrame;   // the frame that input is for: 1 + Presents so far
         std::atomic<uint32_t> DlssFgMax, DlssFgDynamic;   // what the card can do: generated pictures per rendered one; 0 = not known yet
+        std::atomic<uint32_t> ShownPictures;   // with frame generation: all that reached the screen so far, rendered and generated
         uint32_t AntiLagAskEvent, AntiLagDoneEvent;   // handles in the game
         std::atomic<uint64_t> InputLagTicks, InputLagFrames;   // from reading the input to the end of that frame on the GPU
 

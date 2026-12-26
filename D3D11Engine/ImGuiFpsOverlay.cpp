@@ -34,23 +34,30 @@ namespace {
         int Next = 0, Count = 0;
         double Last = 0.0, SumMs = 0.0;
         int SumFrames = 0;
+        bool CountsShown = false;
         float AverageMs = 0.0f;      // 0 = not known yet
+        uint32_t ShownBefore = 0;
+        float ShownFps = -1.0f;      // with frame generation; -1 = none
 
         void Reset() { *this = {}; }
+        void StartAverage() { SumMs = 0.0; SumFrames = 0; }
         void Add( double now ) {
             const double ms = now - Last;
             const bool first = Last == 0.0;
             Last = now;
             if ( first ) return;
-            if ( ms > kGapMs ) { SumMs = 0.0; SumFrames = 0; return; }
+            if ( ms > kGapMs ) { StartAverage(); return; }
+            if ( SumFrames == 0 ) CountsShown = Engine::GraphicsEngine->GetShownPictures( ShownBefore );
             Ring[Next] = static_cast<float>( ms );
             Next = ( Next + 1 ) % kSamples;
             Count = std::min( Count + 1, kSamples );
             SumMs += ms;
             if ( ++SumFrames && SumMs >= kAverageMs ) {
                 AverageMs = static_cast<float>( SumMs / SumFrames );
-                SumMs = 0.0;
-                SumFrames = 0;
+                uint32_t shown = 0;
+                const bool counts = Engine::GraphicsEngine->GetShownPictures( shown ) && CountsShown;
+                ShownFps = counts ? static_cast<float>( ( shown - ShownBefore ) * 1000.0 / SumMs ) : -1.0f;
+                StartAverage();
             }
         }
     } g_Times;
@@ -150,6 +157,7 @@ void ImGuiFpsOverlay::Render( GothicRendererSettings& s, bool editable ) {
         const float numbers = column - ImGui::GetStyle().WindowPadding.x + msWidth;
         if ( ms > 0.0f ) ImGui::Text( "%5.1f ms", ms );
         else ImGui::TextUnformatted( "" );
+        if ( g_Times.ShownFps >= 0.0f ) ImGui::Text( "%4.0f fps shown", g_Times.ShownFps );
         if ( s.FpsDisplay == Settings::FPS_DISPLAY_GRAPH ) Graph( ImVec2( std::floor( numbers * 1.5f ), std::floor( numbers * 0.45f ) ), ImGui::GetFontSize() * 0.6f );
         else ImGui::Dummy( ImVec2( numbers, 0.0f ) );
         if ( movable ) {

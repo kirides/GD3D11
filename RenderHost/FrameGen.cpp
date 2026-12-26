@@ -30,6 +30,7 @@ namespace {
 
     class FrameGenSwapchain;
     FrameGenSwapchain* g_Current = nullptr;   // replay thread only
+    uint32_t g_Shown = 0;                     // replay thread only
 
     class FrameGenSwapchain final : public Rhi::Swapchain {
     public:
@@ -92,7 +93,9 @@ namespace {
             m_LastPrepared = std::exchange( m_Prepared, false );
             ++m_Frame;   // must rise by one per frame
             HostAntiLag::TellFrameGeneration( m_Native.Get() );
-            return m_Inner->Present( syncInterval, flags );
+            const HRESULT hr = m_Inner->Present( syncInterval, flags );
+            if ( UINT count = 0; SUCCEEDED( m_Native->GetLastPresentCount( &count ) ) ) g_Shown += count - std::exchange( m_ShownCount, count );
+            return hr;
         }
         HRESULT ResizeBuffers( UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags ) override {
             DestroyGenerator();
@@ -214,12 +217,15 @@ namespace {
         UINT m_Width, m_Height, m_RenderWidth = 0, m_RenderHeight = 0;
         DXGI_FORMAT m_Format;
         uint64_t m_Frame = 0, m_Generated = 0, m_Failures = 0;
+        UINT m_ShownCount = 0;
         bool m_Prepared = false, m_LastPrepared = false, m_GeneratorFailed = false;
         const bool m_OnlyGenerated = GpuDebug::CommandLineHas( "-RENDERHOSTFGONLY" );   // to look at the generated pictures
     };
 }
 
 namespace HostFrameGen {
+    uint32_t Shown() { return g_Shown; }
+
     bool Available() {
         wchar_t exe[MAX_PATH] = {};
         GetModuleFileNameW( nullptr, exe, MAX_PATH );

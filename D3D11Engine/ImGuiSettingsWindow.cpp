@@ -191,8 +191,8 @@ void RenderFrameGeneration( GothicRendererSettings& settings, bool dlssReady ) {
     const bool fsr = Engine::GraphicsEngine->SupportsFrameGeneration(), dlss = state == Rhi::DlssFgState::Ready;
     static constexpr const char* tooltip =
         "Shows computed pictures between the rendered ones. Looks smoother, but adds some input delay. Best from about\n"
-        "60 rendered frames per second and with a monitor of 120 Hz or more. Pauses in menus. Frame rates shown by the\n"
-        "game count rendered frames only.";
+        "60 rendered frames per second and with a monitor of 120 Hz or more. Pauses in menus. The FPS Display counts\n"
+        "rendered and shown pictures separately.";
     static constexpr ListItem<FG> all[] = {
         { "Off", FG::FRAME_GENERATION_OFF },
         { "FSR", FG::FRAME_GENERATION_FSR, "AMD FidelityFX Super Resolution 3: one computed picture between every two rendered ones, on any card." },
@@ -306,7 +306,8 @@ void RenderDisplayTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
         { "FPS And Frame Time Graph", GothicRendererSettings::FPS_DISPLAY_GRAPH },
     };
     ComboRow( "FPS Display", "##FpsDisplay", fpsDisplays, &settings.FpsDisplay,
-        "Shows the frames per second and the time per frame, averaged over half a second.\nThe graph shows every single frame; its lines are at 120, 60, 30 and 10 fps." );
+        "Shows the frames per second and the time per frame, averaged over half a second.\nThe graph shows every single frame; its lines are at 120, 60, 30 and 10 fps.\n"
+        "With frame generation it counts rendered frames; \"shown\" are all pictures that reach the screen." );
     if ( settings.FpsDisplay != GothicRendererSettings::FPS_DISPLAY_OFF ) {
         static constexpr const char* position = "Position on a grid of 4096 x 4096 over the screen, whatever the resolution.\n0 is left or top, 4096 is right or bottom.";
         SliderIntRow( "FPS Display X", "##FpsDisplayX", &settings.FpsDisplayX, 0, GothicRendererSettings::FpsDisplayPosMax, "%d", position );

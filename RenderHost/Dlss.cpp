@@ -211,7 +211,7 @@ namespace {
     // ---- Frame generation -------------------------------------------------------------------------
 
     Rhi::DlssFgState g_FgState = Rhi::DlssFgState::NoDlss;
-    uint32_t g_FgMax = 0, g_FgDynamic = 0;
+    uint32_t g_FgMax = 0, g_FgDynamic = 0, g_FgShown = 0;
 
     void LoadFrameGeneration( const sl::AdapterInfo& adapter ) {
         using S = Rhi::DlssFgState;
@@ -398,6 +398,7 @@ namespace {
                     static_cast<uint32_t>( m_Status ), s.minWidthOrHeight );
             }
             m_Shown += s.numFramesActuallyPresented;
+            g_FgShown += s.numFramesActuallyPresented;
             m_ShownSince += s.numFramesActuallyPresented;
             m_FramesSince += on;
             const ULONGLONG now = GetTickCount64();
@@ -597,6 +598,7 @@ namespace HostDlssFg {
     }
 
     void Limits( uint32_t& most, uint32_t& dynamic ) { most = g_FgMax; dynamic = g_FgDynamic; }
+    uint32_t Shown() { return g_FgShown; }
 }
 
 namespace HostReflex {

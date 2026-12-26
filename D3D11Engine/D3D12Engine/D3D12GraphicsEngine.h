@@ -216,6 +216,7 @@ public:
     bool SupportsFrameGeneration() const override;
     Rhi::DlssFgState GetDlssFrameGenerationState() const override;
     void GetDlssFrameGenerationLimits( uint32_t& most, bool& dynamic ) const override;
+    bool GetShownPictures( uint32_t& soFar ) const override;
     Rhi::DlssState GetDlssState() const override;
     void OnBeforeInput() override;
     bool SupportsAntiLag2() const override;

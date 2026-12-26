@@ -26,6 +26,11 @@ void D3D12GraphicsEngine::GetDlssFrameGenerationLimits( uint32_t& most, bool& dy
     RenderHostClient::DlssFrameGenerationLimits( most, dynamic );
 }
 
+bool D3D12GraphicsEngine::GetShownPictures( uint32_t& soFar ) const {
+    soFar = RenderHostClient::ShownPictures();
+    return m_FrameGenSwapchain != Rhi::FrameGen::None;
+}
+
 bool D3D12GraphicsEngine::SupportsAntiLag2() const {
     return m_Rhi && m_Rhi->GetCaps().AntiLag2;
 }
