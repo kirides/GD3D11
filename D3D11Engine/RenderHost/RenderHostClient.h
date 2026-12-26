@@ -27,6 +27,18 @@ namespace RenderHostClient {
     HRESULT StorageLoad( const wchar_t* path, Rhi::Resource* texture, const DirectStorageQueue::Request* requests, uint32_t count, uint64_t value );
     void StorageSubmit();
     void StoragePoll( uint64_t oldestPending, DirectStorageQueue::Status& status );
+    /** The game thread waits in this scope; LogStats reports it per frame. */
+    enum Wait { WAIT_GPU, WAIT_SWAPCHAIN, WAIT_COUNT };
+    class WaitScope {
+    public:
+        explicit WaitScope( Wait kind );
+        ~WaitScope();
+        WaitScope( const WaitScope& ) = delete;
+        WaitScope& operator=( const WaitScope& ) = delete;
+    private:
+        Wait m_Kind;
+        int64_t m_Start;
+    };
     /** Once per frame: transport counters to the log every 5 seconds. */
     void LogStats();
 }

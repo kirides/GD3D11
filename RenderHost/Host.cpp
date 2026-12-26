@@ -183,6 +183,9 @@ namespace {
     ComPtr<Rhi::Fence> g_Fences[kMaxFences];
     uint32_t g_FenceCount = 0;
     std::vector<PendingEvent> g_Pending;
+    struct Submit { ComPtr<Rhi::Fence> Fence; uint64_t Value; int64_t Start; };
+    std::vector<Submit> g_Submits;         // on the direct queue, not finished yet, oldest first
+    int64_t g_LastGpuDone = 0;
 
     /** Publishes completed values to the game first, then wakes whoever waits for them. */
     void WatchFences() {
@@ -199,6 +202,13 @@ namespace {
                 g_Pending[i] = g_Pending.back();
                 g_Pending.pop_back();
             }
+            // GPU time without timestamps: from the submit, or the end of the one before, to its fence.
+            size_t done = 0;
+            for ( const int64_t now = Qpc(); done < g_Submits.size() && g_Submits[done].Fence->GetCompletedValue() >= g_Submits[done].Value; ++done ) {
+                S->GpuBusyTicks.fetch_add( now - std::max( g_Submits[done].Start, std::min( g_LastGpuDone, now ) ), std::memory_order_relaxed );
+                g_LastGpuDone = now;
+            }
+            g_Submits.erase( g_Submits.begin(), g_Submits.begin() + done );
             const HRESULT removed = g_Device->GetDeviceRemovedReason();
             if ( FAILED( removed ) && S->RemovedReason.load() == S_OK ) {
                 Logging::Err( "Render host: the device was removed (0x{:08X}).", static_cast<uint32_t>( removed ) );
@@ -845,6 +855,10 @@ namespace {
             for ( uint32_t i = 0; i < m.Count; ++i ) lists[i] = g_Objects.Get<Rhi::CommandList>( m.Lists[i] );
             if ( !m.Fence ) { queueOf( m.Queue )->ExecuteCommandLists( m.Count, lists ); return; }
             Rhi::Fence* fence = g_Objects.Get<Rhi::Fence>( m.Fence );
+            if ( m.Queue == 0 ) {
+                std::lock_guard<std::mutex> lock( g_FenceMutex );
+                g_Submits.push_back( { fence, m.Value, Qpc() } );
+            }
             queueOf( m.Queue )->ExecuteCommandListsAndSignal( m.Count, lists, fence, m.Value );
             WatchValue( fence, m.Value );
             return;

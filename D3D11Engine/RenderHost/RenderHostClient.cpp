@@ -1421,9 +1421,13 @@ namespace RenderHostClient {
         status = call->Status;
     }
 
+    static std::atomic<int64_t> s_waitTicks[WAIT_COUNT];
+    WaitScope::WaitScope( Wait kind ) : m_Kind( kind ), m_Start( g_C ? Qpc() : 0 ) {}
+    WaitScope::~WaitScope() { if ( m_Start ) s_waitTicks[m_Kind].fetch_add( Qpc() - m_Start, std::memory_order_relaxed ); }
+
     void LogStats() {
         if ( !g_C || !g_C->S ) return;
-        static uint64_t s_last[12] = {};
+        static uint64_t s_last[16] = {};
         static int64_t s_lastQpc = Qpc();
         LARGE_INTEGER freq;
         QueryPerformanceFrequency( &freq );
@@ -1435,11 +1439,15 @@ namespace RenderHostClient {
         const uint64_t commands = delta( 3, g_Stats.Commands ), calls = delta( 4, g_Stats.Calls ), callTicks = delta( 5, g_Stats.CallTicks );
         const uint64_t full = delta( 6, g_Stats.RingFullTicks ), replay = delta( 7, g_C->S->ReplayTicks ), lag = delta( 8, g_C->S->PresentLagTicks );
         const uint64_t hostPresents = delta( 9, g_C->S->Presents ), wakes = delta( 10, g_C->S->Wakes );
+        const uint64_t gpuBusy = delta( 11, g_C->S->GpuBusyTicks );
+        const uint64_t waitGpu = delta( 14, s_waitTicks[WAIT_GPU] ), waitSwap = delta( 15, s_waitTicks[WAIT_SWAPCHAIN] );
         const double perFrame = frames ? 1.0 / frames : 0.0;
         std::string line = std::format( "Render host: {} frames in {:.1f} s | per frame: {:.1f} KiB, {:.0f} messages, {:.0f} commands, host replay {:.3f} ms, "
-            "present reaches DXGI {:.3f} ms after the game's call, {:.1f} wakes | {} calls ({:.1f} ms), ring full {:.1f} ms | {} shared buffers, {:.1f} MiB, "
+            "present reaches DXGI {:.3f} ms after the game's call, {:.1f} wakes, GPU busy {:.2f} ms, game waits {:.2f} ms for the GPU and {:.2f} ms for the "
+            "swapchain | {} calls ({:.1f} ms), ring full {:.1f} ms | {} shared buffers, {:.1f} MiB, "
             "{:.1f} MiB mapped | index mismatches {}", frames, ( now - s_lastQpc ) * toMs / 1000.0, bytes * perFrame / 1024.0, messages * perFrame, commands * perFrame,
-            replay * toMs * perFrame, hostPresents ? lag * toMs / hostPresents : 0.0, wakes * perFrame, calls, callTicks * toMs, full * toMs,
+            replay * toMs * perFrame, hostPresents ? lag * toMs / hostPresents : 0.0, wakes * perFrame, gpuBusy * toMs * perFrame, waitGpu * toMs * perFrame, waitSwap * toMs * perFrame,
+            calls, callTicks * toMs, full * toMs,
             g_Stats.SharedBuffers.load(), g_Stats.SharedBytes.load() / 1048576.0, g_Stats.MappedBytes.load() / 1048576.0, g_C->S->IndexMismatches.load() );
         s_lastQpc = now;
         if ( calls > 200 ) {
