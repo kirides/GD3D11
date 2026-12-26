@@ -1038,6 +1038,8 @@ void GothicAPI::OnWorldUpdate() {
     WorldConverter::PruneFinishedNodeVisuals();
     s_AsyncVisualExtractor->FlushReleases();
 
+    ApplyVisualsSetWhileSaving();
+
     // Debug-only provocation and validation (LifetimeDebug.h). Here because nothing of ours is mid-iteration.
     RunLifetimeDebug();
 
@@ -1534,6 +1536,7 @@ void GothicAPI::ResetVobs() {
     DecalVobs.clear();
     State->VobsByVisual.clear();
     State->VobsByVisualKey.clear();
+    State->VisualsBeforeSave.clear();
     State->SkeletalVobMap.clear();
 
     // Delete static mesh visuals
@@ -2878,6 +2881,7 @@ void GothicAPI::OnVobDestroyed( zCVob* vob ) {
     }
     // Last chance for anything still keyed by this address.
     State->VobsByVisualKey.erase( vob );
+    State->VisualsBeforeSave.erase( vob );
 }
 
 /** Draws a MeshInfo */
@@ -3217,6 +3221,23 @@ void GothicAPI::OnSetVisual( zCVob* vob ) {
     }
 
     OnAddVob( vob, vob->GetHomeWorld() );
+}
+
+void GothicAPI::OnSetVisualWhileSaving( zCVob* vob ) {
+    const auto [it, added] = State->VisualsBeforeSave.try_emplace( vob );
+    if ( added )
+        it->second = EngineLifetime::Track( EngineLifetime::Kind::Visual, vob->GetVisual() );
+}
+
+void GothicAPI::ApplyVisualsSetWhileSaving() {
+    if ( State->VisualsBeforeSave.empty() )
+        return;
+
+    const auto before = std::exchange( State->VisualsBeforeSave, {} );
+    for ( const auto& [vob, visual] : before ) {
+        if ( EngineLifetime::Track( EngineLifetime::Kind::Visual, vob->GetVisual() ) != visual )
+            OnSetVisual( vob );
+    }
 }
 
 /** Called when a VOB got added to the BSP-Tree */

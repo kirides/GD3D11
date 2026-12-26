@@ -536,6 +536,12 @@ public:
     /** Called on a SetVisual-Call of a vob */
     void OnSetVisual( zCVob* vob );
 
+    /** Called before a SetVisual during a save: remembers the visual for ApplyVisualsSetWhileSaving */
+    void OnSetVisualWhileSaving( zCVob* vob );
+
+    /** Calls OnSetVisual for the vobs that did not get their old visual back during the save */
+    void ApplyVisualsSetWhileSaving();
+
     /** Called when a material got removed */
     void OnMaterialDeleted( zCMaterial* mat );
 
