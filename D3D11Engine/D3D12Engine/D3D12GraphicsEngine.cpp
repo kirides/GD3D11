@@ -4466,10 +4466,14 @@ void D3D12GraphicsEngine::ApplyPendingShaderReload() {
     m_PipelineFailedOptional.clear();
     D3D12ShaderBackend::BeginPipelineBuild();
     m_ReloadStage = ReloadStage::Building;
+    // The visibility-buffer resolve is rebuilt with it: on its first use after the swap it would stall that frame
+    const bool resolve = m_SceneEnabled && m_Pipelines.VisBuffer && Engine::GAPI->GetRendererState().RendererSettings.VisBufferResolve;
+    m_PendingVisResolve = resolve ? std::make_unique<D3D12VisResolve>( *this ) : nullptr;
     const bool hdr = m_HdrOutputActive, scene = m_SceneEnabled;
     const unsigned threads = std::clamp( std::thread::hardware_concurrency() / 2u, 2u, 8u );   // leave the game its cores
     auto build = [this, hdr, scene, threads] {
         m_PipelineBuildOk = m_PendingPipelines->ReloadAll( hdr, scene, m_PipelineFailedFatal, m_PipelineFailedOptional, threads );
+        if ( m_PipelineBuildOk && m_PendingVisResolve ) m_PendingVisResolve->Prepare( m_PendingPipelines->World.RootSig.Get() );
         m_PipelineBuildDone.store( true, std::memory_order_release );
     };
     try {
@@ -4486,6 +4490,7 @@ void D3D12GraphicsEngine::FinishPipelineSwap() {
     D3D12ShaderBackend::StopPrecompile();   // what is left of the batch only warms shaders nobody asked for yet
     D3D12ShaderBackend::HoldSources( false );
     std::unique_ptr<D3D12PipelineState> next = std::move( m_PendingPipelines );
+    std::unique_ptr<D3D12VisResolve> nextResolve = std::move( m_PendingVisResolve );
 
     if ( !m_PipelineBuildOk || !next ) {
         std::string names;
@@ -4508,6 +4513,7 @@ void D3D12GraphicsEngine::FinishPipelineSwap() {
     // flush drains exactly the in-flight work.
     WaitForGpuIdle();
     m_Pipelines = *next;
+    if ( nextResolve ) m_VisResolve = std::move( nextResolve );
     RebuildRootSignatureDependents();
     D3D12ShaderBackend::LogAndResetCacheStats( "reload" );
     D3D12ShaderBackend::SaveManifest();

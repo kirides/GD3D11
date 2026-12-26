@@ -698,6 +698,7 @@ private:
     enum class ReloadStage { Idle, Building };
     ReloadStage m_ReloadStage = ReloadStage::Idle;
     std::unique_ptr<D3D12PipelineState> m_PendingPipelines;   // owned by the pipeline thread until m_PipelineBuildDone
+    std::unique_ptr<D3D12VisResolve> m_PendingVisResolve;     // likewise; built against m_PendingPipelines, null with the resolve off
     std::thread m_PipelineBuildThread;
     std::atomic<bool> m_PipelineBuildDone{ false };
     bool m_PipelineBuildOk = false;

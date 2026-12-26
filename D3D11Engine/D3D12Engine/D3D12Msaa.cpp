@@ -177,7 +177,7 @@ void D3D12GraphicsEngine::ApplyPendingMsaaChange() {
     auto build = [this] {
         m_MsaaBuildOk = m_MsaaPending->CreateMsaaSet();
         // Without its resolves the set still shades forward
-        if ( m_MsaaBuildOk && m_MsaaPending->MsaaVis ) m_MsaaPending->MsaaVis = m_MsaaVisResolvePending->Prepare();
+        if ( m_MsaaBuildOk && m_MsaaPending->MsaaVis ) m_MsaaPending->MsaaVis = m_MsaaVisResolvePending->Prepare( m_Pipelines.World.RootSig.Get() );
         m_MsaaBuildDone.store( true, std::memory_order_release );
     };
     // The batch reads every source up front; a thread must not go to VDFS itself

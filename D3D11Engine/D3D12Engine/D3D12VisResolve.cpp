@@ -112,8 +112,8 @@ bool D3D12VisResolve::Enabled() const {
 D3D12ShaderBackend& D3D12VisResolve::Shaders() const { return m_Samples > 1 ? E.m_MsaaShaderBackend : E.m_ShaderBackend; }
 UINT D3D12VisResolve::VisSlot() const { return m_Samples > 1 ? E.m_MsaaVisSrvSlot : E.m_VisBufferSrvSlot; }
 
-bool D3D12VisResolve::Prepare() {
-    return EnsureShared() && EnsureWorldPipeline() && EnsureVobPipeline() && EnsureSkelPipeline();
+bool D3D12VisResolve::Prepare( Rhi::RootSignature* worldRs ) {
+    return EnsureShared() && EnsureWorldPipeline( worldRs ) && EnsureVobPipeline( worldRs ) && EnsureSkelPipeline( worldRs );
 }
 
 UINT D3D12VisResolve::TileListStride() const {
@@ -182,8 +182,7 @@ bool D3D12VisResolve::CompileResolvePs( const char* file, const char* entry, Com
     return true;
 }
 
-bool D3D12VisResolve::EnsureWorldPipeline() {
-    Rhi::RootSignature* worldRs = E.m_Pipelines.World.RootSig.Get();
+bool D3D12VisResolve::EnsureWorldPipeline( Rhi::RootSignature* worldRs ) {
     if ( m_World.Pso && m_World.BuiltFor == worldRs ) return true;
     // The world root signature is rebuilt with the material sampler settings; ours carries the same static samplers.
     if ( m_World.BuiltFor != worldRs ) { m_World.Failed = false; m_World.Pso.Reset(); m_World.PsoMatLoop.Reset(); }
@@ -237,8 +236,7 @@ bool D3D12VisResolve::EnsureWorldPipeline() {
     return true;
 }
 
-bool D3D12VisResolve::EnsureVobPipeline() {
-    Rhi::RootSignature* worldRs = E.m_Pipelines.World.RootSig.Get();
+bool D3D12VisResolve::EnsureVobPipeline( Rhi::RootSignature* worldRs ) {
     if ( m_Vob.Pso && m_Vob.BuiltFor == worldRs ) return true;
     if ( m_Vob.BuiltFor != worldRs ) { m_Vob.Failed = false; m_Vob.Pso.Reset(); m_Vob.PsoMatLoop.Reset(); }
     if ( m_Vob.Failed || !worldRs ) return false;
@@ -281,8 +279,7 @@ bool D3D12VisResolve::EnsureVobPipeline() {
     return true;
 }
 
-bool D3D12VisResolve::EnsureSkelPipeline() {
-    Rhi::RootSignature* worldRs = E.m_Pipelines.World.RootSig.Get();
+bool D3D12VisResolve::EnsureSkelPipeline( Rhi::RootSignature* worldRs ) {
     if ( m_Skel.Pso && m_Skel.BuiltFor == worldRs ) return true;
     if ( m_Skel.BuiltFor != worldRs ) { m_Skel.Failed = false; m_Skel.Pso.Reset(); m_Skel.PsoMatLoop.Reset(); }
     if ( m_Skel.Failed || !worldRs ) return false;
@@ -422,7 +419,7 @@ bool D3D12VisResolve::ResolveWorld( const DirectX::XMFLOAT4X4& viewProj ) {
     }
     if ( !( flags & kRsCpu ) && !( flags & kRsEarly ) ) return false;
     D3D12VisSources src;
-    if ( !src.Gather( E, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE ) || !EnsureShared() || !EnsureWorldPipeline() || !EnsureTiles() )
+    if ( !src.Gather( E, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE ) || !EnsureShared() || !EnsureWorldPipeline( E.m_Pipelines.World.RootSig.Get() ) || !EnsureTiles() )
         return false;
 
     D3D12CmdList& cmd = E.m_CmdList;
@@ -463,7 +460,7 @@ void D3D12VisResolve::BindWorldPass( const DirectX::XMFLOAT4X4& viewProj, const 
 bool D3D12VisResolve::ResolveSnow( const DirectX::XMFLOAT4X4& viewProj, UINT gridSrv ) {
     if ( !Enabled() || gridSrv == UINT_MAX || E.m_WorldVbSlot == UINT_MAX ) return false;
     D3D12VisSources src;   // the world pass's lists stand in for t6..t11, which the snow shader does not read
-    if ( !src.Gather( E, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE ) || !EnsureShared() || !EnsureWorldPipeline() || !m_Snow.Pso
+    if ( !src.Gather( E, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE ) || !EnsureShared() || !EnsureWorldPipeline( E.m_Pipelines.World.RootSig.Get() ) || !m_Snow.Pso
         || !EnsureTiles() )
         return false;
 
@@ -504,7 +501,7 @@ bool D3D12VisResolve::ResolveVobs( const DirectX::XMFLOAT4X4& viewProj, bool att
         flags |= ( cpuDraws ? kRsVobs : 0u ) | ( sceneDraws ? kRsScene : 0u );
         if ( !( flags & ( kRsVobs | kRsScene ) ) ) return false;
     }
-    if ( !EnsureShared() || !EnsureVobPipeline() || !EnsureTiles() ) return false;
+    if ( !EnsureShared() || !EnsureVobPipeline( E.m_Pipelines.World.RootSig.Get() ) || !EnsureTiles() ) return false;
 
     D3D12CmdList& cmd = E.m_CmdList;
     DX_ZONE( cmd.Get(), "Visibility buffer VOB resolve" );
@@ -542,7 +539,7 @@ bool D3D12VisResolve::ResolveSkeletal( const DirectX::XMFLOAT4X4& viewProj ) {
         return false;
     D3D12VisSources src;
     if ( !src.Gather( E, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE ) || !( src.Flags & D3D12VisSources::kSkel ) ) return false;
-    if ( !EnsureShared() || !EnsureSkelPipeline() || !EnsureTiles() ) return false;
+    if ( !EnsureShared() || !EnsureSkelPipeline( E.m_Pipelines.World.RootSig.Get() ) || !EnsureTiles() ) return false;
 
     D3D12CmdList& cmd = E.m_CmdList;
     DX_ZONE( cmd.Get(), "Visibility buffer skeletal resolve" );
