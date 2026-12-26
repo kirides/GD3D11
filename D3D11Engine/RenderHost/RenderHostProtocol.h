@@ -74,7 +74,7 @@ namespace RenderHostWire {
     struct MsgDsv { MsgHeader H; uint32_t View, Resource, HasDesc, Pad; D3D12_DEPTH_STENCIL_VIEW_DESC Desc; };
     struct MsgCbv { MsgHeader H; uint32_t Dest, HasDesc; D3D12_CONSTANT_BUFFER_VIEW_DESC Desc; };
     struct MsgObject { MsgHeader H; uint32_t Object, Length; };   // Name: UTF-16 text follows
-    struct MsgPresent { MsgHeader H; uint32_t Swapchain, SyncInterval, Flags, ExpectedNext; int64_t Qpc; };
+    struct MsgPresent { MsgHeader H; uint32_t Swapchain, SyncInterval, Flags, ExpectedNext; int64_t Qpc, InputQpc; };   // InputQpc: when the game read its input, 0 = unknown
     /** Coordinates, sizes, flags, heap offsets and tile counts follow, in this order. */
     struct MsgTileMappings { MsgHeader H; uint32_t Queue, Resource, Heap, Regions, Ranges, HasSizes, HasFlags, HasOffsets; };
     struct MsgCall { MsgHeader H; uint32_t Slot, Pad; };
@@ -232,6 +232,11 @@ namespace RenderHostWire {
         // Measurements, written by the host.
         alignas( 64 ) std::atomic<uint64_t> ReplayTicks, PresentLagTicks, Presents, Wakes, IndexMismatches, GpuBusyTicks, MirrorBytes, MirrorTicks;
         alignas( 64 ) std::atomic<uint64_t> Fences[kMaxFences];   // completed values
+
+        // Anti-Lag 2: its own thread in the host, since it blocks until the best moment to read input.
+        alignas( 64 ) std::atomic<uint32_t> AntiLagAsked, AntiLagDone, AntiLagOn;
+        uint32_t AntiLagAskEvent, AntiLagDoneEvent;   // handles in the game
+        std::atomic<uint64_t> InputLagTicks, InputLagFrames;   // from reading the input to the end of that frame on the GPU
 
         CallSlot Slots[kCallSlots];
         alignas( 64 ) uint8_t Ring[kRingBytes];

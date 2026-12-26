@@ -365,6 +365,8 @@ namespace Rhi {
         bool TearingSupported = false;
         /** Render host: AMD's frame generation DLL is there (SwapchainDesc::FrameGeneration). */
         bool FrameGeneration = false;
+        /** AMD Anti-Lag 2 answered in the 64-bit render host. */
+        bool AntiLag2 = false;
         DlssState Dlss = DlssState::NoRenderHost;
         /** Inline ray queries from compute (DXR tier 1.1). */
         bool RayQuery = false;

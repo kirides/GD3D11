@@ -273,6 +273,12 @@ public:
     /** RendererSettings.FrameGeneration works here: the 64-bit render host with AMD's DLL next to it. */
     virtual bool SupportsFrameGeneration() const { return false; }
 
+    /** Right before Gothic polls mouse and keyboard, which it can do several times per frame. */
+    virtual void OnBeforeInput() {}
+
+    /** RendererSettings.AntiLag2 works here: the 64-bit render host on an AMD card whose driver has it. */
+    virtual bool SupportsAntiLag2() const { return false; }
+
     /** Whether UPSCALER_DLSS works here, or why not. */
     virtual Rhi::DlssState GetDlssState() const { return Rhi::DlssState{}; }   // NoRenderHost
 

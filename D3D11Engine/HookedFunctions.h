@@ -102,6 +102,7 @@ typedef float3*( __thiscall* zCModelGetLowestLODPoly )(void*, const int, float3*
 typedef DWORD( __cdecl* GetInformationManagerProc )();
 
 typedef uint16_t( __thiscall* zCInput_Win32__GetKey )(void*, int repeat, int delayed);
+typedef void( __thiscall* zCInput_Win32__ProcessInputEvents )(void*);
 
 #ifdef BUILD_GOTHIC_1_08k
 typedef void( __thiscall* zCVobEndMovement )(void*);
@@ -246,6 +247,7 @@ struct HookedFunctionInfo {
     zCModelGetLowestLODNumPolys original_zCModelGetLowestLODNumPolys = reinterpret_cast<zCModelGetLowestLODNumPolys>(GothicMemoryLocations::zCModel::GetLowestLODNumPolys);
     zCModelGetLowestLODPoly original_zCModelGetLowestLODPoly = reinterpret_cast<zCModelGetLowestLODPoly>(GothicMemoryLocations::zCModel::GetLowestLODPoly);
 #endif
+    zCInput_Win32__ProcessInputEvents original_zCInput_Win32__ProcessInputEvents = reinterpret_cast<zCInput_Win32__ProcessInputEvents>(GothicMemoryLocations::zCInput_Win32::ProcessInputEvents);
     zCInput_Win32__GetKey original_zCInput_Win32__GetKey = reinterpret_cast<zCInput_Win32__GetKey>(GothicMemoryLocations::zCInput_Win32::GetKey);
     zCSkyControler_ClearBackground original_zCSkyControler_ClearBackground = reinterpret_cast<zCSkyControler_ClearBackground>(GothicMemoryLocations::zCSkyController::ClearBackground);
     zCSkyControler_Outdoor_RenderSkyPre original_zCSkyControler_Outdoor_RenderSkyPre = reinterpret_cast<zCSkyControler_Outdoor_RenderSkyPre>(GothicMemoryLocations::zCSkyController_Outdoor::RenderSkyPre);

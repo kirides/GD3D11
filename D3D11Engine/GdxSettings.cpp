@@ -297,6 +297,7 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_INT( ResolutionScalePercent ).Range( 25, 200 );
     GDX_ENUM( Upscaler, RS::UPSCALER_DEFAULT, RS::UPSCALER_DLSS );
     GDX_BOOL( FrameGeneration );
+    GDX_BOOL( AntiLag2 );
 
     // HDR and exposure
     GDX_FLOAT( TesselationFactor );

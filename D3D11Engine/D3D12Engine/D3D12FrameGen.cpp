@@ -7,12 +7,26 @@
 #include "../GothicAPI.h"
 #include "../ImGuiShim.h"
 #include "../zCCamera.h"
+#include "../RenderHost/RenderHostClient.h"
 
 using Microsoft::WRL::ComPtr;
 #include "D3D12EngineCommon.h"
 
 bool D3D12GraphicsEngine::SupportsFrameGeneration() const {
     return m_Rhi && m_Rhi->GetCaps().FrameGeneration && !m_FrameGenFailed;
+}
+
+bool D3D12GraphicsEngine::SupportsAntiLag2() const {
+    return m_Rhi && m_Rhi->GetCaps().AntiLag2;
+}
+
+/** AMD Anti-Lag 2 waits here, so the frame starts from newer input instead of queueing behind the GPU. */
+void D3D12GraphicsEngine::OnBeforeInput() {
+    if ( !g_MainLoopFramePacingInstalled || m_LastInputTick == g_MainLoopFrameTick || !RenderHostClient::Requested() ) return;
+    m_LastInputTick = g_MainLoopFrameTick;   // only the first poll of a frame; nested menu loops don't tick
+    const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
+    RenderHostClient::BeforeInput( settings.AntiLag2 && SupportsAntiLag2() && !settings.BinkVideoRunning
+        && !Engine::GAPI->IsInSavingLoadingState() && !Engine::GAPI->IsIngameMenuPaused() );
 }
 
 bool D3D12GraphicsEngine::FrameGenerationWanted() const {

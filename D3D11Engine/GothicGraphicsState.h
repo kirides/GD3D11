@@ -1086,6 +1086,7 @@ struct GothicRendererSettings {
         ResolutionScalePercent = 100;
         Upscaler = E_Upscaler::UPSCALER_FSR_1;
         FrameGeneration = false;
+        AntiLag2 = false;
 
         GothicUIScale = 1.0f;
         //DisableEverything();
@@ -1577,6 +1578,8 @@ struct GothicRendererSettings {
     E_Upscaler Upscaler;
     /** FSR frame generation, 64-bit render host only (BaseGraphicsEngine::SupportsFrameGeneration). */
     bool FrameGeneration;
+    /** AMD Anti-Lag 2, 64-bit render host only (BaseGraphicsEngine::SupportsAntiLag2). */
+    bool AntiLag2;
 
     float TesselationFactor;
     float TesselationRange;

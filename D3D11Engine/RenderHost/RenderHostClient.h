@@ -39,6 +39,8 @@ namespace RenderHostClient {
         Wait m_Kind;
         int64_t m_Start;
     };
+    /** Right before the game reads its input; with `antiLag` it first waits for AMD's driver, never longer than 100 ms. */
+    void BeforeInput( bool antiLag );
     /** Once per frame: transport counters to the log every 5 seconds. */
     void LogStats();
 }

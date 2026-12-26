@@ -215,6 +215,8 @@ public:
 
     bool SupportsFrameGeneration() const override;
     Rhi::DlssState GetDlssState() const override;
+    void OnBeforeInput() override;
+    bool SupportsAntiLag2() const override;
     bool GetHdrOutputInfo( float& maxNits, float& minNits, float& maxFullFrameNits ) const override {
         if ( !m_HdrOutputActive ) return false;
         maxNits = m_HdrMonitorMaxNits;
@@ -2201,6 +2203,7 @@ private:
     bool m_FsrRanThisFrame = false;     // drives GetTonemapSourceSrvSlot and the sharpen pass's early-out
     bool m_FsrInitFailed = false;       // don't retry m_FsrFailedKind every frame; cleared by ReleaseFsr
     int  m_FsrFailedKind = 0;
+    unsigned int m_LastInputTick = 0;   // g_MainLoopFrameTick of the last OnBeforeInput
     bool m_DlssFailed = false;          // FSR 3 takes over; retried once another upscaler was chosen or the resolution changed
     bool m_FsrDispatchFailureLogged = false;
     // FSR 1 in AMD's order (SDR output): tonemap + SMAA at render res, then our own EASU and RCAS draws as the head of the

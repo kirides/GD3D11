@@ -13,6 +13,7 @@
 #include <cfloat>
 #include <filesystem>
 #include "../D3D11Engine/RHI/GpuDebug.h"
+#include "AntiLag.h"
 #include "Dlss.h"
 #include "FrameGen.h"
 #include "Fsr.h"
@@ -143,6 +144,7 @@ namespace {
             m_Generated += m_Prepared;
             m_LastPrepared = std::exchange( m_Prepared, false );
             ++m_Frame;   // must rise by one per frame
+            HostAntiLag::TellFrameGeneration( m_Native.Get() );
             return m_Inner->Present( syncInterval, flags );
         }
         HRESULT ResizeBuffers( UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags ) override {

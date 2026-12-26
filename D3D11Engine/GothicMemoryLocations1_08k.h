@@ -360,6 +360,7 @@ struct GothicMemoryLocations {
 
     struct zCInput_Win32 {
         static const unsigned int GetKey = 0x004c88a0;
+        static const unsigned int ProcessInputEvents = 0x004C8BA0;
     };
 
     struct zCVisual {

@@ -332,6 +332,12 @@ void RenderDisplayTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
             "Pauses in menus. Frame rates shown by the game count rendered frames only." );
     }
 
+    if ( Engine::GraphicsEngine && Engine::GraphicsEngine->SupportsAntiLag2() ) {
+        CheckRow( "Anti-Lag 2", &settings.AntiLag2,
+            "AMD Radeon Anti-Lag 2: waits before reading mouse and keyboard instead of queueing frames, so the game\n"
+            "reacts sooner when the graphics card is the limit. Useful together with Frame Generation." );
+    }
+
     static constexpr ListItem<GothicRendererSettings::E_SharpeningMode> sharpeners[] = {
         { "Disabled", GothicRendererSettings::E_SharpeningMode::SHARPEN_NONE },
         { "Simple", GothicRendererSettings::E_SharpeningMode::SHARPEN_SIMPLE },

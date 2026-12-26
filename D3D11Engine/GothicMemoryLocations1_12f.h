@@ -271,6 +271,7 @@ struct GothicMemoryLocations {
 
     struct zCInput_Win32 {
         static const unsigned int GetKey = 0;
+        static const unsigned int ProcessInputEvents = 0;
     };
 
     struct zCVisual {

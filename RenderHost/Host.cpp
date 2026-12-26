@@ -7,6 +7,7 @@
 #include "../D3D11Engine/RHI/ShaderNames.h"
 #include "../D3D11Engine/RenderHost/RenderHostProtocol.h"
 #include "../D3D11Engine/RenderHost/RenderHostBuildId.h"
+#include "AntiLag.h"
 #include "Dlss.h"
 #include "FrameGen.h"
 #include "Fsr.h"
@@ -338,6 +339,9 @@ namespace {
     std::vector<PendingEvent> g_Pending;
     struct Submit { ComPtr<Rhi::Fence> Fence; uint64_t Value; int64_t Start; };
     std::vector<Submit> g_Submits;         // on the direct queue, not finished yet, oldest first
+    struct InputLag { ComPtr<Rhi::Fence> Fence; uint64_t Value; int64_t Input; };
+    std::vector<InputLag> g_InputLags;     // presented frames the GPU still works on
+    InputLag g_LastSubmit = {};
     int64_t g_LastGpuDone = 0;
 
     /** Publishes completed values to the game first, then wakes whoever waits for them. */
@@ -355,6 +359,12 @@ namespace {
                 g_Pending[i] = g_Pending.back();
                 g_Pending.pop_back();
             }
+            std::erase_if( g_InputLags, []( const InputLag& l ) {
+                if ( l.Fence->GetCompletedValue() < l.Value ) return false;
+                S->InputLagTicks.fetch_add( Qpc() - l.Input, std::memory_order_relaxed );
+                S->InputLagFrames.fetch_add( 1, std::memory_order_relaxed );
+                return true;
+            } );
             // GPU time without timestamps: from the submit, or the end of the one before, to its fence.
             size_t done = 0;
             for ( const int64_t now = Qpc(); done < g_Submits.size() && g_Submits[done].Fence->GetCompletedValue() >= g_Submits[done].Value; ++done ) {
@@ -1009,6 +1019,19 @@ namespace {
         }
     }
 
+    /** Beside the replay thread, which may still be submitting the frame before. */
+    void ServeAntiLag() {
+        SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_HIGHEST );
+        const HANDLE ask = FromGame( S->AntiLagAskEvent ), done = FromGame( S->AntiLagDoneEvent );
+        for ( ;; ) {
+            WaitForSingleObject( ask, INFINITE );
+            const uint32_t asked = S->AntiLagAsked.load( std::memory_order_acquire );
+            HostAntiLag::BeforeInput( S->AntiLagOn.load( std::memory_order_relaxed ) != 0 );
+            S->AntiLagDone.store( asked, std::memory_order_release );
+            SetEvent( done );
+        }
+    }
+
     // ---- The stream -------------------------------------------------------------------------------
 
     void Handle( const MsgHeader& h ) {
@@ -1056,6 +1079,7 @@ namespace {
             if ( m.Queue == 0 ) {
                 std::lock_guard<std::mutex> lock( g_FenceMutex );
                 g_Submits.push_back( { fence, m.Value, Qpc() } );
+                g_LastSubmit = { fence, m.Value, 0 };
             }
             queueOf( m.Queue )->ExecuteCommandListsAndSignal( count, lists, fence, m.Value );
             WatchValue( fence, m.Value );
@@ -1117,6 +1141,11 @@ namespace {
             const MsgPresent& m = *reinterpret_cast<const MsgPresent*>( p );
             Rhi::Swapchain* swapchain = g_Objects.Get<Rhi::Swapchain>( m.Swapchain );
             S->PresentLagTicks.fetch_add( Qpc() - m.Qpc, std::memory_order_relaxed );
+            if ( m.InputQpc ) {
+                std::lock_guard<std::mutex> lock( g_FenceMutex );
+                if ( g_LastSubmit.Fence ) g_InputLags.push_back( { g_LastSubmit.Fence, g_LastSubmit.Value, m.InputQpc } );
+            }
+            HostAntiLag::EndOfFrame();
             const HRESULT hr = swapchain->Present( m.SyncInterval, m.Flags );
             S->PresentResult.store( hr );
             S->Presents.fetch_add( 1, std::memory_order_relaxed );
@@ -1221,6 +1250,7 @@ int main( int argc, char** argv ) {
     caps.MirroredReads = !GpuDebug::CommandLineHas( "-RENDERHOSTSHARED" );
     caps.FrameGeneration = HostFrameGen::Available() && !GpuDebug::CommandLineHas( "-RENDERHOSTHWND" );
     caps.Dlss = HostDlss::Load( g_Device.Get() );
+    caps.AntiLag2 = HostAntiLag::Init( g_Native );
     g_VideoCopies = GpuDebug::CommandLineHas( "-RENDERHOSTVRAM" );
     g_VerifyMirrors = GpuDebug::CommandLineHas( "-RENDERHOSTVERIFY" );
     if ( FAILED( g_Device->CreateFence( 0, g_CopyFence.GetAddressOf() ) ) ) Fail( "no fence" );
@@ -1236,6 +1266,7 @@ int main( int argc, char** argv ) {
         g_DoneEvents[i] = FromGame( S->Slots[i].DoneEvent );
         std::thread( ServeSlot, i ).detach();
     }
+    if ( caps.AntiLag2 ) std::thread( ServeAntiLag ).detach();
     Logging::Inf( "Render host ready." );
     S->State.store( HOST_READY );
     ReplayStream();

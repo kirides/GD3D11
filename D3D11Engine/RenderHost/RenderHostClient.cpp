@@ -220,6 +220,8 @@ namespace {
     public:
         HANDLE Process() const { return m_Process; }
         std::atomic<bool> Closing{ false };
+        HANDLE AntiLagAsk = nullptr, AntiLagAnswer = nullptr;
+        int64_t InputQpc = 0;               // game thread
     };
 
     Connection* g_C = nullptr;   // lives until the process ends: late destructors still send through it
@@ -235,6 +237,10 @@ namespace {
         strncpy_s( S->BuildId, RENDER_HOST_BUILD_ID, _TRUNCATE );
         m_RingEvent = CreateEventW( nullptr, FALSE, FALSE, nullptr );
         S->RingEvent = U32( m_RingEvent );
+        AntiLagAsk = CreateEventW( nullptr, FALSE, FALSE, nullptr );
+        AntiLagAnswer = CreateEventW( nullptr, FALSE, FALSE, nullptr );
+        S->AntiLagAskEvent = U32( AntiLagAsk );
+        S->AntiLagDoneEvent = U32( AntiLagAnswer );
         m_SlotSemaphore = CreateSemaphoreW( nullptr, kCallSlots, kCallSlots, nullptr );
         for ( uint32_t i = 0; i < kCallSlots; ++i ) {
             m_RequestEvents[i] = CreateEventW( nullptr, FALSE, FALSE, nullptr );
@@ -927,6 +933,7 @@ namespace {
                 m.Flags = flags;
                 m.ExpectedNext = m_Index;
                 m.Qpc = Qpc();
+                m.InputQpc = std::exchange( g_C->InputQpc, 0 );
             } );
             g_Views.NextFrame();
             g_Stats.Presents.fetch_add( 1, std::memory_order_relaxed );
@@ -1476,9 +1483,35 @@ namespace RenderHostClient {
     WaitScope::WaitScope( Wait kind ) : m_Kind( kind ), m_Start( g_C ? Qpc() : 0 ) {}
     WaitScope::~WaitScope() { if ( m_Start ) s_waitTicks[m_Kind].fetch_add( Qpc() - m_Start, std::memory_order_relaxed ); }
 
+    void BeforeInput( bool antiLag ) {
+        if ( !g_C || !g_C->S ) return;
+        Shared* S = g_C->S;
+        static uint32_t s_asked = 0;
+        static bool s_on = false;
+        // Once more with "off" after it was on. An answer that is still missing is not asked for again.
+        if ( ( antiLag || s_on ) && S->AntiLagDone.load( std::memory_order_acquire ) == s_asked ) {
+            ZoneScopedN( "Anti-Lag 2" );
+            s_on = antiLag;
+            S->AntiLagOn.store( antiLag, std::memory_order_relaxed );
+            S->AntiLagAsked.store( ++s_asked, std::memory_order_release );
+            SetEvent( g_C->AntiLagAsk );
+            const HANDLE handles[] = { g_C->AntiLagAnswer, g_C->Process() };
+            const ULONGLONG end = GetTickCount64() + 100;
+            while ( S->AntiLagDone.load( std::memory_order_acquire ) != s_asked ) {
+                const ULONGLONG now = GetTickCount64();
+                if ( now >= end || WaitForMultipleObjects( 2, handles, FALSE, static_cast<DWORD>( end - now ) ) != WAIT_OBJECT_0 ) {
+                    static bool s_logged = false;
+                    if ( !std::exchange( s_logged, true ) ) Logging::Wrn( "Render host: Anti-Lag 2 did not answer within 100 ms." );
+                    break;
+                }
+            }
+        }
+        g_C->InputQpc = Qpc();
+    }
+
     void LogStats() {
         if ( !g_C || !g_C->S ) return;
-        static uint64_t s_last[16] = {};
+        static uint64_t s_last[18] = {};
         static int64_t s_lastQpc = Qpc();
         LARGE_INTEGER freq;
         QueryPerformanceFrequency( &freq );
@@ -1492,12 +1525,13 @@ namespace RenderHostClient {
         const uint64_t hostPresents = delta( 9, g_C->S->Presents ), wakes = delta( 10, g_C->S->Wakes );
         const uint64_t gpuBusy = delta( 11, g_C->S->GpuBusyTicks ), mirrored = delta( 12, g_C->S->MirrorBytes ), mirrorTicks = delta( 13, g_C->S->MirrorTicks );
         const uint64_t waitGpu = delta( 14, s_waitTicks[WAIT_GPU] ), waitSwap = delta( 15, s_waitTicks[WAIT_SWAPCHAIN] );
+        const uint64_t inputLag = delta( 16, g_C->S->InputLagTicks ), inputFrames = delta( 17, g_C->S->InputLagFrames );
         const double perFrame = frames ? 1.0 / frames : 0.0;
         std::string line = std::format( "Render host: {} frames in {:.1f} s | per frame: {:.1f} KiB, {:.0f} messages, {:.0f} commands, host replay {:.3f} ms, "
             "present reaches DXGI {:.3f} ms after the game's call, {:.1f} wakes, GPU busy {:.2f} ms, game waits {:.2f} ms for the GPU and {:.2f} ms for the "
-            "swapchain, {:.1f} KiB copied for the GPU ({:.3f} ms) | {} calls ({:.1f} ms), ring full {:.1f} ms | {} shared buffers, {:.1f} MiB, "
+            "swapchain, input to GPU done {:.2f} ms, {:.1f} KiB copied for the GPU ({:.3f} ms) | {} calls ({:.1f} ms), ring full {:.1f} ms | {} shared buffers, {:.1f} MiB, "
             "{:.1f} MiB mapped | index mismatches {}", frames, ( now - s_lastQpc ) * toMs / 1000.0, bytes * perFrame / 1024.0, messages * perFrame, commands * perFrame,
-            replay * toMs * perFrame, hostPresents ? lag * toMs / hostPresents : 0.0, wakes * perFrame, gpuBusy * toMs * perFrame, waitGpu * toMs * perFrame, waitSwap * toMs * perFrame,
+            replay * toMs * perFrame, hostPresents ? lag * toMs / hostPresents : 0.0, wakes * perFrame, gpuBusy * toMs * perFrame, waitGpu * toMs * perFrame, waitSwap * toMs * perFrame, inputFrames ? inputLag * toMs / inputFrames : 0.0,
             mirrored * perFrame / 1024.0, mirrorTicks * toMs * perFrame, calls, callTicks * toMs, full * toMs,
             g_Stats.SharedBuffers.load(), g_Stats.SharedBytes.load() / 1048576.0, g_Stats.MappedBytes.load() / 1048576.0, g_C->S->IndexMismatches.load() );
         s_lastQpc = now;
