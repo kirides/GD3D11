@@ -226,11 +226,11 @@ namespace RenderHostWire {
         alignas( 64 ) std::atomic<uint64_t> Tail;   // bytes replayed by the host
 
         // Measurements, written by the host.
-        alignas( 64 ) std::atomic<uint64_t> ReplayTicks, PresentLagTicks, Presents, Wakes, IndexMismatches;
+        alignas( 64 ) std::atomic<uint64_t> ReplayTicks, PresentLagTicks, Presents, Wakes, IndexMismatches, GpuBusyTicks;
         alignas( 64 ) std::atomic<uint64_t> Fences[kMaxFences];   // completed values
 
         CallSlot Slots[kCallSlots];
         alignas( 64 ) uint8_t Ring[kRingBytes];
     };
-    static_assert( offsetof( Shared, Head ) == 320 && offsetof( Shared, Fences ) == 768 );
+    static_assert( offsetof( Shared, Head ) == 320 && offsetof( Shared, Fences ) == 832 );
 }

@@ -2619,6 +2619,7 @@ bool D3D12GraphicsEngine::AcquireBackBufferRTVs() {
 
 void D3D12GraphicsEngine::WaitForFrameLatencyWaitable() {
     const D3D12CpuTimerScope wait( "wait frame latency" );
+    const RenderHostClient::WaitScope hostWait( RenderHostClient::WAIT_SWAPCHAIN );
     if ( m_FrameLatencyWaitableObject ) {
         BaseGraphicsEngine::WaitForFrameLatencyWaitable();
     } else if ( m_SwapChainReady && m_SwapChain ) {
@@ -3389,6 +3390,7 @@ bool D3D12GraphicsEngine::WaitOnFrameFence( UINT64 value, const char* site ) {
     if ( m_Fence->GetCompletedValue() >= value ) return true;
     if ( FAILED( m_Fence->SetEventOnCompletion( value, m_FenceEvent ) ) ) return false;
     const D3D12CpuTimerScope wait( "wait frame fence" );
+    const RenderHostClient::WaitScope hostWait( RenderHostClient::WAIT_GPU );
 
     // The registration stays armed across a timed-out wait, so re-waiting on the same event is legal and
     // loses no wakeup. See the header for why this must never be an INFINITE wait.
