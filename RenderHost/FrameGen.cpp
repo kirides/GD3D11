@@ -132,6 +132,15 @@ namespace {
                 Logging::Err( "Render host: AMD's frame generation swapchain failed ({}).", static_cast<int>( err ) );
                 return E_FAIL;
             }
+            // AMD paces by the average of the last ten frames, which holds the game back: with its default tuning three slow
+            // frames halved the frame rate for 3.5 s. This is the second tuning its header suggests against that.
+            FfxApiSwapchainFramePacingTuning tuning = { 0.01f, 0.3f, false, 2, false };
+            ffxConfigureDescFrameGenerationSwapChainKeyValueDX12 pacing = {};
+            pacing.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_KEYVALUE_DX12;
+            pacing.key = FFX_API_CONFIGURE_FG_SWAPCHAIN_KEY_FRAMEPACINGTUNING;
+            pacing.ptr = &tuning;
+            const ffxReturnCode_t tuned = HostFfx::Load()->Configure( &m_Chain, &pacing.header );
+            if ( tuned != FFX_API_RETURN_OK ) Logging::Wrn( "Render host: tuning the frame pacing failed ({}).", static_cast<int>( tuned ) );
             m_Inner = D3D12Rhi::WrapSwapchain( HostDlss::HookPresent( m_Native.Get() ).Get() );
             return S_OK;
         }
