@@ -136,7 +136,7 @@ bool D3D12VisOutline::EnsurePipelines() {
         bd.SampleDesc.Count = 1;
         bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         for ( auto& buf : m_Entries ) {
-            if ( FAILED( device->CreateResource( D3D12_HEAP_TYPE_UPLOAD, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+            if ( FAILED( device->CreateResource( device->GetCaps().MappedReadHeap(), &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
                     buf.ReleaseAndGetAddressOf() ) ) ) { m_CsPso.Reset(); return false; }
             buf->SetName( L"VisOutlineEntries" );
         }

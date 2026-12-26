@@ -1819,7 +1819,10 @@ void D3D12GraphicsEngine::BuildFrameLightBuffer() {
 	}
 	m_FrameLightCount = count;
 
-	if ( count ) memcpy( m_LightBufferPtr[frame], dst, static_cast<size_t>( count ) * sizeof( GPULight ) );
+	if ( count ) {
+		memcpy( m_LightBufferPtr[frame], dst, static_cast<size_t>( count ) * sizeof( GPULight ) );
+		m_LightBuffer[frame]->NoteWrite( 0, static_cast<size_t>( count ) * sizeof( GPULight ) );
+	}
 }
 
 
@@ -3311,10 +3314,13 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 			VobDrawCommand* cmds = reinterpret_cast<VobDrawCommand*>( m_VobDrawArgsPtr[m_FrameIndex] );
 			for ( UINT i = 0; i < m_VobDrawCount; ++i ) cmds[i].Draw.StartInstanceLocation = i;
 		}
+		m_VobDrawArgs[m_FrameIndex]->NoteWrite( 0, static_cast<UINT64>( m_VobDrawCount ) * sizeof( VobDrawCommand ) );
 	} else {
 		m_VobDrawCount = 0;
 		m_VobOpaqueDrawCount = 0;
 	}
+	if ( m_GpuVobCullActive && m_VobCullVisuals[m_FrameIndex] )   // complete only now: the build above sets SplitMode
+		m_VobCullVisuals[m_FrameIndex]->NoteWrite( 0, static_cast<UINT64>( m_VobCullVisualCount ) * sizeof( VobCullVisual ) );
 	if ( m_VisPick->Recording() ) m_VisPick->RecordVobs();   // the VOB instance blocks the commands address
 	// VOB submission shape for the ImGui stats panel.
 	m_VobStats.Commands = m_VobDrawCount;
@@ -4278,6 +4284,7 @@ void D3D12GraphicsEngine::BuildWorldDrawCommands() {
     for ( UINT i = 0; i < m_WorldDepthMergedCount; ++i )
         cmds[count + i].DrawKey = VisDrawKey( EVisKind::World, count + i );
     SetWorldCommandIndices( cmds, count + m_WorldDepthMergedCount );   // WORLD_CMD stream: StartInstanceLocation = index
+    m_WorldDrawArgs[m_FrameIndex]->NoteWrite( 0, static_cast<UINT64>( count + m_WorldDepthMergedCount ) * sizeof( WorldDrawCommand ) );
 
     // Not sorted here: the transparency queue orders them against every other blended drawable.
 }
@@ -5069,6 +5076,8 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
         }
         m_SkeletalOpaqueDrawCount = opaqueCount;
         m_SkeletalDrawCount = opaqueCount + alphaCount;
+        m_SkeletalDrawArgs[frame]->NoteWrite( 0, static_cast<UINT64>( m_SkeletalDrawCount ) * sizeof( SkeletalDrawCommand ) );
+        if ( batchArgs ) m_SkeletalBatchArgs[frame]->NoteWrite( 0, static_cast<UINT64>( m_SkeletalBatchCount ) * sizeof( *batchArgs ) );
     }
 
     // --- Node attachments (weapons/heads/held items) ----------------------------------------------------
@@ -5223,6 +5232,7 @@ void D3D12GraphicsEngine::BuildSkeletalDrawCommands() {
         // VS walks InstanceBase, which the vis-buffer resolve and pick read too).
         if ( m_VertexPullWorld )
             for ( UINT i = 0; i < count; ++i ) cmds[i].Draw.StartInstanceLocation = i;
+        m_AttachDrawArgs[frame]->NoteWrite( 0, static_cast<UINT64>( count ) * sizeof( VobDrawCommand ) );
     }
 
     TracyPlot( "Skel commands", static_cast<int64_t>( m_SkeletalDrawCount ) );
@@ -5702,6 +5712,7 @@ bool D3D12GraphicsEngine::UploadVobs(
         UploadPeaks::Note( UploadPeaks::Ring::ShadowInstances, sliceCursor, sliceCapacity );
         for ( UINT prev = m_ShadowInstanceSliceUsed.load( std::memory_order_relaxed );
               sliceCursor > prev && !m_ShadowInstanceSliceUsed.compare_exchange_weak( prev, sliceCursor, std::memory_order_relaxed ); ) {}
+        m_ShadowVobInstanceBuffer[frame]->NoteWrite( instOffset, instBytes );
 
         FrameVobUpload up;
         up.visual = reinterpret_cast<MeshVisualInfo*>(g_vobInfoVisualIndexToVisualInfo[i]);

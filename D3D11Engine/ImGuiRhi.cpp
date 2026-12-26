@@ -97,13 +97,13 @@ void ImGuiRhi::Shutdown() {
     m_Frames.clear();
 }
 
-bool ImGuiRhi::Reserve( Buffer& buffer, UINT bytes, UINT extra ) {
+bool ImGuiRhi::Reserve( Buffer& buffer, UINT bytes, UINT extra, D3D12_HEAP_TYPE heap ) {
     if ( bytes <= buffer.Bytes ) return true;
     buffer = {};   // this frame slot's last use has retired
     const D3D12_RESOURCE_DESC desc = BufferDesc( bytes + extra );
     const D3D12_RANGE none = {};
     void* mapped = nullptr;
-    if ( FAILED( m_Device->CreateResource( D3D12_HEAP_TYPE_UPLOAD, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, buffer.Resource.GetAddressOf() ) )
+    if ( FAILED( m_Device->CreateResource( heap, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, buffer.Resource.GetAddressOf() ) )
         || FAILED( buffer.Resource->Map( 0, &none, &mapped ) ) ) {
         buffer = {};
         return false;
@@ -136,7 +136,7 @@ void ImGuiRhi::UploadTextures( ImDrawData* drawData, Rhi::CmdList& cmd, Frame& f
             const ImTextureRect r = rectOf( tex );
             bytes += ( ( ( r.w * 4u + kPitchMask ) & ~kPitchMask ) * r.h + kOffsetMask ) & ~kOffsetMask;
         }
-    if ( bytes && !Reserve( frame.Texels, bytes, 0 ) ) return;   // stays wanted: tried again next frame
+    if ( bytes && !Reserve( frame.Texels, bytes, 0, D3D12_HEAP_TYPE_UPLOAD ) ) return;   // stays wanted: tried again next frame
 
     UINT offset = 0;
     for ( ImTextureData* tex : *drawData->Textures ) {
@@ -204,8 +204,10 @@ void ImGuiRhi::Render( ImDrawData* drawData, Rhi::CmdList& cmd ) {
     Frame& frame = m_Frames[m_FrameNumber++ % m_Frames.size()];
     UploadTextures( drawData, cmd, frame );
     if ( drawData->TotalIdxCount == 0 ) return;
-    if ( !Reserve( frame.Vertices, static_cast<UINT>( drawData->TotalVtxCount * sizeof( ImDrawVert ) ), 128u << 10 )
-        || !Reserve( frame.Indices, static_cast<UINT>( drawData->TotalIdxCount * sizeof( ImDrawIdx ) ), 32u << 10 ) ) return;
+    const D3D12_HEAP_TYPE heap = m_Device->GetCaps().MappedReadHeap();
+    const UINT vertexBytes = static_cast<UINT>( drawData->TotalVtxCount * sizeof( ImDrawVert ) );
+    const UINT indexBytes = static_cast<UINT>( drawData->TotalIdxCount * sizeof( ImDrawIdx ) );
+    if ( !Reserve( frame.Vertices, vertexBytes, 128u << 10, heap ) || !Reserve( frame.Indices, indexBytes, 32u << 10, heap ) ) return;
 
     uint8_t* vertices = frame.Vertices.Mapped;
     uint8_t* indices = frame.Indices.Mapped;
@@ -215,6 +217,8 @@ void ImGuiRhi::Render( ImDrawData* drawData, Rhi::CmdList& cmd ) {
         vertices += list->VtxBuffer.Size * sizeof( ImDrawVert );
         indices += list->IdxBuffer.Size * sizeof( ImDrawIdx );
     }
+    frame.Vertices.Resource->NoteWrite( 0, vertexBytes );
+    frame.Indices.Resource->NoteWrite( 0, indexBytes );
 
     const ImVec2 origin = drawData->DisplayPos, scale = drawData->FramebufferScale;
     m_Constants[0] = 2.0f / drawData->DisplaySize.x;

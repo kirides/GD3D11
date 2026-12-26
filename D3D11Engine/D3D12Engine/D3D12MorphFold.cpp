@@ -143,10 +143,12 @@ void D3D12GraphicsEngine::DispatchMorphFold() {
     if ( !channels.empty() ) {
         memcpy( m_MorphChannelBufferPtr[m_FrameIndex], channels.data(),
             channels.size() * sizeof( MorphGpu::ChannelRecord ) );
+        m_MorphChannelBuffer[m_FrameIndex]->NoteWrite( 0, channels.size() * sizeof( MorphGpu::ChannelRecord ) );
     }
     constexpr size_t poseOffset = kMaxMorphChannelRecords * sizeof( MorphGpu::ChannelRecord );
     if ( !m_MorphPoses.empty() ) {   // Register keeps it within kMaxPosePositions
         memcpy( m_MorphChannelBufferPtr[m_FrameIndex] + poseOffset, m_MorphPoses.data(), m_MorphPoses.size() * sizeof( float3 ) );
+        m_MorphChannelBuffer[m_FrameIndex]->NoteWrite( poseOffset, m_MorphPoses.size() * sizeof( float3 ) );
     }
     const D3D12_GPU_VIRTUAL_ADDRESS poses = m_MorphChannelBuffer[m_FrameIndex]->GetGPUVirtualAddress() + poseOffset;
 

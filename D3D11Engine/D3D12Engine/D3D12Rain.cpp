@@ -734,6 +734,7 @@ void D3D12GraphicsEngine::CollectRainShadowVobs() {
         VobDrawCommand* cmds = reinterpret_cast<VobDrawCommand*>( m_RainVobDrawArgsPtr[frame] );
         for ( UINT i = 0; i < m_RainVobDrawCount; ++i ) cmds[i].Draw.StartInstanceLocation = i;
     }
+    m_RainVobDrawArgs[frame]->NoteWrite( 0, static_cast<UINT64>( m_RainVobDrawCount ) * sizeof( VobDrawCommand ) );
 }
 
 

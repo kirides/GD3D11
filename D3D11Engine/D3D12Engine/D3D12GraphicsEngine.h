@@ -1677,6 +1677,7 @@ private:
     // Persistently-mapped per-frame ring the GPU reads: GPU_UPLOAD (VRAM through ReBAR) when the setting for its
     // class is on and the device has the heap, else UPLOAD (system memory). The CPU may only write it; never read
     // it back (write-combined, and over PCIe on a discrete GPU). Born in GENERIC_READ. See GpuRing.
+    // Every class but Constants must NoteWrite what it writes (Rhi::Resource; the 64-bit render host copies only that).
     HRESULT CreateGpuReadRing( const D3D12_RESOURCE_DESC& desc, Microsoft::WRL::ComPtr<Rhi::Resource>& out,
         GpuRing ring = GpuRing::Instances );
     // The heap CreateGpuReadRing would try first for `ring` (GPU_UPLOAD or UPLOAD).
@@ -1684,6 +1685,8 @@ private:
     // (Re)creates every frame slot of `ring` at `capacity` bytes (per slice); replaced buffers retire after their frames.
     bool CreateUploadRing( UploadRing ring, UINT capacity );
     bool CreateUploadRing( UploadRing ring );                 // at its initial size
+    void NoteRingWrites();                                    // before each direct submit: Rhi::Resource::NoteWrite for the rings' new bytes
+    UINT m_RingNoted[static_cast<size_t>( UploadRing::Count )] = {};
     void ResizeUploadRings();                                 // frame start, before the cursors reset
     void TrimStagingPool();                                   // frame start: idle staging chunks back to the minimum
     std::atomic<UINT> m_ShadowInstanceSliceUsed{ 0 };         // largest shadow slice cursor this frame

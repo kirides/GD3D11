@@ -1224,7 +1224,7 @@ struct D3D12RayTracing::Impl {
             const UINT64 bytes = ( visuals + 1024 ) * sizeof( VisualRtGPU );
             const D3D12_RESOURCE_DESC d = BufferDesc( bytes );
             D3D12_RANGE noRead = { 0, 0 };
-            if ( FAILED( Rhi()->CreateResource( D3D12_HEAP_TYPE_UPLOAD, &d, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, s.SceneVisuals.GetAddressOf() ) )
+            if ( FAILED( Rhi()->CreateResource( Rhi()->GetCaps().MappedReadHeap(), &d, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, s.SceneVisuals.GetAddressOf() ) )
                 || FAILED( s.SceneVisuals->Map( 0, &noRead, reinterpret_cast<void**>( &s.SceneVisualsPtr ) ) ) ) {
                 s.SceneVisuals.Reset();
                 return false;
@@ -1304,6 +1304,7 @@ struct D3D12RayTracing::Impl {
             }
             mirror[v] = r;   // write-combined: one sequential store
         }
+        s.SceneVisuals->NoteWrite( 0, visuals * sizeof( VisualRtGPU ) );
 
         const UINT room = kMaxInstances - std::min( InstanceCount, kMaxInstances );
         const UINT budget = static_cast<UINT>( std::min<UINT64>( room,
@@ -1460,6 +1461,11 @@ struct D3D12RayTracing::Impl {
             Cmd()->CopyBufferRegion( s.PostbuildReadback.Get(), 0, s.PostbuildGpu.Get(), 0, s.Pending.size() * sizeof( uint64_t ) );
             Cmd()->TransitionBarrier( s.PostbuildGpu.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
         }
+
+        s.Ring->NoteWrite( kOffInstanceDescs, InstanceCount * sizeof( D3D12_RAYTRACING_INSTANCE_DESC ) );
+        s.Ring->NoteWrite( kOffInstances, InstanceCount * sizeof( RtInstanceGPU ) );
+        s.Ring->NoteWrite( kOffGeoms, GeomCount * sizeof( RtGeomGPU ) );
+        s.Ring->NoteWrite( kOffWorldMats, WorldBlas.Materials.size() * sizeof( uint32_t ) );
 
         // TLAS
         tin.NumDescs = InstanceCount + sceneBudget;
@@ -1618,6 +1624,7 @@ struct D3D12RayTracing::Impl {
         cb.LightsIndex = in.LightsSlot;
         cb.LightCount = tier.ShadowRays && in.LightGain > 0.0f ? in.LightCount : 0u;
         memcpy( s.RingPtr + kOffCb, &cb, sizeof( cb ) );
+        s.Ring->NoteWrite( kOffCb, sizeof( cb ) );
 
         if ( OutState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS ) {
             Cmd()->TransitionBarriers( {
@@ -1695,6 +1702,7 @@ struct D3D12RayTracing::Impl {
         cb.TileStamp = TileStamp;
         cb.DebugFlags = static_cast<UINT>( Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.RtShadowDebugFlags );
         memcpy( s.RingPtr + kOffShadowCb, &cb, sizeof( cb ) );
+        s.Ring->NoteWrite( kOffShadowCb, sizeof( cb ) );
 
         if ( ShadowMaskState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS ) {
             Cmd()->TransitionBarrier( ShadowMask.Get(), ShadowMaskState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
@@ -1710,6 +1718,7 @@ struct D3D12RayTracing::Impl {
             s.StatsPending = false;
         }
         memset( s.RingPtr + kOffStatsZero, 0, kStatsBytes );
+        s.Ring->NoteWrite( kOffStatsZero, kStatsBytes );
         Cmd()->TransitionBarrier( StatsGpu.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST );
         Cmd()->CopyBufferRegion( StatsGpu.Get(), 0, s.Ring.Get(), kOffStatsZero, kStatsBytes );
         Cmd()->TransitionBarrier( StatsGpu.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );

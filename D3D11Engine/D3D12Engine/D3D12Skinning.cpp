@@ -166,6 +166,8 @@ void D3D12GraphicsEngine::DispatchSkinning() {
     }
     TracyPlot( "Skinned vertices", static_cast<int64_t>( vertexCount ) );
     if ( jobCount == 0 ) return;
+    m_SkinJobRing[frame]->NoteWrite( 0, jobCount * sizeof( SkinJobGPU ) );
+    m_SkinJobRing[frame]->NoteWrite( kSkinJobBytes, groupCount * sizeof( SkinGroupGPU ) );
 
     DX_ZONE( m_CmdList.Get(), "Compute skinning" );
     TracyD3D12ZoneCGX( m_CmdList.Get(), "Compute skinning" );
