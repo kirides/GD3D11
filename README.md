@@ -117,7 +117,7 @@ WINEPREFIX=~/.wine-gothic WINEARCH=win32 wine ./GothicStarter.exe
 
 ### Latest version
 
-Building the mod is currently only possible with Windows, but should be easy to do for anyone. To build the mod, you need to do the following:
+Building the mod should be easy to do for anyone. On Linux, see [Building on Linux](#building-on-linux). To build the mod on Windows, you need to do the following:
 
 - Download & install **Git** (or any Git client) and clone this GitHub repository to get the GD3D11 code.
 - Download & install **Microsoft Visual Studio 2026** (Community Edition is fine, make sure to enable the "Desktop development with C++" workload during installation!). The projects use the v145 platform toolset and C++23, so older Visual Studio versions won't work.
@@ -170,36 +170,48 @@ Add `-DGD3D11_DEPLOY_AFTER_BUILD=ON` to the first command to copy the DLL and th
 > [!TIP]
 > Check out the GitHub Actions workflow to see how the releases are build.
 
-### [EXPERIMENTAL] Building on Linux
+### Building on Linux
 
-> [!WARNING]
-> These steps were written before the build switched to vcpkg and have not been verified since. Passing `-DCMAKE_TOOLCHAIN_FILE` replaces the vcpkg toolchain of the presets, so the vcpkg dependencies are not installed automatically.
+The Linux build cross-compiles the same 32-bit Windows DLLs with `clang-cl` and `lld-link`. Wine is only needed to run the game.
 
-1. install clang & llvm
-1. grab/install xwin
+1. Install Clang 19 or newer (tested with 21) with its MSVC-compatible tools, CMake, Ninja and what vcpkg needs. On Ubuntu 26.04:
    ```shell
-   xwin --accept-license --arch x86 splat --use-winsysroot-style --preserve-ms-arch-notation --output ~/.xwin
+   sudo apt install clang clang-tools lld llvm cmake ninja-build git curl zip unzip tar pkg-config
    ```
-1. export correct vcpkg triplets in current terminal session
+1. Install [vcpkg](https://github.com/microsoft/vcpkg) and point `VCPKG_ROOT` at it:
    ```shell
-   export VCPKG_DEFAULT_TRIPLET="x86-windows-static-md"
+   git clone https://github.com/microsoft/vcpkg ~/vcpkg
+   ~/vcpkg/bootstrap-vcpkg.sh
+   export VCPKG_ROOT=~/vcpkg
    ```
-1. prepare preset
+   Put the `export` line into your shell profile as well: without it CMake can't find its toolchain file.
+1. Get [xwin](https://github.com/Jake-Shadle/xwin/releases) and let it download the MSVC runtime and the Windows SDK.
+   It asks you to accept [Microsoft's license terms](https://visualstudio.microsoft.com/license-terms/).
    ```shell
-   cmake --preset Release_NoOpt_Clang -DCMAKE_TOOLCHAIN_FILE=./cmake/msvc-clang-linux.cmake
+   xwin --http-retry 3 --timeout 300s --arch x86 --manifest-version 18 --crt-version 14.50.18.0 --sdk-version 10.0.26100 \
+     splat --copy --use-winsysroot-style --preserve-ms-arch-notation --output ~/.xwin
    ```
-1. build the project
+   - The download cache `.xwin-cache` in the current folder can be deleted afterwards.
+   - If you use another folder than `~/.xwin`, set the `XWIN_DIR` environment variable to it in your shell profile.
+   - Newer MSVC runtimes can need a newer Clang than your distribution has.
+1. Build. The first configure also builds the vcpkg dependencies.
    ```shell
-   cmake --build --preset Release_NoOpt_Clang
+   cmake --preset Release_AVX2_Linux
+   cmake --build --preset Release_AVX2_Linux
    ```
-1. copy `out/build/Release_NoOpt_Clang/D3D11Engine/ddraw.dll` (& `ddraw.pdb` for debugging) into `Gothic2\system\`
-  
-#### building a "release" version of G2 for example would mean
 
-```shell
-> cmake --preset Release_AVX2_Clang -DCMAKE_TOOLCHAIN_FILE=./cmake/msvc-clang-linux.cmake
-> cmake --build --preset Release_AVX2_Clang
-```
+The DLL ends up in `out/build/<preset>/D3D11Engine/ddraw.dll`, with its `.pdb` next to it. There is a `*_Linux` preset for
+each of the build targets above, for example `Release_NoOpt_Linux` or `Release_G1_AVX2_Linux`. `Tools_Linux` builds the
+Launcher, `GDX_Fixes.dll` and `GothicAutomation.dll`.
+
+To run your build:
+
+1. Install a GD3D11 release into the game. It brings the other DLLs, the textures and the shader compiler for D3D12/Vulkan.
+1. Replace `ddraw.dll` in the "system"-folder of the game with the built one.
+1. Replace the contents of `GD3D11/shaders` in the same folder with those of `D3D11Engine/Shaders`.
+
+To let every engine build do the last two steps, set "G2_SYSTEM_PATH" or "G1_SYSTEM_PATH" before the first configure and
+add `-DGD3D11_DEPLOY_AFTER_BUILD=ON` to it.
 
 ### Dependencies
 

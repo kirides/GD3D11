@@ -1,0 +1,1 @@
+gd3d11_add_companion_dll(GothicAutomation GOTHIC_AUTOMATION_EXPORTS)

@@ -5,7 +5,10 @@
   "dependencies": [
     "directxmath",
     "directxtk",
-    "directxtex",
+    {
+      "name": "directxtex",
+      "default-features": false
+    },
     "directx-headers",
     "directx12-agility",
     "dstorage",

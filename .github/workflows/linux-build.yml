@@ -1,0 +1,86 @@
+name: Linux build
+
+on:
+  push:
+    branches:
+      - '**'
+    paths-ignore:
+      - '**/*.md'
+
+  pull_request:
+    paths-ignore:
+      - '**/*.md'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  XWIN_VERSION: 0.10.0
+  XWIN_SHA256: d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88
+  CRT_VERSION: 14.50.18.0
+  SDK_VERSION: 10.0.26100
+
+jobs:
+  linux:
+    name: linux (${{ matrix.preset }})
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [Release_AVX2_Linux, Release_G1_AVX2_Linux, Tools_Linux]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install LLVM tools
+        run: sudo apt-get update && sudo apt-get install -y clang clang-tools lld llvm ninja-build
+
+      # --accept-license accepts Microsoft's license terms. Not cached: anyone can read a public repository's caches.
+      - name: Download MSVC runtime and Windows SDK
+        working-directory: ${{ runner.temp }}
+        run: |
+          name=xwin-$XWIN_VERSION-x86_64-unknown-linux-musl
+          curl -fsSLO https://github.com/Jake-Shadle/xwin/releases/download/$XWIN_VERSION/$name.tar.gz
+          echo "$XWIN_SHA256  $name.tar.gz" | sha256sum -c
+          tar xzf $name.tar.gz
+          $name/xwin --accept-license --http-retry 3 --timeout 300s --arch x86 --manifest-version 18 \
+            --crt-version $CRT_VERSION --sdk-version $SDK_VERSION \
+            splat --copy --use-winsysroot-style --preserve-ms-arch-notation --output ~/.xwin
+
+      - name: Setup vcpkg
+        run: |
+          git clone --filter=blob:none https://github.com/microsoft/vcpkg "$RUNNER_TEMP/vcpkg"
+          git -C "$RUNNER_TEMP/vcpkg" checkout "$(jq -r '."builtin-baseline"' "$GITHUB_WORKSPACE/vcpkg.json")"
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          mkdir -p ~/vcpkg_binary_cache
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> $GITHUB_ENV
+          echo "CLANG_HASH=$(clang-cl --version | sha256sum | cut -c1-12)" >> $GITHUB_ENV
+          echo "VCPKG_BINARY_SOURCES=clear;files,$HOME/vcpkg_binary_cache,readwrite" >> $GITHUB_ENV
+
+      - name: Restore vcpkg binaries
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/vcpkg_binary_cache
+          key: vcpkg-linux-${{ env.CRT_VERSION }}-${{ env.SDK_VERSION }}-${{ env.CLANG_HASH }}-${{ hashFiles('vcpkg.json', 'cmake/linux/**', 'cmake/msvc-clang-linux.cmake') }}
+          restore-keys: vcpkg-linux-
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }}
+
+      - name: Save vcpkg binaries
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/vcpkg_binary_cache
+          key: vcpkg-linux-${{ env.CRT_VERSION }}-${{ env.SDK_VERSION }}-${{ env.CLANG_HASH }}-${{ hashFiles('vcpkg.json', 'cmake/linux/**', 'cmake/msvc-clang-linux.cmake') }}
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
