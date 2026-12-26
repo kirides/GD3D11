@@ -2355,6 +2355,7 @@ private:
     // PS_World.hlsl includes FFFog.h but never calls ComputeFog; only the fixed-function 2D/UI emulation does).
     // Evaluated once per frame at the top of OnStartWorldRendering, before any geometry pass reads it.
     bool m_HeightFogActive = false;
+    UINT m_GodRaySrvSlot = UINT_MAX;          // this frame's god rays (arena texture), UINT_MAX without them
     bool EvaluateHeightFogActive() const;     // DrawFog && outdoor && resources/PSOs present
     bool CreateFogConstantBuffers();          // one-time: the per-frame-in-flight composition CB ring
     void CreateSkyHazeLut();                  // one-time: the sky-coupled haze table (D3D12Fog.cpp)

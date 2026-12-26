@@ -432,7 +432,8 @@ float4 PSAlphaRimBindless( VS_OUT i ) : SV_TARGET
     const float a = BlendAlphaOverDark( AlphaRimOpacity( g_CutoutAlpha ) );
     float matched;
     const float4 veil = TransparencyVeil( TransparencyFrameAdd - 1u, i.clip.xy, i.clip.z, matched );
-    const float3 fogged = FinishTransparentColor( TransparencyFrameAdd - 1u, TF_MODE_BLEND, i.clip.xy, i.wpos, rgb, rgb, a );
+    const float3 fogged = FinishTransparentColor( TransparencyFrameAdd - 1u, TF_MODE_BLEND, i.clip.xy, i.wpos, rgb, rgb, a )
+        + TransparencyAddedLight( TransparencyFrameAdd - 1u, i.clip.xy, i.wpos, smp );
     return float4( fogged * ( 1.0 - veil.a ) + veil.rgb, a * matched );
 }
 

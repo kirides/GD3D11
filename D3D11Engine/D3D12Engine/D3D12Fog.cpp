@@ -76,8 +76,10 @@ namespace {
         uint32_t MistDepthIndex;
         uint32_t CloudLayerIndex;
         uint32_t CloudDepthIndex;
+        uint32_t GodRayIndex;
+        uint32_t Pad[3];
     };
-    static_assert( sizeof( TransparencyFrameCB ) == 272, "TransparencyFrameCB must match the HLSL TransparencyFrameData" );
+    static_assert( sizeof( TransparencyFrameCB ) == 288, "TransparencyFrameCB must match the HLSL TransparencyFrameData" );
 
     // The depth buffer is still bound as the DSV from the geometry passes — dropped (color target only)
     // before transitioning it to a shader-resource state. Combined NON_PIXEL|PIXEL because the god-ray mask
@@ -337,6 +339,7 @@ void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot ) {
     const bool clouds = m_LowCloudLayerSrvSlot != UINT_MAX && m_LowCloudDepthSrvSlot != UINT_MAX;
     data.CloudLayerIndex = clouds ? m_LowCloudLayerSrvSlot : UINT_MAX;
     data.CloudDepthIndex = clouds ? m_LowCloudDepthSrvSlot : UINT_MAX;
+    data.GodRayIndex = m_GodRaySrvSlot;
 
     // Particle weather (include/ParticleWeather.hlsl, host side shared with D3D11 in ParticleWeather.h). The rain
     // map is the one the lit passes' wetness reads (same validity test as UploadWetnessConstants); it doubles as the
@@ -451,6 +454,7 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
     // Both halves need the depth buffer (sky detection for the rays, position reconstruction for the fog) and
     // both go through the composition draw, so its PSO/root sig/CB are hard requirements for the whole pass.
     m_TransparencyFogActive = false;
+    m_GodRaySrvSlot = UINT_MAX;
     if ( !m_FrameOpen || !m_CmdList || !m_SceneColor || !m_DepthBuffer || m_DepthSrvSlot == UINT_MAX ) return;
     if ( !m_Pipelines.Fog.CompositePSO || !m_Pipelines.Fog.CompositeRootSig || !m_FogCBMapped[m_FrameIndex] ) return;
 
@@ -599,6 +603,7 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
                 cmdList.TransitionBarrier( zoom->GetResource(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
                 zoom->State = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
                 *godRayZoomSrvSlot = zoom->GetSrvSlot();
+                m_GodRaySrvSlot = zoom->GetSrvSlot();   // the alpha rims, drawn later this frame, add the rays too
                 };
             } );
     }
