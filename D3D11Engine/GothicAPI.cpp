@@ -6100,8 +6100,11 @@ static void CVVH_AddNotDrawnVobToList(
         }
         if ( portalLeaf ) {
             const zTBBox3D& bb = it->LastRenderBBox;
-            if ( !ctx.portalCuller->IsBoxVisibleInLeafSectors( *portalLeaf, bb.Min, bb.Max ) )
+            if ( !ctx.portalCuller->IsBoxVisibleInLeafSectors( *portalLeaf, bb.Min, bb.Max ) ) {
+                // Only hidden in this leaf's rooms: a leaf in another room may still show the vob.
+                visitor->UndoVisit( it );
                 continue;
+            }
         }
         if ( vobFlags.VisualAlphaEnabled ) {
             ctx.queue->PushTransparencyVob( TransparencyVobInfo{ std::sqrtf( XMVectorGetX( vvdSq ) ), it->Vob->GetVobTransparency(), nullptr, it } );
