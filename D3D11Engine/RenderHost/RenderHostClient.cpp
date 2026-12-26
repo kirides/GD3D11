@@ -1216,6 +1216,12 @@ namespace {
             } );
         }
 
+        bool SetMaterialSampler( const D3D12_STATIC_SAMPLER_DESC& desc ) override {
+            Connection::Call<D3D12_STATIC_SAMPLER_DESC> call( *g_C, CallKind::MaterialSampler );
+            *call = desc;
+            return SUCCEEDED( call.Run( true ) );
+        }
+
         HRESULT CreateRootSignature( const D3D12_ROOT_SIGNATURE_DESC1& desc, const char* name, Rhi::RootSignature** out, uint32_t, const uint32_t* ) override {
             Connection::Call<CallRootSignature> call( *g_C, CallKind::CreateRootSignature );
             if ( desc.NumParameters > _countof( call->Parameters ) || desc.NumStaticSamplers > _countof( call->Samplers ) ) return E_INVALIDARG;

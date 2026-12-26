@@ -126,7 +126,7 @@ namespace RenderHostWire {
         CreateRootSignature, CreateGraphicsPipeline, CreateComputePipeline, CreateCommandSignature, CreateAllocator, CreateFence,
         SampleCounts, HdrOutput, CreateTimestampHeap, CreateReservedResource, ResourceTiling, PrebuildInfo, StorageInit, StorageLoad, StorageSubmit, StoragePoll, MemoryReport,
         // Ordered with the stream (sent as Op::Call):
-        CreateCommandList, CreateSwapchain, SwapchainBuffer, SwapchainResize, SwapchainLatency, SwapchainHdr, SwapchainOutputHdr, Drain, CreateFsr,
+        CreateCommandList, CreateSwapchain, SwapchainBuffer, SwapchainResize, SwapchainLatency, SwapchainHdr, SwapchainOutputHdr, Drain, CreateFsr, MaterialSampler,
     };
 
     struct CallResource {

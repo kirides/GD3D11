@@ -999,6 +999,7 @@ namespace {
         case CallKind::SwapchainHdr: hdr.Ok = swapchainOf( hdr.Swapchain )->SetHdr10( hdr.HasMetadata ? &hdr.Metadata : nullptr ); return S_OK;
         case CallKind::SwapchainOutputHdr: hdr.Ok = WindowOutputHdr( hdr ); return S_OK;
         case CallKind::Drain: return S_OK;
+        case CallKind::MaterialSampler: return g_Device->SetMaterialSampler( *static_cast<const D3D12_STATIC_SAMPLER_DESC*>( payload ) ) ? S_OK : E_FAIL;
         case CallKind::CreateFsr: {
             CallFsr& c = *static_cast<CallFsr*>( payload );
             const Rhi::FsrContextDesc desc = { c.Version, c.RenderWidth, c.RenderHeight, c.UpscaleWidth, c.UpscaleHeight };
