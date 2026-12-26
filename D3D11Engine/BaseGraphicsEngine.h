@@ -9,6 +9,8 @@
 #include "GraphicsDeviceCapabilities.h"
 #include "widenarrow.h"
 
+namespace Rhi { enum class DlssState : uint32_t; }
+
 class BaseLineRenderer;
 class BaseShadowedPointLight;
 class zCTexture;
@@ -270,6 +272,9 @@ public:
 
     /** RendererSettings.FrameGeneration works here: the 64-bit render host with AMD's DLL next to it. */
     virtual bool SupportsFrameGeneration() const { return false; }
+
+    /** Whether UPSCALER_DLSS works here, or why not. */
+    virtual Rhi::DlssState GetDlssState() const { return Rhi::DlssState{}; }   // NoRenderHost
 
     /** Draws a screen fade effects */
     virtual XRESULT DrawScreenFade( void* camera ) { return XR_SUCCESS; }

@@ -214,6 +214,7 @@ public:
     const std::string& GetGraphicsDeviceName() override { return m_DeviceCapabilities.DeviceDescription; }
 
     bool SupportsFrameGeneration() const override;
+    Rhi::DlssState GetDlssState() const override;
     bool GetHdrOutputInfo( float& maxNits, float& minNits, float& maxFullFrameNits ) const override {
         if ( !m_HdrOutputActive ) return false;
         maxNits = m_HdrMonitorMaxNits;
@@ -2200,6 +2201,7 @@ private:
     bool m_FsrRanThisFrame = false;     // drives GetTonemapSourceSrvSlot and the sharpen pass's early-out
     bool m_FsrInitFailed = false;       // don't retry m_FsrFailedKind every frame; cleared by ReleaseFsr
     int  m_FsrFailedKind = 0;
+    bool m_DlssFailed = false;          // FSR 3 takes over; retried once another upscaler was chosen or the resolution changed
     bool m_FsrDispatchFailureLogged = false;
     // FSR 1 in AMD's order (SDR output): tonemap + SMAA at render res, then our own EASU and RCAS draws as the head of the
     // display chain (Fsr1.hlsl, no FFX context). m_Fsr1LateCtx = FSR 1 is set up that way and m_Fsr1LateTargets exist

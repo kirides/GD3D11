@@ -39,7 +39,7 @@
       <DisableSpecificWarnings>4005;4244;4267;4530;4577;%(DisableSpecificWarnings)</DisableSpecificWarnings>
       <Optimization>MaxSpeed</Optimization>
       <PreprocessorDefinitions>PUBLIC_RELEASE;BUILD_GOTHIC_2_6_fix;_USE_MATH_DEFINES;_CRT_SECURE_NO_WARNINGS;NDEBUG;NOMINMAX;WINVER=0x0A00;_WIN32_WINNT=0x0A00;_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(EngineDir);$(EngineDir)vendor\D3D12MemoryAllocator\include;$(EngineDir)include;$(HeaderDir);$(HeaderDir)directx;$(HeaderDir)directxtk;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(EngineDir);$(EngineDir)vendor\D3D12MemoryAllocator\include;$(EngineDir)include;$(EngineDir)include\Streamline;$(HeaderDir);$(HeaderDir)directx;$(HeaderDir)directxtk;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <!-- Static CRT: players need no x64 VC++ redistributable. -->
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
@@ -63,6 +63,7 @@
     <ClCompile Include="Support.cpp" />
     <ClCompile Include="Fsr.cpp" />
     <ClCompile Include="FrameGen.cpp" />
+    <ClCompile Include="Dlss.cpp" />
     <ClCompile Include="$(EngineDir)D3D12Engine\D3D12Rhi.cpp" />
     <ClCompile Include="$(EngineDir)D3D12Engine\D3D12Device.cpp" />
     <ClCompile Include="$(EngineDir)D3D12Engine\D3D12Barrier.cpp" />

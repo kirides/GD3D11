@@ -10,6 +10,7 @@
 #include "Toolbox.h"
 #include "AddressSpace.h"
 #include "DriverCache.h"
+#include "RHI/Rhi.h"
 
 #include <shellapi.h>
 #include <bit>
@@ -122,7 +123,7 @@ namespace {
 }
 
 void ImGuiSettings::FixupSettings( GothicRendererSettings& s ) {
-    // AA_FSR and a temporal upscaler (FSR 2/3) only come as a pair; the AA mode wins a conflict.
+    // AA_FSR and a temporal upscaler (FSR 2/3, DLSS) only come as a pair; the AA mode wins a conflict.
     const bool temporalUpscaler = GothicRendererSettings::IsTemporalUpscaler( s.Upscaler );
     if ( s.AntiAliasingMode == GothicRendererSettings::E_AntiAliasingMode::AA_FSR && !temporalUpscaler ) {
         s.Upscaler = GothicRendererSettings::E_Upscaler::UPSCALER_FSR_3;
@@ -147,6 +148,18 @@ void ImGuiSettings::FixupSettings( GothicRendererSettings& s ) {
 }
 
 namespace {
+
+/** One line on why DLSS is not there; null when it is, or without the 64-bit renderer. */
+const char* DlssHint( Rhi::DlssState state ) {
+    switch ( state ) {
+    case Rhi::DlssState::NoRtxCard:    return "DLSS: needs an NVIDIA RTX graphics card.";
+    case Rhi::DlssState::FilesMissing: return "DLSS: NVIDIA's files are missing (point here for how to add them).";
+    case Rhi::DlssState::NotSigned:    return "DLSS: a file has no valid NVIDIA signature and was not loaded (point here).";
+    case Rhi::DlssState::DriverTooOld: return "DLSS: needs a newer NVIDIA driver.";
+    case Rhi::DlssState::Failed:       return "DLSS: did not start, see GD3D11\\RenderHost\\RenderHost.log.";
+    default:                           return nullptr;
+    }
+}
 
 void RenderDisplayTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
     if ( !ImGui::BeginTabItem( "Display" ) ) {
@@ -254,7 +267,20 @@ void RenderDisplayTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
             { "Performance", 50 },
             { "Ultra Performance", 33 },
         };
-        if ( ImComboBox( "##ResolutionScalePercent", fsrLevels, &settings.ResolutionScalePercent ) ) {
+        static constexpr ListItem<int> dlssLevels[] = {
+            { "DLAA (native)", 100 },
+            { "Quality", 67 },
+            { "Balanced", 58 },
+            { "Performance", 50 },
+            { "Ultra Performance", 33 },
+        };
+        const bool dlss = settings.Upscaler == GothicRendererSettings::E_Upscaler::UPSCALER_DLSS;
+        if ( dlss ) {
+            settings.ResolutionScalePercent = std::ranges::min_element( dlssLevels, {}, [&settings]( const ListItem<int>& l ) {
+                return std::abs( l.value - settings.ResolutionScalePercent ); } )->value;
+        }
+        if ( dlss ? ImComboBox( "##ResolutionScalePercent", dlssLevels, &settings.ResolutionScalePercent )
+            : ImComboBox( "##ResolutionScalePercent", fsrLevels, &settings.ResolutionScalePercent ) ) {
             ImGui::EndCombo();
         }
     } else {
@@ -273,13 +299,30 @@ void RenderDisplayTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
             "FidelityFX Super Resolution 2: temporal upscaling and anti-aliasing. Cheaper than FSR 3." },
         { "FSR 3", GothicRendererSettings::E_Upscaler::UPSCALER_FSR_3,
             "FidelityFX Super Resolution 3: temporal upscaling and anti-aliasing, best quality." },
+        { "DLSS", GothicRendererSettings::E_Upscaler::UPSCALER_DLSS,   // last: left out where it can't be used
+            "NVIDIA DLSS: temporal upscaling and anti-aliasing for RTX cards. FSR 3 runs instead when DLSS is not available." },
     };
-    ComboRow( "Upscaler", "##Upscaler", upscalers, &settings.Upscaler, nullptr,
-        [&settings] {
-            if ( GothicRendererSettings::IsTemporalUpscaler( settings.Upscaler ) ) {
-                settings.AntiAliasingMode = GothicRendererSettings::E_AntiAliasingMode::AA_FSR;
-            }
-        } );
+    static constexpr ListItem<GothicRendererSettings::E_Upscaler> withoutDlss[] = { upscalers[0], upscalers[1], upscalers[2], upscalers[3] };
+    const auto upscalerRow = [&settings]( const auto& items ) {
+        ComboRow( "Upscaler", "##Upscaler", items, &settings.Upscaler, nullptr,
+            [&settings] {
+                if ( GothicRendererSettings::IsTemporalUpscaler( settings.Upscaler ) ) {
+                    settings.AntiAliasingMode = GothicRendererSettings::E_AntiAliasingMode::AA_FSR;
+                }
+            } );
+    };
+    const Rhi::DlssState dlssState = Engine::GraphicsEngine ? Engine::GraphicsEngine->GetDlssState() : Rhi::DlssState::NoRenderHost;
+    if ( dlssState == Rhi::DlssState::Ready || settings.Upscaler == GothicRendererSettings::E_Upscaler::UPSCALER_DLSS ) upscalerRow( upscalers );
+    else upscalerRow( withoutDlss );
+    if ( const char* hint = DlssHint( dlssState ) ) {
+        ImGui::TextDisabled( "%s", hint );
+        if ( dlssState == Rhi::DlssState::FilesMissing || dlssState == Rhi::DlssState::NotSigned ) {
+            ImGui::SetItemTooltip( "Download the latest streamline-sdk zip (not aarch64 or arm64ec) from\n"
+                "github.com/NVIDIA-RTX/Streamline/releases and copy these four files from its bin\\x64 folder\n"
+                "(not from bin\\x64\\development) to System\\GD3D11\\RenderHost\\DLSS, then restart the game:\n"
+                "sl.interposer.dll, sl.common.dll, sl.dlss.dll, nvngx_dlss.dll" );
+        }
+    }
 
     if ( Engine::GraphicsEngine && Engine::GraphicsEngine->SupportsFrameGeneration() ) {
         CheckRow( "Frame Generation", &settings.FrameGeneration,
@@ -294,13 +337,14 @@ void RenderDisplayTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
         { "Simple", GothicRendererSettings::E_SharpeningMode::SHARPEN_SIMPLE },
         { "CAS", GothicRendererSettings::E_SharpeningMode::SHARPEN_CAS },
     };
-    if (!settings.Upscaler)
+    const bool upscalerSharpens = settings.Upscaler && settings.Upscaler != GothicRendererSettings::E_Upscaler::UPSCALER_DLSS;
+    if ( !upscalerSharpens )
     {
         ComboRow( "Sharpener", "##Sharpener", sharpeners, &settings.SharpeningMode, nullptr,
             [] {} );
     }
     
-    if (settings.SharpeningMode || settings.Upscaler) {
+    if ( settings.SharpeningMode || upscalerSharpens ) {
         SliderFloatRow( "Sharpening factor", "##SharpenFactor", &settings.SharpenFactor, 0.0f, 1.0f, "%.2f" );
     }
 
@@ -310,8 +354,8 @@ void RenderDisplayTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
         { "Disabled", GothicRendererSettings::E_AntiAliasingMode::AA_NONE },
         { "SMAA", GothicRendererSettings::E_AntiAliasingMode::AA_SMAA },
         { "TAA", GothicRendererSettings::E_AntiAliasingMode::AA_TAA, "Temporal Anti-Aliasing" },
-        { "FSR", GothicRendererSettings::E_AntiAliasingMode::AA_FSR,
-            "FidelityFX Super Resolution 2 or 3, chosen under Upscaler" },
+        { "FSR / DLSS", GothicRendererSettings::E_AntiAliasingMode::AA_FSR,
+            "The temporal upscaler chosen under Upscaler does the anti-aliasing" },
     };
     ComboRow( "Anti-Aliasing", "##AntiAliasing", antiAliasing, &settings.AntiAliasingMode, nullptr,
         [&settings] {

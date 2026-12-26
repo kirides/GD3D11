@@ -13,6 +13,7 @@
 #include <cfloat>
 #include <filesystem>
 #include "../D3D11Engine/RHI/GpuDebug.h"
+#include "Dlss.h"
 #include "FrameGen.h"
 #include "Fsr.h"
 
@@ -130,7 +131,7 @@ namespace {
                 Logging::Err( "Render host: AMD's frame generation swapchain failed ({}).", static_cast<int>( err ) );
                 return E_FAIL;
             }
-            m_Inner = D3D12Rhi::WrapSwapchain( m_Native.Get() );
+            m_Inner = D3D12Rhi::WrapSwapchain( HostDlss::HookPresent( m_Native.Get() ).Get() );
             return S_OK;
         }
 

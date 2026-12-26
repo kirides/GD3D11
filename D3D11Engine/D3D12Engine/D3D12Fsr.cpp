@@ -271,6 +271,7 @@ namespace {
         case Upscaler::UPSCALER_FSR_1: return "FSR 1";
         case Upscaler::UPSCALER_FSR_2: return "FSR 2";
         case Upscaler::UPSCALER_FSR_3: return "FSR 3";
+        case Upscaler::UPSCALER_DLSS:  return "DLSS";
         default:                       return "none";
         }
     }
@@ -292,12 +293,19 @@ namespace {
 } // namespace
 
 
+Rhi::DlssState D3D12GraphicsEngine::GetDlssState() const {
+    if ( !m_Rhi ) return Rhi::DlssState::NoRenderHost;
+    const Rhi::DlssState state = m_Rhi->GetCaps().Dlss;
+    return m_DlssFailed && state == Rhi::DlssState::Ready ? Rhi::DlssState::Failed : state;
+}
+
 /** The upscaler the settings ask for, or UPSCALER_DEFAULT for none. Same gates as D3D11Upscaling. */
 int D3D12GraphicsEngine::WantedFsrKind() const {
     const auto& s = Engine::GAPI->GetRendererState().RendererSettings;
     if ( s.ResolutionScalePercent > 100 ) return Upscaler::UPSCALER_DEFAULT;   // no supersampling path
     if ( GothicRendererSettings::IsTemporalUpscaler( s.Upscaler ) ) {
-        return s.AntiAliasingMode == GothicRendererSettings::AA_FSR ? s.Upscaler : Upscaler::UPSCALER_DEFAULT;
+        if ( s.AntiAliasingMode != GothicRendererSettings::AA_FSR ) return Upscaler::UPSCALER_DEFAULT;
+        return s.Upscaler == Upscaler::UPSCALER_DLSS && GetDlssState() != Rhi::DlssState::Ready ? Upscaler::UPSCALER_FSR_3 : s.Upscaler;
     }
     if ( s.Upscaler == Upscaler::UPSCALER_FSR_1 && s.ResolutionScalePercent < 100 ) return Upscaler::UPSCALER_FSR_1;
     return Upscaler::UPSCALER_DEFAULT;
@@ -326,6 +334,7 @@ bool D3D12GraphicsEngine::IsTemporalFsrEnabled() const {
 
 /** From OnBeginFrame: a context of another kind than the settings want is destroyed with the GPU idle. */
 void D3D12GraphicsEngine::ApplyPendingUpscalerChange() {
+    if ( Engine::GAPI->GetRendererState().RendererSettings.Upscaler != Upscaler::UPSCALER_DLSS ) m_DlssFailed = false;
     const int wanted = WantedFsrKind();
     if ( m_FsrInitFailed && m_FsrFailedKind != wanted ) m_FsrInitFailed = false;   // retry once switched back
     if ( ( !HasFsrContext() && !m_Fsr1LateCtx ) || m_FsrContextKind == wanted ) return;
@@ -358,6 +367,10 @@ void D3D12GraphicsEngine::EnsureFsrReady() {
     }
     const bool ready = kind == Upscaler::UPSCALER_FSR_1 && !m_Rhi->GetCaps().NativeAccess ? CreateFsr1Hdr()
         : ( m_FsrOutputReady || CreateFsrOutput( m_BackbufferResolution ) ) && CreateFsrContext( kind, m_Resolution, m_BackbufferResolution );
+    if ( !ready && kind == Upscaler::UPSCALER_DLSS ) {
+        m_DlssFailed = true;
+        return;
+    }
     if ( !ready ) {
         m_FsrInitFailed = true;
         m_FsrFailedKind = kind;
@@ -467,7 +480,7 @@ bool D3D12GraphicsEngine::CreateFsrContext( int kind, INT2 renderSize, INT2 upsc
         const Rhi::FsrContextDesc desc = { static_cast<UINT>( kind ), static_cast<UINT>( renderSize.x ), static_cast<UINT>( renderSize.y ),
             static_cast<UINT>( upscaleSize.x ), static_cast<UINT>( upscaleSize.y ) };
         if ( FAILED( m_Rhi->CreateFsrContext( desc, m_RhiFsr.ReleaseAndGetAddressOf() ) ) ) {
-            Logging::Wrn( "Creating the {} context in the render host failed; FSR unavailable.", UpscalerName( kind ) );
+            Logging::Wrn( "Creating the {} context in the render host failed.", UpscalerName( kind ) );
             return false;
         }
         m_FsrContextKind = kind;
@@ -645,6 +658,7 @@ void D3D12GraphicsEngine::ReleaseFsr() {
     m_FsrRanThisFrame = false;
     m_FsrReset = true;
     m_FsrInitFailed = false;
+    m_DlssFailed = false;
 }
 
 
@@ -808,6 +822,11 @@ void D3D12GraphicsEngine::RenderFsrUpscale() {
     if ( temporal ) m_VelocityInPixelState = true;
     m_FsrOutputInUavState = false;
 
+    if ( err != FFX_OK && kind == Upscaler::UPSCALER_DLSS ) {
+        Logging::Wrn( "DLSS failed (Streamline result {}); FSR 3 takes over.", err );
+        m_DlssFailed = true;
+        return;
+    }
     if ( err != FFX_OK ) {
         // The frame falls back to the tonemap's bilinear upscale (and the sharpen pass takes over again).
         if ( !m_FsrDispatchFailureLogged ) {

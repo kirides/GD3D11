@@ -2423,7 +2423,9 @@ INT2 D3D12GraphicsEngine::ComputeRenderResolution( INT2 backbufferSize ) {
     if ( settings.ResolutionScalePercent == 100 ) return backbufferSize;
 
     settings.ResolutionScalePercent = std::clamp( settings.ResolutionScalePercent, 25, 200 );
-    const float scale = static_cast<float>( settings.ResolutionScalePercent ) / 100.0f;
+    // DLSS Ultra Performance takes exactly a third.
+    const float scale = settings.ResolutionScalePercent == 33 && settings.Upscaler == GothicRendererSettings::UPSCALER_DLSS
+        ? 1.0f / 3.0f : static_cast<float>( settings.ResolutionScalePercent ) / 100.0f;
     return INT2{
         std::max( 1, static_cast<int>( static_cast<float>( backbufferSize.x ) * scale ) ),
         std::max( 1, static_cast<int>( static_cast<float>( backbufferSize.y ) * scale ) )
@@ -4323,7 +4325,8 @@ bool D3D12GraphicsEngine::ResizeSwapChain( INT2 size ) {
 void D3D12GraphicsEngine::ApplyPendingResolutionScale() {
     if ( !m_SwapChainReady ) return;
     const int requested = Engine::GAPI->GetRendererState().RendererSettings.ResolutionScalePercent;
-    if ( requested == m_AppliedResolutionScalePercent ) {
+    const INT2 wantedSize = ComputeRenderResolution( m_BackbufferResolution );   // DLSS rounds one level differently
+    if ( requested == m_AppliedResolutionScalePercent && wantedSize.x == m_Resolution.x && wantedSize.y == m_Resolution.y ) {
         m_PendingResolutionScalePercent = 0;   // slider came back to where we already are
         m_ResolutionScaleStableFrames = 0;
         return;

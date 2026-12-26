@@ -67,7 +67,10 @@ namespace Rhi {
     class QueryHeap : public Object {};
     /** An FFX upscaler that lives with the device (Device::CreateFsrContext, the 64-bit render host). */
     class FsrContext : public Object {};
-    struct FsrContextDesc { UINT Version = 0; UINT RenderWidth = 0, RenderHeight = 0, UpscaleWidth = 0, UpscaleHeight = 0; };   // Version 2 or 3
+    constexpr UINT kDlssVersion = 4;
+    struct FsrContextDesc { UINT Version = 0; UINT RenderWidth = 0, RenderHeight = 0, UpscaleWidth = 0, UpscaleHeight = 0; };   // Version 2, 3 or kDlssVersion
+    /** Why DLSS is there or not. NVIDIA's files come from the player, so the settings window explains it. */
+    enum class DlssState : uint32_t { NoRenderHost, Ready, NoRtxCard, FilesMissing, NotSigned, DriverTooOld, Failed };
     /** Inputs in NON_PIXEL_SHADER_RESOURCE, Output in PIXEL_SHADER_RESOURCE before and after. Unused ones stay null. */
     struct FsrDispatch {
         Resource *Color = nullptr, *Depth = nullptr, *Velocity = nullptr, *Reactive = nullptr, *Output = nullptr;
@@ -362,6 +365,7 @@ namespace Rhi {
         bool TearingSupported = false;
         /** Render host: AMD's frame generation DLL is there (SwapchainDesc::FrameGeneration). */
         bool FrameGeneration = false;
+        DlssState Dlss = DlssState::NoRenderHost;
         /** Inline ray queries from compute (DXR tier 1.1). */
         bool RayQuery = false;
         /** Vertex and pixel shaders may write UAVs (always on D3D12; Vulkan needs the stores-and-atomics features). */

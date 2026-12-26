@@ -1482,6 +1482,7 @@ void ImGuiShim::RenderSettingsWindow()
                 { "FSR 1", GothicRendererSettings::E_Upscaler::UPSCALER_FSR_1, "Spatial, very cheap" },
                 { "FSR 2", GothicRendererSettings::E_Upscaler::UPSCALER_FSR_2, "Temporal, cheaper than FSR 3" },
                 { "FSR 3", GothicRendererSettings::E_Upscaler::UPSCALER_FSR_3, "Temporal, best quality" },
+                { "DLSS", GothicRendererSettings::E_Upscaler::UPSCALER_DLSS, "64-bit renderer, RTX card and NVIDIA's files; FSR 3 otherwise" },
             };
             if ( ImComboBox( "##Upscaler", upscalers, &settings.Upscaler, [&settings] {
                 if ( GothicRendererSettings::IsTemporalUpscaler( settings.Upscaler ) ) {

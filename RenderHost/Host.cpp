@@ -7,6 +7,7 @@
 #include "../D3D11Engine/RHI/ShaderNames.h"
 #include "../D3D11Engine/RenderHost/RenderHostProtocol.h"
 #include "../D3D11Engine/RenderHost/RenderHostBuildId.h"
+#include "Dlss.h"
 #include "FrameGen.h"
 #include "Fsr.h"
 #include <dcomp.h>
@@ -568,7 +569,9 @@ namespace {
                 d.FrameTimeDelta = c.FrameTimeDelta;
                 d.CameraFar = c.CameraFar;
                 d.FovY = c.FovY;
-                S->FsrResult.store( HostFsr::Dispatch( list, g_Objects.Get<Rhi::FsrContext>( h.A ), d ), std::memory_order_relaxed );
+                Rhi::FsrContext* context = g_Objects.Get<Rhi::FsrContext>( h.A );
+                const int32_t result = HostDlss::Owns( context ) ? HostDlss::Dispatch( list, d ) : HostFsr::Dispatch( list, context, d );
+                if ( result ) S->FsrResult.store( result, std::memory_order_relaxed );
                 break;
             }
             case Cmd::FrameGen: {
@@ -759,7 +762,7 @@ namespace {
             if ( SUCCEEDED( hr ) && !swapchain ) hr = swapchain1.As( &swapchain3 );
             if ( SUCCEEDED( hr ) ) {
                 c.Surface = ToGame( surface );
-                if ( !swapchain ) swapchain = D3D12Rhi::WrapSwapchain( swapchain3.Get() ).Detach();
+                if ( !swapchain ) swapchain = D3D12Rhi::WrapSwapchain( HostDlss::HookPresent( swapchain3.Get() ).Get() ).Detach();
             }
             if ( surface ) CloseHandle( surface );
             if ( FAILED( hr ) ) { Logging::Err( "Render host: the composition swapchain failed (0x{:08X}).", static_cast<uint32_t>( hr ) ); return hr; }
@@ -974,7 +977,7 @@ namespace {
             CallFsr& c = *static_cast<CallFsr*>( payload );
             const Rhi::FsrContextDesc desc = { c.Version, c.RenderWidth, c.RenderHeight, c.UpscaleWidth, c.UpscaleHeight };
             Rhi::FsrContext* context = nullptr;
-            const HRESULT hr = HostFsr::Create( g_Device.Get(), desc, &context );
+            const HRESULT hr = desc.Version == Rhi::kDlssVersion ? HostDlss::Create( desc, &context ) : HostFsr::Create( g_Device.Get(), desc, &context );
             S->FsrResult.store( 0 );
             return Keep( hr, c.Id, context );
         }
@@ -1217,6 +1220,7 @@ int main( int argc, char** argv ) {
     // -RENDERHOSTSHARED: the GPU reads the shared memory itself, for comparison.
     caps.MirroredReads = !GpuDebug::CommandLineHas( "-RENDERHOSTSHARED" );
     caps.FrameGeneration = HostFrameGen::Available() && !GpuDebug::CommandLineHas( "-RENDERHOSTHWND" );
+    caps.Dlss = HostDlss::Load( g_Device.Get() );
     g_VideoCopies = GpuDebug::CommandLineHas( "-RENDERHOSTVRAM" );
     g_VerifyMirrors = GpuDebug::CommandLineHas( "-RENDERHOSTVERIFY" );
     if ( FAILED( g_Device->CreateFence( 0, g_CopyFence.GetAddressOf() ) ) ) Fail( "no fence" );

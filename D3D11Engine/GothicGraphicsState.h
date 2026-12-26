@@ -694,6 +694,7 @@ struct GothicRendererSettings {
         UPSCALER_FSR_1 = 1,
         UPSCALER_FSR_2 = 2,
         UPSCALER_FSR_3 = 3,
+        UPSCALER_DLSS = 4,   // 64-bit render host with NVIDIA's files (BaseGraphicsEngine::GetDlssState); FSR 3 everywhere else
         _UPSCALER_NUM_MODES
     };
 
@@ -1978,9 +1979,9 @@ struct GothicRendererSettings {
             && ( !taaNeedsAlpha || AntiAliasingMode != E_AntiAliasingMode::AA_TAA );
     }
 
-    // FSR 2/3 are temporal: they replace the TAA resolve and need AA_FSR. FSR 1 is spatial.
+    // FSR 2/3 and DLSS are temporal: they replace the TAA resolve and need AA_FSR. FSR 1 is spatial.
     static bool IsTemporalUpscaler( E_Upscaler upscaler ) {
-        return upscaler == E_Upscaler::UPSCALER_FSR_2 || upscaler == E_Upscaler::UPSCALER_FSR_3;
+        return upscaler == E_Upscaler::UPSCALER_FSR_2 || upscaler == E_Upscaler::UPSCALER_FSR_3 || upscaler == E_Upscaler::UPSCALER_DLSS;
     }
 
     bool GetIsTAAEnabled() const {
