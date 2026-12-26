@@ -420,6 +420,13 @@ struct D3D12RainTextureJob {
     UINT Slot = UINT_MAX;
 };
 
+bool D3D12GraphicsEngine::RainTexturesLoading() const {
+    const auto running = []( const std::shared_ptr<D3D12RainTextureJob>& job ) {
+        return job && job->State.load( std::memory_order_acquire ) == D3D12RainTextureJob::Running;
+    };
+    return running( m_RainTextureJob ) || running( m_SnowTextureJob );
+}
+
 void D3D12GraphicsEngine::PollRainTextures( bool snow ) {
     ComPtr<Rhi::Resource>& tex = snow ? m_SnowTextureArray : m_RainTextureArray;
     UINT& slot = snow ? m_SnowTextureArraySrvSlot : m_RainTextureArraySrvSlot;

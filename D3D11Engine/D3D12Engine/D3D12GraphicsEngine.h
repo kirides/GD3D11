@@ -2659,6 +2659,7 @@ private:
     // game thread for seconds); until its slot is published that weather draws nothing.
     std::shared_ptr<struct D3D12RainTextureJob> m_RainTextureJob, m_SnowTextureJob;
     void PollRainTextures( bool snow );
+    bool RainTexturesLoading() const;
     bool LoadRainTextureArray( const char* prefix, int count, Microsoft::WRL::ComPtr<Rhi::Resource>& outTex,
         UINT& outSrvSlot );
 

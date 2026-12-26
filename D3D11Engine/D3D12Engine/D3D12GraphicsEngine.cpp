@@ -4446,6 +4446,8 @@ void D3D12GraphicsEngine::ApplyPendingShaderReload() {
         return;
     }
     if ( m_PendingShaderReload == ShaderCategory::None || m_MsaaBuildSamples ) return;   // the MSAA build holds the sources
+    // The first rain asks for both: reading the shader sources would wait for that worker's hundreds of files on VDFS
+    if ( RainTexturesLoading() ) return;
 
     // Clear now: the pipeline set built below covers everything requested up to this point; a request that
     // arrives while it is being built starts the next reload once this one has swapped in.
