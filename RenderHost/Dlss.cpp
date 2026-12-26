@@ -1,9 +1,10 @@
-// DLSS upscaling through NVIDIA Streamline, loaded from files the player adds. Only Streamline's MIT-licensed headers are used.
+// DLSS upscaling and Reflex through NVIDIA Streamline, loaded from files the player adds. Only Streamline's MIT-licensed headers are used.
 #include "../D3D11Engine/pch.h"
 #include "../D3D11Engine/D3D12Engine/D3D12Rhi.h"
 #include "../D3D11Engine/RHI/GpuDebug.h"
 #include <Streamline/sl.h>
 #include <Streamline/sl_dlss.h>
+#include <Streamline/sl_reflex.h>
 #include <filesystem>
 #include <softpub.h>
 #include <wintrust.h>
@@ -15,7 +16,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
     constexpr const wchar_t* kFiles[] = { L"sl.interposer.dll", L"sl.common.dll", L"sl.dlss.dll", L"nvngx_dlss.dll" };
-    constexpr sl::Feature kFeatures[] = { sl::kFeatureDLSS };
+    constexpr const wchar_t* kReflexFiles[] = { L"sl.reflex.dll", L"sl.pcl.dll" };   // optional
     const sl::ViewportHandle kViewport( 0u );
 
     struct {
@@ -31,8 +32,26 @@ namespace {
         PFun_slUpgradeInterface* UpgradeInterface;
         PFun_slDLSSSetOptions* SetOptions;
         PFun_slDLSSGetOptimalSettings* GetOptimalSettings;
+        PFun_slReflexGetState* ReflexGetState;
+        PFun_slReflexSetOptions* ReflexSetOptions;
+        PFun_slReflexSleep* ReflexSleep;
+        PFun_slPCLSetMarker* SetMarker;
     } g_Sl = {};
-    bool g_Ready = false;
+    bool g_Ready = false, g_Reflex = false;
+
+    /** Streamline's token of a frame. Asked for once per frame: Streamline keeps only the last six. */
+    const sl::FrameToken* Token( uint32_t frame ) {
+        struct Entry { uint32_t Frame; sl::FrameToken* Token; };
+        static std::mutex s_lock;
+        static Entry s_tokens[sl::MAX_FRAMES_IN_FLIGHT] = {};
+        std::lock_guard lock( s_lock );
+        Entry& t = s_tokens[frame % std::size( s_tokens )];
+        if ( t.Frame != frame || !t.Token ) {
+            t = { frame, nullptr };
+            if ( g_Sl.GetNewFrameToken( t.Token, &frame ) != sl::Result::eOk ) t.Token = nullptr;
+        }
+        return t.Token;
+    }
 
     std::string Narrow( const wchar_t* text ) { return std::filesystem::path( text ).string(); }
 
@@ -114,6 +133,30 @@ namespace {
         inline static DlssContext* s_Current = nullptr;   // the game drops the old upscaler before it makes another
     };
 
+    template<class T> bool GetFrom( sl::Feature feature, const char* name, T*& out ) {
+        void* function = nullptr;
+        if ( g_Sl.GetFeatureFunction( feature, name, function ) != sl::Result::eOk ) function = nullptr;
+        out = reinterpret_cast<T*>( function );
+        return out != nullptr;
+    }
+
+    sl::ReflexState g_ReflexState;   // large; the start, then the input thread
+
+    void LoadReflex( const sl::AdapterInfo& adapter ) {
+        const sl::Result r = g_Sl.IsFeatureSupported( sl::kFeatureReflex, adapter );
+        if ( r != sl::Result::eOk ) { Logging::Wrn( "Render host: no Reflex: the check of the graphics card failed (Streamline result {}).", static_cast<int>( r ) ); return; }
+        if ( !GetFrom( sl::kFeatureReflex, "slReflexGetState", g_Sl.ReflexGetState ) || !GetFrom( sl::kFeatureReflex, "slReflexSetOptions", g_Sl.ReflexSetOptions )
+            || !GetFrom( sl::kFeatureReflex, "slReflexSleep", g_Sl.ReflexSleep ) || !GetFrom( sl::kFeaturePCL, "slPCLSetMarker", g_Sl.SetMarker ) ) {
+            Logging::Wrn( "Render host: no Reflex: sl.reflex.dll or sl.pcl.dll did not load." );
+            return;
+        }
+        const sl::Result options = g_Sl.ReflexSetOptions( sl::ReflexOptions{} );   // wanted once even if it stays off
+        const sl::Result state = g_Sl.ReflexGetState( g_ReflexState );
+        g_Reflex = options == sl::Result::eOk && state == sl::Result::eOk && g_ReflexState.lowLatencyAvailable;
+        Logging::Inf( "Render host: Reflex {} (options {}, state {}, low latency {}).", g_Reflex ? "is available" : "is not available", static_cast<int>( options ),
+            static_cast<int>( state ), g_ReflexState.lowLatencyAvailable );
+    }
+
     Rhi::DlssState LoadFrom( const std::filesystem::path& dir, Rhi::Device* device ) {
         std::string missing;
         std::error_code ec;
@@ -123,12 +166,17 @@ namespace {
             Logging::Inf( "Render host: no DLSS: {} not found in {}.", missing, dir.string() );
             return Rhi::DlssState::FilesMissing;
         }
-        // Kept open without write sharing, so a checked file cannot be exchanged before it is loaded.
-        for ( const wchar_t* name : kFiles ) {
-            const std::wstring path = ( dir / name ).wstring();
+        const auto there = [&]( const wchar_t* name ) { return std::filesystem::exists( dir / name, ec ); };
+        const bool wantReflex = std::ranges::all_of( kReflexFiles, there );
+        if ( !wantReflex ) Logging::Inf( "Render host: no Reflex: it needs sl.reflex.dll and sl.pcl.dll next to the DLSS files." );
+        // Every DLL in the folder, since Streamline looks for plugins there itself. Kept open without write sharing, so a
+        // checked file cannot be exchanged before it is loaded.
+        for ( const auto& entry : std::filesystem::directory_iterator( dir, ec ) ) {
+            if ( _wcsicmp( entry.path().extension().c_str(), L".dll" ) != 0 ) continue;
+            const std::wstring path = entry.path().wstring(), name = entry.path().filename().wstring();
             const HANDLE file = CreateFileW( path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr );
             if ( file == INVALID_HANDLE_VALUE || !SignedByNvidia( path, file ) ) {
-                Logging::Err( "Render host: no DLSS: {} has no valid NVIDIA signature and was not loaded.", Narrow( name ) );
+                Logging::Err( "Render host: no DLSS: {} has no valid NVIDIA signature and was not loaded.", Narrow( name.c_str() ) );
                 if ( file != INVALID_HANDLE_VALUE ) CloseHandle( file );
                 return Rhi::DlssState::NotSigned;
             }
@@ -150,8 +198,9 @@ namespace {
         pref.logMessageCallback = &Message;
         // Asks for no updates. The DLSS override in the player's own driver settings can still bring newer NVIDIA files.
         pref.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseManualHooking;
-        pref.featuresToLoad = kFeatures;
-        pref.numFeaturesToLoad = static_cast<uint32_t>( std::size( kFeatures ) );
+        const sl::Feature features[] = { sl::kFeatureDLSS, sl::kFeatureReflex };
+        pref.featuresToLoad = features;
+        pref.numFeaturesToLoad = wantReflex ? 2 : 1;
         pref.engineVersion = "1.0";
         pref.projectId = "6f0c1c5e-0a4b-4c0e-9a57-3b2f7d1e8c46";
         pref.renderAPI = sl::RenderAPI::eD3D12;
@@ -172,14 +221,11 @@ namespace {
         if ( r != sl::Result::eOk ) return failed( "the check of the graphics card", r );
         r = g_Sl.SetD3DDevice( D3D12Rhi::NativeDevice( device ) );
         if ( r != sl::Result::eOk ) return failed( "slSetD3DDevice", r );
-        void *setOptions = nullptr, *optimal = nullptr;
-        r = g_Sl.GetFeatureFunction( sl::kFeatureDLSS, "slDLSSSetOptions", setOptions );
-        if ( r == sl::Result::eOk ) r = g_Sl.GetFeatureFunction( sl::kFeatureDLSS, "slDLSSGetOptimalSettings", optimal );
-        if ( r != sl::Result::eOk || !setOptions || !optimal ) return failed( "loading sl.dlss.dll", r );
-        g_Sl.SetOptions = reinterpret_cast<PFun_slDLSSSetOptions*>( setOptions );
-        g_Sl.GetOptimalSettings = reinterpret_cast<PFun_slDLSSGetOptimalSettings*>( optimal );
+        if ( !GetFrom( sl::kFeatureDLSS, "slDLSSSetOptions", g_Sl.SetOptions ) || !GetFrom( sl::kFeatureDLSS, "slDLSSGetOptimalSettings", g_Sl.GetOptimalSettings ) )
+            return failed( "loading sl.dlss.dll", sl::Result::eErrorMissingOrInvalidAPI );
         g_Ready = true;
         Logging::Inf( "Render host: DLSS is available." );
+        if ( wantReflex ) LoadReflex( adapter );
         return Rhi::DlssState::Ready;
     }
 }
@@ -226,10 +272,9 @@ namespace HostDlss {
 
     bool Owns( const Rhi::FsrContext* context ) { return context && context == DlssContext::s_Current; }
 
-    int32_t Dispatch( Rhi::CommandList* list, const Rhi::FsrDispatch& d ) {
-        sl::FrameToken* frame = nullptr;
-        sl::Result r = g_Sl.GetNewFrameToken( frame, nullptr );
-        if ( r != sl::Result::eOk ) return static_cast<int32_t>( r );
+    int32_t Dispatch( Rhi::CommandList* list, const Rhi::FsrDispatch& d, uint32_t frame ) {
+        const sl::FrameToken* token = Token( frame );
+        if ( !token ) return static_cast<int32_t>( sl::Result::eErrorInvalidState );
 
         // DLSS reads the motion vectors, jitter, reset and depth direction; the camera is only there because Streamline wants it filled in.
         const float aspect = static_cast<float>( d.UpscaleWidth ) / static_cast<float>( d.UpscaleHeight );
@@ -255,8 +300,8 @@ namespace HostDlss {
         c.cameraMotionIncluded = sl::Boolean::eTrue;
         c.motionVectors3D = sl::Boolean::eFalse;
         c.reset = d.Reset ? sl::Boolean::eTrue : sl::Boolean::eFalse;
-        r = g_Sl.SetConstants( c, *frame, kViewport );
-        if ( r != sl::Result::eOk ) return static_cast<int32_t>( r );
+        sl::Result r = g_Sl.SetConstants( c, *token, kViewport );
+        if ( r != sl::Result::eOk && r != sl::Result::eErrorDuplicatedConstants ) return static_cast<int32_t>( r );   // a second picture before the Present
 
         // The states Streamline asks for itself, so it adds no legacy barriers: the inputs are tracked with enhanced ones.
         constexpr uint32_t kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -274,9 +319,62 @@ namespace HostDlss {
         b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         b.Transition = { D3D12Rhi::Native( d.Output ), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
         native->ResourceBarrier( 1, &b );
-        r = g_Sl.EvaluateFeature( sl::kFeatureDLSS, *frame, inputs, d.Reactive ? 6 : 5, native );
+        r = g_Sl.EvaluateFeature( sl::kFeatureDLSS, *token, inputs, d.Reactive ? 6 : 5, native );
         std::swap( b.Transition.StateBefore, b.Transition.StateAfter );
         native->ResourceBarrier( 1, &b );
         return r == sl::Result::eWarnOutOfVRAM ? 0 : static_cast<int32_t>( r );
     }
+}
+
+namespace HostReflex {
+    static void Mark( uint32_t frame, std::initializer_list<sl::PCLMarker> markers ) {
+        const sl::FrameToken* token = g_Reflex ? Token( frame ) : nullptr;
+        if ( !token ) return;
+        for ( const sl::PCLMarker m : markers ) g_Sl.SetMarker( m, *token );
+    }
+
+    /** The driver's own measurement of the last frames, every ten seconds. */
+    static void LogLatency( const char* mode ) {
+        static ULONGLONG s_next = GetTickCount64() + 10000;
+        if ( GetTickCount64() < s_next ) return;
+        s_next = GetTickCount64() + 10000;
+        if ( g_Sl.ReflexGetState( g_ReflexState ) != sl::Result::eOk || !g_ReflexState.latencyReportAvailable ) return;
+        uint64_t sum = 0, frames = 0;
+        for ( const sl::ReflexReport& f : g_ReflexState.frameReport )
+            if ( f.simStartTime && f.gpuRenderEndTime > f.simStartTime ) { sum += f.gpuRenderEndTime - f.simStartTime; ++frames; }
+        if ( frames ) Logging::Inf( "Render host: Reflex {}: {:.1f} ms from reading the input to the finished picture (the driver's report on {} frames).", mode, sum / 1000.0 / frames, frames );
+    }
+
+    bool Available() { return g_Reflex; }
+
+    void BeforeInput( uint32_t mode, uint32_t frame ) {
+        const sl::FrameToken* token = Token( frame );
+        if ( !token ) return;
+        constexpr sl::ReflexMode kModes[] = { sl::ReflexMode::eOff, sl::ReflexMode::eLowLatency, sl::ReflexMode::eLowLatencyWithBoost };
+        constexpr const char* kNames[] = { "off", "on", "on + boost" };
+        static uint32_t s_mode = 0;
+        mode = std::min<uint32_t>( mode, 2 );
+        if ( mode != s_mode ) {
+            s_mode = mode;
+            sl::ReflexOptions options;
+            options.mode = kModes[mode];
+            const sl::Result r = g_Sl.ReflexSetOptions( options );
+            Logging::Inf( "Render host: Reflex {} (Streamline result {}).", kNames[mode], static_cast<int>( r ) );
+        }
+        const sl::Result r = g_Sl.ReflexSleep( *token );
+        static bool s_logged = false;
+        if ( r != sl::Result::eOk && !std::exchange( s_logged, true ) ) Logging::Wrn( "Render host: slReflexSleep failed ({}).", static_cast<int>( r ) );
+        Mark( frame, { sl::PCLMarker::eSimulationStart } );
+        LogLatency( kNames[mode] );
+    }
+
+    static uint32_t s_started = 0;   // the frame whose drawing was marked
+    void RenderStart( uint32_t frame ) {
+        if ( std::exchange( s_started, frame ) != frame ) Mark( frame, { sl::PCLMarker::eSimulationEnd, sl::PCLMarker::eRenderSubmitStart } );
+    }
+    void BeforePresent( uint32_t frame ) {
+        RenderStart( frame );
+        Mark( frame, { sl::PCLMarker::eRenderSubmitEnd, sl::PCLMarker::ePresentStart } );
+    }
+    void AfterPresent( uint32_t frame ) { Mark( frame, { sl::PCLMarker::ePresentEnd } ); }
 }

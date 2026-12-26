@@ -217,6 +217,7 @@ public:
     Rhi::DlssState GetDlssState() const override;
     void OnBeforeInput() override;
     bool SupportsAntiLag2() const override;
+    bool SupportsReflex() const override;
     bool GetHdrOutputInfo( float& maxNits, float& minNits, float& maxFullFrameNits ) const override {
         if ( !m_HdrOutputActive ) return false;
         maxNits = m_HdrMonitorMaxNits;

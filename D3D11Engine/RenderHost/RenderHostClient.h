@@ -39,8 +39,11 @@ namespace RenderHostClient {
         Wait m_Kind;
         int64_t m_Start;
     };
-    /** Right before the game reads its input; with `antiLag` it first waits for AMD's driver, never longer than 100 ms. */
-    void BeforeInput( bool antiLag );
+    /** Right before the game reads its input. First waits for AMD's or NVIDIA's driver, never longer than 100 ms, if `lowLatency`
+        (1 on, 2 Reflex with boost) or `always`: Reflex wants to be asked while it is off, too. */
+    void BeforeInput( uint32_t lowLatency, bool always );
+    /** The game starts drawing the world, after it read the input (a marker for Reflex). */
+    void RenderStart();
     /** Once per frame: transport counters to the log every 5 seconds. */
     void LogStats();
 }

@@ -698,6 +698,8 @@ struct GothicRendererSettings {
         _UPSCALER_NUM_MODES
     };
 
+    enum E_Reflex { REFLEX_OFF = 0, REFLEX_ON = 1, REFLEX_BOOST = 2 };
+
     enum E_ShadowFilterMode {
         SHADOW_FILTER_DISABLED = 0,
         SHADOW_FILTER_SIMPLE = 1,
@@ -1087,6 +1089,7 @@ struct GothicRendererSettings {
         Upscaler = E_Upscaler::UPSCALER_FSR_1;
         FrameGeneration = false;
         AntiLag2 = false;
+        Reflex = REFLEX_OFF;
 
         GothicUIScale = 1.0f;
         //DisableEverything();
@@ -1580,6 +1583,8 @@ struct GothicRendererSettings {
     bool FrameGeneration;
     /** AMD Anti-Lag 2, 64-bit render host only (BaseGraphicsEngine::SupportsAntiLag2). */
     bool AntiLag2;
+    /** NVIDIA Reflex, 64-bit render host only (BaseGraphicsEngine::SupportsReflex). */
+    E_Reflex Reflex;
 
     float TesselationFactor;
     float TesselationRange;

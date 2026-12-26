@@ -298,6 +298,7 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_ENUM( Upscaler, RS::UPSCALER_DEFAULT, RS::UPSCALER_DLSS );
     GDX_BOOL( FrameGeneration );
     GDX_BOOL( AntiLag2 );
+    GDX_ENUM( Reflex, RS::REFLEX_OFF, RS::REFLEX_BOOST );
 
     // HDR and exposure
     GDX_FLOAT( TesselationFactor );

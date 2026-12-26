@@ -367,6 +367,8 @@ namespace Rhi {
         bool FrameGeneration = false;
         /** AMD Anti-Lag 2 answered in the 64-bit render host. */
         bool AntiLag2 = false;
+        /** NVIDIA Reflex works in the 64-bit render host. */
+        bool Reflex = false;
         DlssState Dlss = DlssState::NoRenderHost;
         /** Inline ray queries from compute (DXR tier 1.1). */
         bool RayQuery = false;

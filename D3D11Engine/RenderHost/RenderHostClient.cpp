@@ -222,6 +222,7 @@ namespace {
         std::atomic<bool> Closing{ false };
         HANDLE AntiLagAsk = nullptr, AntiLagAnswer = nullptr;
         int64_t InputQpc = 0;               // game thread
+        uint32_t Frame = 1;                 // game thread: 1 + Presents so far, as the host counts
     };
 
     Connection* g_C = nullptr;   // lives until the process ends: late destructors still send through it
@@ -935,6 +936,7 @@ namespace {
                 m.Qpc = Qpc();
                 m.InputQpc = std::exchange( g_C->InputQpc, 0 );
             } );
+            ++g_C->Frame;
             g_Views.NextFrame();
             g_Stats.Presents.fetch_add( 1, std::memory_order_relaxed );
             return g_C->S->PresentResult.load( std::memory_order_relaxed );   // of an earlier frame
@@ -1483,16 +1485,21 @@ namespace RenderHostClient {
     WaitScope::WaitScope( Wait kind ) : m_Kind( kind ), m_Start( g_C ? Qpc() : 0 ) {}
     WaitScope::~WaitScope() { if ( m_Start ) s_waitTicks[m_Kind].fetch_add( Qpc() - m_Start, std::memory_order_relaxed ); }
 
-    void BeforeInput( bool antiLag ) {
+    void RenderStart() {
+        if ( g_C && g_C->S && g_C->S->Caps.Reflex ) g_C->Send<MsgCall>( Op::RenderStart, 0, []( MsgCall& m, uint8_t* ) { m.Slot = 0; } );
+    }
+
+    void BeforeInput( uint32_t lowLatency, bool always ) {
         if ( !g_C || !g_C->S ) return;
         Shared* S = g_C->S;
         static uint32_t s_asked = 0;
         static bool s_on = false;
         // Once more with "off" after it was on. An answer that is still missing is not asked for again.
-        if ( ( antiLag || s_on ) && S->AntiLagDone.load( std::memory_order_acquire ) == s_asked ) {
-            ZoneScopedN( "Anti-Lag 2" );
-            s_on = antiLag;
-            S->AntiLagOn.store( antiLag, std::memory_order_relaxed );
+        if ( ( lowLatency || s_on || always ) && S->AntiLagDone.load( std::memory_order_acquire ) == s_asked ) {
+            ZoneScopedN( "Low latency wait" );
+            s_on = lowLatency != 0;
+            S->LowLatency.store( lowLatency, std::memory_order_relaxed );
+            S->InputFrame.store( g_C->Frame, std::memory_order_relaxed );
             S->AntiLagAsked.store( ++s_asked, std::memory_order_release );
             SetEvent( g_C->AntiLagAsk );
             const HANDLE handles[] = { g_C->AntiLagAnswer, g_C->Process() };
@@ -1501,7 +1508,7 @@ namespace RenderHostClient {
                 const ULONGLONG now = GetTickCount64();
                 if ( now >= end || WaitForMultipleObjects( 2, handles, FALSE, static_cast<DWORD>( end - now ) ) != WAIT_OBJECT_0 ) {
                     static bool s_logged = false;
-                    if ( !std::exchange( s_logged, true ) ) Logging::Wrn( "Render host: Anti-Lag 2 did not answer within 100 ms." );
+                    if ( !std::exchange( s_logged, true ) ) Logging::Wrn( "Render host: {} did not answer within 100 ms.", S->Caps.Reflex ? "Reflex" : "Anti-Lag 2" );
                     break;
                 }
             }

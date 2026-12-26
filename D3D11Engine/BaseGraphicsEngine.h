@@ -279,6 +279,9 @@ public:
     /** RendererSettings.AntiLag2 works here: the 64-bit render host on an AMD card whose driver has it. */
     virtual bool SupportsAntiLag2() const { return false; }
 
+    /** RendererSettings.Reflex works here: the 64-bit render host on an NVIDIA card with NVIDIA's files. */
+    virtual bool SupportsReflex() const { return false; }
+
     /** Whether UPSCALER_DLSS works here, or why not. */
     virtual Rhi::DlssState GetDlssState() const { return Rhi::DlssState{}; }   // NoRenderHost
 

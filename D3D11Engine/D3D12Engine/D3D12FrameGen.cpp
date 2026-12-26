@@ -20,13 +20,18 @@ bool D3D12GraphicsEngine::SupportsAntiLag2() const {
     return m_Rhi && m_Rhi->GetCaps().AntiLag2;
 }
 
-/** AMD Anti-Lag 2 waits here, so the frame starts from newer input instead of queueing behind the GPU. */
+bool D3D12GraphicsEngine::SupportsReflex() const {
+    return m_Rhi && m_Rhi->GetCaps().Reflex;
+}
+
+/** Anti-Lag 2 or Reflex waits here, so the frame starts from newer input instead of queueing behind the GPU. */
 void D3D12GraphicsEngine::OnBeforeInput() {
     if ( !g_MainLoopFramePacingInstalled || m_LastInputTick == g_MainLoopFrameTick || !RenderHostClient::Requested() ) return;
     m_LastInputTick = g_MainLoopFrameTick;   // only the first poll of a frame; nested menu loops don't tick
     const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
-    RenderHostClient::BeforeInput( settings.AntiLag2 && SupportsAntiLag2() && !settings.BinkVideoRunning
-        && !Engine::GAPI->IsInSavingLoadingState() && !Engine::GAPI->IsIngameMenuPaused() );
+    const bool playing = !settings.BinkVideoRunning && !Engine::GAPI->IsInSavingLoadingState() && !Engine::GAPI->IsIngameMenuPaused();
+    const uint32_t wanted = SupportsReflex() ? static_cast<uint32_t>( settings.Reflex ) : settings.AntiLag2 && SupportsAntiLag2() ? 1u : 0u;
+    RenderHostClient::BeforeInput( playing ? wanted : 0u, SupportsReflex() );
 }
 
 bool D3D12GraphicsEngine::FrameGenerationWanted() const {

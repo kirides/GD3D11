@@ -149,6 +149,13 @@ void ImGuiSettings::FixupSettings( GothicRendererSettings& s ) {
 
 namespace {
 
+constexpr const char* kNvidiaFiles =
+    "Download the latest streamline-sdk zip (not aarch64 or arm64ec) from\n"
+    "github.com/NVIDIA-RTX/Streamline/releases and copy these files from its bin\\x64 folder\n"
+    "(not from bin\\x64\\development) to System\\GD3D11\\RenderHost\\DLSS, then restart the game:\n"
+    "DLSS: sl.interposer.dll, sl.common.dll, sl.dlss.dll, nvngx_dlss.dll\n"
+    "NVIDIA Reflex: also sl.reflex.dll, sl.pcl.dll";
+
 /** One line on why DLSS is not there; null when it is, or without the 64-bit renderer. */
 const char* DlssHint( Rhi::DlssState state ) {
     switch ( state ) {
@@ -316,12 +323,7 @@ void RenderDisplayTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
     else upscalerRow( withoutDlss );
     if ( const char* hint = DlssHint( dlssState ) ) {
         ImGui::TextDisabled( "%s", hint );
-        if ( dlssState == Rhi::DlssState::FilesMissing || dlssState == Rhi::DlssState::NotSigned ) {
-            ImGui::SetItemTooltip( "Download the latest streamline-sdk zip (not aarch64 or arm64ec) from\n"
-                "github.com/NVIDIA-RTX/Streamline/releases and copy these four files from its bin\\x64 folder\n"
-                "(not from bin\\x64\\development) to System\\GD3D11\\RenderHost\\DLSS, then restart the game:\n"
-                "sl.interposer.dll, sl.common.dll, sl.dlss.dll, nvngx_dlss.dll" );
-        }
+        if ( dlssState == Rhi::DlssState::FilesMissing || dlssState == Rhi::DlssState::NotSigned ) ImGui::SetItemTooltip( "%s", kNvidiaFiles );
     }
 
     if ( Engine::GraphicsEngine && Engine::GraphicsEngine->SupportsFrameGeneration() ) {
@@ -336,6 +338,19 @@ void RenderDisplayTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
         CheckRow( "Anti-Lag 2", &settings.AntiLag2,
             "AMD Radeon Anti-Lag 2: waits before reading mouse and keyboard instead of queueing frames, so the game\n"
             "reacts sooner when the graphics card is the limit. Useful together with Frame Generation." );
+    }
+    if ( Engine::GraphicsEngine && Engine::GraphicsEngine->SupportsReflex() ) {
+        static constexpr ListItem<GothicRendererSettings::E_Reflex> modes[] = {
+            { "Off", GothicRendererSettings::REFLEX_OFF },
+            { "On", GothicRendererSettings::REFLEX_ON },
+            { "On + Boost", GothicRendererSettings::REFLEX_BOOST, "Also keeps the graphics card's clock up: a little faster still, for more power." },
+        };
+        ComboRow( "NVIDIA Reflex", "##Reflex", modes, &settings.Reflex,
+            "Waits before reading mouse and keyboard instead of queueing frames, so the game reacts sooner when the\n"
+            "graphics card is the limit. Useful together with Frame Generation." );
+    } else if ( dlssState == Rhi::DlssState::Ready ) {
+        ImGui::TextDisabled( "NVIDIA Reflex: two more of NVIDIA's files are needed (point here)." );
+        ImGui::SetItemTooltip( "%s", kNvidiaFiles );
     }
 
     static constexpr ListItem<GothicRendererSettings::E_SharpeningMode> sharpeners[] = {

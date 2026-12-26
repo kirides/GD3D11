@@ -47,14 +47,14 @@ namespace RenderHostWire {
     static_assert( sizeof( D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO ) == 24 );
     static_assert( sizeof( D3D12_TILED_RESOURCE_COORDINATE ) == 16 && sizeof( D3D12_TILE_REGION_SIZE ) == 16 );
     static_assert( sizeof( D3D12_SUBRESOURCE_TILING ) == 12 && sizeof( D3D12_PACKED_MIP_INFO ) == 12 && sizeof( D3D12_TILE_SHAPE ) == 12 );
-    static_assert( sizeof( Rhi::Caps ) == 56 );
+    static_assert( sizeof( Rhi::Caps ) == 64 );
     static_assert( std::atomic<uint64_t>::is_always_lock_free );
 
     // ---- Stream messages: replayed strictly in the order they were written ------------------------
 
     enum class Op : uint32_t {
         Pad, ListChunk, ListReset, ListClose, AllocatorReset, Execute, Signal, Wait, SetEvent,
-        Srv, Uav, Rtv, Dsv, Cbv, Destroy, Name, Present, Call, Bye, TileMappings, Written,
+        Srv, Uav, Rtv, Dsv, Cbv, Destroy, Name, Present, Call, Bye, TileMappings, Written, RenderStart,   // RenderStart: only the header, for Reflex
     };
 
     struct MsgHeader {
@@ -233,8 +233,9 @@ namespace RenderHostWire {
         alignas( 64 ) std::atomic<uint64_t> ReplayTicks, PresentLagTicks, Presents, Wakes, IndexMismatches, GpuBusyTicks, MirrorBytes, MirrorTicks;
         alignas( 64 ) std::atomic<uint64_t> Fences[kMaxFences];   // completed values
 
-        // Anti-Lag 2: its own thread in the host, since it blocks until the best moment to read input.
-        alignas( 64 ) std::atomic<uint32_t> AntiLagAsked, AntiLagDone, AntiLagOn;
+        // Anti-Lag 2 or Reflex: its own thread in the host, since it blocks until the best moment to read input.
+        alignas( 64 ) std::atomic<uint32_t> AntiLagAsked, AntiLagDone, LowLatency;   // LowLatency: 0 off, 1 on, 2 Reflex with boost
+        std::atomic<uint32_t> InputFrame;   // the frame that input is for: 1 + Presents so far
         uint32_t AntiLagAskEvent, AntiLagDoneEvent;   // handles in the game
         std::atomic<uint64_t> InputLagTicks, InputLagFrames;   // from reading the input to the end of that frame on the GPU
 

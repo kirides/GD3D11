@@ -29,6 +29,7 @@ namespace {
     HANDLE g_Game = nullptr;
     ComPtr<Rhi::Device> g_Device;
     ID3D12Device* g_Native = nullptr;
+    uint32_t g_Frame = 1;   // replay thread: goes up with each Present, as the game's own count does
 
     int64_t Qpc() { LARGE_INTEGER t; QueryPerformanceCounter( &t ); return t.QuadPart; }
 
@@ -580,7 +581,7 @@ namespace {
                 d.CameraFar = c.CameraFar;
                 d.FovY = c.FovY;
                 Rhi::FsrContext* context = g_Objects.Get<Rhi::FsrContext>( h.A );
-                const int32_t result = HostDlss::Owns( context ) ? HostDlss::Dispatch( list, d ) : HostFsr::Dispatch( list, context, d );
+                const int32_t result = HostDlss::Owns( context ) ? HostDlss::Dispatch( list, d, g_Frame ) : HostFsr::Dispatch( list, context, d );
                 if ( result ) S->FsrResult.store( result, std::memory_order_relaxed );
                 break;
             }
@@ -1020,13 +1021,15 @@ namespace {
     }
 
     /** Beside the replay thread, which may still be submitting the frame before. */
-    void ServeAntiLag() {
+    void ServeInputWait() {
         SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_HIGHEST );
         const HANDLE ask = FromGame( S->AntiLagAskEvent ), done = FromGame( S->AntiLagDoneEvent );
         for ( ;; ) {
             WaitForSingleObject( ask, INFINITE );
             const uint32_t asked = S->AntiLagAsked.load( std::memory_order_acquire );
-            HostAntiLag::BeforeInput( S->AntiLagOn.load( std::memory_order_relaxed ) != 0 );
+            const uint32_t mode = S->LowLatency.load( std::memory_order_relaxed );
+            if ( HostReflex::Available() ) HostReflex::BeforeInput( mode, S->InputFrame.load( std::memory_order_relaxed ) );
+            else HostAntiLag::BeforeInput( mode != 0 );
             S->AntiLagDone.store( asked, std::memory_order_release );
             SetEvent( done );
         }
@@ -1146,7 +1149,9 @@ namespace {
                 if ( g_LastSubmit.Fence ) g_InputLags.push_back( { g_LastSubmit.Fence, g_LastSubmit.Value, m.InputQpc } );
             }
             HostAntiLag::EndOfFrame();
+            HostReflex::BeforePresent( g_Frame );
             const HRESULT hr = swapchain->Present( m.SyncInterval, m.Flags );
+            HostReflex::AfterPresent( g_Frame++ );
             S->PresentResult.store( hr );
             S->Presents.fetch_add( 1, std::memory_order_relaxed );
             if ( FAILED( hr ) ) Logging::Err( "Render host: Present failed (0x{:08X}).", static_cast<uint32_t>( hr ) );
@@ -1166,6 +1171,7 @@ namespace {
                 static_cast<const UINT*>( take( true, m.Ranges * 4 ) ) );
             return;
         }
+        case Op::RenderStart: HostReflex::RenderStart( g_Frame ); return;
         case Op::Call: Serve( reinterpret_cast<const MsgCall*>( p )->Slot ); return;
         case Op::Bye:
             Logging::Inf( "Render host: the game is done; {} objects were still alive.", g_Objects.Live() );
@@ -1250,6 +1256,7 @@ int main( int argc, char** argv ) {
     caps.MirroredReads = !GpuDebug::CommandLineHas( "-RENDERHOSTSHARED" );
     caps.FrameGeneration = HostFrameGen::Available() && !GpuDebug::CommandLineHas( "-RENDERHOSTHWND" );
     caps.Dlss = HostDlss::Load( g_Device.Get() );
+    caps.Reflex = HostReflex::Available();
     caps.AntiLag2 = HostAntiLag::Init( g_Native );
     g_VideoCopies = GpuDebug::CommandLineHas( "-RENDERHOSTVRAM" );
     g_VerifyMirrors = GpuDebug::CommandLineHas( "-RENDERHOSTVERIFY" );
@@ -1266,7 +1273,7 @@ int main( int argc, char** argv ) {
         g_DoneEvents[i] = FromGame( S->Slots[i].DoneEvent );
         std::thread( ServeSlot, i ).detach();
     }
-    if ( caps.AntiLag2 ) std::thread( ServeAntiLag ).detach();
+    if ( caps.AntiLag2 || caps.Reflex ) std::thread( ServeInputWait ).detach();
     Logging::Inf( "Render host ready." );
     S->State.store( HOST_READY );
     ReplayStream();

@@ -1,5 +1,6 @@
 // D3D12GraphicsEngine — scene renderer: world/vob/skeletal/water/particles/decals/ghost/veg/sky/shadows/lightcull.
 #include "../pch.h"
+#include "../RenderHost/RenderHostClient.h"
 #include "../TextureStreamer.h"
 #include "../InventoryRenderer.h"
 #include "../TextureLoadPriority.h"
@@ -3112,6 +3113,7 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// the first OnStartWorldRendering after a Present() will be the correct one to draw the world.
 	if ( m_PresentPending ) return XR_SUCCESS;
 	if ( !m_SceneEnabled ) return XR_SUCCESS;   // Vulkan whose scene failed to initialize: menus and UI only
+	RenderHostClient::RenderStart();   // not in OnBeginFrame: the game reads input after that
 	const D3D12CpuTimerScope cpuWorld( "world render" );
 
     // CPU zone only: a GPU zone would end on a different list once FinishShadowPasses defers this one.

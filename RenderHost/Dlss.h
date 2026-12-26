@@ -4,7 +4,8 @@
 #include <wrl/client.h>
 
 /** DLSS upscaling through NVIDIA Streamline. We ship no NVIDIA file: the player puts four of Streamline's into the DLSS folder
-    next to the host. All calls come from the replay thread, Load from the start. */
+    next to the host, two more for Reflex. All calls come from the replay thread, Load from the start. A frame is counted by
+    its Present, from 1. */
 namespace HostDlss {
     /** Checks the card, the files and their signatures, then loads them. */
     Rhi::DlssState Load( Rhi::Device* device );
@@ -14,5 +15,17 @@ namespace HostDlss {
     /** The context is DLSS's, not FSR's. */
     bool Owns( const Rhi::FsrContext* context );
     /** 0 or Streamline's error code. Output: PIXEL_SHADER_RESOURCE before and after. */
-    int32_t Dispatch( Rhi::CommandList* list, const Rhi::FsrDispatch& d );
+    int32_t Dispatch( Rhi::CommandList* list, const Rhi::FsrDispatch& d, uint32_t frame );
+}
+
+/** NVIDIA Reflex: delays the game before it reads its input so that frames don't queue. */
+namespace HostReflex {
+    /** Its files are loaded and the card can do it. The calls below are then wanted every frame, also while it is off. */
+    bool Available();
+    /** Blocks until the driver finds it time to read input. One thread only. Mode: 0 off, 1 on, 2 on + boost. */
+    void BeforeInput( uint32_t mode, uint32_t frame );
+    /** Replay thread: the game starts drawing; right before and after Present. */
+    void RenderStart( uint32_t frame );
+    void BeforePresent( uint32_t frame );
+    void AfterPresent( uint32_t frame );
 }
