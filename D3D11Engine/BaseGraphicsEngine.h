@@ -392,6 +392,10 @@ public:
         its backdrop instead (the backends put it there in OnBeginFrame), the one the thumbnail will show. */
     bool IsWorldDrawSkipped() const;
 
+    /** Puts the previous frame's world image into the open frame, for 2D screens Gothic draws over its old backbuffer.
+        No-op on D3D11, which never clears that backbuffer. */
+    virtual void ShowPreviousWorldImage() {}
+
     uint32_t GetWorldDraws() const { return m_WorldDraws; }
 
     /** Pipelines for changed settings are built on a thread; frames go on with the old ones until then. */
@@ -597,6 +601,7 @@ protected:
         OnBeginFrame. */
     bool m_WorldImageReady = false;
     bool m_WorldWasFrozen = false;   // IsWorldFrozen at the last ExpireWorldImage
+    bool m_LastWorldImageKept = false;   // the scene targets still hold the image of the frame before this one
     uint32_t m_WorldDraws = 0;   // world renders that finished, for the automation "state"
     int m_UI2DScopeDepth = 0;
 

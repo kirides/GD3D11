@@ -1745,6 +1745,7 @@ bool D3D12GraphicsEngine::CreateSceneColorTarget( INT2 size ) {
 	// are rebuilt). DEFAULT-heap GPU memory (64bpp, or 32 when CompressBackBuffer picked R11G11B10 at init),
 	// so it barely touches the 32-bit CPU address space.
 	m_WorldImageReady = false;
+	m_LastWorldImageKept = false;
 	if ( size.x <= 0 || size.y <= 0 ) return false;
 	Rhi::Device* device = m_Rhi.Get();
 	if ( !device || !m_RtvHeap ) return false;

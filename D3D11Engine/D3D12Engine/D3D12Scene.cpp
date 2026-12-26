@@ -3093,6 +3093,13 @@ void D3D12GraphicsEngine::ShowWorldImage() {
 	graph.Execute( m_CmdList );
 }
 
+void D3D12GraphicsEngine::ShowPreviousWorldImage() {
+	// m_PresentPending: this frame drew its own world, which is on the display target already.
+	if ( !m_FrameOpen || m_PresentPending || !m_LastWorldImageKept || !m_SceneEnabled ) return;
+	FlushUI2D();
+	ShowWorldImage();
+}
+
 
 XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 

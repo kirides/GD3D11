@@ -396,6 +396,7 @@ private:
     void ResolveSceneToBackBuffer();  // tonemap the HDR scene onto the display target, then rebind it for the 2D UI
     void RecordDisplayResolve( class D3D12RenderGraph& graph, bool newImage );
     void ShowWorldImage();
+    void ShowPreviousWorldImage() override;
 
     // --- Render-resolution scaling (RendererSettings.ResolutionScalePercent) ---------------------------------
     static INT2 ComputeRenderResolution( INT2 backbufferSize );        // backbuffer * ResolutionScalePercent

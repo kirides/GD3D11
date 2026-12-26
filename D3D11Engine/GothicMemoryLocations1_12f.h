@@ -492,6 +492,8 @@ struct GothicMemoryLocations {
 
     struct CGameManager {
         static const unsigned int Done = 0x0; // not located in this binary yet
+        static const unsigned int IntroduceChapter = 0x0;
+        static const unsigned int ChapterPending = 0x0;
         static const unsigned int RunLoopSysEventCallSite = 0x0;
         static const unsigned int ApplySettingsTexMaxSizeCheck = 0x0;
         static const unsigned int ApplySettingsTexMaxSizeSkip = 0x0;
