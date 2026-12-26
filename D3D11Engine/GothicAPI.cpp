@@ -667,6 +667,40 @@ namespace
         ss << std::fixed << std::setprecision(precision) << val;
         return ss.str();
     }
+
+    /** The sky sliders kept in [Atmoshpere]. WaveLengths is not one of them: every world's sky texture sets its own. */
+    constexpr std::pair<const char*, float AtmosphereSettings::*> kSkyFloats[] = {
+        { "G", &AtmosphereSettings::G },
+        { "RayleightScaleDepth", &AtmosphereSettings::RayleightScaleDepth },
+        { "ESun", &AtmosphereSettings::ESun },
+        { "InnerRadius", &AtmosphereSettings::InnerRadius },
+        { "OuterRadius", &AtmosphereSettings::OuterRadius },
+        { "Km", &AtmosphereSettings::Km },
+        { "Kr", &AtmosphereSettings::Kr },
+        { "SphereOffsetY", &AtmosphereSettings::SphereOffsetY },
+        { "SkyTimeScale", &AtmosphereSettings::SkyTimeScale },
+    };
+
+    void LoadSkySettings( AtmosphereSettings& sky, const std::string& ini ) {
+        const AtmosphereSettings previous = sky;
+        for ( const auto& [key, member] : kSkyFloats )
+            sky.*member = GetPrivateProfileFloatA( "Atmoshpere", key, sky.*member, ini );
+        sky.Samples = std::clamp( GetPrivateProfileSignedIntA( "Atmoshpere", "Samples", sky.Samples, ini ), 1, 64 );
+        sky.G = std::clamp( sky.G, -0.9999f, 0.9999f );
+
+        // The scattering divides by these: without a usable value the sky turns black
+        if ( !( sky.RayleightScaleDepth > 0.0f ) ) sky.RayleightScaleDepth = previous.RayleightScaleDepth;
+        if ( !( sky.OuterRadius > sky.InnerRadius ) ) {
+            sky.InnerRadius = previous.InnerRadius;
+            sky.OuterRadius = previous.OuterRadius;
+        }
+    }
+
+    void SaveSkySettings( const AtmosphereSettings& sky, const std::string& ini ) {
+        for ( const auto& [key, member] : kSkyFloats )
+            WritePrivateProfileStringA( "Atmoshpere", key, to_string_locale_independent( sky.*member ).c_str(), ini.c_str() );
+        WritePrivateProfileStringA( "Atmoshpere", "Samples", to_string_locale_independent( sky.Samples ).c_str(), ini.c_str() );
+    }
     
     zCCamera* GetSceneCamera() {
         // Without a session: ZenGin's active camera
@@ -724,6 +758,7 @@ void GothicAPI::OnGameStart() {
 
     SkyRenderer = std::make_unique<GSky>();
     SkyRenderer->InitSky();
+    LoadSkySettings( SkyRenderer->GetAtmoshpereSettings(), MENU_SETTINGS_FILE );   // so saving in the main menu keeps them
 
     Inventory = std::make_unique<GInventory>();
 
@@ -1747,6 +1782,8 @@ void GothicAPI::OnWorldLoaded() {
 
     ReloadTimeOfDayTints();
 
+    GetSky()->ResetSavedSettings();   // nothing left over from the last world's own ini
+
     // first load the global defaults, then the world specific ones
     LoadRendererWorldSettings( RendererState.RendererSettings, MENU_SETTINGS_FILE );
     LoadRendererWorldSettings( RendererState.RendererSettings );
@@ -1882,6 +1919,7 @@ void GothicAPI::LoadRendererWorldSettings( GothicRendererSettings& s, const char
     );
 
     GetPrivateProfileArray("Atmoshpere", "LightDirection", &aS.LightDirection.x, 3, &aS.LightDirection.x, ini);
+    LoadSkySettings( aS, ini );
 
     s.GodRayDecay = GetPrivateProfileFloatA( "GodRays", "GodRayDecay", s.GodRayDecay, ini );
     s.GodRayDensity = GetPrivateProfileFloatA( "GodRays", "GodRayDensity", s.GodRayDensity, ini );
@@ -1945,6 +1983,7 @@ void GothicAPI::SaveRendererWorldSettings( const GothicRendererSettings& s, cons
     AtmosphereSettings& aS = GetSky()->GetAtmoshpereSettings();
 
     WritePrivateProfileArray("Atmoshpere", "LightDirection", &aS.LightDirection.x, 3, ini.c_str() );
+    SaveSkySettings( aS, ini );
 
     // delete old named keys
 

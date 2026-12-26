@@ -2,6 +2,7 @@
 #include "GothicStateCache.h"
 #include "Engine.h"
 #include "GothicAPI.h"
+#include "GSky.h"
 #include "D3D11ShadowMap.h"
 #include "BaseGraphicsEngine.h"
 #include "RHI/GpuDebug.h"
@@ -248,6 +249,7 @@ void GothicRendererSettings::ResetToDeviceDefaults()
 {
     const E_GraphicsAPI requestedApi = GraphicsAPI;
     SetDefault();
+    if ( GSky* sky = Engine::GAPI ? Engine::GAPI->GetSky() : nullptr ) sky->ResetSavedSettings();
     GraphicsAPI = requestedApi;
     if ( Engine::IsModernBackend() ) {
         ApplyDx12Defaults();
