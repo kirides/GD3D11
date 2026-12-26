@@ -672,7 +672,8 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
     bool ripplesOn = any( px.rippleSlope != 0.0f );
     [branch] if ( ripplesOn )
         distUV += px.rippleSlope * WATER_RIPPLE_REFRACTION * saturate( straightGap / 150.0f );
-    float3 diffuse = WaterDiffuse( px.texcoord + distortionSmall.xy * DIST_SMALL_AMOUNT * 0.5f ) * px.light;
+    float4 diffuseTexel = WaterDiffuse( px.texcoord + distortionSmall.xy * DIST_SMALL_AMOUNT * 0.5f );
+    float3 diffuse = diffuseTexel.rgb * px.light;
 
     // Pulled back where the distorted texel crosses a silhouette: in front of the water, much shallower (onto a
     // swimmer) or much deeper (off a swimmer onto the floor, which would show through un-tinted)
@@ -995,6 +996,11 @@ float3 ShadeWater( WaterPixel px, WaterFrame fr )
     // The foam layer worked out above goes over the finished color
     [branch] if ( foamLayer.active > 0.5f )
         color = WaterApplyFoam( foamLayer, WaterFoamColor( px.worldPos, sceneClean, night, sunVisibility, rain, fr.moonGlint ) * px.light, color );
+
+    // Retextured waterfalls may fade out with the texture's alpha; the games' own water textures are opaque
+    float sheetAlpha = lerp( 1.0f, diffuseTexel.a, waterfallMask );
+    [branch] if ( sheetAlpha < 1.0f )
+        color = lerp( WaterSceneColor( px.screenUV ), color, sheetAlpha );
 
     return max( color, 0.0f );
 }
