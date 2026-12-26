@@ -23,7 +23,7 @@ StructuredBuffer<GPULight>  Lights        : register(t1);   // root SRV — all 
 StructuredBuffer<uint>      LightGridBuf  : register(t2);   // root SRV — per-cluster 64-bit membership mask
 
 Texture2D    tx  : register(t0);
-SamplerState smp : register(s0);
+GD_MATERIAL_SAMPLER( smp );
 
 // CSM sun-shadow sampling (P2.9c-4a). b3 = the per-frame shadow constants (cascade view-projs + sun dir +
 // darkening strength + per-cascade world texel size); t4 = the D32 cascade array (normal-Z, 1.0 == far);

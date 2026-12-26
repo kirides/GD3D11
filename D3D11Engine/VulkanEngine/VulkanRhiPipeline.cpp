@@ -423,9 +423,51 @@ namespace VulkanRhi {
         return ok;
     }
 
-    HRESULT DeviceImpl::CreateRootSignature( const D3D12_ROOT_SIGNATURE_DESC1& desc, const char* debugName, Rhi::RootSignature** outRootSig,
+    static VkSamplerCreateInfo SamplerInfo( const D3D12_STATIC_SAMPLER_DESC& s ) {
+        VkSamplerCreateInfo ci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+        const UINT f = s.Filter;
+        ci.minFilter = ( f & 0x10 ) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        ci.magFilter = ( f & 0x04 ) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+        ci.mipmapMode = ( f & 0x01 ) ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        ci.anisotropyEnable = ( f & 0x40 ) ? VK_TRUE : VK_FALSE;
+        ci.maxAnisotropy = ci.anisotropyEnable ? std::clamp( static_cast<float>( s.MaxAnisotropy ), 1.0f, 16.0f ) : 1.0f;
+        ci.compareEnable = ( ( f >> 7 ) & 3 ) == 1 ? VK_TRUE : VK_FALSE;
+        ci.compareOp = CompareOf( s.ComparisonFunc );
+        ci.addressModeU = AddressOf( s.AddressU );
+        ci.addressModeV = AddressOf( s.AddressV );
+        ci.addressModeW = AddressOf( s.AddressW );
+        ci.mipLodBias = std::clamp( s.MipLODBias, -15.99f, 15.99f );
+        ci.minLod = s.MinLOD;
+        ci.maxLod = s.MaxLOD >= D3D12_FLOAT32_MAX ? VK_LOD_CLAMP_NONE : s.MaxLOD;
+        ci.borderColor = s.BorderColor == D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE
+            : s.BorderColor == D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK
+            : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+        return ci;
+    }
+
+    bool DeviceImpl::SetMaterialSampler( const D3D12_STATIC_SAMPLER_DESC& desc ) {
+        const bool first = !m_MaterialSampler && !m_MaterialSamplerDesc.MaxAnisotropy;
+        m_MaterialSamplerDesc = desc;
+        if ( m_HeapMode ) return first;   // embedded in the pipelines from here on
+        const VkSamplerCreateInfo ci = SamplerInfo( desc );
+        VkSampler sampler = VK_NULL_HANDLE;
+        if ( CheckResult( vkCreateSampler( Vk(), &ci, nullptr, &sampler ), "vkCreateSampler (material)" ) ) return true;   // the old one stays
+        if ( VkSampler old = std::exchange( m_MaterialSampler, sampler ) ) DeferDestroy( [this, old]() { vkDestroySampler( Vk(), old, nullptr ); } );
+        return true;
+    }
+
+    HRESULT DeviceImpl::CreateRootSignature( const D3D12_ROOT_SIGNATURE_DESC1& source, const char* debugName, Rhi::RootSignature** outRootSig,
         uint32_t perDrawConstants, const uint32_t* pushOffsets ) {
         const char* name = debugName ? debugName : "?";
+        const bool materialSampler = ( source.Flags & D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED ) != 0;
+        D3D12_ROOT_SIGNATURE_DESC1 desc = source;
+        std::vector<D3D12_STATIC_SAMPLER_DESC> samplers;
+        if ( materialSampler && m_HeapMode ) {   // a static sampler like the others
+            samplers.assign( source.pStaticSamplers, source.pStaticSamplers + source.NumStaticSamplers );
+            samplers.push_back( m_MaterialSamplerDesc );
+            desc.NumStaticSamplers = static_cast<UINT>( samplers.size() );
+            desc.pStaticSamplers = samplers.data();
+        }
         ComPtr<RootSignatureImpl> rs;
         rs.Attach( new RootSignatureImpl( this ) );
         rs->m_Name = name;
@@ -538,27 +580,9 @@ namespace VulkanRhi {
 
         rs->m_StaticSamplers.reserve( desc.NumStaticSamplers );
         rs->m_EmbeddedSamplers.reserve( desc.NumStaticSamplers );   // the heap mappings point into it
-        const float maxAniso = 16.0f;
         for ( UINT i = 0; i < desc.NumStaticSamplers; ++i ) {
             const D3D12_STATIC_SAMPLER_DESC& s = desc.pStaticSamplers[i];
-            VkSamplerCreateInfo ci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
-            const UINT f = s.Filter;
-            ci.minFilter = ( f & 0x10 ) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-            ci.magFilter = ( f & 0x04 ) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-            ci.mipmapMode = ( f & 0x01 ) ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
-            ci.anisotropyEnable = ( f & 0x40 ) ? VK_TRUE : VK_FALSE;
-            ci.maxAnisotropy = ci.anisotropyEnable ? std::clamp( static_cast<float>( s.MaxAnisotropy ), 1.0f, maxAniso ) : 1.0f;
-            ci.compareEnable = ( ( f >> 7 ) & 3 ) == 1 ? VK_TRUE : VK_FALSE;
-            ci.compareOp = CompareOf( s.ComparisonFunc );
-            ci.addressModeU = AddressOf( s.AddressU );
-            ci.addressModeV = AddressOf( s.AddressV );
-            ci.addressModeW = AddressOf( s.AddressW );
-            ci.mipLodBias = std::clamp( s.MipLODBias, -15.99f, 15.99f );
-            ci.minLod = s.MinLOD;
-            ci.maxLod = s.MaxLOD >= D3D12_FLOAT32_MAX ? VK_LOD_CLAMP_NONE : s.MaxLOD;
-            ci.borderColor = s.BorderColor == D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE
-                : s.BorderColor == D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK
-                : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+            const VkSamplerCreateInfo ci = SamplerInfo( s );
             if ( m_HeapMode ) {   // embedded in the pipelines' descriptor mappings instead
                 rs->m_EmbeddedSamplers.push_back( ci );
                 continue;
@@ -567,7 +591,7 @@ namespace VulkanRhi {
             if ( CheckResult( vkCreateSampler( Vk(), &ci, nullptr, &sampler ), "vkCreateSampler" ) ) return E_FAIL;
 #ifdef DEBUG_D3D11
             Logging::Inf( "Vulkan: '{}' static sampler s{} -> binding {}: filter 0x{:X} (min {} mag {} mip {} aniso {}), compare {} op {}, address {}/{}/{}, handle 0x{:X}",
-                name, s.ShaderRegister, kShiftS + s.ShaderRegister, f, static_cast<int>( ci.minFilter ), static_cast<int>( ci.magFilter ),
+                name, s.ShaderRegister, kShiftS + s.ShaderRegister, static_cast<UINT>( s.Filter ), static_cast<int>( ci.minFilter ), static_cast<int>( ci.magFilter ),
                 static_cast<int>( ci.mipmapMode ), ci.anisotropyEnable, ci.compareEnable, static_cast<int>( ci.compareOp ),
                 static_cast<int>( ci.addressModeU ), static_cast<int>( ci.addressModeV ), static_cast<int>( ci.addressModeW ),
                 VkUtil::HandleToU64( sampler ) );
@@ -580,6 +604,11 @@ namespace VulkanRhi {
             const D3D12_STATIC_SAMPLER_DESC& s = desc.pStaticSamplers[i];
             addBinding( shiftOf( kShiftS, s.ShaderRegister, s.RegisterSpace ), VK_DESCRIPTOR_TYPE_SAMPLER,
                 StagesOf( s.ShaderVisibility ), m_HeapMode ? nullptr : &rs->m_StaticSamplers[i] );
+        }
+
+        if ( materialSampler && !m_HeapMode ) {
+            rs->m_MaterialSamplerBinding = kShiftS;
+            addBinding( kShiftS, VK_DESCRIPTOR_TYPE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr );
         }
 
         // Use the merged bindings, since sampler registers can be sparse or shared across stages.

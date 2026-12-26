@@ -408,6 +408,10 @@ namespace Rhi {
             `pushOffsets` is null or holds, per root parameter, the push-constant offset in dwords of root constants
             (kAutoPushOffset: none; kUboPushOffset: keep a uniform buffer). Vulkan uses them when Caps::PushLayouts
             is on; D3D12 ignores them. */
+        /** The one sampler that root signatures with SAMPLER_HEAP_DIRECTLY_INDEXED read: SamplerDescriptorHeap[0] on D3D12, s0 of
+            the pixel shader on Vulkan. Set it before the first of them; later only with the GPU idle and no list open.
+            False = a change needs new root signatures and pipelines (Vulkan descriptor heaps embed samplers). */
+        virtual bool SetMaterialSampler( const D3D12_STATIC_SAMPLER_DESC& desc ) = 0;
         virtual HRESULT CreateRootSignature( const D3D12_ROOT_SIGNATURE_DESC1& desc, const char* debugName, RootSignature** outRootSig,
             uint32_t perDrawConstants, const uint32_t* pushOffsets ) = 0;
         virtual HRESULT CreateGraphicsPipelineState( const GraphicsPipelineStateDesc* desc, PipelineState** outPso ) = 0;

@@ -309,6 +309,7 @@ namespace VulkanRhi {
         VkPipelineLayout m_Layout = VK_NULL_HANDLE;
         std::vector<VkSampler> m_StaticSamplers;
         std::vector<uint32_t> m_PushSamplerBindings;   // unique immutable sampler bindings in push set 0
+        uint32_t m_MaterialSamplerBinding = 0;         // plus the device's material sampler here (0: not used)
         // Descriptor heaps (no layouts): what each set-0 binding reads, chained into every stage of its pipelines.
         std::vector<VkDescriptorSetAndBindingMappingEXT> m_Mappings;
         std::vector<VkSamplerCreateInfo> m_EmbeddedSamplers;   // static samplers; the mappings point into it
@@ -581,6 +582,8 @@ namespace VulkanRhi {
         void CreateDepthStencilView( Rhi::Resource* resource, const D3D12_DEPTH_STENCIL_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE dest ) override;
         void CreateConstantBufferView( const D3D12_CONSTANT_BUFFER_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE dest ) override;
 
+        bool SetMaterialSampler( const D3D12_STATIC_SAMPLER_DESC& desc ) override;
+        VkSampler MaterialSampler() const { return m_MaterialSampler; }
         HRESULT CreateRootSignature( const D3D12_ROOT_SIGNATURE_DESC1& desc, const char* debugName, Rhi::RootSignature** outRootSig,
             uint32_t perDrawConstants, const uint32_t* pushOffsets ) override;
         HRESULT CreateGraphicsPipelineState( const Rhi::GraphicsPipelineStateDesc* desc, Rhi::PipelineState** outPso ) override;
@@ -758,6 +761,8 @@ namespace VulkanRhi {
         VkDescriptorSetLayout m_BindlessLayout = VK_NULL_HANDLE;
         std::vector<VkDescriptorType> m_MutableTypes;   // what the bindless array's slots may hold
         bool m_HeapMode = false;
+        VkSampler m_MaterialSampler = VK_NULL_HANDLE;              // SetMaterialSampler
+        D3D12_STATIC_SAMPLER_DESC m_MaterialSamplerDesc = {};      // descriptor heaps embed it instead
         VkBuffer m_SamplerHeap = VK_NULL_HANDLE;
         VmaAllocation m_SamplerHeapAllocation = VK_NULL_HANDLE;
         VkDeviceAddress m_SamplerHeapAddress = 0;

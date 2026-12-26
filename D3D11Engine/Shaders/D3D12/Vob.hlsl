@@ -37,7 +37,7 @@ StructuredBuffer<GPULight>  Lights        : register(t1);
 StructuredBuffer<uint>      LightGridBuf  : register(t2);
 
 Texture2D    tx  : register(t0);
-SamplerState smp : register(s0);
+GD_MATERIAL_SAMPLER( smp );
 
 // (SHADOWCB_REGISTER defaults to b3, which is what Vob wants.)
 #include "include/ShadowCB.hlsl"

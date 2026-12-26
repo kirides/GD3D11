@@ -6,7 +6,7 @@
 #include "include/WorldCmdStream.hlsl"
 WORLD_CBUFFER( VIEWPROJ, WorldCB )   // default column-major packing (see world shader)
 Texture2D    tx  : register(t0);                          // CSM shadow caster (PSShadowClip) still binds diffuse here
-SamplerState smp : register(s0);
+GD_MATERIAL_SAMPLER( smp );
 // b6 material indices (ExecuteIndirect, P2.11): the world depth prepass (PSClip) samples its diffuse bindless so
 // it can be driven by ExecuteIndirect like the color pass. Only MatDiffuseIndex (DWORD 2) is read here; the
 // normal/ORM slots share the layout with the world color shader's MaterialCB so ONE command signature drives both.
