@@ -601,6 +601,8 @@ struct D3D12RayTracing::Impl {
         const D3D12_GPU_VIRTUAL_ADDRESS vbVa = vb->GetGpuVirtualAddress();
         const D3D12_GPU_VIRTUAL_ADDRESS ibVa = ib->GetGpuVirtualAddress();
         UINT64 triangles = 0;
+        struct WorldGeom { const MeshInfo* Mesh; uint32_t Material; std::string_view Texture; };
+        std::vector<WorldGeom> geoms;
         for ( auto& [x, row] : Engine::GAPI->GetWorldSections() ) {
             for ( auto& [y, section] : row ) {
                 for ( auto const& [key, mesh] : section.WorldMeshes ) {
@@ -614,15 +616,24 @@ struct D3D12RayTracing::Impl {
                         WorldBlas.Materials.push_back( key.Material );
                         WorldBlas.MaterialFlags.push_back( key.Info && key.Info->MaterialType == MaterialInfo::MT_SunBlocker ? kMatTwoSided : 0u );
                     }
-                    const UINT count = static_cast<UINT>( mesh->Indices.size() );
-                    GeomDescs.push_back( TriangleGeometry( vbVa, sizeof( ExVertexStructGPU ), vertexCount,
-                        ibVa + static_cast<UINT64>( mesh->BaseIndexLocation ) * sizeof( uint32_t ), DXGI_FORMAT_R32_UINT, count,
-                        IsKnownOpaque( key.Material ) ) );
-                    geomRecords.push_back( mesh->BaseIndexLocation );
-                    geomRecords.push_back( it->second );
-                    triangles += count / 3;
+                    geoms.push_back( { mesh, it->second, TextureHeaders::KeyOf( key.Material->GetAniTexture() ) } );
                 }
             }
+        }
+        // WorldMeshes iterates in pointer order, and the BLAS depends on the geometry order: some orders trace over a third
+        // slower on RDNA3. Largest first never did in testing; ties go by texture name, not by address.
+        std::stable_sort( geoms.begin(), geoms.end(), []( const WorldGeom& a, const WorldGeom& b ) {
+            if ( a.Mesh->Indices.size() != b.Mesh->Indices.size() ) return a.Mesh->Indices.size() > b.Mesh->Indices.size();
+            return a.Texture < b.Texture;
+        } );
+        for ( const WorldGeom& g : geoms ) {
+            const UINT count = static_cast<UINT>( g.Mesh->Indices.size() );
+            GeomDescs.push_back( TriangleGeometry( vbVa, sizeof( ExVertexStructGPU ), vertexCount,
+                ibVa + static_cast<UINT64>( g.Mesh->BaseIndexLocation ) * sizeof( uint32_t ), DXGI_FORMAT_R32_UINT, count,
+                IsKnownOpaque( WorldBlas.Materials[g.Material] ) ) );
+            geomRecords.push_back( g.Mesh->BaseIndexLocation );
+            geomRecords.push_back( g.Material );
+            triangles += count / 3;
         }
         if ( GeomDescs.empty() ) return false;
 
