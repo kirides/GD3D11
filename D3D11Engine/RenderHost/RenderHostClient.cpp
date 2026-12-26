@@ -1101,17 +1101,23 @@ namespace {
         }
         void GetCopyableFootprints( const D3D12_RESOURCE_DESC* desc, UINT first, UINT num, UINT64 base, D3D12_PLACED_SUBRESOURCE_FOOTPRINT* layouts,
             UINT* rows, UINT64* rowSizes, UINT64* total ) const override {
-            if ( num > kMaxFootprints ) g_C->Fatal( "a texture has too many subresources" );
-            Connection::Call<CallFootprints> call( *g_C, CallKind::Footprints );
-            call->Desc = *desc;
-            call->First = first;
-            call->Count = num;
-            call->BaseOffset = base;
-            call.Run();
-            if ( layouts ) memcpy( layouts, call->Layouts, num * sizeof( *layouts ) );
-            if ( rows ) memcpy( rows, call->NumRows, num * sizeof( *rows ) );
-            if ( rowSizes ) memcpy( rowSizes, call->RowSizes, num * sizeof( *rowSizes ) );
-            if ( total ) *total = call->TotalBytes;
+            // The rain drop array has more subresources than one answer holds; each piece goes on where the last one ended.
+            UINT64 at = base, end = base;
+            for ( UINT done = 0; done < num; done += kMaxFootprints ) {
+                const UINT n = std::min( num - done, kMaxFootprints );
+                Connection::Call<CallFootprints> call( *g_C, CallKind::Footprints );
+                call->Desc = *desc;
+                call->First = first + done;
+                call->Count = n;
+                call->BaseOffset = at;
+                call.Run();
+                if ( layouts ) memcpy( layouts + done, call->Layouts, n * sizeof( *layouts ) );
+                if ( rows ) memcpy( rows + done, call->NumRows, n * sizeof( *rows ) );
+                if ( rowSizes ) memcpy( rowSizes + done, call->RowSizes, n * sizeof( *rowSizes ) );
+                end = at + call->TotalBytes;
+                at = ( end + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1 ) & ~UINT64( D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1 );
+            }
+            if ( total ) *total = end - base;
         }
 
         HRESULT CreateDescriptorHeap( const D3D12_DESCRIPTOR_HEAP_DESC* desc, Rhi::DescriptorHeap** out ) override {
