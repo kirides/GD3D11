@@ -347,8 +347,8 @@ XRESULT D3D12GraphicsEngine::Init() {
     // The workers run ahead of / next to the serial pipeline creation below: a shader that is still being compiled
     // is waited for, one nobody started yet is compiled by the pass that needs it.
     D3D12ShaderBackend::SetMsaaReplay( static_cast<uint32_t>( Engine::GAPI->GetRendererState().RendererSettings.MSAASamples ) );
-    m_ShaderBackend.StartPrecompile( "startup", false,
-        D3D12ShaderBackend::SettingsKey( Engine::GAPI->GetRendererState().RendererSettings ) );
+    D3D12ShaderBackend::FreezeSettings( Engine::GAPI->GetRendererState().RendererSettings );
+    m_ShaderBackend.StartPrecompile( "startup", false, D3D12ShaderBackend::CompiledSettingsKey() );
     LogAddressSpace( "init: after descriptor heaps, texture pool and transient arena", false );
     if ( !m_Pipelines.Init( m_Rhi.Get(), &m_ShaderBackend ) ) {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to init the pipeline-state module." );
@@ -4464,8 +4464,8 @@ void D3D12GraphicsEngine::ApplyPendingShaderReload() {
     Logging::Inf( "D3D12: reloading shaders..." );
 
     D3D12ShaderBackend::HoldSources( true );   // the pass threads read the same sources: keep them off VDFS
-    m_ShaderBackend.StartPrecompile( "reload", true,
-        D3D12ShaderBackend::SettingsKey( Engine::GAPI->GetRendererState().RendererSettings ) );   // false: nothing to replay
+    D3D12ShaderBackend::FreezeSettings( Engine::GAPI->GetRendererState().RendererSettings );
+    m_ShaderBackend.StartPrecompile( "reload", true, D3D12ShaderBackend::CompiledSettingsKey() );   // false: nothing to replay
 
     // Copy of the working set (every member is a ComPtr, a container of them or trivially copyable, so this is a
     // cheap AddRef pass). The worker rebuilds the copy; a failed rebuild is simply dropped, the live set was never
