@@ -2480,12 +2480,13 @@ private:
     // shaders' "a pixel wants SSR" flag decides; the march checks on the GPU that last frame took one.
     UINT m_SsrPrevColorUavSlot = UINT_MAX;
     UINT m_SsrPrevDepthUavSlot = UINT_MAX;
-    Microsoft::WRL::ComPtr<Rhi::Resource>         m_SsrGate;        // 64 B raw buffer, see SsrGate.hlsl for the layout
+    Microsoft::WRL::ComPtr<Rhi::Resource>         m_SsrGate;        // 144 B raw buffer, see SsrGate.hlsl for the layout
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_SsrGateDispatchSig;
     UINT m_SsrGateUavSlot = UINT_MAX;
     bool m_SsrGateResetPending = true;   // the next CSBegin marks the history invalid (new textures, new buffer)
     static constexpr UINT kSsrGateArgsOffset = 8;
     static constexpr UINT kSsrGateSkyArgsOffset = 24;   // { taken, 1, 1 }: the water sky average over the snapshot
+    static constexpr UINT kSsrGateSsprArgsOffset = 64;  // the water mirror's dispatches (DispatchSspr): half res, full res, mips 1..4
     bool m_SsrGatedThisFrame = false;      // the snapshot went through the gate: the GPU decided whether it was taken
     bool m_WaterVisibilityTested = false;  // DrawWaterVisibility ran: visible water sets the gate flag itself
     // Water draw modes, resolved once per frame (the ocean simulation runs in ResolveWaterModes).
@@ -2612,7 +2613,7 @@ private:
     // The ice pass later in the frame reuses the same targets for its plane.
     bool RenderWaterSspr( UINT sceneSlot, UINT depthSlot );
     float m_WaterSsprPlaneY = 0.0f;
-    void DispatchSspr( UINT frameCbv, UINT sceneSlot, UINT depthSlot, float planeY );
+    void DispatchSspr( UINT frameCbv, UINT sceneSlot, UINT depthSlot, float planeY, bool gated = false );   // gated: only with visible water
     UINT WriteTransparencyCamera( DirectX::XMFLOAT4X4& viewProj, uint32_t& viewport );
     UINT WriteTransparencyCameraToFrame();
     void PrepareTransparencyFrame( UINT backdropSlot );   // after the fog pass, before any transparent draw

@@ -98,7 +98,7 @@ bool D3D12GraphicsEngine::CreateSsrHistoryResources( INT2 size ) {
     if ( !m_SsrGate && ensureSlot( m_SsrGateUavSlot ) ) {
         D3D12_RESOURCE_DESC bd = {};
         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        bd.Width = 64;
+        bd.Width = 144;
         bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
         bd.Format = DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count = 1;
         bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -109,7 +109,7 @@ bool D3D12GraphicsEngine::CreateSsrHistoryResources( INT2 size ) {
             D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
             uav.Format = DXGI_FORMAT_R32_TYPELESS;
             uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-            uav.Buffer.NumElements = 16;
+            uav.Buffer.NumElements = 36;
             uav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
             device->CreateUnorderedAccessView( m_SsrGate.Get(), nullptr, &uav, GetSrvCpuHandle( m_SsrGateUavSlot ) );
         } else {
