@@ -82,7 +82,6 @@ namespace {
 
         // Also written when it isn't newer, so that the settings window can say so.
         const Release::Build found = builds.empty() ? Release::Build{} : builds.front();
-        folder.Set( L"Title", found.Title );
         folder.Set( L"Page", found.Page );
         folder.Set( L"Url", found.Url );
         folder.Set( L"Sha256", found.Sha256 );

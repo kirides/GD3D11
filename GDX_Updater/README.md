@@ -17,12 +17,13 @@ the game's DLLs can't be replaced while the game runs, and so that no network or
 - Old files are moved aside first. If any file can't be replaced, all of them are put back.
 - Never touched: `UserSettings.ini`, `GDX_Fixes.ini`, `ZENResources\`. Files a newer package no longer has are left where they are.
 - An older build is never offered: a nightly on the stable channel waits for the next release.
+- Nightlies are ordered by the workflow run in their tag, not by date: a run that failed and was repeated is published late.
 - Local builds (`17.10-dev`) and the Spacer are never updated. A build that isn't in the channel's list (other channel, branch, fork) is only offered
-  one from a later day.
+  one from a later day; a release is also offered a newer release from the same day.
 
 ## `System\GD3D11\Update\update.ini`
 
-Section `[Update]`. Written by the updater: `Version`, `Title`, `Page`, `Url`, `Sha256` of the channel's newest build,
+Section `[Update]`. Written by the updater: `Version`, `Page`, `Url`, `Sha256` of the channel's newest build,
 `Channel`, `CheckedBy` (the renderer that asked), `Error` and `Status` (`current`, `available`, `downloading`, `ready`, `installing`,
 `installed`, `failed`). Written by the renderer: `Skip` (version not to offer), and `Status=current` once it has seen
 `installed` at the first start after an update.
