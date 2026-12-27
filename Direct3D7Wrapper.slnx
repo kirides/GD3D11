@@ -26,6 +26,10 @@
     <Build Solution="Launcher|*" Project="false" />
     <BuildType Solution="*|*" Project="Release" />
   </Project>
+  <Project Path="GDX_Updater/GDX_Updater.vcxproj">
+    <Build Solution="Launcher|*" Project="false" />
+    <BuildType Solution="*|*" Project="Release" />
+  </Project>
   <Project Path="GothicAutomation/GothicAutomation.vcxproj">
     <Build Solution="Launcher|*" Project="false" />
     <Build Solution="Release_NoOpt_Spacer|*" Project="false" />

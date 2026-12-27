@@ -11,6 +11,9 @@ namespace ImGuiSettings {
     /** Draws the window. Takes the shim for the resolution list it shares with the classic window. */
     void RenderWindow( ImGuiShim& shim );
 
+    /** A line in the corner of the main menu: a newer build is available, or the last update worked. */
+    void RenderMenuUpdateNotice();
+
     /** Resolves the combinations no settings window may leave standing (TAA together with FSR, MSAA
         together with a temporal AA, MSAA outside Forward+). Call before drawing any of them. */
     void FixupSettings( GothicRendererSettings& settings );

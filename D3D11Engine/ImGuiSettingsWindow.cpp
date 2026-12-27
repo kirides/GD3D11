@@ -10,6 +10,8 @@
 #include "Toolbox.h"
 #include "AddressSpace.h"
 #include "DriverCache.h"
+#include "UpdateNotifier.h"
+#include "AutomationInput.h"
 
 #include <shellapi.h>
 #include <bit>
@@ -1023,6 +1025,45 @@ void RenderWorldTab( GothicRendererSettings& settings ) {
     ImGui::EndTabItem();
 }
 
+/** The "Updates" group of the System tab. */
+void RenderUpdateSettings( GothicRendererSettings& settings ) {
+    ImGui::SeparatorText( "Updates" );
+
+    constexpr ListItem<GothicRendererSettings::E_UpdateChannel> channels[] = {
+        { "Stable", GothicRendererSettings::UPDATE_CHANNEL_STABLE, "Tested releases. They come out rarely." },
+        { "Nightly", GothicRendererSettings::UPDATE_CHANNEL_NIGHTLY, "Every change to GD3D11, often several builds a day. They can have new bugs." },
+    };
+    ImGui::BeginDisabled( !UpdateNotifier::IsSupported() );
+    if ( CheckRow( "Check for Updates", &settings.EnableAutoupdates,
+        "Asks GitHub at every start of the game whether there is a newer build of GD3D11.\n"
+        "Nothing is downloaded or installed until you choose to.\n"
+        "Not available in the Spacer and in builds you compiled yourself." ) ) {
+        if ( settings.EnableAutoupdates ) {
+            UpdateNotifier::Check( static_cast<UpdateNotifier::EChannel>( settings.UpdateChannel ) );
+        } else {
+            UpdateNotifier::CancelInstall();
+        }
+    }
+    ImGui::EndDisabled();
+    if ( !UpdateNotifier::IsSupported() || !settings.EnableAutoupdates ) return;
+
+    const UpdateNotifier::State state = UpdateNotifier::GetState( static_cast<UpdateNotifier::EChannel>( settings.UpdateChannel ) );
+    ImGui::BeginDisabled( state.Status == UpdateNotifier::EStatus::Downloading || state.Status == UpdateNotifier::EStatus::Ready );
+    ComboRow( "Update Channel", "##UpdateChannel", channels, &settings.UpdateChannel, "Which builds to look for. An older build than yours is never offered." );
+    ImGui::EndDisabled();
+
+    // Mostly for nightlies on the stable channel, where nothing happens for a long time.
+    if ( UpdateNotifier::HasStartFailed() ) {
+        ImGui::TextWrapped( "System\\GD3D11\\Bin\\GDX_Updater.exe could not be started. An antivirus program may have blocked or removed it." );
+    } else if ( state.Status == UpdateNotifier::EStatus::None && !state.Version.empty() ) {
+        ImGui::TextDisabled( "Newest build in this channel: %s. Nothing to install.", state.Version.c_str() );
+    } else if ( state.Status == UpdateNotifier::EStatus::Skipped ) {
+        ImGui::TextDisabled( "You skipped %s.", state.Version.c_str() );
+        ImGui::SameLine();
+        if ( ImGui::Button( "Offer It Again" ) ) UpdateNotifier::SkipVersion( false );
+    }
+}
+
 void RenderSystemTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
     if ( !ImGui::BeginTabItem( "System" ) ) {
         return;
@@ -1089,6 +1130,8 @@ void RenderSystemTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
         "Reorders geometry for GPU cache locality when a world is first converted. This is\n"
         "most of what makes a big world slow to load; each world only pays for it once.\n"
         "Takes effect on the next world load." );
+
+    RenderUpdateSettings( settings );
 
     ImGui::SeparatorText( "Troubleshooting" );
 
@@ -1169,6 +1212,53 @@ void RenderDriverCacheWarning() {
     ImGui::PopStyleColor( 2 );
 }
 
+/** A box above the tabs while a newer build is available or on its way. */
+void RenderUpdateNotice( const GothicRendererSettings& settings ) {
+    if ( !settings.EnableAutoupdates ) return;
+    const UpdateNotifier::State state = UpdateNotifier::GetState( static_cast<UpdateNotifier::EChannel>( settings.UpdateChannel ) );
+    if ( state.Status == UpdateNotifier::EStatus::None || state.Status == UpdateNotifier::EStatus::Skipped ) return;
+
+    ImGui::PushStyleColor( ImGuiCol_ChildBg, IM_COL32( 20, 60, 30, 255 ) );
+    ImGui::PushStyleColor( ImGuiCol_Border, IM_COL32( 90, 200, 110, 255 ) );
+    ImGui::PushStyleVar( ImGuiStyleVar_ChildBorderSize, 2.0f );
+    if ( ImGui::BeginChild( "##UpdateNotice", ImVec2( 0, 0 ), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY ) ) {
+        switch ( state.Status ) {
+        case UpdateNotifier::EStatus::Downloading:
+            ImGui::TextWrapped( "Downloading GD3D11 %s. You can keep playing.", state.Version.c_str() );
+            break;
+        case UpdateNotifier::EStatus::Ready:
+            ImGui::TextWrapped( "GD3D11 %s will be installed when you quit the game.", state.Version.c_str() );
+            break;
+        case UpdateNotifier::EStatus::Failed:
+            ImGui::TextWrapped( "GD3D11 %s could not be installed: %s.", state.Version.c_str(), state.Error.c_str() );
+            break;
+        default:
+            ImGui::TextWrapped( "GD3D11 %s is available. You have %s.", state.Version.c_str(), VERSION_NUMBER );
+            break;
+        }
+
+        if ( state.Status == UpdateNotifier::EStatus::Downloading || state.Status == UpdateNotifier::EStatus::Ready ) {
+            ImGui::BeginDisabled( !state.CanCancel );
+            if ( ImGui::Button( "Cancel" ) ) UpdateNotifier::CancelInstall();
+            ImGui::EndDisabled();
+        } else {
+            if ( ImGui::Button( state.Status == UpdateNotifier::EStatus::Failed ? "Try Again" : "Install After Quitting" ) ) UpdateNotifier::Install();
+            ImGui::SetItemTooltip( "Downloads it now and installs it once you quit the game. Your settings are kept." );
+            ImGui::SameLine();
+            if ( ImGui::Button( "Skip This Version" ) ) UpdateNotifier::SkipVersion( true );
+        }
+        if ( state.Page.starts_with( "https://github.com/" ) ) {
+            ImGui::SameLine();
+            if ( ImGui::Button( "What's New" ) ) {
+                ShellExecuteA( nullptr, "open", state.Page.c_str(), nullptr, nullptr, SW_SHOWNORMAL );
+            }
+        }
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor( 2 );
+}
+
 /** Preset combo + save button, drawn above the tabs so they apply to whatever tab is open. */
 void RenderHeader( GothicRendererSettings& settings ) {
     constexpr ListItem<GothicRendererSettings::E_GraphicsPreset> graphicsPresets[] = {
@@ -1215,6 +1305,39 @@ void RenderHeader( GothicRendererSettings& settings ) {
 
 } // namespace
 
+void ImGuiSettings::RenderMenuUpdateNotice() {
+    const GothicRendererSettings& settings = Engine::GAPI->GetRendererState().RendererSettings;
+    const WorldInfo* world = Engine::GAPI->GetLoadedWorldInfo();
+    if ( !UpdateNotifier::IsSupported() || ( world && world->BspTree ) || AutomationInput::IsActive() ) return;   // no world in the main menu
+
+    std::string text;
+    if ( UpdateNotifier::WasJustUpdated() ) text = "GD3D11 was updated to " VERSION_NUMBER ".";
+    if ( settings.EnableAutoupdates ) {
+        const UpdateNotifier::State& state = UpdateNotifier::GetState( static_cast<UpdateNotifier::EChannel>( settings.UpdateChannel ) );
+        const char* after = nullptr;
+        switch ( state.Status ) {
+        case UpdateNotifier::EStatus::Available: after = " is available. Press F11 to install it."; break;
+        case UpdateNotifier::EStatus::Downloading:
+        case UpdateNotifier::EStatus::Ready: after = " will be installed when you quit the game."; break;
+        case UpdateNotifier::EStatus::Failed: after = " could not be installed. Press F11 for details."; break;
+        default: break;
+        }
+        if ( after ) text += ( text.empty() ? "GD3D11 " : "\nGD3D11 " ) + state.Version + after;
+    }
+    if ( text.empty() ) return;
+
+    const float margin = 16.0f * ImGui::GetIO().FontGlobalScale;
+    ImGui::SetNextWindowPos( ImVec2( ImGui::GetMainViewport()->Size.x - margin, margin ), ImGuiCond_Always, ImVec2( 1.0f, 0.0f ) );
+    ImGui::SetNextWindowBgAlpha( 0.8f );
+    ImGui::PushStyleColor( ImGuiCol_Border, IM_COL32( 90, 200, 110, 255 ) );
+    if ( ImGui::Begin( "##MenuUpdateNotice", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings
+        | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBringToFrontOnFocus ) ) {
+        ImGui::TextUnformatted( text.c_str() );
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+}
+
 void ImGuiSettings::RenderWindow( ImGuiShim& shim ) {
     IM_ASSERT( ImGui::GetCurrentContext() != NULL && "Missing Dear ImGui context!" );
     IMGUI_CHECKVERSION();
@@ -1249,6 +1372,7 @@ void ImGuiSettings::RenderWindow( ImGuiShim& shim ) {
 
         ImGui::PushFont( nullptr, 18 );
         RenderDriverCacheWarning();
+        RenderUpdateNotice( settings );
         RenderHeader( settings );
 
         if ( ImGui::BeginTabBar( "##SettingsTabs" ) ) {

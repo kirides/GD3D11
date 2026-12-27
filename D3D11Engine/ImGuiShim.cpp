@@ -447,6 +447,7 @@ void ImGuiShim::BuildFrameUI()
         RenderAdvancedSettingsWindow();
     } else {
         ImPreview::Reset();
+        ImGuiSettings::RenderMenuUpdateNotice();
     }
 
     if (m_EditorView->GetIsEnabled()) {

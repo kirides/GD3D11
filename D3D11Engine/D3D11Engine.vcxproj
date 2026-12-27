@@ -1266,6 +1266,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="TextureMipCache.h" />
     <ClInclude Include="RHI\PipelineCompileGate.h" />
     <ClInclude Include="DriverCache.h" />
+    <ClInclude Include="UpdateNotifier.h" />
     <ClInclude Include="ImGuiPreviewSheet.h" />
     <ClInclude Include="D3D12Engine\D3D12Device.h" />
     <ClInclude Include="D3D12Engine\D3D12GraphicsEngine.h" />
@@ -1555,6 +1556,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClCompile Include="D3D12Engine\D3D12OptionalTargets.cpp" />
     <ClCompile Include="TextureMipCache.cpp" />
     <ClCompile Include="DriverCache.cpp" />
+    <ClCompile Include="UpdateNotifier.cpp" />
     <ClCompile Include="GfxTexture.cpp" />
     <ClCompile Include="D3D12Engine\D3D12Device.cpp" />
     <ClCompile Include="HookedFunctions.cpp" />
