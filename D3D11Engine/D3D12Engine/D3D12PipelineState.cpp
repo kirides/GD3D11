@@ -258,7 +258,8 @@ static void SetAlphaRimState( Rhi::GraphicsPipelineStateDesc& pso ) {
     rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
     rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
     pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+    // Not equal: the solid texels, whose depth the prepass wrote, are rejected before they are shaded
+    pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
 }
 
 void D3D12PipelineState::FailWorldTess( const char* what ) {
