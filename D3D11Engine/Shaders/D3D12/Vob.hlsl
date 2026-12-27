@@ -371,7 +371,7 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     // Reflection overlay, applied after the lighting: see SurfaceOverlay
     float3 rDx, rDy;
     ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
-    MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );   // after the last ddx/ddy: DXC warns about derivatives behind wave ops
+    if ( !g_AlphaRim ) MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );   // after the last ddx/ddy: DXC warns about derivatives behind wave ops
     MaterialLayerFeedback( fx, g );
 #if !METAL_REFLECT_RT
     SurfaceOverlay overlay = SampleObjectOverlay( fx, i.wpos, N, geomN, V, rDx, rDy, albedo, VobGroundLight( i.col ), envLight, orm.r * ssao );
@@ -432,8 +432,7 @@ float4 PSAlphaRimBindless( VS_OUT i ) : SV_TARGET
     const float a = BlendAlphaOverDark( AlphaRimOpacity( g_CutoutAlpha ) );
     float matched;
     const float4 veil = TransparencyVeil( TransparencyFrameAdd - 1u, i.clip.xy, i.clip.z, matched );
-    const float3 fogged = FinishTransparentColor( TransparencyFrameAdd - 1u, TF_MODE_BLEND, i.clip.xy, i.wpos, rgb, rgb, a )
-        + TransparencyAddedLight( TransparencyFrameAdd - 1u, i.clip.xy, i.wpos, smp );
+    const float3 fogged = TransparencyFogAndLight( TransparencyFrameAdd - 1u, i.clip.xy, i.wpos, rgb, smp );
     return float4( fogged * ( 1.0 - veil.a ) + veil.rgb, a * matched );
 }
 
