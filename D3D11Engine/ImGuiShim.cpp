@@ -375,8 +375,8 @@ ImGuiShim::~ImGuiShim()
 
 /** Slim, non-interactive progress readout in the top-right corner for the background shader compile and
     pipeline build (D3D12/Vulkan). Stays hidden for the first moments, so a batch that is all cache hits never
-    flashes. Does not make the ImGui layer "active": no input is captured. */
-static void RenderShaderCompileProgress()
+    flashes. Does not make the ImGui layer "active": no input is captured. `top`: lower edge of what is above it. */
+static void RenderShaderCompileProgress( float top )
 {
     const D3D12ShaderBackend::PrecompileStatus shaders = D3D12ShaderBackend::GetPrecompileStatus();
     const D3D12ShaderBackend::PipelineBuildStatus pipelines = D3D12ShaderBackend::GetPipelineBuildStatus();
@@ -386,7 +386,7 @@ static void RenderShaderCompileProgress()
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float margin = 10.0f * ImGui::GetIO().FontGlobalScale;
-    ImGui::SetNextWindowPos( ImVec2( vp->Pos.x + vp->Size.x - margin, vp->Pos.y + margin ), ImGuiCond_Always, ImVec2( 1.0f, 0.0f ) );
+    ImGui::SetNextWindowPos( ImVec2( vp->Pos.x + vp->Size.x - margin, std::max( vp->Pos.y, top ) + margin ), ImGuiCond_Always, ImVec2( 1.0f, 0.0f ) );
     ImGui::SetNextWindowBgAlpha( 0.5f );
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize
         | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav
@@ -437,6 +437,7 @@ void ImGuiShim::BuildFrameUI()
     }
 
     auto oldSettings = Engine::GAPI->GetRendererState().RendererSettings;
+    float menuNoticeBottom = 0.0f;
     if ( SettingsVisible ) {
         if ( UseClassicSettingsWindow ) {
             RenderSettingsWindow();
@@ -447,7 +448,7 @@ void ImGuiShim::BuildFrameUI()
         RenderAdvancedSettingsWindow();
     } else {
         ImPreview::Reset();
-        ImGuiSettings::RenderMenuUpdateNotice();
+        menuNoticeBottom = ImGuiSettings::RenderMenuUpdateNotice();
     }
 
     if (m_EditorView->GetIsEnabled()) {
@@ -456,7 +457,7 @@ void ImGuiShim::BuildFrameUI()
     }
 
     RenderPointLightShadowDebugWindow();
-    RenderShaderCompileProgress();
+    RenderShaderCompileProgress( menuNoticeBottom );
 
     if ( memcmp( &oldSettings, &Engine::GAPI->GetRendererState().RendererSettings, sizeof( GothicRendererSettings ) ) != 0 ) {
         if ( oldSettings.GraphicsPreset == Engine::GAPI->GetRendererState().RendererSettings.GraphicsPreset ) {

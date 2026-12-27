@@ -1306,10 +1306,10 @@ void RenderHeader( GothicRendererSettings& settings ) {
 
 } // namespace
 
-void ImGuiSettings::RenderMenuUpdateNotice() {
+float ImGuiSettings::RenderMenuUpdateNotice() {
     const GothicRendererSettings& settings = Engine::GAPI->GetRendererState().RendererSettings;
     const WorldInfo* world = Engine::GAPI->GetLoadedWorldInfo();
-    if ( !UpdateNotifier::IsSupported() || ( world && world->BspTree ) || AutomationInput::IsActive() ) return;   // no world in the main menu
+    if ( !UpdateNotifier::IsSupported() || ( world && world->BspTree ) || AutomationInput::IsActive() ) return 0.0f;   // no world in the main menu
 
     std::string text;
     if ( UpdateNotifier::WasJustUpdated() ) text = "GD3D11 was updated to " VERSION_NUMBER ".";
@@ -1325,9 +1325,9 @@ void ImGuiSettings::RenderMenuUpdateNotice() {
         }
         if ( after ) text += ( text.empty() ? "GD3D11 " : "\nGD3D11 " ) + state.Version + after;
     }
-    if ( text.empty() ) return;
+    if ( text.empty() ) return 0.0f;
 
-    const float margin = 16.0f * ImGui::GetIO().FontGlobalScale;
+    const float margin = 10.0f * ImGui::GetIO().FontGlobalScale;
     ImGui::SetNextWindowPos( ImVec2( ImGui::GetMainViewport()->Size.x - margin, margin ), ImGuiCond_Always, ImVec2( 1.0f, 0.0f ) );
     ImGui::SetNextWindowBgAlpha( 0.8f );
     ImGui::PushStyleColor( ImGuiCol_Border, IM_COL32( 90, 200, 110, 255 ) );
@@ -1335,8 +1335,10 @@ void ImGuiSettings::RenderMenuUpdateNotice() {
         | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBringToFrontOnFocus ) ) {
         ImGui::TextUnformatted( text.c_str() );
     }
+    const float bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
     ImGui::End();
     ImGui::PopStyleColor();
+    return bottom;
 }
 
 void ImGuiSettings::RenderWindow( ImGuiShim& shim ) {
