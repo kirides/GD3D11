@@ -470,12 +470,16 @@ float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
     }
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );
     ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm, false );
+    float3 rDx, rDy;
+    ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
+    // ZenGin blend alpha = material color alpha x texture alpha; i.col is ground light, not an alpha.
+    float a = t.a * MatAlpha;
+    // Both blend modes scale by the alpha, so an empty texel adds nothing: skip its lighting (after the last ddx/ddy).
+    [branch] if ( a <= 0.0 ) return 0.0;
     float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, g, fx, smp ) );
     if ( !FarFieldIsAllLight() ) albedo = DelightDiffuse( albedo );
     float shadow = ComputeSunShadowTraced( i.wpos, geomN, VobGroundLight( i.col ) );
     float ssao = SampleScreenSpaceAO( i.clip.xy );
-    float3 rDx, rDy;
-    ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
     MaterialLayerFeedback( fx, g );
     const SurfaceOverlay overlay = SampleEnvMap( N, geomN, normalize( CamPosWS - i.wpos ), rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, envLight, smp );
     float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, VobGroundLight( i.col ), shadow, orm.g, orm.b, orm.r, ssao );
@@ -483,8 +487,6 @@ float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
     if ( FarFieldIsAllLight() ) rgb = FarFieldDiffuse( albedo, 0.0, DecodeVobFarField( i.col ).rgb * EngineVobShade( (uint)round( i.col.g * 255.0 ), N ) );
     rgb += PointLightsOverDark( AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b ) );
     rgb = ApplyOverlay( rgb, overlay );
-    // ZenGin blend alpha = material color alpha x texture alpha; i.col is ground light, not an alpha.
-    float a = t.a * MatAlpha;
     const uint frameIndex = ( TransparencyFrameAdd & 0x7FFFFFFFu ) - 1u;   // 0 wraps to 0xFFFFFFFF = none
     const uint mode = ( TransparencyFrameAdd >> 31 ) ? TF_MODE_ADD : TF_MODE_BLEND;
     if ( mode == TF_MODE_BLEND ) a = BlendAlphaOverDark( a );
