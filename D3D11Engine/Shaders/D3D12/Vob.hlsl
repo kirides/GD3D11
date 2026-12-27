@@ -501,12 +501,16 @@ float4 PSDepthClipBindless( VS_DEPTH_OUT i MSAA_COVERAGE_OUT ) : SV_TARGET
     return float4( 0, 0, 0, 1 );
 }
 
+#if !RT_SUN_INLINE   // else RtSunInline.hlsl declares it
+SamplerState smpRtWrap : register( s3 );
+#endif
+// Trilinear like the world casters (DepthPrepass.hlsl PSShadowClip)
 void PSShadowClipBindless( VS_DEPTH_OUT i )
 {
     VOB_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
-    clip( difTex.Sample( smp, i.uv ).a - 0.5 );
+    clip( difTex.Sample( smpRtWrap, i.uv ).a - 0.5 );
 }
 
 // --- G-buffer prepass variants: depth + motion vectors + normals (see include/MotionVectors.hlsl) ---

@@ -84,12 +84,14 @@ float4 PSClip( VS_OUT i MSAA_COVERAGE_OUT ) : SV_TARGET
 
 // Shadow caster (P2.9c): void PS (no SV_Target) so the depth-only shadow PSO binds NO render target without a
 // validation warning. Only alpha-clips foliage/fence cutouts so their gaps don't cast solid shadows.
+SamplerState smpShadowClip : register( s3 );   // trilinear: anisotropic taps only cost on casters steep to the sun
 void PSShadowClip( VS_OUT i )
 {
     WORLD_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
-    clip( difTex.Sample( smp, i.uv ).a - 0.5 );}
+    clip( difTex.Sample( smpShadowClip, i.uv ).a - 0.5 );
+}
 
 // --- G-buffer prepass variant: depth + motion vectors + normals ---
 // Separate entry points rather than an extension of VSWorld/PSClip above, because those two blobs are ALSO what
