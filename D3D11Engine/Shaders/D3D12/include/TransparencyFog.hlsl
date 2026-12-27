@@ -51,6 +51,8 @@ struct TransparencyFrameData {
     uint MistDepthIndex;     // the raw depth each of its texels was marched to
     uint CloudLayerIndex;    // LowClouds.hlsl's half-res clouds (premultiplied, gamma space), 0xFFFFFFFF = none
     uint CloudDepthIndex;    // as MistDepthIndex
+    uint GodRayIndex;        // GodRays.hlsl's quarter-res rays, 0xFFFFFFFF = none this frame
+    uint3 Pad;
 };
 
 struct TransparencyWeather {
@@ -108,14 +110,9 @@ TransparencyFrameData LoadTransparencyFrame( uint index )
     return d;
 }
 
-// Same math as HeightFog.hlsl's ComputeHeightFog, evaluated at the surface instead of the depth buffer.
-float3 ApplyTransparencyFog( TransparencyFrameData tf, uint mode, float3 color, float3 worldPos )
+// The fog's alpha at a surface: HeightFog.hlsl's ComputeVolumetricFog.
+float TransparencyFogCoverage( HeightfogData hf, float3 worldPos )
 {
-    [branch]
-    if ( tf.FogActive == 0 || mode == TF_MODE_OFF )
-        return color;
-
-    GD_HEAP_CB( HeightfogData, hf, tf.HeightfogIndex );
     float3 rel = worldPos - hf.CameraPosition;
     rel.y -= hf.FogHeight;
 
@@ -127,7 +124,20 @@ float3 ApplyTransparencyFog( TransparencyFrameData tf, uint mode, float3 color, 
         float t = hf.HeightFalloff * rel.y * w;
         fogInt *= ( abs( t ) > 0.0001 ? ( ( 1.0 - exp( -t ) ) / t ) : 1.0 );
     }
-    float coverage = saturate( 1.0 - exp( -hf.GlobalDensity * w * fogInt ) ) * 0.85;   // HEIGHTFOG_MAX_OPACITY
+    return saturate( 1.0 - exp( -hf.GlobalDensity * w * fogInt ) ) * 0.85;   // HEIGHTFOG_MAX_OPACITY
+}
+
+// Same math as HeightFog.hlsl's ComputeHeightFog, evaluated at the surface instead of the depth buffer.
+float3 ApplyTransparencyFog( TransparencyFrameData tf, uint mode, float3 color, float3 worldPos )
+{
+    [branch]
+    if ( tf.FogActive == 0 || mode == TF_MODE_OFF )
+        return color;
+
+    GD_HEAP_CB( HeightfogData, hf, tf.HeightfogIndex );
+    float3 rel = worldPos - hf.CameraPosition;
+    rel.y -= hf.FogHeight;
+    const float coverage = TransparencyFogCoverage( hf, worldPos );
 
     [branch]
     if ( mode == TF_MODE_ADD )      return color * ( 1.0 - coverage );
@@ -173,6 +183,35 @@ float3 FinishTransparentColor( uint frameIndex, uint mode, float2 pixel, float3 
     if ( mode == TF_MODE_ADD && tf.OpaqueSceneIndex != 0xFFFFFFFFu && alpha > ( 1.0 / 255.0 ) )
         rgb = GammaSpaceAddSource( tf.OpaqueSceneIndex, pixel, srgbColor, alpha );
     return ApplyTransparencyFog( tf, mode, rgb, worldPos );
+}
+
+// The light the fog pass adds on top of the scene: god rays and the golden glaze. A surface blended over pixels that
+// already hold it must carry it too, or it shows as a dark outline.
+float3 TransparencyAddedLight( uint frameIndex, float2 pixel, float3 worldPos, SamplerState smpLinear )
+{
+    [branch] if ( frameIndex == 0xFFFFFFFFu ) return 0.0;
+    GD_HEAP_CB( TransparencyFrameData, cb, frameIndex );
+    float3 light = 0.0;
+    [branch] if ( cb.GodRayIndex != 0xFFFFFFFFu )
+    {
+        Texture2D<float4> rays = GD_HEAP( cb.GodRayIndex );
+        float2 size;
+        rays.GetDimensions( size.x, size.y );
+        const float2 uv = pixel / float2( cb.ReflViewport & 0xFFFFu, cb.ReflViewport >> 16 );
+        light = rays.SampleLevel( smpLinear, clamp( uv, 0.5 / size, 1.0 - 0.5 / size ), 0 ).rgb;   // the sampler wraps
+    }
+    [branch] if ( cb.FogActive != 0u )
+    {
+        GD_HEAP_CB( HeightfogData, hf, cb.HeightfogIndex );
+        [branch] if ( hf.SkyHaze.x > 0.0 )
+        {
+            GD_HEAP_CB( AtmosphereData, atmo, cb.AtmosphereIndex );
+            const float3 view = worldPos - hf.CameraPosition;
+            const float3 sunGlow = TimeOfDaySunGlow( hf.SunGlow.rgb, atmo.AC_LightPos, view );
+            light += HazeGlaze( sunGlow, hf.SunGlow.rgb, hf.Glaze, hf.SkyHaze.x, atmo.AC_LightPos, view, TransparencyFogCoverage( hf, worldPos ), 1.0 );
+        }
+    }
+    return light;
 }
 
 // What a half-res layer (fog zone mist or low clouds) holds in front of a surface, premultiplied, from the texels marched

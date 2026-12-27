@@ -404,7 +404,7 @@ private:
     // --- Render-resolution scaling (RendererSettings.ResolutionScalePercent) ---------------------------------
     static INT2 ComputeRenderResolution( INT2 backbufferSize );        // backbuffer * ResolutionScalePercent
     static float ComputeMipLodBias( INT2 renderSize, INT2 displaySize );
-    bool RebakeMaterialSampler( float newBias, UINT newAnisotropy );  // false = old pipelines kept
+    bool ApplyMaterialSampler( float newBias, UINT newAnisotropy );  // the GPU must be idle; false = the old one stays
     bool CreateRenderResolutionTargets( INT2 renderSize );             // fatal only for depth/scene color
     void CreateDisplayResolutionTargets( INT2 displaySize );           // post-tonemap targets, all non-fatal
     void ApplyPendingResolutionScale();
@@ -419,7 +419,7 @@ private:
     // --- MSAA of the opaque scene (RendererSettings.MSAASamples, D3D12Msaa.cpp) ------------------------------
     UINT SupportedMsaaSamples( UINT wanted ) const;
     void ApplyPendingMsaaChange();
-    bool IsBuildingPipelines() const override { return m_MsaaBuildThread.joinable() || m_PipelineBuildThread.joinable(); }
+    bool IsBuildingPipelines() const override;
     bool CreateMsaaTargets( INT2 size, UINT samples, bool vis );
     void ReleaseMsaaTargets();
     void InvalidateMsaaPipelines();
@@ -702,6 +702,7 @@ private:
     enum class ReloadStage { Idle, Building };
     ReloadStage m_ReloadStage = ReloadStage::Idle;
     std::unique_ptr<D3D12PipelineState> m_PendingPipelines;   // owned by the pipeline thread until m_PipelineBuildDone
+    std::unique_ptr<D3D12VisResolve> m_PendingVisResolve;     // likewise; built against m_PendingPipelines, null with the resolve off
     std::thread m_PipelineBuildThread;
     std::atomic<bool> m_PipelineBuildDone{ false };
     bool m_PipelineBuildOk = false;
@@ -859,8 +860,8 @@ private:
     // Last RendererSettings.AoResolution the AO resources were built for. No debounce needed (unlike
     // ResolutionScalePercent) - it's a discrete combo box, not a per-drag-frame slider.
     AoResolutionScale m_AppliedAoResolution = AoResolutionScale::Full;
-    float m_AppliedMipLodBias = 0.0f;   // see D3D12RootLayout::SetAnisoMipLodBias
-    UINT  m_AppliedAnisotropy = 16;     // see D3D12RootLayout::SetMaterialAnisotropy
+    float m_AppliedMipLodBias = 0.0f;   // of the material sampler
+    UINT  m_AppliedAnisotropy = 16;
     int   m_PendingAnisotropy = 0;      // 0 = nothing pending
     int   m_AnisotropyStableFrames = 0;
     // Requested resolution (TriggerResize just stores it here — m_NewResolution itself lives on
@@ -2359,6 +2360,7 @@ private:
     // PS_World.hlsl includes FFFog.h but never calls ComputeFog; only the fixed-function 2D/UI emulation does).
     // Evaluated once per frame at the top of OnStartWorldRendering, before any geometry pass reads it.
     bool m_HeightFogActive = false;
+    UINT m_GodRaySrvSlot = UINT_MAX;          // this frame's god rays (arena texture), UINT_MAX without them
     bool EvaluateHeightFogActive() const;     // DrawFog && outdoor && resources/PSOs present
     bool CreateFogConstantBuffers();          // one-time: the per-frame-in-flight composition CB ring
     void CreateSkyHazeLut();                  // one-time: the sky-coupled haze table (D3D12Fog.cpp)
@@ -2662,6 +2664,7 @@ private:
     // game thread for seconds); until its slot is published that weather draws nothing.
     std::shared_ptr<struct D3D12RainTextureJob> m_RainTextureJob, m_SnowTextureJob;
     void PollRainTextures( bool snow );
+    bool RainTexturesLoading() const;
     bool LoadRainTextureArray( const char* prefix, int count, Microsoft::WRL::ComPtr<Rhi::Resource>& outTex,
         UINT& outSrvSlot );
 

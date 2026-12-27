@@ -1067,6 +1067,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="IkarusBindings.h" />
     <ClInclude Include="ImGuiEditorView.h" />
     <ClInclude Include="ImGuiPreviewImages.h" />
+    <ClInclude Include="ImGuiFpsOverlay.h" />
     <ClInclude Include="ImGuiSettingsWindow.h" />
     <ClInclude Include="ImGuiShim.h" />
     <ClInclude Include="ImGuiWidgets.h" />
@@ -1447,6 +1448,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
       <ForcedIncludeFiles>
       </ForcedIncludeFiles>
     </ClCompile>
+    <ClCompile Include="ImGuiFpsOverlay.cpp" />
     <ClCompile Include="ImGuiSettingsWindow.cpp" />
     <ClCompile Include="StackWalker.cpp" />
     <ClCompile Include="D3D12Engine\D3D12GpuScene.cpp" />

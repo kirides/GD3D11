@@ -384,7 +384,7 @@ bool D3D12PipelineState::CreateWorld() {
     World.TessRootParam = rs.AddCBV( 11, D3D12_SHADER_VISIBILITY_ALL, 0, D3D12RootLayout::RootDataStatic );
 
     // s0 diffuse: anisotropic per RendererSettings.AnisotropicFiltering (matches D3D11's main texture sampler).
-    rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
+    rs.AddMaterialSampler();
     // s2: PCF comparison sampler for the CSM depth. Normal-Z map (LESS_EQUAL): SampleCmp returns 1 where the
     // fragment is closer-or-equal to the light than the stored occluder (lit), 0 where behind it (shadowed).
     // BORDER address + opaque-white border → taps past a cascade's edge read as far (lit), not spurious shadow.
@@ -585,7 +585,7 @@ bool D3D12PipelineState::CreateWorldTransparency() {
     WorldTransparency.PullRootParam = rs.AddConstants( 9, 2, D3D12_SHADER_VISIBILITY_VERTEX );
 
     // s0 diffuse: same 16x anisotropic wrap sampler the opaque world pass uses.
-    rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
+    rs.AddMaterialSampler();
     // s1: trilinear clamp for the ice's planar-reflection mips (include/TransparentReflection.hlsl)
     rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 1, D3D12_SHADER_VISIBILITY_PIXEL ) );
 
@@ -743,7 +743,7 @@ bool D3D12PipelineState::CreatePreview() {
     rs.AddPerDrawConstants( GdLayout_Preview::WORLD, D3D12_SHADER_VISIBILITY_VERTEX );
     rs.AddTable( D3D12RootLayout::SRVRange( 0 ), D3D12_SHADER_VISIBILITY_PIXEL );   // 2: t0 diffuse
     // s0 diffuse: 16x anisotropic wrap, matches D3D11's DefaultSamplerState used for this draw.
-    rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
+    rs.AddMaterialSampler();
 
     if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT ) )
         return false;
@@ -814,7 +814,7 @@ bool D3D12PipelineState::CreatePreviewSkeletal() {
     // frame, so the handed-out address stays valid until Present.
     rs.AddCBV( 2, D3D12_SHADER_VISIBILITY_VERTEX, 0, D3D12RootLayout::RootDataStatic );
     rs.AddTable( D3D12RootLayout::SRVRange( 0 ), D3D12_SHADER_VISIBILITY_PIXEL );   // 3: t0 diffuse
-    rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
+    rs.AddMaterialSampler();
 
     if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT ) )
         return false;
@@ -893,7 +893,7 @@ bool D3D12PipelineState::CreateGhost() {
     rs.AddPerDrawConstants( GdLayout_Ghost::GHOST, D3D12_SHADER_VISIBILITY_PIXEL );    // 2: b2 GhostAlpha
     rs.AddTable( D3D12RootLayout::SRVRange( 0 ), D3D12_SHADER_VISIBILITY_PIXEL );  // 3: t0 diffuse
     // s0 diffuse: matches Preview's sampler (16x anisotropic wrap).
-    rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
+    rs.AddMaterialSampler();
 
     if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT ) )
         return false;
@@ -977,7 +977,7 @@ bool D3D12PipelineState::CreateGhostSkeletal() {
     rs.AddPerDrawConstants( GdLayout_GhostSkeletal::MATERIAL, D3D12_SHADER_VISIBILITY_PIXEL );
     // 5: b11 SkelPullCB { stream-table base } for the pulled VSGhost.
     GhostSkeletal.PullRootParam = rs.AddConstants( 11, 1, D3D12_SHADER_VISIBILITY_VERTEX );
-    rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
+    rs.AddMaterialSampler();
 
     if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
                           | D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )   // SM6.6 bindless diffuse
@@ -1071,7 +1071,7 @@ bool D3D12PipelineState::CreateGrass() {
     Grass.PullRootParam = rs.AddSRV( 7, D3D12_SHADER_VISIBILITY_VERTEX );
     rs.AddSRV( 8, D3D12_SHADER_VISIBILITY_VERTEX );
 
-    rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );      // s0 diffuse
+    rs.AddMaterialSampler();      // s0 diffuse
     // s2 PCF, matches World/Vob/Skeletal.
     rs.AddStaticSampler( D3D12RootLayout::SamplerComparison( 2, D3D12_SHADER_VISIBILITY_PIXEL ) );
     // s1: point-clamp for the AO mask + the reprojection depth fetch — identical to World/Vob/Skeletal's s1.
@@ -2171,7 +2171,7 @@ bool D3D12PipelineState::CreateSkeletal() {
     Skeletal.PullRootParam = rs.AddConstants( 11, 1, D3D12_SHADER_VISIBILITY_VERTEX );
 
     // s0 diffuse: anisotropic per RendererSettings.AnisotropicFiltering (matches D3D11's main texture sampler).
-    rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
+    rs.AddMaterialSampler();
     // s2 PCF (see world root sig).
     rs.AddStaticSampler( D3D12RootLayout::SamplerComparison( 2, D3D12_SHADER_VISIBILITY_PIXEL ) );
     // s1: point-clamp for the simple-SSAO mask fetch — see World.RootSig's identical s1 for why Load() (raw
@@ -2955,9 +2955,7 @@ bool D3D12PipelineState::CreateWaterRT() {
     AddRtSceneParams( rs );
     rs.AddStaticSampler( D3D12RootLayout::SamplerLinear( 1, D3D12_SHADER_VISIBILITY_ALL ) );
     // s2: wave distortion with explicit footprint gradients, no global mip bias
-    D3D12_STATIC_SAMPLER_DESC waveSampler = D3D12RootLayout::SamplerAniso( 2, D3D12_SHADER_VISIBILITY_ALL, 16, D3D12_TEXTURE_ADDRESS_MODE_WRAP );
-    waveSampler.MipLODBias = 0.0f;
-    rs.AddStaticSampler( waveSampler );
+    rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 2, D3D12_SHADER_VISIBILITY_ALL, 16, D3D12_TEXTURE_ADDRESS_MODE_WRAP ) );
     if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )
         return false;
     WaterRT.RootSig = rs.RootSig();
@@ -3633,7 +3631,7 @@ bool D3D12PipelineState::CreateFx() {
     // 2: b2 { bindless diffuse index, alpha-test flag }
     rs.AddPerDrawConstants( GdLayout_Fx::MATERIAL, D3D12_SHADER_VISIBILITY_PIXEL );
     // s0: same 16x aniso wrap the world/VOB passes use for diffuse maps.
-    rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
+    rs.AddMaterialSampler();
 
     if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
                           | D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )

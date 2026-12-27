@@ -204,6 +204,7 @@ namespace VulkanRhi {
         for ( InitCommands& c : m_InitCommands ) vkDestroyCommandPool( Vk(), c.Pool, nullptr );
         m_InitCommands.clear();
         if ( m_BindlessLayout ) vkDestroyDescriptorSetLayout( Vk(), m_BindlessLayout, nullptr );
+        if ( m_MaterialSampler ) vkDestroySampler( Vk(), m_MaterialSampler, nullptr );
         m_Queue.Reset();
         for ( auto& page : m_BufferPages ) delete[] page.load();
         if ( m_Allocator ) {

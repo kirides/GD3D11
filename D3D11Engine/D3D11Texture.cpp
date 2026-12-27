@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "D3D11Texture.h"
+#include "AddressSpace.h"
 #include "Engine.h"
 #include "D3D11GraphicsEngineBase.h"
 #include "GothicAPI.h"
@@ -98,7 +99,20 @@ XRESULT D3D11Texture::Init( INT2 size, ETextureFormat format, UINT mipMapCount, 
         }
     }
 
-    LE( engine->GetDevice()->CreateTexture2D( &textureDesc, data ? initialDataMips.data() : nullptr, Texture.ReleaseAndGetAddressOf() ) );
+    hr = engine->GetDevice()->CreateTexture2D( &textureDesc, data ? initialDataMips.data() : nullptr, Texture.ReleaseAndGetAddressOf() );
+    if ( FAILED( hr ) ) {
+        ShaderResourceView.Reset();
+        // Out of memory once, as every further texture then fails too
+        static std::atomic<bool> outOfMemoryLogged = false;
+        if ( hr != E_OUTOFMEMORY || !outOfMemoryLogged.exchange( true ) ) {
+            const AddressSpace::Usage space = AddressSpace::Query();
+            Logging::Err( "Creating a {}x{} texture (format {}, {} mips) failed with code {:08x}, it stays black{}. Address space: {} MiB free, largest free block {} MiB (of {} MiB).",
+                size.x, size.y, static_cast<int>( format ), mipMapCount, static_cast<uint32_t>( hr ),
+                hr == E_OUTOFMEMORY ? "; further ones are not logged" : "",
+                AddressSpace::Mib( space.FreeBytes ), AddressSpace::Mib( space.LargestFree ), AddressSpace::Mib( space.TotalBytes ) );
+        }
+        return XR_FAILED;
+    }
 
     D3D11_SHADER_RESOURCE_VIEW_DESC descRV = {};
     descRV.Format = DXGI_FORMAT_UNKNOWN;

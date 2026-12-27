@@ -32,7 +32,11 @@ using namespace DirectX;
 
 namespace {
     constexpr UINT64 kAsAlign = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT;
-    constexpr UINT kMaxInstances = 12288;
+    // TLAS instances: the capacity follows the scene between the two
+    constexpr UINT kMinInstances = 12288;
+    constexpr UINT kMaxInstances = 65536;
+    constexpr UINT kInstanceStep = 4096;
+    constexpr UINT kInstanceShrinkFrames = 600;
     constexpr UINT kMaxGeoms = 16384;
     constexpr UINT kMaxWorldMaterials = 16384;
     constexpr UINT kMaxCompactionsPerFrame = 256;
@@ -103,11 +107,11 @@ namespace {
     static_assert( sizeof( D3D12_RAYTRACING_INSTANCE_DESC ) == 64, "instance descs are packed at 64 bytes" );
     static_assert( sizeof( Affine3x4 ) == sizeof( float ) * 12, "Affine3x4 is the instance transform verbatim" );
 
-    // Per-frame UPLOAD ring layout
+    // Per-frame UPLOAD ring layout; the instances have their own ring (InstanceDataOffset)
     constexpr UINT64 AlignUp( UINT64 v, UINT64 a ) { return ( v + a - 1 ) & ~( a - 1 ); }
-    constexpr UINT64 kOffInstanceDescs = 0;
-    constexpr UINT64 kOffInstances = kOffInstanceDescs + sizeof( D3D12_RAYTRACING_INSTANCE_DESC ) * kMaxInstances;
-    constexpr UINT64 kOffGeoms = kOffInstances + sizeof( RtInstanceGPU ) * kMaxInstances;
+    /** Instance ring: `cap` instance descs, then as many RtInstanceGPU. */
+    constexpr UINT64 InstanceDataOffset( UINT cap ) { return sizeof( D3D12_RAYTRACING_INSTANCE_DESC ) * UINT64( cap ); }
+    constexpr UINT64 kOffGeoms = 0;
     constexpr UINT64 kOffWorldMats = kOffGeoms + sizeof( RtGeomGPU ) * kMaxGeoms;
     constexpr UINT64 kOffCb = AlignUp( kOffWorldMats + sizeof( uint32_t ) * kMaxWorldMaterials, 256 );
     constexpr UINT64 kOffShadowCb = kOffCb + 256;
@@ -337,8 +341,11 @@ struct D3D12RayTracing::Impl {
     struct FrameSlot {
         ComPtr<Rhi::Resource> Ring;
         uint8_t* RingPtr = nullptr;
+        ComPtr<Rhi::Resource> InstanceRing;
+        uint8_t* InstanceRingPtr = nullptr;
         ComPtr<Rhi::Resource> Tlas;
-        UINT64 TlasBytes = 0;
+        UINT64 TlasScratchBytes = 0;
+        UINT InstanceCap = 0;   // what InstanceRing and Tlas hold
         ComPtr<Rhi::Resource> Scratch;
         UINT64 ScratchBytes = 0;
         ComPtr<Rhi::Resource> DynamicBlas;
@@ -363,6 +370,11 @@ struct D3D12RayTracing::Impl {
     FrameSlot Slots[D3D12GraphicsEngine::kBackBufferMax];
     UINT64 ScratchWant = kMinScratchBytes;
     UINT64 DynamicBlasWant = kMinDynamicBlasBytes;
+    UINT64 TlasScratchInWant = 0;            // the TLAS build's share of ScratchWant
+    UINT InstanceCapWant = kMinInstances;    // the slots follow it as they come up
+    UINT InstanceCapLimit = kMaxInstances;   // lowered when a larger one failed to allocate
+    UINT InstancesWanted = 0;                // last built frame, the ones that did not fit included
+    UINT InstancePeak = 0, InstancePeakFrames = 0;
 
     // Output targets
     ComPtr<Rhi::Resource> OutColor, OutDistance;
@@ -403,7 +415,7 @@ struct D3D12RayTracing::Impl {
     bool SceneBlasStale = false;          // a Visuals entry was erased: SceneBlas is re-found
     bool SceneOnGpu = false;              // this frame's static VOBs come from the scene
     UINT SceneWanted = 0;                 // scene instances in range, from the newest feedback
-    bool SceneOverflowLogged = false, SceneGeomMismatchLogged = false;
+    bool SceneGeomMismatchLogged = false;
 
     // VOB collection, bucketed per instancing visual like the other passes
     RenderView Vobs;
@@ -411,7 +423,7 @@ struct D3D12RayTracing::Impl {
     // Per-frame cursors
     uint32_t Frame = 0;
     UINT IdleFrames = 0;
-    UINT InstanceCount = 0, GeomCount = 0;
+    UINT InstanceCount = 0, InstancesMissed = 0, GeomCount = 0;
     UINT64 ScratchCursor = 0, DynamicCursor = 0;
     UINT BuildsThisFrame = 0;
     UINT64 TrianglesThisFrame = 0;
@@ -429,6 +441,74 @@ struct D3D12RayTracing::Impl {
     FrameSlot& Slot() { return Slots[E.m_FrameIndex]; }
 
     // ---------------------------------------------------------------------------------------------------
+    /** Grows the instance capacity to what the last frame wanted; shrinks it after a quiet window. */
+    void UpdateInstanceCapacity() {
+        const auto fit = [this]( UINT wanted ) {
+            const UINT64 cap = AlignUp( static_cast<UINT64>( wanted ) * 5 / 4, kInstanceStep );
+            return static_cast<UINT>( std::clamp<UINT64>( cap, kMinInstances, InstanceCapLimit ) );
+        };
+        if ( InstancesWanted > InstanceCapWant ) {
+            const UINT cap = fit( InstancesWanted );
+            if ( cap > InstanceCapWant ) {
+                Logging::Inf( "D3D12: ray tracing instances grew {} -> {} ({} wanted).", InstanceCapWant, cap, InstancesWanted );
+                InstanceCapWant = cap;
+            }
+            if ( InstancesWanted > InstanceCapWant && !std::exchange( InstanceOverflowLogged, true ) )
+                Logging::Wrn( "D3D12: {} ray tracing instances wanted, {} fit; some objects are not ray traced.", InstancesWanted, InstanceCapWant );
+        }
+        InstancePeak = std::max( InstancePeak, InstancesWanted );
+        if ( ++InstancePeakFrames < kInstanceShrinkFrames ) return;
+        const UINT cap = fit( InstancePeak );
+        InstancePeak = InstancePeakFrames = 0;
+        if ( cap > InstanceCapWant / 2 ) return;
+        InstanceCapWant = cap;
+        for ( GpuBuffer* b : { &SceneDescs, &SceneInstances } ) {
+            if ( b->Res ) E.QueueResourceForRelease( std::move( b->Res ) );
+            *b = {};
+        }
+    }
+
+    /** The slot's instance ring and TLAS at the wanted capacity; keeps the old pair when the new one can't be made. */
+    bool EnsureInstanceCapacity( FrameSlot& s ) {
+        if ( s.InstanceCap == InstanceCapWant ) return true;
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
+        Rhi()->GetRaytracingAccelerationStructurePrebuildInfo( TlasInputs( InstanceCapWant ), info );
+        ComPtr<Rhi::Resource> ring, tlas;
+        uint8_t* ptr = nullptr;
+        D3D12_RANGE noRead = { 0, 0 };
+        const D3D12_RESOURCE_DESC d = BufferDesc( InstanceDataOffset( InstanceCapWant ) + sizeof( RtInstanceGPU ) * UINT64( InstanceCapWant ) );
+        if ( info.ResultDataMaxSizeInBytes != 0 && SUCCEEDED( E.CreateGpuReadRing( d, ring, GpuRing::Instances ) )
+            && SUCCEEDED( ring->Map( 0, &noRead, reinterpret_cast<void**>( &ptr ) ) ) )
+            tlas = CreateAsBuffer( Rhi(), info.ResultDataMaxSizeInBytes, L"RtTlas" );
+        if ( !tlas ) {
+            if ( s.InstanceCap == 0 ) return false;
+            Logging::Wrn( "D3D12: could not allocate {} ray tracing instances, staying at {}.", InstanceCapWant, s.InstanceCap );
+            InstanceCapLimit = InstanceCapWant = s.InstanceCap;
+            return true;
+        }
+        ring->SetName( L"RtInstanceRing" );
+        s.InstanceRing = std::move( ring );
+        s.InstanceRingPtr = ptr;
+        s.Tlas = std::move( tlas );
+        s.TlasScratchBytes = info.ScratchDataSizeInBytes;
+        s.InstanceCap = InstanceCapWant;
+        // On top of what the BLAS builds already asked for, so the larger TLAS doesn't cost them a frame
+        if ( s.TlasScratchBytes > TlasScratchInWant ) {
+            ScratchWant += AlignUp( s.TlasScratchBytes - TlasScratchInWant, 1ull << 20 );
+            TlasScratchInWant = s.TlasScratchBytes;
+        }
+        return true;
+    }
+
+    static D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS TlasInputs( UINT instances ) {
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS in = {};
+        in.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+        in.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+        in.NumDescs = instances;
+        in.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+        return in;
+    }
+
     bool EnsureFrameResources( FrameSlot& s ) {
         Rhi::Device* rhi = Rhi();
         if ( !s.Ring ) {
@@ -455,6 +535,7 @@ struct D3D12RayTracing::Impl {
             }
         }
         // This slot's previous frame has retired, so its own buffers can be swapped outright.
+        if ( !EnsureInstanceCapacity( s ) ) return false;
         if ( s.ScratchBytes < ScratchWant ) {
             s.Scratch = CreateUavBuffer( rhi, ScratchWant, L"RtScratch" );
             s.ScratchBytes = s.Scratch ? ScratchWant : 0;
@@ -686,13 +767,10 @@ struct D3D12RayTracing::Impl {
     }
 
     // ---------------------------------------------------------------------------------------------------
-    bool AddInstance( D3D12_GPU_VIRTUAL_ADDRESS blas, const float* transform3x4, uint32_t instanceId, uint32_t color, uint32_t mask,
+    void AddInstance( D3D12_GPU_VIRTUAL_ADDRESS blas, const float* transform3x4, uint32_t instanceId, uint32_t color, uint32_t mask,
         float swayReach = 0.0f ) {
-        if ( InstanceCount >= kMaxInstances ) {
-            if ( !std::exchange( InstanceOverflowLogged, true ) )
-                Logging::Wrn( "D3D12: more than {} ray tracing instances; the rest are not ray traced.", kMaxInstances );
-            return false;
-        }
+        // Counted on, so the capacity grows to the whole scene in one step (UpdateInstanceCapacity)
+        if ( InstanceCount >= Slot().InstanceCap ) { ++InstancesMissed; return; }
         D3D12_RAYTRACING_INSTANCE_DESC d = {};
         memcpy( d.Transform, transform3x4, sizeof( d.Transform ) );
         d.InstanceID = instanceId;
@@ -703,7 +781,6 @@ struct D3D12RayTracing::Impl {
         memcpy( InstanceDescs + InstanceCount, &d, sizeof( d ) );   // write-combined: one sequential store
         InstanceData[InstanceCount] = { color, swayReach, { 0, 0 } };
         ++InstanceCount;
-        return true;
     }
 
     uint32_t DynamicMask( const zCVob* owner ) const {
@@ -792,7 +869,7 @@ struct D3D12RayTracing::Impl {
             vb.FrameRecordBase = first;
         }
         for ( const VobInstanceInfo& inst : instances )
-            if ( !AddInstance( vb.Mem.Address, &inst.world._11, vb.FrameRecordBase, inst.color, mask, SwayReach( inst ) ) ) return;
+            AddInstance( vb.Mem.Address, &inst.world._11, vb.FrameRecordBase, inst.color, mask, SwayReach( inst ) );
     }
 
     void AddAttachments( FrameSlot& s, std::span<const FrameAttachDraw> draws ) {
@@ -821,7 +898,7 @@ struct D3D12RayTracing::Impl {
             if ( rec == UINT32_MAX ) return;
             const uint32_t material = ( a.srvSlot & kMatSlotMask ) | ( a.alphaTested ? kMatAlphaTest : 0u );
             GeomData[rec] = { r->BaseVertex, r->StartIndex, material, kKindAttach };
-            if ( !AddInstance( b.Mem.Address, &a.inst.world._11, rec, a.inst.color, DynamicMask( a.owner ) ) ) return;
+            AddInstance( b.Mem.Address, &a.inst.world._11, rec, a.inst.color, DynamicMask( a.owner ) );
         }
     }
 
@@ -887,7 +964,7 @@ struct D3D12RayTracing::Impl {
             Cmd()->BuildRaytracingAccelerationStructure( desc );
             memcpy( GeomData + first, records.data(), records.size() * sizeof( RtGeomGPU ) );
             // Model colour is white for NPCs, so the baked-light term is neutral
-            if ( !AddInstance( dest, kIdentity, first, 0xFFFFFFFFu, DynamicMask( d.vobInfo ? d.vobInfo->Vob : nullptr ) ) ) break;
+            AddInstance( dest, kIdentity, first, 0xFFFFFFFFu, DynamicMask( d.vobInfo ? d.vobInfo->Vob : nullptr ) );
             any = true;
         }
         return any;
@@ -1171,7 +1248,7 @@ struct D3D12RayTracing::Impl {
 
     void ReleaseSlots() {
         for ( FrameSlot& s : Slots ) {
-            for ( ComPtr<Rhi::Resource>* r : { std::addressof( s.Ring ), std::addressof( s.Tlas ), std::addressof( s.Scratch ),
+            for ( ComPtr<Rhi::Resource>* r : { std::addressof( s.Ring ), std::addressof( s.InstanceRing ), std::addressof( s.Tlas ), std::addressof( s.Scratch ),
                       std::addressof( s.DynamicBlas ), std::addressof( s.PostbuildGpu ), std::addressof( s.PostbuildReadback ),
                       std::addressof( s.SceneVisuals ), std::addressof( s.SceneFeedback ) } )
                 if ( *r ) E.QueueResourceForRelease( std::move( *r ) );
@@ -1183,6 +1260,10 @@ struct D3D12RayTracing::Impl {
         }
         ScratchWant = kMinScratchBytes;
         DynamicBlasWant = kMinDynamicBlasBytes;
+        TlasScratchInWant = 0;
+        InstanceCapWant = kMinInstances;
+        InstanceCapLimit = kMaxInstances;
+        InstancesWanted = InstancePeak = InstancePeakFrames = 0;
     }
 
     // ---------------------------------------------------------------------------------------------------
@@ -1210,8 +1291,8 @@ struct D3D12RayTracing::Impl {
     bool EnsureSceneResources( FrameSlot& s ) {
         const D3D12GpuScene& scene = *E.m_GpuScene;
         const UINT64 visuals = scene.VisualCount();
-        if ( !EnsureGpuBuffer( SceneDescs, sizeof( D3D12_RAYTRACING_INSTANCE_DESC ) * kMaxInstances, 0, L"RtSceneInstanceDescs" )
-            || !EnsureGpuBuffer( SceneInstances, sizeof( RtInstanceGPU ) * kMaxInstances, 0, L"RtSceneInstances" )
+        if ( !EnsureGpuBuffer( SceneDescs, sizeof( D3D12_RAYTRACING_INSTANCE_DESC ) * UINT64( s.InstanceCap ), 0, L"RtSceneInstanceDescs" )
+            || !EnsureGpuBuffer( SceneInstances, sizeof( RtInstanceGPU ) * UINT64( s.InstanceCap ), 0, L"RtSceneInstances" )
             || !EnsureGpuBuffer( SceneGeoms, sizeof( RtGeomGPU ) * ( kMaxGeoms + static_cast<UINT64>( scene.CommandCapacity() ) ),
                 sizeof( RtGeomGPU ) * kSceneSpareGeoms, L"RtSceneGeometry" )
             || !EnsureGpuBuffer( SceneFeedback, sizeof( uint32_t ) * ( visuals + 1 ), sizeof( uint32_t ) * 1024, L"RtSceneFeedback" ) )
@@ -1305,11 +1386,9 @@ struct D3D12RayTracing::Impl {
             mirror[v] = r;   // write-combined: one sequential store
         }
 
-        const UINT room = kMaxInstances - std::min( InstanceCount, kMaxInstances );
+        const UINT room = s.InstanceCap - InstanceCount;
         const UINT budget = static_cast<UINT>( std::min<UINT64>( room,
             std::max<UINT64>( static_cast<UINT64>( SceneWanted ) * 5 / 4 + kSceneBudgetHeadroom, kSceneBudgetMin ) ) );
-        if ( SceneWanted > room && !std::exchange( SceneOverflowLogged, true ) )
-            Logging::Wrn( "D3D12: more than {} ray tracing instances with the GPU scene's; the rest are not ray traced.", kMaxInstances );
 
         DX_ZONE( Cmd().Get(), "RT scene instances" );
         // The CPU part to the front
@@ -1319,9 +1398,9 @@ struct D3D12RayTracing::Impl {
             if ( b->State != D3D12_RESOURCE_STATE_COPY_DEST ) pre[n++] = { b->Res.Get(), b->State, D3D12_RESOURCE_STATE_COPY_DEST };
         if ( n ) Cmd()->TransitionBarriers( pre, n );
         if ( InstanceCount ) {
-            Cmd()->CopyBufferRegion( SceneDescs.Res.Get(), 0, s.Ring.Get(), kOffInstanceDescs,
+            Cmd()->CopyBufferRegion( SceneDescs.Res.Get(), 0, s.InstanceRing.Get(), 0,
                 static_cast<UINT64>( InstanceCount ) * sizeof( D3D12_RAYTRACING_INSTANCE_DESC ) );
-            Cmd()->CopyBufferRegion( SceneInstances.Res.Get(), 0, s.Ring.Get(), kOffInstances,
+            Cmd()->CopyBufferRegion( SceneInstances.Res.Get(), 0, s.InstanceRing.Get(), InstanceDataOffset( s.InstanceCap ),
                 static_cast<UINT64>( InstanceCount ) * sizeof( RtInstanceGPU ) );
         }
         if ( GeomCount ) Cmd()->CopyBufferRegion( SceneGeoms.Res.Get(), 0, s.Ring.Get(), kOffGeoms, static_cast<UINT64>( GeomCount ) * sizeof( RtGeomGPU ) );
@@ -1404,33 +1483,23 @@ struct D3D12RayTracing::Impl {
     bool BuildScene( float vobRadius, bool indoorVobs ) {
         DrainDestroyed();
         FrameSlot& s = Slot();
+        UpdateInstanceCapacity();
         if ( !EnsureFrameResources( s ) ) return false;
 
         ++Frame;
         IdleFrames = 0;
-        InstanceCount = GeomCount = 0;
+        InstanceCount = InstancesMissed = GeomCount = 0;
         ScratchCursor = DynamicCursor = 0;
         BuildsThisFrame = 0;
         TrianglesThisFrame = 0;
         ScratchShort = DynamicShort = false;
-        InstanceDescs = reinterpret_cast<D3D12_RAYTRACING_INSTANCE_DESC*>( s.RingPtr + kOffInstanceDescs );
-        InstanceData = reinterpret_cast<RtInstanceGPU*>( s.RingPtr + kOffInstances );
+        InstanceDescs = reinterpret_cast<D3D12_RAYTRACING_INSTANCE_DESC*>( s.InstanceRingPtr );
+        InstanceData = reinterpret_cast<RtInstanceGPU*>( s.InstanceRingPtr + InstanceDataOffset( s.InstanceCap ) );
         GeomData = reinterpret_cast<RtGeomGPU*>( s.RingPtr + kOffGeoms );
 
-        // TLAS sized for the cap so it never regrows; its scratch is taken first so BLAS builds can't starve it
-        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS tin = {};
-        tin.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-        tin.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
-        tin.NumDescs = kMaxInstances;
-        tin.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO tinfo = {};
-        Rhi()->GetRaytracingAccelerationStructurePrebuildInfo( tin, tinfo );
-        if ( s.TlasBytes < tinfo.ResultDataMaxSizeInBytes ) {
-            s.Tlas = CreateAsBuffer( Rhi(), tinfo.ResultDataMaxSizeInBytes, L"RtTlas" );
-            s.TlasBytes = s.Tlas ? tinfo.ResultDataMaxSizeInBytes : 0;
-        }
-        const D3D12_GPU_VIRTUAL_ADDRESS tlasScratch = TakeScratch( s, tinfo.ScratchDataSizeInBytes );
-        if ( !s.Tlas || !tlasScratch ) return false;
+        // TLAS sized for the capacity; its scratch is taken first so BLAS builds can't starve it
+        const D3D12_GPU_VIRTUAL_ADDRESS tlasScratch = TakeScratch( s, s.TlasScratchBytes );
+        if ( !tlasScratch ) return false;
 
         DX_ZONE( Cmd().Get(), "Ray tracing scene" );
         ProcessCompactions( s );
@@ -1446,11 +1515,13 @@ struct D3D12RayTracing::Impl {
         for ( size_t i = 0; i < WorldBlas.Materials.size(); ++i ) worldMats[i] = ResolveMaterial( WorldBlas.Materials[i] ) | WorldBlas.MaterialFlags[i];
 
         AcquirePosed();
-        CollectVobs( s, vobRadius, indoorVobs );
-        if ( !SceneOnGpu ) CollectSceneMobs( s, vobRadius );
+        // Actors and MOBs before the static VOBs: whatever does not fit must not be them
         AddAttachments( s, E.FrameAttachDraws() );
         if ( PosedInRead ) AddSkinned( s, E.FrameSkelDraws() );
+        if ( !SceneOnGpu ) CollectSceneMobs( s, vobRadius );
+        CollectVobs( s, vobRadius, indoorVobs );
         const UINT sceneBudget = SceneOnGpu ? RecordSceneInstances( s, vobRadius, indoorVobs ) : 0u;
+        InstancesWanted = InstanceCount + InstancesMissed + ( SceneOnGpu ? SceneWanted : 0u );
 
         Cmd()->AccelerationStructureBarrier();
         // Compacted sizes out to the readback copy
@@ -1462,8 +1533,8 @@ struct D3D12RayTracing::Impl {
         }
 
         // TLAS
-        tin.NumDescs = InstanceCount + sceneBudget;
-        tin.InstanceDescs = SceneOnGpu ? SceneDescs.Res->GetGPUVirtualAddress() : s.Ring->GetGPUVirtualAddress() + kOffInstanceDescs;
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS tin = TlasInputs( InstanceCount + sceneBudget );
+        tin.InstanceDescs = SceneOnGpu ? SceneDescs.Res->GetGPUVirtualAddress() : s.InstanceRing->GetGPUVirtualAddress();
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC tdesc = {};
         tdesc.Inputs = tin;
         tdesc.DestAccelerationStructureData = s.Tlas->GetGPUVirtualAddress();
@@ -1489,7 +1560,8 @@ struct D3D12RayTracing::Impl {
         const D3D12_GPU_VIRTUAL_ADDRESS ring = s.Ring->GetGPUVirtualAddress();
         Cmd()->SetComputeRootShaderResourceView( 2, s.Tlas->GetGPUVirtualAddress() );
         Cmd()->SetComputeRootShaderResourceView( 3, SceneOnGpu ? SceneGeoms.Res->GetGPUVirtualAddress() : ring + kOffGeoms );
-        Cmd()->SetComputeRootShaderResourceView( 4, SceneOnGpu ? SceneInstances.Res->GetGPUVirtualAddress() : ring + kOffInstances );
+        Cmd()->SetComputeRootShaderResourceView( 4, SceneOnGpu ? SceneInstances.Res->GetGPUVirtualAddress()
+            : s.InstanceRing->GetGPUVirtualAddress() + InstanceDataOffset( s.InstanceCap ) );
         Cmd()->SetComputeRootShaderResourceView( 5, WorldBlas.Geoms->GetGPUVirtualAddress() );
         Cmd()->SetComputeRootShaderResourceView( 6, ring + kOffWorldMats );
         Cmd()->SetComputeRootShaderResourceView( 7, worldVb );
@@ -1546,7 +1618,8 @@ struct D3D12RayTracing::Impl {
             BufferSrv( base + 2, SceneInstances.Res.Get(), 0, SceneInstances.Bytes, sizeof( RtInstanceGPU ) );
         } else {
             BufferSrv( base + 1, ring, kOffGeoms, sizeof( RtGeomGPU ) * kMaxGeoms, sizeof( RtGeomGPU ) );
-            BufferSrv( base + 2, ring, kOffInstances, sizeof( RtInstanceGPU ) * kMaxInstances, sizeof( RtInstanceGPU ) );
+            BufferSrv( base + 2, s.InstanceRing.Get(), InstanceDataOffset( s.InstanceCap ), sizeof( RtInstanceGPU ) * UINT64( s.InstanceCap ),
+                sizeof( RtInstanceGPU ) );
         }
         BufferSrv( base + 3, WorldBlas.Geoms.Get(), 0, WorldBlas.Geoms->GetDesc().Width, sizeof( uint32_t ) * 2 );
         BufferSrv( base + 4, ring, kOffWorldMats, sizeof( uint32_t ) * kMaxWorldMaterials, sizeof( uint32_t ) );

@@ -20,6 +20,7 @@ namespace {
         &Fixes::VdfReadAhead,
         &Fixes::OctreeBuild,
         &Fixes::NpcCleanUpModel,
+        &Fixes::HeroFloorReset,
         &Fixes::ZSpyBroadcast,
         &Fixes::LowFpsNaNCheck,
         &Fixes::IntegerOverflowCrash,

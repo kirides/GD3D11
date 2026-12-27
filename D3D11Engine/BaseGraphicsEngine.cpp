@@ -316,7 +316,7 @@ void BaseGraphicsEngine::RevealOutputWindow() {
 
     // Gothic acquired its DirectInput devices while the window was hidden (DISCL_FOREGROUND refuses
     // that) and only acquires again on an activation change, which a window that starts out active
-    // never sees: the game looked focused but ignored the keyboard until Alt+Tab. Acquire them here.
+    // never sees: the game looked focused but ignored the keyboard until Alt+Tab. Acquire it here.
     m_InputAcquireFramesLeft = kInputAcquireRetryFrames;
     m_MonitorCheckPending = true;
 
@@ -347,12 +347,11 @@ bool BaseGraphicsEngine::ReacquireGameInput() {
         return SUCCEEDED( fn( device ) );
     };
 
-    // Only the devices Gothic has enabled: it disables them while our settings UI owns the input.
-    constexpr int kKeyboard = 1, kMouse = 2;
-    bool ok = true;
-    if ( input->GetDeviceEnabled( kKeyboard ) ) ok &= acquire( GothicMemoryLocations::GlobalObjects::DInput7DeviceKeyboard );
-    if ( input->GetDeviceEnabled( kMouse ) ) ok &= acquire( GothicMemoryLocations::GlobalObjects::DInput7DeviceMouse );
-    return ok;
+    // Keyboard only, and only while Gothic has it enabled (our settings UI disables it). The mouse is
+    // exclusive and hides the cursor: Gothic acquires it itself whenever it polls it.
+    constexpr int kKeyboard = 1;
+    if ( !input->GetDeviceEnabled( kKeyboard ) ) return true;
+    return acquire( GothicMemoryLocations::GlobalObjects::DInput7DeviceKeyboard );
 #else
     return true;
 #endif

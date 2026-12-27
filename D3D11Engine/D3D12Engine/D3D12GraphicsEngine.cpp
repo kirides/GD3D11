@@ -109,12 +109,8 @@ D3D12GraphicsEngine::D3D12GraphicsEngine( Rhi::Backend api ) : m_Api( api ), m_V
     m_BackbufferResolution = m_NewResolution = Engine::GAPI->GetRendererState().RendererSettings.LoadedResolution;
     m_Resolution = ComputeRenderResolution( m_BackbufferResolution );
     m_AppliedResolutionScalePercent = Engine::GAPI->GetRendererState().RendererSettings.ResolutionScalePercent;
-    // Static samplers are serialized into the root signature blob, so the bias has to be right before Init()
-    // builds any of them. A later change goes through RebakeMaterialSampler.
     m_AppliedMipLodBias = ComputeMipLodBias( m_Resolution, m_BackbufferResolution );
-    D3D12RootLayout::SetAnisoMipLodBias( m_AppliedMipLodBias );
-    D3D12RootLayout::SetMaterialAnisotropy( static_cast<UINT>( Engine::GAPI->GetRendererState().RendererSettings.AnisotropicFiltering ) );
-    m_AppliedAnisotropy = D3D12RootLayout::GetMaterialAnisotropy();
+    m_AppliedAnisotropy = static_cast<UINT>( std::clamp( Engine::GAPI->GetRendererState().RendererSettings.AnisotropicFiltering, 1, 16 ) );
     // Same LowLatency toggle D3D11 uses for its swapchain waitable object. kBackBufferCount is always
     // N+1 - 1 slot for the frame currently in flight plus N queued behind it - so normally N=2 queued
     // (3 slots) and LowLatency trims that to N=1 queued (2 slots, matching D3D11's non-low-latency
@@ -169,10 +165,15 @@ void D3D12GraphicsEngine::OnMeshVisualInfoDestroyed( MeshVisualInfo* visual ) {
     if ( m_VisPick ) m_VisPick->Invalidate();
 }
 
+bool D3D12GraphicsEngine::IsBuildingPipelines() const {
+    return m_MsaaBuildThread.joinable() || m_PipelineBuildThread.joinable() || ( m_SnowShell && m_SnowShell->IsBuildingPipelines() );
+}
+
 void D3D12GraphicsEngine::FinishPipelineBuilds() {
     D3D12ShaderBackend::CancelPrecompile();
     if ( m_PipelineBuildThread.joinable() ) m_PipelineBuildThread.join();
     if ( m_MsaaBuildThread.joinable() ) m_MsaaBuildThread.join();
+    if ( m_SnowShell ) m_SnowShell->CancelBuild();
 }
 
 D3D12GraphicsEngine::~D3D12GraphicsEngine() {
@@ -350,6 +351,7 @@ XRESULT D3D12GraphicsEngine::Init() {
     D3D12ShaderBackend::FreezeSettings( Engine::GAPI->GetRendererState().RendererSettings );
     m_ShaderBackend.StartPrecompile( "startup", false, D3D12ShaderBackend::CompiledSettingsKey() );
     LogAddressSpace( "init: after descriptor heaps, texture pool and transient arena", false );
+    m_Rhi->SetMaterialSampler( D3D12RootLayout::MaterialSampler( m_AppliedMipLodBias, m_AppliedAnisotropy ) );   // before the root signatures
     if ( !m_Pipelines.Init( m_Rhi.Get(), &m_ShaderBackend ) ) {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to init the pipeline-state module." );
         return XR_FAILED;
@@ -2440,34 +2442,22 @@ INT2 D3D12GraphicsEngine::GetAoTargetResolution( INT2 renderSize ) {
 }
 
 
-/** Re-bakes the mip bias + max anisotropy into every root signature's static material sampler. A static sampler
-    lives in the root signature blob and a PSO binds its root signature at creation, so this is a full rebuild
-    through the shader hot-reload path (backup + rollback included) — seconds, not milliseconds, hence the
-    debounces. The caller must have idled the GPU. */
-bool D3D12GraphicsEngine::RebakeMaterialSampler( float newBias, UINT newAnisotropy ) {
-    D3D12RootLayout::SetAnisoMipLodBias( newBias );
-    D3D12RootLayout::SetMaterialAnisotropy( newAnisotropy );
-
-    D3D12PipelineState backup = m_Pipelines;   // cheap AddRef pass — see ApplyPendingShaderReload
-    std::vector<std::string> failedFatal, failedOptional;
-    if ( !m_Pipelines.ReloadAll( m_HdrOutputActive, m_SceneEnabled, failedFatal, failedOptional ) ) {
-        m_Pipelines = backup;
-        D3D12RootLayout::SetAnisoMipLodBias( m_AppliedMipLodBias );
-        D3D12RootLayout::SetMaterialAnisotropy( m_AppliedAnisotropy );
-        std::string names;
-        for ( const auto& n : failedFatal ) { if ( !names.empty() ) names += ", "; names += n; }
-        Logging::Wrn( "D3D12: could not re-bake the texture sampler ({} failed to rebuild) — keeping the previous pipelines.",
-            names );
-        return false;
+bool D3D12GraphicsEngine::ApplyMaterialSampler( float newBias, UINT newAnisotropy ) {
+    if ( !m_Rhi->SetMaterialSampler( D3D12RootLayout::MaterialSampler( newBias, newAnisotropy ) ) ) {
+        // Vulkan with descriptor heaps: the sampler is part of every pipeline, so rebuild them as a shader reload does (seconds).
+        D3D12PipelineState backup = m_Pipelines;   // cheap AddRef pass — see ApplyPendingShaderReload
+        std::vector<std::string> failedFatal, failedOptional;
+        if ( !m_Pipelines.ReloadAll( m_HdrOutputActive, m_SceneEnabled, failedFatal, failedOptional ) ) {
+            m_Pipelines = backup;
+            m_Rhi->SetMaterialSampler( D3D12RootLayout::MaterialSampler( m_AppliedMipLodBias, m_AppliedAnisotropy ) );
+            Logging::Wrn( "D3D12: could not rebuild the pipelines for the new texture sampler ({} failed) — keeping the previous ones.", failedFatal.size() );
+            return false;
+        }
+        if ( !failedOptional.empty() ) Logging::Wrn( "D3D12: texture-sampler rebuild finished with {} degraded passes.", failedOptional.size() );
+        RebuildRootSignatureDependents();
     }
-    if ( !failedOptional.empty() ) {
-        std::string names;
-        for ( const auto& n : failedOptional ) { if ( !names.empty() ) names += ", "; names += n; }
-        Logging::Wrn( "D3D12: texture-sampler rebuild finished with degraded passes ({}).", names );
-    }
-    RebuildRootSignatureDependents();
     m_AppliedMipLodBias = newBias;
-    m_AppliedAnisotropy = D3D12RootLayout::GetMaterialAnisotropy();
+    m_AppliedAnisotropy = newAnisotropy;
     return true;
 }
 
@@ -2856,6 +2846,8 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     // Same spot, same reasoning, for a pending shader hot-reload request (ReloadShaders only records it —
     // see ApplyPendingShaderReload's comment for the GPU-flush + rollback-on-failure this does).
     ApplyPendingShaderReload();
+    // Ahead of the first snowfall: built when it starts, the pipelines would stall that frame (D3D12SnowShell.h)
+    if ( m_SceneEnabled && m_SnowShell ) m_SnowShell->UpdatePipelines();
 
     // Same spot, same reasoning, for the shadow-map quality setting (mirrors D3D11ShadowMap::PrepareRender's
     // per-frame settings check). Clamp+snap here too so the ImGui slider/ini can't leave an in-between size.
@@ -4303,12 +4295,10 @@ void D3D12GraphicsEngine::ApplyPendingResolutionScale() {
         return;
     }
 
-    // Skipped when the bias barely moved — a 1% slider step is ~0.014 of a mip, not worth a pipeline rebuild.
-    // Failure is non-fatal: the old pipelines stay, just sampling a little blurrier than ideal.
+    // Skipped when the bias barely moved: a 1% slider step is ~0.014 of a mip.
     const float newBias = ComputeMipLodBias( m_Resolution, m_BackbufferResolution );
     if ( std::abs( newBias - m_AppliedMipLodBias ) > 0.02f ) {
-        Engine::GAPI->PrintMessageTimed( INT2( 30, 30 ), "Applying render scale..." );
-        RebakeMaterialSampler( newBias, m_AppliedAnisotropy );
+        ApplyMaterialSampler( newBias, m_AppliedAnisotropy );
     }
 
     m_AppliedResolutionScalePercent = requested;
@@ -4318,7 +4308,7 @@ void D3D12GraphicsEngine::ApplyPendingResolutionScale() {
 
 
 /** Picks up a change to RendererSettings.AnisotropicFiltering from the top of OnBeginFrame. Debounced because
-    each step of a slider drag would otherwise rebuild every pipeline. */
+    each step of a slider drag waits for the GPU. */
 void D3D12GraphicsEngine::ApplyPendingTextureFiltering() {
     if ( !m_SwapChainReady ) return;
     const int requested = std::clamp( Engine::GAPI->GetRendererState().RendererSettings.AnisotropicFiltering, 1, 16 );
@@ -4336,9 +4326,8 @@ void D3D12GraphicsEngine::ApplyPendingTextureFiltering() {
     m_PendingAnisotropy = 0;
     m_AnisotropyStableFrames = 0;
 
-    Engine::GAPI->PrintMessageTimed( INT2( 30, 30 ), "Applying texture filtering..." );
-    WaitForGpuIdle();   // the old PSOs are still referenced by in-flight frames
-    if ( !RebakeMaterialSampler( m_AppliedMipLodBias, static_cast<UINT>( requested ) ) ) {
+    WaitForGpuIdle();   // in-flight frames still read the old sampler
+    if ( !ApplyMaterialSampler( m_AppliedMipLodBias, static_cast<UINT>( requested ) ) ) {
         m_AppliedAnisotropy = static_cast<UINT>( requested );   // don't retry the failed rebuild every frame
         return;
     }
@@ -4457,6 +4446,8 @@ void D3D12GraphicsEngine::ApplyPendingShaderReload() {
         return;
     }
     if ( m_PendingShaderReload == ShaderCategory::None || m_MsaaBuildSamples ) return;   // the MSAA build holds the sources
+    // The first rain asks for both: reading the shader sources would wait for that worker's hundreds of files on VDFS
+    if ( RainTexturesLoading() ) return;
 
     // Clear now: the pipeline set built below covers everything requested up to this point; a request that
     // arrives while it is being built starts the next reload once this one has swapped in.
@@ -4477,10 +4468,14 @@ void D3D12GraphicsEngine::ApplyPendingShaderReload() {
     m_PipelineFailedOptional.clear();
     D3D12ShaderBackend::BeginPipelineBuild();
     m_ReloadStage = ReloadStage::Building;
+    // The visibility-buffer resolve is rebuilt with it: on its first use after the swap it would stall that frame
+    const bool resolve = m_SceneEnabled && m_Pipelines.VisBuffer && Engine::GAPI->GetRendererState().RendererSettings.VisBufferResolve;
+    m_PendingVisResolve = resolve ? std::make_unique<D3D12VisResolve>( *this ) : nullptr;
     const bool hdr = m_HdrOutputActive, scene = m_SceneEnabled;
     const unsigned threads = std::clamp( std::thread::hardware_concurrency() / 2u, 2u, 8u );   // leave the game its cores
     auto build = [this, hdr, scene, threads] {
         m_PipelineBuildOk = m_PendingPipelines->ReloadAll( hdr, scene, m_PipelineFailedFatal, m_PipelineFailedOptional, threads );
+        if ( m_PipelineBuildOk && m_PendingVisResolve ) m_PendingVisResolve->Prepare( m_PendingPipelines->World.RootSig.Get() );
         m_PipelineBuildDone.store( true, std::memory_order_release );
     };
     try {
@@ -4497,6 +4492,7 @@ void D3D12GraphicsEngine::FinishPipelineSwap() {
     D3D12ShaderBackend::StopPrecompile();   // what is left of the batch only warms shaders nobody asked for yet
     D3D12ShaderBackend::HoldSources( false );
     std::unique_ptr<D3D12PipelineState> next = std::move( m_PendingPipelines );
+    std::unique_ptr<D3D12VisResolve> nextResolve = std::move( m_PendingVisResolve );
 
     if ( !m_PipelineBuildOk || !next ) {
         std::string names;
@@ -4519,6 +4515,7 @@ void D3D12GraphicsEngine::FinishPipelineSwap() {
     // flush drains exactly the in-flight work.
     WaitForGpuIdle();
     m_Pipelines = *next;
+    if ( nextResolve ) m_VisResolve = std::move( nextResolve );
     RebuildRootSignatureDependents();
     D3D12ShaderBackend::LogAndResetCacheStats( "reload" );
     D3D12ShaderBackend::SaveManifest();
