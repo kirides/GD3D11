@@ -902,7 +902,7 @@ void D3D12ShaderBackend::SetMsaaReplay( uint32_t samples ) { g_MsaaReplay = samp
 
 void D3D12ShaderBackend::AddMsaaVariants( uint32_t samples, bool vis ) const {
     static const std::unordered_set<std::string> kFiles = { "World.hlsl", "DepthPrepass.hlsl", "Vob.hlsl", "Skeletal.hlsl", "Vegetation.hlsl", "Sky.hlsl",
-        "HeightFog.hlsl", "FogZones.hlsl" };
+        "HeightFog.hlsl", "FogZones.hlsl", "Water.hlsl" };
     EnsureManifestLoaded( m_IL );
     std::lock_guard<std::mutex> lock( g_ManifestMutex );
     std::vector<ShaderJob> twins;
@@ -910,7 +910,7 @@ void D3D12ShaderBackend::AddMsaaVariants( uint32_t samples, bool vis ) const {
         const bool visFile = j.File.starts_with( "VisResolve" ) || j.File == "VisClassify.hlsl";
         if ( visFile ? !vis : !kFiles.count( j.File ) || j.Target[0] == 'c' ) continue;
         bool wanted = true;   // the passes D3D12PipelineState::CreateMsaaSet leaves out
-        for ( const char* skip : { "GBuf", "Rim", "Transparent", "Snow", "Ghost", "Blend" } )
+        for ( const char* skip : { "GBuf", "Rim", "Transparent", "Snow", "Ghost", "Blend", "PSVisible" } )
             wanted = wanted && j.Entry.find( skip ) == std::string::npos;
         // With the visibility buffer resolve: its passes, and the prepass that writes the IDs
         const bool visDefine = std::ranges::any_of( j.Defines, []( const ShaderDefine& d ) { return d.Name == "VISBUFFER"; } );
@@ -920,7 +920,7 @@ void D3D12ShaderBackend::AddMsaaVariants( uint32_t samples, bool vis ) const {
         twins.push_back( j );
         twins.back().Defines.push_back( { "GD_MSAA", std::to_string( samples ), true } );
     }
-    for ( const auto& [entry, target] : { std::pair( "VSFullscreen", "vs_6_6" ), std::pair( "PSResolve", "ps_6_6" ) } )
+    for ( const auto& [entry, target] : { std::pair( "VSFullscreen", "vs_6_6" ), std::pair( "PSResolve", "ps_6_6" ), std::pair( "PSResolveWater", "ps_6_6" ) } )
         twins.push_back( { "MsaaResolve.hlsl", entry, target, { { "GD_MSAA", std::to_string( samples ), true } } } );
     for ( ShaderJob& j : twins ) AddJobLocked( std::move( j ), true );
 }

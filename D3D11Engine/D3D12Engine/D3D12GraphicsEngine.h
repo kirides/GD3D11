@@ -425,6 +425,10 @@ private:
     void InvalidateMsaaPipelines();
     bool BeginMsaaPhase();
     void EndMsaaPhase();
+    void DrawMsaaResolve( Rhi::PipelineState* pso, const std::array<UINT, 5>& consts );
+    /** Water is drawn after EndMsaaPhase, into the multisampled targets again; EndMsaaWater resolves the pixels it changed. */
+    void BeginMsaaWater();
+    void EndMsaaWater( UINT opaqueDepthSrvSlot );
     D3D12VisResolve* SceneVisResolve() const { return m_MsaaPhase ? m_MsaaVisResolve.get() : m_VisResolve.get(); }
     /** The pipelines of the opaque scene passes: the multisampled set between BeginMsaaPhase and EndMsaaPhase. */
     D3D12PipelineState& ScenePipes() { return m_MsaaPhase ? *m_MsaaPipelines : m_Pipelines; }

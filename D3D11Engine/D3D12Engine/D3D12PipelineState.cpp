@@ -3031,7 +3031,7 @@ bool D3D12PipelineState::CreateWater() {
     pso.NumRenderTargets = 1;
     pso.RTVFormats[0] = kSceneColorFormat;
     pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-    pso.SampleDesc.Count = 1;
+    pso.SampleDesc.Count = SampleCount;
     pso.SampleMask = UINT_MAX;
 
     pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
@@ -3090,9 +3090,9 @@ bool D3D12PipelineState::CreateWater() {
         return false;
     }
 
-    // Visibility twins (PSVisible, depth test only). A failure only costs the GPU water test.
+    // Visibility twins (PSVisible, depth test only). A failure only costs the GPU water test; the MSAA set needs none.
     Water.VisPSO.Reset(); Water.OceanVisPSO.Reset(); Water.TessVisPSO.Reset();
-    if ( !m_Shaders->CompileFromFile( "Water.hlsl", "PSVisible", Shadermodel_PS, Water.VisiblePsBlob.ReleaseAndGetAddressOf() ) )
+    if ( SampleCount > 1 || !m_Shaders->CompileFromFile( "Water.hlsl", "PSVisible", Shadermodel_PS, Water.VisiblePsBlob.ReleaseAndGetAddressOf() ) )
         Water.VisiblePsBlob.Reset();
     // Builds the visibility twin of prepass desc `d`.
     auto buildVis = [&]( Rhi::GraphicsPipelineStateDesc d, Microsoft::WRL::ComPtr<Rhi::PipelineState>& vis ) {
@@ -5167,15 +5167,17 @@ bool D3D12PipelineState::CreateLines() {
 bool D3D12PipelineState::CreateMsaaResolve() {
     // Fullscreen resolve of the multisampled scene colour (Shaders/D3D12/MsaaResolve.hlsl).
     D3D12RootLayout& rs = Layout( "MsaaResolve" );
-    rs.AddConstants( 0, 1, D3D12_SHADER_VISIBILITY_PIXEL );   // 0: b0 { the multisampled colour's heap index }
+    rs.AddConstants( 0, 5, D3D12_SHADER_VISIBILITY_PIXEL );   // 0: b0 MsaaResolveCB
     if ( !rs.Build( m_Device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) ) return false;
     MsaaResolve.RootSig = rs.RootSig();
     if ( !m_Shaders->CompileFromFile( "MsaaResolve.hlsl", "VSFullscreen", Shadermodel_VS, MsaaResolve.VsBlob.ReleaseAndGetAddressOf() )
-        || !m_Shaders->CompileFromFile( "MsaaResolve.hlsl", "PSResolve", Shadermodel_PS, MsaaResolve.PsBlob.ReleaseAndGetAddressOf() ) )
+        || !m_Shaders->CompileFromFile( "MsaaResolve.hlsl", "PSResolve", Shadermodel_PS, MsaaResolve.PsBlob.ReleaseAndGetAddressOf() )
+        || !m_Shaders->CompileFromFile( "MsaaResolve.hlsl", "PSResolveWater", Shadermodel_PS, MsaaResolve.WaterPsBlob.ReleaseAndGetAddressOf() ) )
         return false;
     rs.ValidateShaders( {
         { MsaaResolve.VsBlob.Get(), "MsaaResolve.hlsl:VSFullscreen", D3D12_SHADER_VISIBILITY_VERTEX },
         { MsaaResolve.PsBlob.Get(), "MsaaResolve.hlsl:PSResolve",    D3D12_SHADER_VISIBILITY_PIXEL  },
+        { MsaaResolve.WaterPsBlob.Get(), "MsaaResolve.hlsl:PSResolveWater", D3D12_SHADER_VISIBILITY_PIXEL },
     } );
     Rhi::GraphicsPipelineStateDesc pso = {};
     pso.pRootSignature = MsaaResolve.RootSig.Get();
@@ -5195,6 +5197,11 @@ bool D3D12PipelineState::CreateMsaaResolve() {
         Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (MSAA resolve)." );
         return false;
     }
+    pso.PS = { MsaaResolve.WaterPsBlob->GetBufferPointer(), MsaaResolve.WaterPsBlob->GetBufferSize() };
+    if ( FAILED( m_Device->CreateGraphicsPipelineState( &pso, MsaaResolve.WaterPSO.ReleaseAndGetAddressOf() ) ) ) {
+        Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (MSAA resolve)." );
+        return false;
+    }
     return true;
 }
 
@@ -5206,6 +5213,8 @@ bool D3D12PipelineState::CreateMsaaSet() {
     MsaaVis = MsaaVis && World.DepthPrepassGBufPSOStream && World.DepthPrepassGBufOpaquePSOStream && World.DepthPrepassVobGBufPSOStream
         && World.DepthPrepassVobGBufOpaquePSOStream && World.DepthPrepassVobAttachGBufPSOStream && World.DepthPrepassVobAttachGBufOpaquePSOStream
         && Skeletal.DepthPrepassGBufPSOStream && Skeletal.DepthPrepassGBufOpaquePSOStream && Grass.DepthPrepassGBufPSO;
+    // Water; optional, without it the single-sample pass draws over the resolved picture
+    if ( !CreateWater() ) Water.PSO.Reset();
     // Fog of edge pixels; optional, the plain composites stay the fallback
     if ( !CreateFog() ) Fog.CompositePSO.Reset(), Fog.UpsamplePSO.Reset();
     if ( !CreateFogZones() ) ZoneFog.CompositePSO.Reset();
