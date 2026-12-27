@@ -5,6 +5,7 @@
 #include "../Logger.h"
 #include "../Engine.h"
 #include "../GothicAPI.h"
+#include "../ThreadPool.h"
 #include "../RHI/GpuDebug.h"
 
 #include <algorithm>
@@ -189,8 +190,9 @@ namespace VulkanRhi {
         MemLogStop();
         if ( m_Vk.GetDevice() ) vkDeviceWaitIdle( m_Vk.GetDevice() );
         m_Waiter.Stop();
+        if ( m_PipelineCacheSave.valid() ) m_PipelineCacheSave.wait();
         if ( m_PipelineCache ) {
-            if ( m_PipelineGeneration.load() != m_SavedGeneration ) SavePipelineCache();
+            SavePipelineCache();   // no-op unless it grew; also catches a save the thread pool dropped
             vkDestroyPipelineCache( Vk(), m_PipelineCache, nullptr );
         }
         {
@@ -419,6 +421,7 @@ namespace VulkanRhi {
             ci.pInitialData = nullptr;
             if ( vkCreatePipelineCache( Vk(), &ci, nullptr, &m_PipelineCache ) != VK_SUCCESS ) m_PipelineCache = VK_NULL_HANDLE;
         }
+        if ( m_PipelineCache ) m_SavedCacheBytes = ci.initialDataSize;
         if ( m_PipelineCache && !data.empty() ) Logging::Inf( "Vulkan: loaded the pipeline cache ({} KiB).", data.size() / 1024 );
     }
 
@@ -426,8 +429,15 @@ namespace VulkanRhi {
         if ( !m_PipelineCache || m_PipelineCachePath.empty() ) return;
         size_t size = 0;
         if ( vkGetPipelineCacheData( Vk(), m_PipelineCache, &size, nullptr ) != VK_SUCCESS || size == 0 ) return;
-        std::vector<char> data( size );
-        if ( vkGetPipelineCacheData( Vk(), m_PipelineCache, &size, data.data() ) != VK_SUCCESS ) return;
+        if ( size == m_SavedCacheBytes ) return;   // caches only grow: every pipeline came out of the file
+        std::vector<char> data;
+        VkResult got;
+        do {   // VK_INCOMPLETE: another thread added a pipeline since the size was asked
+            data.resize( size += 64 * 1024 );
+            got = vkGetPipelineCacheData( Vk(), m_PipelineCache, &size, data.data() );
+            if ( got == VK_INCOMPLETE ) size = data.size() * 2;
+        } while ( got == VK_INCOMPLETE );
+        if ( got != VK_SUCCESS ) return;
 
         // Write aside and swap in, so a crash mid-write never leaves a truncated cache behind.
         std::error_code ec;
@@ -441,6 +451,7 @@ namespace VulkanRhi {
             Logging::Wrn( "Vulkan: could not save the pipeline cache to {}.", m_PipelineCachePath );
             return;
         }
+        m_SavedCacheBytes = size;
         Logging::Inf( "Vulkan: saved the pipeline cache ({} KiB).", size / 1024 );
     }
 
@@ -631,7 +642,12 @@ namespace VulkanRhi {
             return;
         }
         if ( ++m_QuietPresents < kQuietPresents ) return;
-        SavePipelineCache();
+        if ( m_PipelineCacheSave.valid() && m_PipelineCacheSave.wait_for( std::chrono::seconds( 0 ) ) != std::future_status::ready ) return;
+        // Several MiB to fetch and write: not on the render thread
+        if ( Engine::WorkerThreadPool )
+            m_PipelineCacheSave = Engine::WorkerThreadPool->enqueue( [this]( const std::stop_token& ) { SavePipelineCache(); } ).future;
+        else
+            SavePipelineCache();
         m_SavedGeneration = generation;
     }
 
