@@ -66,7 +66,7 @@ namespace {
     /** The game was closed and started again while GDX_Updater.exe still downloads or waits. */
     bool IsInstalledByPreviousRun( const std::string& status ) {
         if ( status != "downloading" && status != "ready" && status != "installing" ) return false;
-        const HANDLE mutex = OpenMutexW( SYNCHRONIZE, FALSE, L"Local\\GDX_Updater_Install" );
+        const HANDLE mutex = OpenMutexW( SYNCHRONIZE, FALSE, UpdaterProtocol::MutexName( L"Install", GameFolder().wstring() ).c_str() );
         if ( mutex ) CloseHandle( mutex );
         return mutex != nullptr;
     }
@@ -93,8 +93,9 @@ namespace {
         return true;
     }
 
+    /** The backslash at the end of "D:\" would escape the closing quote, so it is doubled. */
     std::wstring Quoted( const std::wstring& text ) {
-        return L" \"" + text + L"\"";
+        return L" \"" + text + ( text.ends_with( L'\\' ) ? L"\\\"" : L"\"" );
     }
 }
 

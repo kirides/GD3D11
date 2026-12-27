@@ -146,15 +146,18 @@ int WINAPI wWinMain( HINSTANCE, HINSTANCE, PWSTR, int ) {
     const std::unique_ptr<void, decltype( &CloseHandle )> gameProcess(
         install ? OpenProcess( SYNCHRONIZE, FALSE, wcstoul( argv.get()[3], nullptr, 10 ) ) : nullptr, &CloseHandle );
 
-    // One updater at a time, also with two games of the same folder running.
-    const std::unique_ptr<void, decltype( &CloseHandle )> mutex( CreateMutexW( nullptr, FALSE, L"Local\\GDX_Updater" ), &CloseHandle );
+    // One updater per game folder at a time, also with two games of the same folder running.
+    const std::wstring gameFolder = argv.get()[2];
+    const std::wstring runName = UpdaterProtocol::MutexName( L"Run", gameFolder );
+    const std::wstring installName = UpdaterProtocol::MutexName( L"Install", gameFolder );
+    const std::unique_ptr<void, decltype( &CloseHandle )> mutex( CreateMutexW( nullptr, FALSE, runName.c_str() ), &CloseHandle );
     if ( !mutex || GetLastError() == ERROR_ALREADY_EXISTS ) return UpdaterProtocol::AlreadyRunning;
 
     // Tells a game that was started again that its update is already on the way.
-    const std::unique_ptr<void, decltype( &CloseHandle )> installing( install ? CreateMutexW( nullptr, FALSE, L"Local\\GDX_Updater_Install" ) : nullptr, &CloseHandle );
+    const std::unique_ptr<void, decltype( &CloseHandle )> installing( install ? CreateMutexW( nullptr, FALSE, installName.c_str() ) : nullptr, &CloseHandle );
 
     try {
-        const fs::path game = argv.get()[2];
+        const fs::path game = gameFolder;
         const UpdateFolder folder( game );
         try {
             if ( check ) {

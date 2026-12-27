@@ -16,6 +16,7 @@ the game's DLLs can't be replaced while the game runs, and so that no network or
   the files, the game folder holds a mix, but `GD3D11\Bin` comes last, so the old renderer offers the build again and that repairs it.
 - A check that fails keeps the last result. The System tab says why and offers to check again, also when the `Update` folder can't be written
   (that comes as an exit code, see `Shared\UpdaterProtocol.h`).
+- Each game folder has its own updater, so Gothic 1 and Gothic 2 can update at the same time.
 - Old files are moved aside first. If any file can't be replaced, all of them are put back.
 - Never touched: `UserSettings.ini`, `GDX_Fixes.ini`, `ZENResources\`. Files a newer package no longer has are left where they are.
 - An older build is never offered: a nightly on the stable channel waits for the next release.
