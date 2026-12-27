@@ -1267,6 +1267,7 @@ copy "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\ddraw.pdb"</Command>
     <ClInclude Include="RHI\PipelineCompileGate.h" />
     <ClInclude Include="DriverCache.h" />
     <ClInclude Include="UpdateNotifier.h" />
+    <ClInclude Include="..\Shared\UpdaterProtocol.h" />
     <ClInclude Include="ImGuiPreviewSheet.h" />
     <ClInclude Include="D3D12Engine\D3D12Device.h" />
     <ClInclude Include="D3D12Engine\D3D12GraphicsEngine.h" />

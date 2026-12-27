@@ -14,6 +14,8 @@ the game's DLLs can't be replaced while the game runs, and so that no network or
   it waits for that one too (a loaded `ddraw.dll` can't be opened for writing), and the game shows that the update is on its way.
 - If the updater is ended during the download, nothing has changed yet and the build is offered again. If it is ended while it swaps
   the files, the game folder holds a mix, but `GD3D11\Bin` comes last, so the old renderer offers the build again and that repairs it.
+- A check that fails keeps the last result. The System tab says why and offers to check again, also when the `Update` folder can't be written
+  (that comes as an exit code, see `Shared\UpdaterProtocol.h`).
 - Old files are moved aside first. If any file can't be replaced, all of them are put back.
 - Never touched: `UserSettings.ini`, `GDX_Fixes.ini`, `ZENResources\`. Files a newer package no longer has are left where they are.
 - An older build is never offered: a nightly on the stable channel waits for the next release.
@@ -24,8 +26,8 @@ the game's DLLs can't be replaced while the game runs, and so that no network or
 ## `System\GD3D11\Update\update.ini`
 
 Section `[Update]`. Written by the updater: `Version`, `Page`, `Url`, `Sha256` of the channel's newest build,
-`Channel`, `CheckedBy` (the renderer that asked), `Error` and `Status` (`current`, `available`, `downloading`, `ready`, `installing`,
-`installed`, `failed`). Written by the renderer: `Skip` (version not to offer), and `Status=current` once it has seen
-`installed` at the first start after an update.
+`Channel`, `CheckedBy` (the renderer that asked), `CheckError` (why the last check failed), `Error` (why the installation failed)
+and `Status` (`current`, `available`, `downloading`, `ready`, `installing`, `installed`, `failed`). Written by the renderer: `Skip`
+(version not to offer), and `Status=current` once it has seen `installed` at the first start after an update.
 
 `updater.log` next to it has one line per step.

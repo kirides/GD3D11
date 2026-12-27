@@ -1052,9 +1052,10 @@ void RenderUpdateSettings( GothicRendererSettings& settings ) {
     ComboRow( "Update Channel", "##UpdateChannel", channels, &settings.UpdateChannel, "Which builds to look for. An older build than yours is never offered." );
     ImGui::EndDisabled();
 
-    // Mostly for nightlies on the stable channel, where nothing happens for a long time.
-    if ( UpdateNotifier::HasStartFailed() ) {
-        ImGui::TextWrapped( "System\\GD3D11\\Bin\\GDX_Updater.exe could not be started. An antivirus program may have blocked or removed it." );
+    // "Nothing to install" is mostly for nightlies on the stable channel, where nothing happens for a long time.
+    if ( !state.Problem.empty() ) {
+        ImGui::TextWrapped( "%s", state.Problem.c_str() );
+        if ( ImGui::Button( "Check Again" ) ) UpdateNotifier::Check( static_cast<UpdateNotifier::EChannel>( settings.UpdateChannel ) );
     } else if ( state.Status == UpdateNotifier::EStatus::None && !state.Version.empty() ) {
         ImGui::TextDisabled( "Newest build in this channel: %s. Nothing to install.", state.Version.c_str() );
     } else if ( state.Status == UpdateNotifier::EStatus::Skipped ) {

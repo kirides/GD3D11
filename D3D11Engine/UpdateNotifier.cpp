@@ -1,5 +1,6 @@
 #include "UpdateNotifier.h"
 #include "Logging.h"
+#include "../Shared/UpdaterProtocol.h"
 
 #include <array>
 #include <filesystem>
@@ -49,6 +50,17 @@ namespace {
 
     bool IsRunning() {
         return s_updater && WaitForSingleObject( s_updater, 0 ) == WAIT_TIMEOUT;
+    }
+
+    /** Why the last start of GDX_Updater.exe brought no result, else empty. A failed installation has its own status. */
+    std::string Problem() {
+        if ( s_startFailed ) return "System\\GD3D11\\Bin\\GDX_Updater.exe could not be started. An antivirus program may have blocked or removed it.";
+        DWORD code = UpdaterProtocol::Done;
+        if ( !s_updater || IsRunning() || !GetExitCodeProcess( s_updater, &code ) ) return {};
+        if ( code == UpdaterProtocol::FolderNotWritable ) return "The folder System\\GD3D11\\Update can't be written, so updates don't work.";
+        if ( s_installing || code == UpdaterProtocol::Done || code == UpdaterProtocol::AlreadyRunning ) return {};
+        const std::string reason = Read( L"CheckError" );
+        return reason.empty() ? "The last check failed." : "The last check failed: " + reason + ".";
     }
 
     /** The game was closed and started again while GDX_Updater.exe still downloads or waits. */
@@ -106,10 +118,6 @@ bool UpdateNotifier::WasJustUpdated() {
     return s_justUpdated;
 }
 
-bool UpdateNotifier::HasStartFailed() {
-    return s_startFailed;
-}
-
 void UpdateNotifier::Check( EChannel channel ) {
     // While another one runs, GetState tries again.
     if ( !IsSupported() || IsRunning() ) return;
@@ -128,6 +136,7 @@ const UpdateNotifier::State& UpdateNotifier::GetState( EChannel channel ) {
     s_shown = channel;
 
     s_state = {};
+    s_state.Problem = Problem();
     // After an update, or a change of the channel, the file still has the old result.
     if ( !IsSupported() || Read( L"CheckedBy" ) != VERSION_NUMBER || Read( L"Channel" ) != NameOf( channel ) ) return s_state;
 
@@ -154,7 +163,7 @@ const UpdateNotifier::State& UpdateNotifier::GetState( EChannel channel ) {
 void UpdateNotifier::Install() {
     // A check that is still running would only confirm what the player has just seen.
     if ( !s_installing && IsRunning() ) {
-        TerminateProcess( s_updater, 1 );
+        TerminateProcess( s_updater, UpdaterProtocol::Done );
         WaitForSingleObject( s_updater, 1000 );
     }
     if ( Start( L"install" + Quoted( GameFolder().wstring() ) + L" " + std::to_wstring( GetCurrentProcessId() ), true ) ) {
@@ -164,7 +173,7 @@ void UpdateNotifier::Install() {
 
 void UpdateNotifier::CancelInstall() {
     // It only touches the game's files after this process has ended, so there is nothing to undo.
-    if ( s_installing && IsRunning() ) TerminateProcess( s_updater, 1 );
+    if ( s_installing && IsRunning() ) TerminateProcess( s_updater, UpdaterProtocol::Done );
     s_installing = false;
     s_lastRead = 0;
 }

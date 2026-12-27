@@ -5,10 +5,12 @@
 #include "Net.h"
 #include "Package.h"
 #include "Release.h"
+#include "../Shared/UpdaterProtocol.h"
 
 #include <shellapi.h>
 #include <ctime>
 #include <fstream>
+#include <system_error>
 
 #pragma comment( lib, "shell32.lib" )
 #pragma comment( lib, "user32.lib" )
@@ -19,9 +21,9 @@ namespace {
     constexpr size_t kMaxReply = 16u << 20;
     constexpr size_t kMaxPackage = 512u << 20;
 
-    std::wstring Widen( std::string_view text ) {
-        std::wstring wide( MultiByteToWideChar( CP_UTF8, 0, text.data(), static_cast<int>( text.size() ), nullptr, 0 ), L'\0' );
-        MultiByteToWideChar( CP_UTF8, 0, text.data(), static_cast<int>( text.size() ), wide.data(), static_cast<int>( wide.size() ) );
+    std::wstring Widen( std::string_view text, UINT codePage = CP_UTF8 ) {
+        std::wstring wide( MultiByteToWideChar( codePage, 0, text.data(), static_cast<int>( text.size() ), nullptr, 0 ), L'\0' );
+        MultiByteToWideChar( codePage, 0, text.data(), static_cast<int>( text.size() ), wide.data(), static_cast<int>( wide.size() ) );
         return wide;
     }
 
@@ -31,11 +33,18 @@ namespace {
         return narrow;
     }
 
+    /** what() in UTF-8. File errors of the STL are in the system's language and code page. */
+    std::string Message( const std::exception& e ) {
+        if ( dynamic_cast<const std::system_error*>( &e ) ) return Narrow( Widen( e.what(), CP_ACP ) );
+        return e.what();
+    }
+
     /** System\GD3D11\Update: update.ini, the log and, while installing, the new and the replaced files. */
     class UpdateFolder {
     public:
         explicit UpdateFolder( const fs::path& game ) : m_folder( game / L"System" / L"GD3D11" / L"Update" ) {
             fs::create_directories( m_folder );
+            if ( !std::ofstream( LogPath(), std::ios::app ) ) throw std::runtime_error( "The folder can't be written" );
         }
 
         void Set( const wchar_t* key, std::string_view value ) const {
@@ -55,7 +64,7 @@ namespace {
             const std::time_t now = std::time( nullptr );
             char stamp[32] = {};
             std::strftime( stamp, sizeof( stamp ), "%Y-%m-%d %H:%M:%S  ", std::localtime( &now ) );
-            std::ofstream( m_folder / L"updater.log", std::ios::app ) << stamp << text << '\n';
+            std::ofstream( LogPath(), std::ios::app ) << stamp << text << '\n';
         }
 
         fs::path Staging() const { return m_folder / L"new"; }
@@ -69,6 +78,7 @@ namespace {
 
     private:
         std::wstring Ini() const { return ( m_folder / L"update.ini" ).wstring(); }
+        fs::path LogPath() const { return m_folder / L"updater.log"; }
         fs::path m_folder;
     };
 
@@ -87,6 +97,7 @@ namespace {
         folder.Set( L"Sha256", found.Sha256 );
         folder.Set( L"Channel", nightly ? "nightly" : "stable" );
         folder.Set( L"CheckedBy", rendererVersion );
+        folder.Set( L"CheckError", "" );
         folder.Set( L"Error", "" );
         folder.Set( L"Status", update ? "available" : "current" );
         // Last: the game may end a check to install the version it has already shown.
@@ -129,7 +140,7 @@ int WINAPI wWinMain( HINSTANCE, HINSTANCE, PWSTR, int ) {
     const std::wstring_view command = argc > 1 ? argv.get()[1] : L"";
     const bool check = command == L"check" && argc == 6;
     const bool install = command == L"install" && argc == 4;
-    if ( !check && !install ) return 2;
+    if ( !check && !install ) return UpdaterProtocol::WrongArguments;
 
     // Opened first: later the id could belong to another process.
     const std::unique_ptr<void, decltype( &CloseHandle )> gameProcess(
@@ -137,7 +148,7 @@ int WINAPI wWinMain( HINSTANCE, HINSTANCE, PWSTR, int ) {
 
     // One updater at a time, also with two games of the same folder running.
     const std::unique_ptr<void, decltype( &CloseHandle )> mutex( CreateMutexW( nullptr, FALSE, L"Local\\GDX_Updater" ), &CloseHandle );
-    if ( !mutex || GetLastError() == ERROR_ALREADY_EXISTS ) return 3;
+    if ( !mutex || GetLastError() == ERROR_ALREADY_EXISTS ) return UpdaterProtocol::AlreadyRunning;
 
     // Tells a game that was started again that its update is already on the way.
     const std::unique_ptr<void, decltype( &CloseHandle )> installing( install ? CreateMutexW( nullptr, FALSE, L"Local\\GDX_Updater_Install" ) : nullptr, &CloseHandle );
@@ -154,20 +165,24 @@ int WINAPI wWinMain( HINSTANCE, HINSTANCE, PWSTR, int ) {
                 Install( folder, game, gameProcess.get() );
                 folder.Clean();
             }
-            return 0;
+            return UpdaterProtocol::Done;
         } catch ( const std::exception& e ) {
-            folder.Log( std::string( "Failed: " ) + e.what() );
+            const std::string reason = Message( e );
+            folder.Log( "Failed: " + reason );
             // A failed check (no internet) leaves the last result alone.
-            if ( check ) return 1;
-            folder.Set( L"Error", e.what() );
+            if ( check ) {
+                folder.Set( L"CheckError", reason );
+                return UpdaterProtocol::Failed;
+            }
+            folder.Set( L"Error", reason );
             folder.Set( L"Status", "failed" );
             // While the game runs its settings window shows the error.
             if ( gameProcess && WaitForSingleObject( gameProcess.get(), 0 ) == WAIT_OBJECT_0 ) {
-                MessageBoxW( nullptr, ( L"GD3D11 could not be updated.\n\n" + Widen( e.what() ) + L"." ).c_str(), L"GD3D11", MB_ICONWARNING );
+                MessageBoxW( nullptr, ( L"GD3D11 could not be updated.\n\n" + Widen( reason ) + L"." ).c_str(), L"GD3D11", MB_ICONWARNING );
             }
         }
     } catch ( const std::exception& ) {
-        // The folder itself can't be written.
+        return UpdaterProtocol::FolderNotWritable;
     }
-    return 1;
+    return UpdaterProtocol::Failed;
 }

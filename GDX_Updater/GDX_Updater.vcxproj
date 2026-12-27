@@ -79,6 +79,7 @@ copy /y "$(OutDir)$(TargetName).pdb" "$(G1_SYSTEM_PATH)\GD3D11\Bin\$(TargetName)
     <ClInclude Include="Package.h" />
     <ClInclude Include="pch.h" />
     <ClInclude Include="Release.h" />
+    <ClInclude Include="..\Shared\UpdaterProtocol.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="README.md" />

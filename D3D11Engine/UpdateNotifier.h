@@ -20,7 +20,8 @@ namespace UpdateNotifier {
         EStatus Status = EStatus::None;
         std::string Version;    // the channel's newest build, also when it isn't newer than this one
         std::string Page;       // release notes
-        std::string Error;
+        std::string Error;      // why the installation failed
+        std::string Problem;    // why the last check failed or GDX_Updater.exe didn't start; whatever the status
         bool CanCancel = false; // not when a previous run of the game started the installation
     };
 
@@ -36,9 +37,6 @@ namespace UpdateNotifier {
 
     /** Cheap enough for every frame: re-reads update.ini once a second. Checks again when `channel` is not the one last asked for. */
     const State& GetState( EChannel channel );
-
-    /** GDX_Updater.exe is missing or was blocked. */
-    bool HasStartFailed();
 
     void Install();
     void CancelInstall();
