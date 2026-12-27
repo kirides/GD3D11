@@ -881,22 +881,18 @@ void D3D12GraphicsEngine::PrepareRainShadowmap() {
     // nor the sky visibility read from this map (SampleSkyVisibility) gets in under them. Every section, CPU and
     // GPU world alike: neither caster set holds them (MT_SunBlocker is not MT_None).
     if ( m_ShadowMap.GetWorldCasterTwoSidedPSO() ) {
-        for ( auto& [x, row] : Engine::GAPI->GetWorldSections() ) {
-            for ( auto& [y, section] : row ) {
-                for ( auto const& [meshKey, mesh] : section.WorldMeshes ) {
-                    if ( !mesh || mesh->Indices.empty() || !meshKey.Info ) continue;
-                    if ( meshKey.Info->MaterialType != MaterialInfo::MT_SunBlocker ) continue;
-                    if ( !Engine::GAPI->IsWorldMeshVisibleInFrustum( mesh, m_RainShadowFrustum ) ) continue;
-                    RainShadowDraw d;
-                    d.indexCount = static_cast<UINT>( mesh->Indices.size() );
-                    d.startIndex = mesh->BaseIndexLocation;
-                    d.OrmIdx = GetDefaultOrmSrvSlot();
-                    d.DiffuseIdx = m_BlackTexture->GetSrvSlot();
-                    d.alphaTested = false;
-                    d.twoSided = true;
-                    g_RainShadowDraws.push_back( d );
-                }
-            }
+        static std::vector<D3D12ShadowMap::SunBlockerDraw> shells;
+        m_ShadowMap.RefreshSunBlockers();
+        D3D12ShadowMap::CullSunBlockers( m_RainShadowFrustum, shells );
+        for ( const D3D12ShadowMap::SunBlockerDraw& shell : shells ) {
+            RainShadowDraw d;
+            d.indexCount = shell.IndexCount;
+            d.startIndex = shell.StartIndex;
+            d.OrmIdx = GetDefaultOrmSrvSlot();
+            d.DiffuseIdx = m_BlackTexture->GetSrvSlot();
+            d.alphaTested = false;
+            d.twoSided = true;
+            g_RainShadowDraws.push_back( d );
         }
     }
 

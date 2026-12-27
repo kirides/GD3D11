@@ -91,6 +91,15 @@ public:
     UINT GetSize() const { return m_MapSize; }
     UINT GetSrvSlot() const { return m_SrvSlot; }
 
+    // ---- SUN_BLOCKER shells (MaterialInfo::MT_SunBlocker), for the cascades and the rain map ----
+    struct SunBlockerDraw { UINT IndexCount; UINT StartIndex; };   // in the wrapped world index buffer
+    /** The world's meshes changed: the next RefreshSunBlockers collects the shells again. */
+    void InvalidateSunBlockers() { m_SunBlockersDirty = true; }
+    /** Collects the loaded world's shells if they changed. Main thread, needs a wrapped world mesh. */
+    void RefreshSunBlockers();
+    /** Replaces `out` with the shells inside `frustum`. Any thread. */
+    static void CullSunBlockers( const Frustum& frustum, std::vector<SunBlockerDraw>& out );
+
     // ---- The four phases (see the header comment). B/C/D run back-to-back inside ONE job per cascade. ----
     void Prepare();
     void CullCascade( UINT cascade );
@@ -298,6 +307,8 @@ bool m_SceneAnimatedCaster[kShadowCascades] = {};   // a scene caster with a liv
     /** "This frame casts sun shadows": sun up AND not fully enclosed by portals. Resolved in Prepare()
         since RecordCascade (its only consumer, via IsSunUp) may run on a pool thread. */
     bool m_SunUp = false;
+    bool m_SunBlockersDirty = true;
+    bool m_CastSunBlockers = false;   // this frame's cascades draw the SUN_BLOCKER shells; set in Prepare()
     /** Portal culling says the view is fully enclosed, so the slices are cleared to SHADOWED (0.0)
         instead of far and nothing casts. Resolved in Prepare() next to m_SunUp, for the same reason. */
     bool m_SunOccluded = false;

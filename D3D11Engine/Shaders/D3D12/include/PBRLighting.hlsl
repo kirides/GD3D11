@@ -295,6 +295,7 @@ float SampleCascadePCF( float c, float texelWorld, float2 uv, float depth )
 // fails. Returning a flat 1.0 here (as this used to) hands full sun to any interior past the CSM range.
 float ComputeSunShadow( float3 wpos, float3 N, float vertLighting )
 {
+    [branch] if ( SunIntensity <= 0.0 ) return 0.0;   // no sun or moon: every use of the result is scaled by SunIntensity
     const float margin = 1.5 / ShadowMapSize;   // (the kernel step now lives in SampleCascadePCF)
     const float constantDepthBias = 0.000003;
 
