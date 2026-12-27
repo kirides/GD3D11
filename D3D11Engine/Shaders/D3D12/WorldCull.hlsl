@@ -209,10 +209,18 @@ bool IsConeBackfacing( ClusterCone cone )
     return cone.Cutoff <= 1.0 && dot( normalize( cone.Apex - ConeEye ), cone.Axis ) >= cone.Cutoff;
 }
 
+// Cascades cull front faces: a cluster whose whole normal cone points at the light draws nothing.
+bool IsConeTowardLight( ClusterCone cone )
+{
+    const float3 toLight = -normalize( float3( CullViewProj[0][2], CullViewProj[1][2], CullViewProj[2][2] ) );
+    return cone.Cutoff <= 1.0 && dot( cone.Axis, toLight ) >= cone.Cutoff + 0.001;
+}
+
 // The cluster test for this view and phase. Late also records whether the cluster is visible this frame.
-bool CullCluster( uint clusterIndex, WorldCluster c )
+bool CullCluster( uint clusterIndex, WorldCluster c, bool backOnly )
 {
     bool visible = IsBoxVisible( c.Min, c.Max );
+    if ( visible && backOnly ) visible = !IsConeTowardLight( Cones[clusterIndex] );
     if ( visible && ( ExtFlags & EXT_CONES ) ) visible = !IsConeBackfacing( Cones[clusterIndex] );
     if ( ViewFlags & VIEW_EARLY ) return visible && History.Load( clusterIndex * 4u ) != 0u;
     if ( !( ViewFlags & VIEW_LATE ) ) return visible;
@@ -232,7 +240,7 @@ bool IsClusterVisible( uint i )
 
 // Orthographic cascade, depth clip off: a triangle is drawn unless it is outside one side of the slice, has no
 // area, or its bounds hold no texel centre (with a little slack, so rounding never drops a covered texel).
-bool IsTriangleDrawn( uint3 idx )
+bool IsTriangleDrawn( uint3 idx, bool backOnly )
 {
     float2 p[3];
     [unroll]
@@ -241,7 +249,8 @@ bool IsTriangleDrawn( uint3 idx )
     const float2 lo = min( p[0], min( p[1], p[2] ) ), hi = max( p[0], max( p[1], p[2] ) );
     if ( any( hi < -1.0 ) || any( lo > 1.0 ) ) return false;
     const float2 e1 = p[1] - p[0], e2 = p[2] - p[0];
-    if ( e1.x * e2.y - e1.y * e2.x == 0.0 ) return false;
+    const float area = e1.x * e2.y - e1.y * e2.x;   // negative = clockwise = front face, which the casters cull
+    if ( area == 0.0 || ( backOnly && area < 0.0 ) ) return false;
     const float size = (float)HiZWidth;
     const float2 t0 = ( lo * 0.5 + 0.5 ) * size - 0.5, t1 = ( hi * 0.5 + 0.5 ) * size - 0.5;
     return all( floor( t1 + 1.0 / 64.0 ) >= ceil( t0 - 1.0 / 64.0 ) );
@@ -254,7 +263,7 @@ groupshared uint gCompactTotal, gCompactBase, gCompactCount;
 // keeps, one atomic per wave-sized chunk. No group barriers in the loop: a chunk stays a contiguous run of one
 // cluster's triangles in IB order, which keeps the vertex reuse, and the order between chunks does not matter for
 // a depth-only caster.
-void CompactMesh( WorldMesh m, WorldMaterial mat, uint gtid, uint culled )
+void CompactMesh( WorldMesh m, WorldMaterial mat, uint gtid, uint culled, bool backOnly )
 {
     if ( gtid == 0u ) { gCompactTotal = 0u; gCompactCount = 0u; }
     GroupMemoryBarrierWithGroupSync();
@@ -282,7 +291,7 @@ void CompactMesh( WorldMesh m, WorldMaterial mat, uint gtid, uint culled )
             if ( t * 3u < cl.IndexCount )
             {
                 idx = WorldIndices.Load3( ( cl.IndexStart + t * 3u ) * 4u );
-                keep = IsTriangleDrawn( idx );
+                keep = IsTriangleDrawn( idx, backOnly );
             }
             const uint kept = WaveActiveCountBits( keep );
             if ( kept == 0u ) continue;
@@ -326,6 +335,8 @@ void CSWorldCull( uint3 gid : SV_GroupID, uint gtid : SV_GroupIndex )
     const bool missing = inView && ( ViewFlags & VIEW_CUBE ) && !( mat.Flags & WORLD_MATERIAL_READY );
     if ( missing && gtid == 0 ) ReportMissing( m.MaterialIndex );
     const bool active = inView && !missing;
+    // The table entry of a waving material moves its vertices, so its faces can turn.
+    const bool backOnly = ( ViewFlags & VIEW_COMPACT ) && ( mat.Diffuse >> 16 ) == 0u;
 
     const uint culled = min( m.ClusterCount, MAX_CLUSTER_WORDS * 32u );
     if ( gtid < MAX_CLUSTER_WORDS ) gVisible[gtid] = 0u;
@@ -334,7 +345,7 @@ void CSWorldCull( uint3 gid : SV_GroupID, uint gtid : SV_GroupIndex )
     {
         for ( uint i = gtid; i < culled; i += WORLDCULL_GROUP_SIZE )
         {
-            if ( CullCluster( m.ClusterFirst + i, Clusters[m.ClusterFirst + i] ) ) InterlockedOr( gVisible[i >> 5], 1u << ( i & 31u ) );
+            if ( CullCluster( m.ClusterFirst + i, Clusters[m.ClusterFirst + i], backOnly ) ) InterlockedOr( gVisible[i >> 5], 1u << ( i & 31u ) );
         }
     }
     else if ( ( ViewFlags & VIEW_LATE ) && gid.x < MeshCount )
@@ -346,7 +357,7 @@ void CSWorldCull( uint3 gid : SV_GroupID, uint gtid : SV_GroupIndex )
     if ( !active ) return;
     if ( ViewFlags & VIEW_COMPACT )
     {
-        CompactMesh( m, mat, gtid, culled );
+        CompactMesh( m, mat, gtid, culled, backOnly );
         return;
     }
     // Clusters past the bitmask are drawn unculled by the early (or only) phase.
