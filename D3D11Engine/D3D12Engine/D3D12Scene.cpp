@@ -3395,7 +3395,8 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		// submit. No-ops (and both passes fall back to the CPU-written arg ring) when m_GpuVobCullActive is false.
 		if ( m_GpuVobCullActive ) {
 			const D3D12GpuTimerScope cullTimer( m_GpuTimers.get(), m_CmdList, "hiz+vob cull" );
-			BuildHiZ();
+			// The two-phase world left a Hi-Z of its early depth, which can only hide less than a fresh one.
+			if ( !m_GpuWorldTwoPhase || !m_HiZInSrvState ) BuildHiZ();
 			CullVobsGPU();
 		}
 	    {
