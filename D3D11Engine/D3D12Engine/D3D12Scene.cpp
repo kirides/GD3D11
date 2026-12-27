@@ -5588,9 +5588,7 @@ XRESULT D3D12GraphicsEngine::DrawWorldMesh( bool /*noTextures*/ ) {
     // Tessellated (patch) twins while m_WorldTessActive, matching the prepass of this frame.
     const D3D12PipelineState::WorldPipeline& wp = pipes.World;
     Rhi::PipelineState* clipPso = WorldTessPick( wp.PSO.Get(), wp.TessPSO.Get() );
-    // [Display] WorldTessDebug=2 (test only): the tessellated opaque run keeps GREATER_EQUAL instead of EQUAL
-    const bool tessNoEqual = m_WorldTessActive && Engine::GAPI->GetRendererState().RendererSettings.WorldTessDebug == 2;
-    Rhi::PipelineState* opaquePso = m_WorldPrepassDrawn && wp.OpaquePSO && !tessNoEqual
+    Rhi::PipelineState* opaquePso = m_WorldPrepassDrawn && wp.OpaquePSO
         ? WorldTessPick( wp.OpaquePSO.Get(), wp.TessOpaquePSO.Get() )
         : clipPso;
     m_WorldPrepassDrawn = false;

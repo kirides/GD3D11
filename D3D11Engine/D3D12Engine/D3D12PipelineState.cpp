@@ -415,7 +415,7 @@ bool D3D12PipelineState::CreateWorld() {
     if ( !m_Shaders->CompileFromFile( "World.hlsl", "PSMain", Shadermodel_PS, World.PsBlob.ReleaseAndGetAddressOf() ) ) {
         return false;
     }
-    // Non-fatal: without it the opaque run keeps the clipping GREATER_EQUAL PSO.
+    // Non-fatal: without it the opaque run keeps the clipping PSO.
     if ( !m_Shaders->CompileFromFile( "World.hlsl", "PSMainOpaque", Shadermodel_PS, World.OpaquePsBlob.ReleaseAndGetAddressOf() ) ) {
         Logging::Wrn( "D3D12: World.hlsl PSMainOpaque failed to compile — opaque world draws keep the alpha-test shader." );
         World.OpaquePsBlob.Reset();
@@ -462,15 +462,14 @@ bool D3D12PipelineState::CreateWorld() {
 
     pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
 
-    // Reversed-Z GREATER_EQUAL, depth write OFF: the Forward+ depth prepass already laid this geometry's depth.
-    // Serves the alpha-tested run, and everything when OpaquePSO is missing. VOB/skeletal color PSOs stay
-    // GREATER_EQUAL: their prepass VSs are not position-invariant with the lit ones.
+    // Depth EQUAL, depth write OFF: the Forward+ depth prepass already laid this geometry's depth and cut the alpha
+    // holes, so their texels are rejected before shading. Skeletal color PSOs stay GREATER_EQUAL (not invariant).
     //
     // Does NOT apply to vegetation: DrawVegetationDepthPrepass is range-limited (kVegetationPrepassRange), so
     // distant grass has no prepass depth and must keep writing its own or it stops occluding other grass.
     pso.DepthStencilState.DepthEnable = TRUE;
     pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    pso.DepthStencilState.DepthFunc = LitDepthFunc();
+    pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
     pso.DepthStencilState.StencilEnable = FALSE;
 
     if ( FAILED( device->CreateGraphicsPipelineState( &pso, World.PSO.ReleaseAndGetAddressOf() ) ) ) {
@@ -498,7 +497,7 @@ bool D3D12PipelineState::CreateWorld() {
     if ( World.PSO && CompileWorldStream( "VSMain", Shadermodel_VS, false, World.StreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, false, "World.hlsl" )
         && CompileWorldStream( "PSMain", Shadermodel_PS, false, World.StreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl" ) ) {
         Rhi::GraphicsPipelineStateDesc lit = pso;
-        lit.DepthStencilState.DepthFunc = LitDepthFunc();
+        lit.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
         CreateWorldStreamTwin( lit, World.StreamLitVsBlob.Get(), World.StreamLitPsBlob.Get(), World.PSOStream.ReleaseAndGetAddressOf(), "world lit" );
         if ( World.OpaquePSO && CompileWorldStream( "PSMainOpaque", Shadermodel_PS, false, World.StreamLitOpaquePsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl" ) ) {
             lit.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
@@ -527,7 +526,7 @@ bool D3D12PipelineState::CreateWorld() {
             { World.TessDsBlob.Get(), "World.hlsl:DSWorld",     D3D12_SHADER_VISIBILITY_DOMAIN },
         } );
         pso.PS = { World.PsBlob->GetBufferPointer(), World.PsBlob->GetBufferSize() };
-        pso.DepthStencilState.DepthFunc = LitDepthFunc();
+        pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
         bool ok = CreateWorldTessPso( pso, World.TessDsBlob.Get(), World.TessPSO.ReleaseAndGetAddressOf(), "world lit" );
         pso.PS = { World.OpaquePsBlob->GetBufferPointer(), World.OpaquePsBlob->GetBufferSize() };
         pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
@@ -538,7 +537,7 @@ bool D3D12PipelineState::CreateWorld() {
             && CompileWorldStream( "HSWorldTess", Shadermodel_HS, false, World.StreamTessHsBlob, D3D12_SHADER_VISIBILITY_HULL, false, "World.hlsl" )
             && CompileWorldStream( "DSWorld", Shadermodel_DS, false, World.StreamTessDsBlob, D3D12_SHADER_VISIBILITY_DOMAIN, false, "World.hlsl" ) ) {
             pso.PS = { World.StreamLitPsBlob->GetBufferPointer(), World.StreamLitPsBlob->GetBufferSize() };
-            pso.DepthStencilState.DepthFunc = LitDepthFunc();
+            pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
             CreateWorldTessStreamPso( pso, World.StreamTessDsBlob.Get(), World.TessPSOStream.ReleaseAndGetAddressOf(), "world lit" );
             if ( World.StreamLitOpaquePsBlob ) {
                 pso.PS = { World.StreamLitOpaquePsBlob->GetBufferPointer(), World.StreamLitOpaquePsBlob->GetBufferSize() };
@@ -1624,7 +1623,7 @@ bool D3D12PipelineState::CreateVob() {
     // color PSO (CreateWorld). Inherited by VobAttachPSO/VobIndirectPSO below, which draw the same prepassed
     // geometry; the alpha-BLENDED VOB PSOs after them set the mask themselves.
     pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    pso.DepthStencilState.DepthFunc = LitDepthFunc();  // reversed-Z
+    pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;   // MSAA_PRECISE positions match the prepass
     pso.DepthStencilState.StencilEnable = FALSE;
 
     // Node-attachment color variant (VSMainAttach: Fatness/Scaling instead of wind — see Vob.hlsl).
@@ -1701,6 +1700,7 @@ bool D3D12PipelineState::CreateVob() {
     // Depth-tested against the finished opaque scene but never written — blended geometry must not occlude the
     // blended geometry behind it (and these were already excluded from the VOB depth prepass).
     pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
 
     // Gothic's GothicBlendStateInfo::SetAlphaBlending, verbatim (its enum values are the D3D11/D3D12 ones).
     D3D12_RENDER_TARGET_BLEND_DESC& rt = pso.BlendState.RenderTarget[0];
