@@ -185,6 +185,28 @@ float FogZoneLayerDepthWeight( float targetDepth, float sourceDepth )
     return delta >= 0.18f ? 0.0f : exp2( -delta * 32.0f );
 }
 
+#ifdef FOG_ZONE_GATHER
+// No mist in the 3x3 layer texels and no zone on this pixel's ray: upsample and re-march would both give exactly 0.
+// The gathers may wrap at the border: that only tests more texels.
+bool FogZoneClear( int2 center, int2 size, float2 uv, float targetDepth )
+{
+    const float2 inv = 1.0f / float2( size );
+    const float2 corner = float2( center ) * inv;   // shared by the texels center - 1 and center
+    const float4 mist = FogZoneGatherAlpha( corner ) + FogZoneGatherAlpha( corner + float2( inv.x, 0.0f ) )
+        + FogZoneGatherAlpha( corner + float2( 0.0f, inv.y ) ) + FogZoneGatherAlpha( corner + inv );
+    if ( any( mist > 0.0f ) ) return false;
+    const float3 ray = FogZoneWorldPosition( targetDepth, uv ) - FZ_CameraPos;
+    const float distance = length( ray );
+    const float3 rayDir = ray / max( distance, 1e-3f );
+    [loop] for ( uint i = 0; i < FZ_Count; ++i )
+    {
+        const float2 hit = FogZoneIntersect( FZ_Zones[i], FZ_CameraPos, rayDir );
+        if ( min( hit.y, distance ) > max( hit.x, 0.0f ) ) return false;
+    }
+    return true;
+}
+#endif
+
 // 3x3 depth-aware upsample, re-marched at full resolution where too few half-res texels share this depth.
 // Premultiplied, blended ONE / INV_SRC_ALPHA onto the scene.
 float4 CompositeFogZones( float2 uv, float targetDepth, float2 pixel )
@@ -192,6 +214,9 @@ float4 CompositeFogZones( float2 uv, float targetDepth, float2 pixel )
     int2 size = FogZoneLayerSize();
     float2 position = uv * float2( size ) - 0.5f;
     int2 center = int2( floor( position + 0.5f ) );
+#ifdef FOG_ZONE_GATHER
+    [branch] if ( FogZoneClear( center, size, uv, targetDepth ) ) return 0.0f;
+#endif
     float4 sum = 0.0f;
     float totalWeight = 0.0f;
     float spatialWeight = 0.0f;
