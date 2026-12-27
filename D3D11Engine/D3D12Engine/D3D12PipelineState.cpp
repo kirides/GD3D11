@@ -5268,6 +5268,7 @@ bool D3D12PipelineState::ReloadAll( bool hdrEncodeActive, bool sceneEnabled, std
         fatal( "LightCull", &D3D12PipelineState::CreateLightCull );
         fatal( "Vob", &D3D12PipelineState::CreateVob, true );
         optional( "Cull", &D3D12PipelineState::CreateCull );
+        optional( "WorldCull", &D3D12PipelineState::CreateWorldCull );
         // Reloadable, but a reload cannot flip MorphGpu::IsActive() (it is frozen for the session — the morph
         // vertex buffers already exist in one usage or the other), so this only refreshes the shader.
         optional( "MorphFold", &D3D12PipelineState::CreateMorphFold );
