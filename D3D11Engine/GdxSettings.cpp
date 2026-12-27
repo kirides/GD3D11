@@ -231,8 +231,8 @@ void Registry::RegisterAll( Registry& r ) {
     GDX_BOOL( DisableDrawcalls );
     GDX_BOOL( EnableEditorPanel );
     GDX_BOOL( DoZPrepass );
-    GDX_BOOL( EnableAutoupdates );
-    GDX_ENUM( UpdateChannel, RS::UPDATE_CHANNEL_STABLE, RS::UPDATE_CHANNEL_NIGHTLY );
+    GDX_BOOL( CheckForUpdates ).ReadOnly();     // goes online, so only the player turns it on
+    GDX_ENUM( UpdateChannel, RS::UPDATE_CHANNEL_STABLE, RS::UPDATE_CHANNEL_NIGHTLY ).ReadOnly();
     GDX_BOOL( EnableOcclusionCulling );
     GDX_BOOL( EnablePortalCulling );
     GDX_FLOAT( PortalCullingNearRadius ).Range( 0.0f, 100000.0f );

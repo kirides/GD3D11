@@ -1490,7 +1490,7 @@ struct GothicRendererSettings {
     // doesn't help much if at all.
     bool DoZPrepass;
     /** Looks for newer builds at every start and tells the player. Installing always takes a click. See UpdateNotifier. */
-    bool EnableAutoupdates = false;
+    bool CheckForUpdates = false;
     E_UpdateChannel UpdateChannel;
     bool EnableOcclusionCulling;
     /** Skip VOBs of rooms the camera cannot see into through any chain of portals.

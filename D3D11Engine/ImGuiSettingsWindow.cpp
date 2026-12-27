@@ -1034,18 +1034,18 @@ void RenderUpdateSettings( GothicRendererSettings& settings ) {
         { "Nightly", GothicRendererSettings::UPDATE_CHANNEL_NIGHTLY, "Every change to GD3D11, often several builds a day. They can have new bugs." },
     };
     ImGui::BeginDisabled( !UpdateNotifier::IsSupported() );
-    if ( CheckRow( "Check for Updates", &settings.EnableAutoupdates,
+    if ( CheckRow( "Check for Updates", &settings.CheckForUpdates,
         "Asks GitHub at every start of the game whether there is a newer build of GD3D11.\n"
         "Nothing is downloaded or installed until you choose to.\n"
         "Not available in the Spacer and in builds you compiled yourself." ) ) {
-        if ( settings.EnableAutoupdates ) {
+        if ( settings.CheckForUpdates ) {
             UpdateNotifier::Check( static_cast<UpdateNotifier::EChannel>( settings.UpdateChannel ) );
         } else {
             UpdateNotifier::CancelInstall();
         }
     }
     ImGui::EndDisabled();
-    if ( !UpdateNotifier::IsSupported() || !settings.EnableAutoupdates ) return;
+    if ( !UpdateNotifier::IsSupported() || !settings.CheckForUpdates ) return;
 
     const UpdateNotifier::State state = UpdateNotifier::GetState( static_cast<UpdateNotifier::EChannel>( settings.UpdateChannel ) );
     ImGui::BeginDisabled( state.Status == UpdateNotifier::EStatus::Downloading || state.Status == UpdateNotifier::EStatus::Ready );
@@ -1214,7 +1214,7 @@ void RenderDriverCacheWarning() {
 
 /** A box above the tabs while a newer build is available or on its way. */
 void RenderUpdateNotice( const GothicRendererSettings& settings ) {
-    if ( !settings.EnableAutoupdates ) return;
+    if ( !settings.CheckForUpdates ) return;
     const UpdateNotifier::State state = UpdateNotifier::GetState( static_cast<UpdateNotifier::EChannel>( settings.UpdateChannel ) );
     if ( state.Status == UpdateNotifier::EStatus::None || state.Status == UpdateNotifier::EStatus::Skipped ) return;
 
@@ -1312,7 +1312,7 @@ void ImGuiSettings::RenderMenuUpdateNotice() {
 
     std::string text;
     if ( UpdateNotifier::WasJustUpdated() ) text = "GD3D11 was updated to " VERSION_NUMBER ".";
-    if ( settings.EnableAutoupdates ) {
+    if ( settings.CheckForUpdates ) {
         const UpdateNotifier::State& state = UpdateNotifier::GetState( static_cast<UpdateNotifier::EChannel>( settings.UpdateChannel ) );
         const char* after = nullptr;
         switch ( state.Status ) {

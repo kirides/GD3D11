@@ -5,7 +5,7 @@ the game's DLLs can't be replaced while the game runs, and so that no network or
 
 | Command | Started | What it does |
 |---|---|---|
-| `check <game folder> <stable\|nightly> <VERSION_NUMBER> <BUILD_DATE>` | at every game start, only with `[General] EnableAutoupdates=1`, and when the channel changes | Asks the GitHub API for the newest build of the channel (`[General] UpdateChannel`: 0 = stable, 1 = nightly). |
+| `check <game folder> <stable\|nightly> <VERSION_NUMBER> <BUILD_DATE>` | at every game start, only with `[General] CheckForUpdates=1`, and when the channel changes | Asks the GitHub API for the newest build of the channel (`[General] UpdateChannel`: 0 = stable, 1 = nightly). |
 | `install <game folder> <process id>` | by a click in the F11 menu | Downloads the package, checks its SHA-256 against GitHub's, unpacks it, waits until no game of that folder runs, then swaps the files. |
 
 - Only `https://github.com/kirides/GD3D11/releases/download/` is accepted as a source. The checksum comes from
