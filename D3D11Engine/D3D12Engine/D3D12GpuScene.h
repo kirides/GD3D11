@@ -28,6 +28,7 @@ struct GpuSceneCasterView {
     float MobRadius;                    // leaf MOB snapshots; 0 = none
     bool  UseLod;                       // draw the LOD index range
     bool  Active;                       // false: neither culled nor drawn this frame (a frozen cascade)
+    DirectX::XMFLOAT3 ReceiverEdge[2] = {};   // D3D12ShadowMap::ReceiverEdges in CullViewProj's x,y; 0 = none
 };
 
 /** One point light whose static cube is baked this frame from the scene's casters in its sphere. */

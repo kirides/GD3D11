@@ -93,6 +93,13 @@ void PSShadowClip( VS_OUT i )
     clip( difTex.Sample( smpShadowClip, i.uv ).a - 0.5 );
 }
 
+// Fills the part of a cascade behind one receiver edge at depth 0, so no caster is rasterized there.
+// ViewProj places the quad ( -1..1, 0..1 ).
+float4 VSReceiverMask( uint vid : SV_VertexID ) : SV_POSITION
+{
+    return mul( float4( ( vid & 1u ) ? 1.0 : -1.0, ( vid & 2u ) ? 1.0 : 0.0, 0.0, 1.0 ), ViewProj );
+}
+
 // --- G-buffer prepass variant: depth + motion vectors + normals ---
 // Separate entry points rather than an extension of VSWorld/PSClip above, because those two blobs are ALSO what
 // the CSM cascade world caster is built from (D3D12ShadowMap), and that PSO binds no render targets and does not

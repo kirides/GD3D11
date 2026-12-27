@@ -89,6 +89,7 @@ cbuffer WorldCullExtCB : register( b1 )
     uint     HiZMipCount;
     float3   ConeEye;
     uint     ExtFlags;          // EXT_*
+    float4   ReceiverEdge[2];   // VIEW_COMPACT: dot( ndc.xy, xy ) + z < 0 shadows nothing in view; 0 = unused
 };
 #define EXT_CONES  1u           // reject clusters whose normal cone faces away from ConeEye
 
@@ -216,11 +217,26 @@ bool IsConeTowardLight( ClusterCone cone )
     return cone.Cutoff <= 1.0 && dot( cone.Axis, toLight ) >= cone.Cutoff + 0.001;
 }
 
+// VIEW_COMPACT: false when nothing the camera sees lies along the light behind this box.
+bool ReachesReceivers( float3 mn, float3 mx )
+{
+    const float2 p = mul( float4( ( mn + mx ) * 0.5, 1.0 ), ExtViewProj ).xy;
+    const float3 h = ( mx - mn ) * 0.5;
+    [unroll]
+    for ( uint k = 0; k < 2; ++k )
+    {
+        const float2 n = ReceiverEdge[k].xy;
+        const float3 a = abs( float3( dot( ExtViewProj[0].xy, n ), dot( ExtViewProj[1].xy, n ), dot( ExtViewProj[2].xy, n ) ) );
+        if ( dot( p, n ) + ReceiverEdge[k].z + dot( h, a ) < 0.0 ) return false;
+    }
+    return true;
+}
+
 // The cluster test for this view and phase. Late also records whether the cluster is visible this frame.
-bool CullCluster( uint clusterIndex, WorldCluster c, bool backOnly )
+bool CullCluster( uint clusterIndex, WorldCluster c, bool still )
 {
     bool visible = IsBoxVisible( c.Min, c.Max );
-    if ( visible && backOnly ) visible = !IsConeTowardLight( Cones[clusterIndex] );
+    if ( visible && still ) visible = !IsConeTowardLight( Cones[clusterIndex] ) && ReachesReceivers( c.Min, c.Max );
     if ( visible && ( ExtFlags & EXT_CONES ) ) visible = !IsConeBackfacing( Cones[clusterIndex] );
     if ( ViewFlags & VIEW_EARLY ) return visible && History.Load( clusterIndex * 4u ) != 0u;
     if ( !( ViewFlags & VIEW_LATE ) ) return visible;
@@ -239,8 +255,9 @@ bool IsClusterVisible( uint i )
 #define WORLD_VERTEX_STRIDE 36u   // ExVertexStructGPU
 
 // Orthographic cascade, depth clip off: a triangle is drawn unless it is outside one side of the slice, has no
-// area, or its bounds hold no texel centre (with a little slack, so rounding never drops a covered texel).
-bool IsTriangleDrawn( uint3 idx, bool backOnly )
+// area, faces the light (the casters cull front faces), shadows nothing in view, or its bounds hold no texel centre
+// (with a little slack, so rounding never drops a covered texel).
+bool IsTriangleDrawn( uint3 idx, bool still )
 {
     float2 p[3];
     [unroll]
@@ -250,7 +267,13 @@ bool IsTriangleDrawn( uint3 idx, bool backOnly )
     if ( any( hi < -1.0 ) || any( lo > 1.0 ) ) return false;
     const float2 e1 = p[1] - p[0], e2 = p[2] - p[0];
     const float area = e1.x * e2.y - e1.y * e2.x;   // negative = clockwise = front face, which the casters cull
-    if ( area == 0.0 || ( backOnly && area < 0.0 ) ) return false;
+    if ( area == 0.0 || ( still && area < 0.0 ) ) return false;
+    [unroll]
+    for ( uint r = 0; still && r < 2; ++r )
+    {
+        const float3 e = ReceiverEdge[r].xyz;
+        if ( max( dot( p[0], e.xy ), max( dot( p[1], e.xy ), dot( p[2], e.xy ) ) ) + e.z < 0.0 ) return false;
+    }
     const float size = (float)HiZWidth;
     const float2 t0 = ( lo * 0.5 + 0.5 ) * size - 0.5, t1 = ( hi * 0.5 + 0.5 ) * size - 0.5;
     return all( floor( t1 + 1.0 / 64.0 ) >= ceil( t0 - 1.0 / 64.0 ) );
@@ -263,7 +286,7 @@ groupshared uint gCompactTotal, gCompactBase, gCompactCount;
 // keeps, one atomic per wave-sized chunk. No group barriers in the loop: a chunk stays a contiguous run of one
 // cluster's triangles in IB order, which keeps the vertex reuse, and the order between chunks does not matter for
 // a depth-only caster.
-void CompactMesh( WorldMesh m, WorldMaterial mat, uint gtid, uint culled, bool backOnly )
+void CompactMesh( WorldMesh m, WorldMaterial mat, uint gtid, uint culled, bool still )
 {
     if ( gtid == 0u ) { gCompactTotal = 0u; gCompactCount = 0u; }
     GroupMemoryBarrierWithGroupSync();
@@ -291,7 +314,7 @@ void CompactMesh( WorldMesh m, WorldMaterial mat, uint gtid, uint culled, bool b
             if ( t * 3u < cl.IndexCount )
             {
                 idx = WorldIndices.Load3( ( cl.IndexStart + t * 3u ) * 4u );
-                keep = IsTriangleDrawn( idx, backOnly );
+                keep = IsTriangleDrawn( idx, still );
             }
             const uint kept = WaveActiveCountBits( keep );
             if ( kept == 0u ) continue;
@@ -335,8 +358,8 @@ void CSWorldCull( uint3 gid : SV_GroupID, uint gtid : SV_GroupIndex )
     const bool missing = inView && ( ViewFlags & VIEW_CUBE ) && !( mat.Flags & WORLD_MATERIAL_READY );
     if ( missing && gtid == 0 ) ReportMissing( m.MaterialIndex );
     const bool active = inView && !missing;
-    // The table entry of a waving material moves its vertices, so its faces can turn.
-    const bool backOnly = ( ViewFlags & VIEW_COMPACT ) && ( mat.Diffuse >> 16 ) == 0u;
+    // A cascade mesh without material effects: its vertices do not wave, so the exact caster tests hold.
+    const bool still = ( ViewFlags & VIEW_COMPACT ) && ( mat.Diffuse >> 16 ) == 0u;
 
     const uint culled = min( m.ClusterCount, MAX_CLUSTER_WORDS * 32u );
     if ( gtid < MAX_CLUSTER_WORDS ) gVisible[gtid] = 0u;
@@ -345,7 +368,7 @@ void CSWorldCull( uint3 gid : SV_GroupID, uint gtid : SV_GroupIndex )
     {
         for ( uint i = gtid; i < culled; i += WORLDCULL_GROUP_SIZE )
         {
-            if ( CullCluster( m.ClusterFirst + i, Clusters[m.ClusterFirst + i], backOnly ) ) InterlockedOr( gVisible[i >> 5], 1u << ( i & 31u ) );
+            if ( CullCluster( m.ClusterFirst + i, Clusters[m.ClusterFirst + i], still ) ) InterlockedOr( gVisible[i >> 5], 1u << ( i & 31u ) );
         }
     }
     else if ( ( ViewFlags & VIEW_LATE ) && gid.x < MeshCount )
@@ -357,7 +380,7 @@ void CSWorldCull( uint3 gid : SV_GroupID, uint gtid : SV_GroupIndex )
     if ( !active ) return;
     if ( ViewFlags & VIEW_COMPACT )
     {
-        CompactMesh( m, mat, gtid, culled, backOnly );
+        CompactMesh( m, mat, gtid, culled, still );
         return;
     }
     // Clusters past the bitmask are drawn unculled by the early (or only) phase.
