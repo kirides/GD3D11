@@ -43,9 +43,16 @@ namespace Steps {
     void BetweenFrames();
 }
 
+namespace Background {
+    /** Call between BeginHooks and CommitHooks: no window of the process is activated, focused or put in front. */
+    void Install();
+}
+
 namespace Dx7Host {
     /** No renderer registered: keep the window in the background, skip videos, mute the game, tick from the main loop. */
     void Install();
     /** "capture": the frame Gothic last presented, as auto_capture.bmp. Unlike a window capture it also works covered. */
     std::string Capture();
+    /** Any top-level window is about to be shown; adopts the game's when no renderer did. */
+    void OnShowWindow( HWND hwnd );
 }

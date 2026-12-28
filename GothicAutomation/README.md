@@ -6,6 +6,8 @@ one. The game stays in the background (never activated, no focus, no real keyboa
 `tools/gothic_auto.py` is that driver.
 
 - Games: **Gothic 2 NotR 2.6 (fix)** and **Gothic 1 1.08k**, recognized at runtime. Not Gothic 1 1.12f, not the Spacer.
+- No window of the process, on any thread, gets the foreground: `Background.cpp` stops the show, activate and focus calls
+  before Windows sees them, message boxes included. The log lists who tried ("kept in the background: ...").
 - **Without `-GAUTOMATION` on the command line it hooks, reads and starts nothing.**
 - A plain self-contained Win32 DLL (static CRT, own copy of Detours, no Union SDK).
 
