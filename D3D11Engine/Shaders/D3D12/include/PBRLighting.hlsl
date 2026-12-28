@@ -590,6 +590,7 @@ float SampleSkyVisibility( float3 wpos, float3 N )
     float zPerWorld = length( float3( RainViewProj._13, RainViewProj._23, RainViewProj._33 ) );
 
     float center = occMap.SampleCmpLevelZero( shadowCmp, uv, clip.z - SKYVIS_BIAS * zPerWorld );
+    [branch] if ( center == 0.0 ) return 0.0;   // covered, whatever the ring finds
     float ring = 0.0;
     [unroll]
     for ( uint d = 0; d < 8; d += SKYVIS_DIR_STEP )
