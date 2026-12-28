@@ -769,15 +769,16 @@ void D3D12GraphicsEngine::PrepareRainShadowmap() {
         return;
 
     auto& state = Engine::GAPI->GetRendererState();
-    // Rain redraws every frame (D3D11's gate — see AdvanceRain's comment on RendererSettings.EnableRain). While dry
-    // the map is still the sky-visibility source for the IBL and for drying surfaces, so refresh it on a budget.
+    // Static casters seen from above: redrawn on a budget, more often in rain so moved vobs keep sheltering. While dry
+    // the map is still the sky-visibility source for the IBL and for drying surfaces.
     const XMFLOAT3 camNow = Engine::GAPI->GetCameraPosition();
-    if ( Engine::GAPI->GetRainFXWeight() <= 0.0f ) {
+    {
+        const bool raining = Engine::GAPI->GetRainFXWeight() > 0.0f;
         // Outdoors it also tells the flat ambient which spots are under cover (ComputeSunLightingPBR), IBL or not.
-        const bool wanted = !Engine::GAPI->IsIndoorWorld() || Engine::GAPI->GetSceneWetness() > 0.0f;
+        const bool wanted = raining || !Engine::GAPI->IsIndoorWorld() || Engine::GAPI->GetSceneWetness() > 0.0f;
         if ( !wanted ) return;
         const float dx = camNow.x - m_OcclusionMapCenter.x, dy = camNow.y - m_OcclusionMapCenter.y, dz = camNow.z - m_OcclusionMapCenter.z;
-        const bool stale = !m_RainShadowViewProjValid || ++m_OcclusionMapAge >= kOcclusionMapRefreshFrames
+        const bool stale = !m_RainShadowViewProjValid || ++m_OcclusionMapAge >= ( raining ? kRainMapRefreshFrames : kOcclusionMapRefreshFrames )
             || dx * dx + dy * dy + dz * dz > kOcclusionMapRefreshDistance * kOcclusionMapRefreshDistance;
         if ( !stale ) return;
     }

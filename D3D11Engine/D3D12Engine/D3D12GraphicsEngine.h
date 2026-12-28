@@ -2706,6 +2706,7 @@ private:
     // kOcclusionMapRefreshDistance from where it was last drawn, or every kOcclusionMapRefreshFrames.
     static constexpr float kOcclusionMapRefreshDistance = 1500.0f;
     static constexpr UINT  kOcclusionMapRefreshFrames = 120;
+    static constexpr UINT  kRainMapRefreshFrames = 10;   // the same while it rains
     XMFLOAT3 m_OcclusionMapCenter = {};
     UINT     m_OcclusionMapAge = 0;
     Frustum m_RainShadowFrustum;
