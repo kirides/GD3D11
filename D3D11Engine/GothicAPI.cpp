@@ -7594,7 +7594,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
             s.WaterWakes = false;
         }
 #endif
-        s.WorldTessDebug = std::clamp( static_cast<int>( GetPrivateProfileIntA( "Display", "WorldTessDebug", ds.WorldTessDebug, ini.c_str() ) ), 0, 2 );
+        s.WorldTessDebug = std::clamp( static_cast<int>( GetPrivateProfileIntA( "Display", "WorldTessDebug", ds.WorldTessDebug, ini.c_str() ) ), 0, 1 );
         if ( !s.SetOceanIdentifiers( GetPrivateProfileStringA( "Display", "OceanIdentifiers", ds.OceanIdentifiers, ini ) ) ) {
             Logging::Wrn( "[Display] OceanIdentifiers is longer than {} characters and was truncated", sizeof( s.OceanIdentifiers ) - 1 );
         }
@@ -8088,6 +8088,10 @@ int GothicAPI::GetIntParamFromConfig( const std::string& param ) {
 /** Sets the given int param into the internal ini-cache. That does not set the actual value for the game! */
 void GothicAPI::SetIntParamFromConfig( const std::string& param, int value ) {
     State->ConfigIntValues[param] = value;
+}
+
+std::unordered_map<zCVob*, std::unique_ptr<MeshVisualInfo>>& GothicAPI::GetParticleEffectProgMeshes() {
+    return State->ParticleEffectProgMeshes;
 }
 
 /** Returns the frame particle info collected from all DrawParticleFX-Calls */

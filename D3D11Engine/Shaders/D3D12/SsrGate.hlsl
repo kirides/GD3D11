@@ -10,6 +10,7 @@
 //   [20] this frame took the snapshot (CSArgs)
 //   [24] { taken, 1, 1 } dispatch arguments of the water sky average, which reads the snapshot (CSArgs)
 //   [36] lowest visible water row + 1, 0 = no water (Water.hlsl PSVisible, cleared by CSBegin)
+//   [64] six dispatches of the water's planar mirror (D3D12Sspr.cpp): half res, full res, mips 1..4; zero without visible water
 //
 // Visible water alone (no opaque-SSR pixel) needs the snapshot only where the water reads it: refraction a little
 // around its own pixels, its reflection march upward from them. With SG_Mode bit 4 (the CPU allows it: the camera
@@ -52,6 +53,12 @@ void CSArgs()
     // Next frame's opaque march trusts only a whole-screen snapshot; this frame's water reads the partial one.
     gate.Store( 20, run && rows >= SG_Size.y ? 1u : 0u );
     gate.Store3( 24, uint3( run ? 1u : 0u, 1u, 1u ) );
+    const uint2 halfSize = max( SG_Size / 2u, 1u );
+    [unroll] for ( uint k = 0; k < 6u; ++k )
+    {
+        const uint2 dims = k == 0u ? halfSize : k == 1u ? SG_Size : max( halfSize >> ( k - 1u ), 1u );
+        gate.Store3( 64u + k * 12u, waterRows != 0u ? uint3( ( dims + 7u ) / 8u, 1u ) : uint3( 0u, 1u, 1u ) );
+    }
 }
 
 [numthreads( 8, 8, 1 )]

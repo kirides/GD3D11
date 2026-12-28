@@ -80,6 +80,11 @@ void CSMain( uint3 groupID : SV_GroupID, uint ti : SV_GroupIndex ) {
     const float3 pB = float3( 0,  1, -ty0 ) * rsqrt( 1.0 + ty0 * ty0 );
     const float3 pT = float3( 0, -1,  ty1 ) * rsqrt( 1.0 + ty1 * ty1 );
 
+    // The column's centre line and the tile's half diagonal per unit of depth
+    const float2 tileCentre = float2( tx0 + tx1, ty0 + ty1 ) * 0.5;
+    const float  tileSpread = length( float2( tx1 - tx0, ty1 - ty0 ) ) * 0.5;
+    const float3 axis = normalize( float3( tileCentre, 1.0 ) );
+
     const float invLogRatio = 1.0 / log2( FarZ / NearZ );
     const uint  lightCount  = min( TotalLights, MAX_ACTIVE_LIGHTS );
 
@@ -104,10 +109,22 @@ void CSMain( uint3 groupID : SV_GroupID, uint ti : SV_GroupIndex ) {
             if ( zHi >= NearZ && zLo <= FarZ &&
                  dot( pL, c ) >= -r && dot( pR, c ) >= -r &&
                  dot( pB, c ) >= -r && dot( pT, c ) >= -r ) {
-                const uint s0 = SliceOfViewZ( max( zLo, NearZ ), invLogRatio );
-                const uint s1 = SliceOfViewZ( min( zHi, FarZ ),  invLogRatio );
-                packed = li | ( s0 << 10 ) | ( s1 << 14 );
-                hit = true;
+                // Only the depths where this column crosses the sphere, not the sphere's whole Z extent
+                const float  wide   = r + zHi * tileSpread;
+                const float  along  = dot( axis, c );
+                const float3 off    = c - axis * along;
+                const float  halfSq = wide * wide - dot( off, off );
+                if ( halfSq >= 0.0 ) {
+                    const float halfLen = sqrt( halfSq );
+                    const float z0 = max( zLo, ( along - halfLen ) * axis.z );
+                    const float z1 = min( zHi, ( along + halfLen ) * axis.z );
+                    if ( z1 >= NearZ && z0 <= FarZ ) {
+                        const uint s0 = SliceOfViewZ( max( z0, NearZ ), invLogRatio );
+                        const uint s1 = SliceOfViewZ( min( z1, FarZ ),  invLogRatio );
+                        packed = li | ( s0 << 10 ) | ( s1 << 14 );
+                        hit = true;
+                    }
+                }
             }
         }
 

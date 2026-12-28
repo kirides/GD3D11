@@ -219,6 +219,18 @@ private:
     // m_CascadeFrustum's box as a matrix onto the unit cube, for the GPU scene's caster cull (transposed like ViewProj)
     DirectX::XMFLOAT4X4 m_CascadeCullViewProj[kShadowCascades] = {};
     float               m_CascadeTexelWorld[kShadowCascades] = {};  // world units / shadow texel (sampling normal bias)
+    /** The camera's view cone as the light sees it: up to two edges in the cascade's NDC. dot( ndc.xy, xy ) + z < 0 is
+        beyond one, where no visible pixel samples the cascade. All 0 = no edge (the view looks along the light). */
+    struct ReceiverEdges { DirectX::XMFLOAT3 E[2]; };
+    ReceiverEdges       m_ReceiverEdges[kShadowCascades] = {};
+    /** A view for the edges: the camera and its four corner rays, in world space. */
+    struct ReceiverView { DirectX::XMFLOAT3 Eye; DirectX::XMFLOAT3 Rays[4]; };
+    static ReceiverEdges ComputeReceiverEdges( const DirectX::XMMATRIX& viewProj, const ReceiverView& view, float marginNdc );
+    /** The frozen slice still holds everything this view samples from it. */
+    bool FrozenCascadeCovers( UINT cascade, const ReceiverView& view, const DirectX::XMFLOAT3& sliceCenter ) const;
+    DirectX::XMFLOAT4   m_CascadeSphere[kShadowCascades] = {};   // the slice's bounding sphere when last drawn
+    void DrawReceiverMask( UINT cascade, D3D12CmdList& cmdList );   // depth 0 behind the edges, ahead of the casters
+    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_ReceiverMaskPSO;   // optional
 
     DirectX::XMFLOAT3 m_SunDirWS = { 0.0f, 1.0f, 0.0f };
     SunLight m_SunLight;   // sRGB color, intensity and flat ambient strength written to the ShadowCB

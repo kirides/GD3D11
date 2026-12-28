@@ -2034,10 +2034,9 @@ bool D3D12GraphicsEngine::CreateParticleInstanceBuffers() {
 
 
 
-XRESULT D3D12GraphicsEngine::DrawParticleEffects() {
-	if ( !m_FrameOpen || !m_Pipelines.Particle.RootSig || !m_DepthBuffer )
-		return XR_SUCCESS;
-
+/** Fills FrameParticles (instances bucketed by texture) + FrameParticleInfo (blend mode per texture) and notes which of
+    them read the transparency backdrop, so it runs before that is captured. Records no draws. */
+void D3D12GraphicsEngine::CollectParticleEffects() {
 	auto& particles = Engine::GAPI->GetFrameParticles();
 	auto& info = Engine::GAPI->GetFrameParticleInfo();
 
@@ -2049,18 +2048,28 @@ XRESULT D3D12GraphicsEngine::DrawParticleEffects() {
 	info.clear();
 	m_ParticleAddCount = 0;   // ADD mesh emitters (DrawFrameParticleMeshes) and ADD buckets below
 	m_ParticleAddNames.clear();
+	m_ParticleAddRect = {};
+	m_ParticleMeshesPending = false;
+	if ( !m_FrameOpen || !m_Pipelines.Particle.RootSig || !m_DepthBuffer ) return;
 
-	// Collect this frame's visible particle effects (backend-neutral). Fills FrameParticles (instances
-	// bucketed by texture) + FrameParticleInfo (blend mode per texture). It also calls back into
-	// DrawFrameParticleMeshes (D3D12Fx.cpp) for the mesh-shaped emitters, which draw right there —
-	// before this pass binds the Particle root signature below, so no state has to be restored.
 	Engine::GAPI->GetFrameEffectLights().clear();
 	Engine::GAPI->DrawParticlesSimple();
 	m_EffectLights = Engine::GAPI->GetFrameEffectLights();
-	// Backdrop readers for the next frame: ADD emitters with a particle that reaches FinishTransparentColor's gamma-space
+	// Backdrop readers: ADD emitters with a particle that reaches FinishTransparentColor's gamma-space
 	// add inside the view. GetVisibleParticleEffectsList passes an emitter on its vob box, which can lag behind or overshoot
 	// where its particles are (torches and fires drawn far off screen still counted); this tests the particles themselves.
 	CountParticleAddReaders( particles, info );
+}
+
+XRESULT D3D12GraphicsEngine::DrawParticleEffects() {
+	if ( !m_FrameOpen || !m_Pipelines.Particle.RootSig || !m_DepthBuffer )
+		return XR_SUCCESS;
+
+	if ( m_ParticleMeshesPending ) DrawParticleMeshes( Engine::GAPI->GetParticleEffectProgMeshes() );
+	m_ParticleMeshesPending = false;
+
+	auto& particles = Engine::GAPI->GetFrameParticles();
+	auto& info = Engine::GAPI->GetFrameParticleInfo();
 	if ( particles.empty() ) return XR_SUCCESS;
 
 	// ViewProj — identical derivation to DrawWorldMesh (particle positions are world-space).
@@ -3395,7 +3404,8 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		// submit. No-ops (and both passes fall back to the CPU-written arg ring) when m_GpuVobCullActive is false.
 		if ( m_GpuVobCullActive ) {
 			const D3D12GpuTimerScope cullTimer( m_GpuTimers.get(), m_CmdList, "hiz+vob cull" );
-			BuildHiZ();
+			// The two-phase world left a Hi-Z of its early depth, which can only hide less than a fresh one.
+			if ( !m_GpuWorldTwoPhase || !m_HiZInSrvState ) BuildHiZ();
 			CullVobsGPU();
 		}
 	    {
@@ -3552,20 +3562,22 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// VOBs, ghosts, blended decals, quad marks and poly strips. CPU only; before the capture, which it decides.
 	// Must run every frame - it drains the per-kind lists.
 	CollectTransparencyQueue();
+	CollectParticleEffects();   // after the queue: poly strips it adds join the next frame's
 
 	// Without fog the opaque snapshot above is the backdrop, unless nothing needed it this frame. Only additive
 	// draws read it; frames without one skip the full-screen copy (GpuDebug::TransparencyBackdropSkip).
 	// Reflective blended surfaces (frozen lakes) march the backdrop and its depth, so both are copied when one draws
 	m_FrameTransparentReflections = TransparentReflectionsActive();
-	const bool backdropSkip = GpuDebug::TransparencyBackdropSkip(
-		Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.IntegratedGpuTuning );
+	const bool backdropSkip = GpuDebug::TransparencyBackdropSkip();
 	const BackdropReaders backdropReaders = CountBackdropReaders();
 	const bool backdrop = ( ( m_TransparencyFogActive || !m_OpaqueSceneCapturedThisFrame )
 		&& ( !backdropSkip || backdropReaders.Any() ) ) || m_FrameTransparentReflections;
 	LogBackdropDecision( backdropReaders, backdropSkip, backdrop );
-	const UINT backdropSlot = backdrop ? CaptureTransparencyBackdrop( m_FrameTransparentReflections ) : UINT_MAX;
+	// Particles only read behind their own quads
+	const D3D12_RECT* backdropArea = backdropSkip && backdropReaders.OnlyParticles() ? &m_ParticleAddRect : nullptr;
+	const UINT backdropSlot = backdrop ? CaptureTransparencyBackdrop( m_FrameTransparentReflections, backdropArea ) : UINT_MAX;
 	PickSsprPlane();
-	PrepareTransparencyFrame( backdropSlot );
+	PrepareTransparencyFrame( backdropSlot, backdrop );
 	RenderSspr( backdropSlot );
 	// Fog leaves the depth readable; Gothic's transparency state machine can write it again.
 	TransitionSceneDepth( m_CmdList, D3D12_RESOURCE_STATE_DEPTH_WRITE );
@@ -5588,9 +5600,7 @@ XRESULT D3D12GraphicsEngine::DrawWorldMesh( bool /*noTextures*/ ) {
     // Tessellated (patch) twins while m_WorldTessActive, matching the prepass of this frame.
     const D3D12PipelineState::WorldPipeline& wp = pipes.World;
     Rhi::PipelineState* clipPso = WorldTessPick( wp.PSO.Get(), wp.TessPSO.Get() );
-    // [Display] WorldTessDebug=2 (test only): the tessellated opaque run keeps GREATER_EQUAL instead of EQUAL
-    const bool tessNoEqual = m_WorldTessActive && Engine::GAPI->GetRendererState().RendererSettings.WorldTessDebug == 2;
-    Rhi::PipelineState* opaquePso = m_WorldPrepassDrawn && wp.OpaquePSO && !tessNoEqual
+    Rhi::PipelineState* opaquePso = m_WorldPrepassDrawn && wp.OpaquePSO
         ? WorldTessPick( wp.OpaquePSO.Get(), wp.TessOpaquePSO.Get() )
         : clipPso;
     m_WorldPrepassDrawn = false;
