@@ -11,6 +11,7 @@
 #include "../SkyWeather.h"
 #include "../AdditionalTextures.h"
 #include "../DDSFormat.h"
+#include "../ReplacementTextures.h"
 #include "../TextureZstdLoader.h"
 
 #include <unordered_set>
@@ -249,9 +250,6 @@ void MyDirectDrawSurface7::BindToSlot( int slot ) {
 }
 
 namespace {
-    static constexpr char vdfsWorkPath[] { R"(\_WORK\DATA\TEXTURES\REPLACEMENTS\)" };
-    static constexpr char systemWorkPath[] { R"(\SYSTEM\GD3D11\TEXTURES\REPLACEMENTS\)" };
-
     /** In-flight async additional-resource loads, keyed by surface. Registered/pruned/waited by whoever
         calls LoadAdditionalResources (the game thread, or Gothic's own loader thread via the deferred
         Unlock path) — but never by the worker job itself, which is what lets a waiter hold the mutex
@@ -270,27 +268,6 @@ namespace {
             return !p.Task.future.valid()
                 || p.Task.future.wait_for( std::chrono::seconds( 0 ) ) == std::future_status::ready;
         } );
-    }
-
-    /** Probes both replacement roots for '<textureName><suffix>' and returns the path that exists, or
-        an empty string. Existence-only: no open, no read, no decode — cheap enough to keep on the game
-        thread, which is what lets the caller decide up front whether a worker job is needed at all.
-        With `zstd`, a .ZTX beside the .DDS wins within the same root. */
-    std::string ResolveResourcePath( const std::string& textureName, const char* suffix, const std::string& gameName, bool zstd ) {
-        const std::string ztx = zstd ? TextureZstdLoader::ZtxSuffix( suffix ) : std::string();
-        std::string candidate;
-        candidate.reserve( 255 );
-        auto probe = [&]( const std::string& dir ) {
-            for ( const char* s : { zstd ? ztx.c_str() : nullptr, suffix } ) {
-                if ( !s ) continue;
-                candidate.assign( dir ).append( textureName ).append( s );
-                if ( auto file = zFILE_VDFS::Create( candidate ); file && file->Exists() ) return true;
-            }
-            return false;
-        };
-        if ( probe( vdfsWorkPath ) ) return candidate;
-        if ( probe( std::string( systemWorkPath ) + "Normalmaps_" + gameName + "\\" ) ) return candidate;
-        return {};
     }
 
     bool IsZtxPath( const std::string& path ) {
@@ -432,33 +409,34 @@ namespace AdditionalTextures {
         Set set;
         if ( textureName.empty() || !ctx.AllowNormalmaps ) return set;
 
-        const std::string normalPath = ResolveResourcePath( textureName, "_NORMAL.DDS", ctx.GameName, ctx.Zstd );
+        using ReplacementTextures::Kind;
+        const ReplacementTextures::Lookup files( textureName, ctx.GameName, ctx.Zstd );
+        const std::string normalPath = files.Find( Kind::Normal );
 
         // The modern backends prefer a full PBR set and fall back through the partial variants; D3D11 only knows
         // the legacy specular map. First hit wins.
-        static constexpr std::pair<const char*, EAdditionalMaterial> modernVariants[] = {
-            { "_ORM.DDS",   EAdditionalMaterial::ORM },
-            { "_OR.DDS",    EAdditionalMaterial::AoRoughness },
-            { "_ROUGH.DDS", EAdditionalMaterial::Roughness },
+        struct Variant { Kind File; const char* Suffix; EAdditionalMaterial Material; };
+        static constexpr Variant modernVariants[] = {
+            { Kind::Orm,                "_ORM.DDS",   EAdditionalMaterial::ORM },
+            { Kind::OcclusionRoughness, "_OR.DDS",    EAdditionalMaterial::AoRoughness },
+            { Kind::Roughness,          "_ROUGH.DDS", EAdditionalMaterial::Roughness },
         };
-        static constexpr std::pair<const char*, EAdditionalMaterial> d3d11Variants[] = {
-            { "_FX.DDS",    EAdditionalMaterial::Specular },
+        static constexpr Variant d3d11Variants[] = {
+            { Kind::Fx,                 "_FX.DDS",    EAdditionalMaterial::Specular },
         };
-        using VariantSpan = std::span<const std::pair<const char*, EAdditionalMaterial>>;
-        const VariantSpan variants = ctx.ModernBackend ? VariantSpan{ modernVariants } : VariantSpan{ d3d11Variants };
 
         std::string materialPath;
-        for ( const auto& [suffix, type] : variants ) {
-            materialPath = ResolveResourcePath( textureName, suffix, ctx.GameName, ctx.Zstd );
+        for ( const Variant& v : ctx.ModernBackend ? std::span<const Variant>{ modernVariants } : std::span<const Variant>{ d3d11Variants } ) {
+            materialPath = files.Find( v.File );
             if ( !materialPath.empty() ) {
-                set.FxSuffix = suffix;
-                set.FxMaterial = type;
+                set.FxSuffix = v.Suffix;
+                set.FxMaterial = v.Material;
                 break;
             }
         }
 
         // Height maps are only sampled by the modern backends' tessellation.
-        const std::string heightPath = ctx.ModernBackend ? ResolveResourcePath( textureName, "_HEIGHT.DDS", ctx.GameName, ctx.Zstd ) : std::string{};
+        const std::string heightPath = ctx.ModernBackend ? files.Find( Kind::Height ) : std::string{};
 
         set.Normal = normalPath.empty() ? nullptr : AcquireAdditionalTexture( normalPath, skipMips );
         set.Fx = materialPath.empty() ? nullptr : AcquireAdditionalTexture( materialPath, skipMips );

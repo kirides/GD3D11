@@ -91,12 +91,6 @@ namespace TextureZstdLoader {
         g_Gpu = fn;
     }
 
-    std::string ZtxSuffix( const char* ddsSuffix ) {
-        std::string s( ddsSuffix );
-        if ( const size_t dot = s.rfind( '.' ); dot != std::string::npos ) s.resize( dot );
-        return s + TextureZstd::kExtension;
-    }
-
     bool Load( const std::string& vdfsPath, const std::string& name, std::vector<uint8_t>& storage, GfxTexture** ppTexture,
         uint32_t skipMips, uint64_t* bytes, uint32_t* skipped ) {
         using namespace TextureZstd;
