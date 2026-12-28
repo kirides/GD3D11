@@ -206,24 +206,26 @@ void D3D12GraphicsEngine::CaptureSsrOpaqueHistory() {
 
     m_CmdList->OMSetRenderTargets( 0, nullptr, FALSE, nullptr );
 
-    Rhi::ResourceTransition pre[4];
-    UINT preCount = 0;
-    if ( SceneColorTransition( D3D12_RESOURCE_STATE_COPY_SOURCE, pre[preCount] ) ) ++preCount;
-    pre[preCount++] = { m_SsrPrevColor.Get(), kSsrPrevReadState, D3D12_RESOURCE_STATE_COPY_DEST };
-    pre[preCount++] = { m_SsrPrevDepth.Get(), kSsrPrevReadState, D3D12_RESOURCE_STATE_COPY_DEST };
-    if ( SceneDepthTransition( D3D12_RESOURCE_STATE_COPY_SOURCE, pre[preCount] ) ) ++preCount;
-    m_CmdList->TransitionBarriers( pre, preCount );
+    if ( !CopySceneCompute( m_SsrPrevColor.Get(), m_SsrPrevColorUavSlot, m_SsrPrevDepth.Get(), m_SsrPrevDepthUavSlot, kSsrPrevReadState ) ) {
+        Rhi::ResourceTransition pre[4];
+        UINT preCount = 0;
+        if ( SceneColorTransition( D3D12_RESOURCE_STATE_COPY_SOURCE, pre[preCount] ) ) ++preCount;
+        pre[preCount++] = { m_SsrPrevColor.Get(), kSsrPrevReadState, D3D12_RESOURCE_STATE_COPY_DEST };
+        pre[preCount++] = { m_SsrPrevDepth.Get(), kSsrPrevReadState, D3D12_RESOURCE_STATE_COPY_DEST };
+        if ( SceneDepthTransition( D3D12_RESOURCE_STATE_COPY_SOURCE, pre[preCount] ) ) ++preCount;
+        m_CmdList->TransitionBarriers( pre, preCount );
 
-    m_CmdList->CopyResource( m_SsrPrevColor.Get(), m_SceneColor.Get() );
-    m_CmdList->CopyResource( m_SsrPrevDepth.Get(), m_DepthBuffer.Get() );
+        m_CmdList->CopyResource( m_SsrPrevColor.Get(), m_SceneColor.Get() );
+        m_CmdList->CopyResource( m_SsrPrevDepth.Get(), m_DepthBuffer.Get() );
 
-    // The depth stays readable: the low-cloud march and the water copy read it next.
-    Rhi::ResourceTransition post[3];
-    UINT postCount = 0;
-    if ( SceneColorTransition( D3D12_RESOURCE_STATE_RENDER_TARGET, post[postCount] ) ) ++postCount;
-    post[postCount++] = { m_SsrPrevColor.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kSsrPrevReadState };
-    post[postCount++] = { m_SsrPrevDepth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kSsrPrevReadState };
-    m_CmdList->TransitionBarriers( post, postCount );
+        // The depth stays readable: the low-cloud march and the water copy read it next.
+        Rhi::ResourceTransition post[3];
+        UINT postCount = 0;
+        if ( SceneColorTransition( D3D12_RESOURCE_STATE_RENDER_TARGET, post[postCount] ) ) ++postCount;
+        post[postCount++] = { m_SsrPrevColor.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kSsrPrevReadState };
+        post[postCount++] = { m_SsrPrevDepth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kSsrPrevReadState };
+        m_CmdList->TransitionBarriers( post, postCount );
+    }
 
     // Next frame's march may read it (SsrGate.hlsl: "this frame took the snapshot").
     if ( gate ) RunSsrGate( m_Pipelines.SsrGate.ArgsPSO.Get(), 1u );
