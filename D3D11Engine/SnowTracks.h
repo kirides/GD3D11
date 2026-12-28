@@ -92,6 +92,8 @@ namespace SnowTracks {
     /** Packed (snow, wetness) as two halves (snow in the low 16 bits) for the skeletal instance record, or
         kNoActorWeather when the character is not simulated (the shader then uses the per-frame dusting). */
     uint32_t ActorWeather( const EngineLifetime::Handle& vob );
+    /** Whether ActorWeather returns snow or wetness for any character. */
+    bool AnyActorWeather();
     constexpr uint32_t kNoActorWeather = 0xFFFFFFFFu;
 
     /** How far this character sinks into the ground snow this frame, world units >= 0 (0 when not tracked). It

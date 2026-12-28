@@ -2704,6 +2704,8 @@ private:
     Microsoft::WRL::ComPtr<Rhi::DescriptorHeap> m_RainShadowDsvHeap;
     D3D12_CPU_DESCRIPTOR_HANDLE m_RainShadowDsv = {};
     UINT m_RainShadowSrvSlot = UINT_MAX;
+    bool m_SceneDry = false;    // this frame's ShadowCB has neither wetness nor snow: the lit passes use the SCENE_DRY twins
+    bool m_ActorsDry = false;   // ...and no character carries its own (SnowTracks)
     bool m_RainShadowResourcesReady = false;
     // Round-trips DEPTH_WRITE (PrepareRainShadowmap writes it) -> ALL_SHADER_RESOURCE each frame, mirroring
     // the CSM map's own DEPTH_WRITE<->read round-trip. ALL_ (not NON_PIXEL_) because two stages read it the same frame: DrawRainParticles'

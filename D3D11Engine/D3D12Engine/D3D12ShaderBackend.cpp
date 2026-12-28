@@ -647,6 +647,10 @@ uint32_t D3D12ShaderBackend::CompiledSettingsKey() {
     return frozen == ~0u ? ~0u : frozen & kFrozenKeyMask;
 }
 
+bool D3D12ShaderBackend::LitShadersHaveWeather() {
+    return ( CompiledSettingsKey() & ( kKeyWetness | kKeySnow ) ) != 0;
+}
+
 static uint32_t PackSettings( const GothicRendererSettings& s ) {
     return D3D12ShaderBackend::SettingsKey( s )
         | static_cast<uint32_t>( std::clamp<int>( s.AllowNormalmaps, 1, 2 ) ) << kFrozenNormalModeShift
@@ -1246,6 +1250,9 @@ bool D3D12ShaderBackend::StartPrecompile( const char* reason, bool background, u
     std::erase_if( jobs, []( const ShaderJob& j ) {
         return std::ranges::any_of( j.Defines, []( const ShaderDefine& d ) { return d.Name == "GD_MSAA" && d.Value != std::to_string( g_MsaaReplay ); } );
     } );
+    // The dry twins are only built beside lit shaders that carry the weather code (D3D12PipelineState)
+    if ( !( settingsKey & ( kKeyWetness | kKeySnow ) ) )
+        std::erase_if( jobs, []( const ShaderJob& j ) { return std::ranges::any_of( j.Defines, []( const ShaderDefine& d ) { return d.Name == "SCENE_DRY"; } ); } );
     if ( jobs.empty() ) return false;
 
     // Read every source on this thread (see g_Overlay), dropping the jobs whose shader file no longer exists.

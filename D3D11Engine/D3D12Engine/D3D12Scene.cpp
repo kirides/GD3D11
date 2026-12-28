@@ -195,6 +195,11 @@ namespace {
         "SkeletalInstanceGPU must match the row layout in include/SkeletalInstance.hlsl" );
     constexpr UINT kSkeletalRowBytes = 16;   // one float4 of SkelData
 
+    // The SCENE_DRY twin of a lit pipeline while there is no weather to shade, where it was built
+    Rhi::PipelineState* DryTwin( bool dry, const Microsoft::WRL::ComPtr<Rhi::PipelineState>& twin, const Microsoft::WRL::ComPtr<Rhi::PipelineState>& full ) {
+        return dry && twin ? twin.Get() : full.Get();
+    }
+
     // Per-decal instance data (per-instance vertex stream, slot 1). World = world*offset*scale; unlike D3D11
     // the D3D12 decal VS applies the standard ViewProj, so the CPU only needs the model matrix. Color.a is
     // the material's ghost alpha, Color.r the shade-lit flag (0 for the unlit ADD/MUL/MUL2 modes — see
@@ -5624,8 +5629,9 @@ XRESULT D3D12GraphicsEngine::DrawWorldMesh( bool /*noTextures*/ ) {
     // opaquePso / clipPso: the draw-only signature, the material from the command stream (vertex slot 1).
     // Frame-constant root args (b0 ViewProj, b1 fog, lights, CSM, point-shadow cubes) are already set above.
     const bool tess = m_WorldTessActive;
-    Rhi::PipelineState* const streamClip = tess ? wp.TessPSOStream.Get() : wp.PSOStream.Get();
-    Rhi::PipelineState* const streamOpaque = opaquePso == clipPso ? streamClip : tess ? wp.TessOpaquePSOStream.Get() : wp.OpaquePSOStream.Get();
+    Rhi::PipelineState* const streamClip = tess ? wp.TessPSOStream.Get() : DryTwin( m_SceneDry, wp.DryPSOStream, wp.PSOStream );
+    Rhi::PipelineState* const streamOpaque = opaquePso == clipPso ? streamClip : tess ? wp.TessOpaquePSOStream.Get()
+        : DryTwin( m_SceneDry, wp.DryOpaquePSOStream, wp.OpaquePSOStream );
     if ( !streamClip || !streamOpaque || !WorldCmdStreamAllowed() ) return XR_SUCCESS;
     if ( m_GpuWorldActive ) {
         if ( m_GpuWorld->Drawable( D3D12GpuWorld::kViewMain ) ) {
@@ -6048,7 +6054,7 @@ XRESULT D3D12GraphicsEngine::DrawVobsInstanced() {
 
     // VOB_CMD_STREAM: the material comes from the command list itself (vertex slot 2), draw-only signature.
     if ( !m_VertexPullWorld || !pipes.World.VobIndirectPSOStream ) return XR_SUCCESS;
-    m_CmdList->SetPipelineState( pipes.World.VobIndirectPSOStream.Get() );
+    m_CmdList->SetPipelineState( DryTwin( m_SceneDry, pipes.World.VobDryPSOStream, pipes.World.VobIndirectPSOStream ) );
     m_CmdList->SetGraphicsRootSignature( pipes.World.RootSig.Get() );
     m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
     m_CmdList->SetGraphicsRoot32BitConstants( 2, 8, &fog, 0 );   // b1 fog
@@ -6124,7 +6130,7 @@ void D3D12GraphicsEngine::DrawAlphaRims() {
     m_CmdList->SetGraphicsRoot32BitConstant( 6, m_TransparencyFrameIndex != UINT_MAX ? m_TransparencyFrameIndex + 1 : 0u, 0 );   // b8: self-fog
 
     MeshInfo* wm = Engine::GAPI->GetWrappedWorldMesh();
-    Rhi::PipelineState* const worldPso = m_WorldTessActive ? wp.TessRimPSOStream.Get() : wp.RimPSOStream.Get();
+    Rhi::PipelineState* const worldPso = m_WorldTessActive ? wp.TessRimPSOStream.Get() : DryTwin( m_SceneDry, wp.DryRimPSOStream, wp.RimPSOStream );
     if ( worldPso && WorldCmdStreamAllowed() && wm && wm->GetMeshVertexBuffer() && wm->GetMeshIndexBuffer() ) {
         D3D12VertexBuffer* vb = D3D12VertexBuffer::From( wm->GetMeshVertexBuffer() );
         D3D12VertexBuffer* ib = D3D12VertexBuffer::From( wm->GetMeshIndexBuffer() );
@@ -6152,7 +6158,7 @@ void D3D12GraphicsEngine::DrawAlphaRims() {
 
     Rhi::Resource* const drawArgs = GetVobDrawArgsBuffer();
     if ( !rs.RendererSettings.DrawVOBs || !m_VertexPullWorld || !wp.VobRimPSOStream || !m_VobDrawOnlyCmdSig ) return;
-    m_CmdList->SetPipelineState( wp.VobRimPSOStream.Get() );
+    m_CmdList->SetPipelineState( DryTwin( m_SceneDry, wp.VobDryRimPSOStream, wp.VobRimPSOStream ) );
     m_CmdList->SetGraphicsRoot32BitConstants( 11, 12, &m_WindBuffer, 0 );
     m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
     if ( !BindVobArena( m_CmdList, GetVobInstanceBufferForDraws(), GetVobInstanceBytesForDraws(), 0, wp.VobPull ) ) return;
@@ -6798,7 +6804,7 @@ void D3D12GraphicsEngine::DrawSkeletalColor() {
         // SKEL_CMD_STREAM: the per-draw data from the command list (vertex slot 2), draw-only signature, and the
         // skinned-instancing batches when the prepass draws them.
         const bool batched = SkelInstancingOn();
-        m_CmdList->SetPipelineState( pipes.Skeletal.PSOStream.Get() );
+        m_CmdList->SetPipelineState( DryTwin( m_ActorsDry, pipes.Skeletal.DryPSOStream, pipes.Skeletal.PSOStream ) );
         m_CmdList->SetGraphicsRootSignature( pipes.Skeletal.RootSig.Get() );
         m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
         m_CmdList->SetGraphicsRoot32BitConstants( 3, 8, &fog, 0 );   // b3 fog
@@ -6828,7 +6834,7 @@ void D3D12GraphicsEngine::DrawSkeletalColor() {
         && m_VertexPullWorld && pipes.World.VobAttachPSOStream && pipes.World.RootSig && m_AttachArena->Ready() ) {
         DX_ZONE( m_CmdList.Get(), "Draw attachments" );
         TracyD3D12ZoneCGX( m_CmdList.Get(), "Draw attachments" );
-        m_CmdList->SetPipelineState( pipes.World.VobAttachPSOStream.Get() );
+        m_CmdList->SetPipelineState( DryTwin( m_SceneDry, pipes.World.VobAttachDryPSOStream, pipes.World.VobAttachPSOStream ) );
         m_CmdList->SetGraphicsRootSignature( pipes.World.RootSig.Get() );
         m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
         m_CmdList->SetGraphicsRoot32BitConstants( 2, 8, &fog, 0 );   // b1 fog (VOB root sig)

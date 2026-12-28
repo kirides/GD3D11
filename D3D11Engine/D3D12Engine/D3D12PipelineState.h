@@ -148,6 +148,10 @@ public:
         // Soft rims of the alpha-tested runs (include/AlphaRim.hlsl): blended stream twins. Optional: null = hard edges.
         Microsoft::WRL::ComPtr<ID3DBlob>            StreamRimPsBlob, VobStreamRimPsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> RimPSOStream, TessRimPSOStream, VobRimPSOStream;
+        // SCENE_DRY twins (include/Wetness.hlsl), drawn while nothing is wet or snowed on. Optional: null = the full ones.
+        Microsoft::WRL::ComPtr<ID3DBlob>            DryPsBlob, DryOpaquePsBlob, DryRimPsBlob, VobDryPsBlob, VobDryRimPsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> DryPSOStream, DryOpaquePSOStream, DryRimPSOStream,
+                                                   VobDryPSOStream, VobDryRimPSOStream, VobAttachDryPSOStream;
         // ...and of the tessellated ones (VSWorldTess / HSWorldTess carry the command through the control points).
         Microsoft::WRL::ComPtr<ID3DBlob>            StreamTessVsBlob, StreamTessHsBlob, StreamTessDsBlob, StreamTessDepthDsBlob, StreamTessGBufDsBlob;
         Microsoft::WRL::ComPtr<Rhi::PipelineState> TessPSOStream, TessOpaquePSOStream, TessDepthPrepassPSOStream, TessDepthPrepassNoAlphaPSOStream,
@@ -307,8 +311,8 @@ public:
         Microsoft::WRL::ComPtr<Rhi::PipelineState> DepthPrepassPSOStream, DepthPrepassNoAlphaPSOStream,
                                                     DepthPrepassGBufPSOStream, DepthPrepassGBufOpaquePSOStream;
         // ...and of the lit pass (VSMain -> PSMain).
-        Microsoft::WRL::ComPtr<ID3DBlob>            StreamLitVsBlob, StreamLitPsBlob;
-        Microsoft::WRL::ComPtr<Rhi::PipelineState> PSOStream;
+        Microsoft::WRL::ComPtr<ID3DBlob>            StreamLitVsBlob, StreamLitPsBlob, StreamDryPsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> PSOStream, DryPSOStream;   // Dry: SCENE_DRY, as the world's
     };
     // Point-light shadow cubes: one root sig (6-face view-proj CBV at b0), the world caster (vertex-pulled), the
     // per-mesh-VB VOB caster (input assembler), and the command-stream casters below. The cube ARRAY textures,
@@ -982,7 +986,8 @@ private:
     /** Lit passes behind the prepass: with MSAA, EQUAL per sample instead of clipping again (the prepass wrote the coverage). */
     D3D12_COMPARISON_FUNC LitDepthFunc() const { return SampleCount > 1 ? D3D12_COMPARISON_FUNC_EQUAL : D3D12_COMPARISON_FUNC_GREATER_EQUAL; }
     /** Compiles a Skeletal.hlsl entry with VERTEX_PULL + SKEL_CMD_STREAM (+ VISBUFFER when `vis`); false (blob reset) on failure. */
-    bool CompileSkelStream( const char* entry, const char* model, bool vis, Microsoft::WRL::ComPtr<ID3DBlob>& out, D3D12_SHADER_VISIBILITY visibility );
+    bool CompileSkelStream( const char* entry, const char* model, bool vis, Microsoft::WRL::ComPtr<ID3DBlob>& out, D3D12_SHADER_VISIBILITY visibility,
+                            const D3D_SHADER_MACRO* definesOverride = nullptr );
     // Returns the retained root layout registered under `name`, cleared and ready to declare into.
     // Keyed by name (rather than appended) so re-running a Create*() — a shader hot-reload, say —
     // reuses its slot instead of accumulating layouts. std::map keeps references stable, which

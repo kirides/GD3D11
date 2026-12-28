@@ -65,6 +65,8 @@ public:
     // of the last FreezeSettings (~0u before the first).
     static uint32_t SettingsKey( const struct GothicRendererSettings& s );
     static uint32_t CompiledSettingsKey();
+    /** Whether the lit shaders carry the wetness or snow code, so that SCENE_DRY twins differ from them. */
+    static bool LitShadersHaveWeather();
     // Main thread, before a set of shaders is built: every compile uses these settings until the next call, so one
     // that changes while the build threads run cannot mix permutations (OpenFrame then sees another key and reloads).
     static void FreezeSettings( const struct GothicRendererSettings& s );

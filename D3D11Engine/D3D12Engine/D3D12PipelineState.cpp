@@ -90,6 +90,10 @@ static const D3D12_INPUT_ELEMENT_DESC kWorldCmdStreamLayout[] = {
 static const D3D_SHADER_MACRO kVobStreamDefines[] = { { "VERTEX_PULL", "1" }, { "VOB_CMD_STREAM", "1" }, { nullptr, nullptr } };
 // The alpha rim shades like the lit pass, without its ray-traced metal reflection (Vob.hlsl)
 static const D3D_SHADER_MACRO kVobStreamRimDefines[] = { { "VERTEX_PULL", "1" }, { "VOB_CMD_STREAM", "1" }, { "VOB_ALPHA_RIM", "1" }, { nullptr, nullptr } };
+// The lit pixel shaders without the weather code (include/Wetness.hlsl)
+static const D3D_SHADER_MACRO kWorldStreamDryDefines[] = { { "VERTEX_PULL", "1" }, { "WORLD_CMD_STREAM", "1" }, { "SCENE_DRY", "1" }, { nullptr, nullptr } };
+static const D3D_SHADER_MACRO kVobStreamDryDefines[] = { { "VERTEX_PULL", "1" }, { "VOB_CMD_STREAM", "1" }, { "SCENE_DRY", "1" }, { nullptr, nullptr } };
+static const D3D_SHADER_MACRO kVobStreamDryRimDefines[] = { { "VERTEX_PULL", "1" }, { "VOB_CMD_STREAM", "1" }, { "VOB_ALPHA_RIM", "1" }, { "SCENE_DRY", "1" }, { nullptr, nullptr } };
 static const D3D_SHADER_MACRO kVisBufferVobStreamDefines[] = { { "VISBUFFER", "1" }, { "VERTEX_PULL", "1" }, { "VOB_CMD_STREAM", "1" }, { nullptr, nullptr } };
 // VOB_CMD_STREAM: the VobDrawCommand at StartInstanceLocation of vertex slot 2, one element for the whole draw (step rate
 // UINT_MAX; the Vulkan RHI turns it into a zero divisor). Layout in include/VobCmdStream.hlsl.
@@ -105,6 +109,7 @@ static const D3D12_INPUT_ELEMENT_DESC kCubeCmdStreamLayout[] = {
     { "CUBECMD", 0, DXGI_FORMAT_R32G32B32_UINT, 1, 0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, UINT_MAX },
 };
 static const D3D_SHADER_MACRO kSkelStreamDefines[] = { { "VERTEX_PULL", "1" }, { "SKEL_CMD_STREAM", "1" }, { nullptr, nullptr } };
+static const D3D_SHADER_MACRO kSkelStreamDryDefines[] = { { "VERTEX_PULL", "1" }, { "SKEL_CMD_STREAM", "1" }, { "SCENE_DRY", "1" }, { nullptr, nullptr } };
 static const D3D_SHADER_MACRO kVisBufferSkelStreamDefines[] = { { "VISBUFFER", "1" }, { "VERTEX_PULL", "1" }, { "SKEL_CMD_STREAM", "1" }, { nullptr, nullptr } };
 // SKEL_CMD_STREAM: SkeletalDrawCommands on vertex slot 2, one element per INSTANCE (step rate 1): instance i of a draw
 // reads the command at StartInstanceLocation + i. A one-instance draw reads its own command; an instanced draw
@@ -172,8 +177,9 @@ void D3D12PipelineState::CreateWorldStreamTwin( Rhi::GraphicsPipelineStateDesc d
 }
 
 bool D3D12PipelineState::CompileSkelStream( const char* entry, const char* model, bool vis, Microsoft::WRL::ComPtr<ID3DBlob>& out,
-                                            D3D12_SHADER_VISIBILITY visibility ) {
-    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", entry, model, out.ReleaseAndGetAddressOf(), vis ? kVisBufferSkelStreamDefines : kSkelStreamDefines ) ) {
+                                            D3D12_SHADER_VISIBILITY visibility, const D3D_SHADER_MACRO* definesOverride ) {
+    const D3D_SHADER_MACRO* defines = definesOverride ? definesOverride : vis ? kVisBufferSkelStreamDefines : kSkelStreamDefines;
+    if ( !m_Shaders->CompileFromFile( "Skeletal.hlsl", entry, model, out.ReleaseAndGetAddressOf(), defines ) ) {
         Logging::Wrn( "D3D12: Skeletal.hlsl {} (SKEL_CMD_STREAM) failed to compile; skeletals keep their per-draw constants.", entry );
         out.Reset();
         return false;
@@ -494,18 +500,28 @@ bool D3D12PipelineState::CreateWorld() {
     World.OpaquePSOStream.Reset();
     World.RimPSOStream.Reset();
     World.TessRimPSOStream.Reset();
+    World.DryPSOStream.Reset();
+    World.DryOpaquePSOStream.Reset();
+    World.DryRimPSOStream.Reset();
+    const bool dryTwins = D3D12ShaderBackend::LitShadersHaveWeather();
     if ( World.PSO && CompileWorldStream( "VSMain", Shadermodel_VS, false, World.StreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, false, "World.hlsl" )
         && CompileWorldStream( "PSMain", Shadermodel_PS, false, World.StreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl" ) ) {
         Rhi::GraphicsPipelineStateDesc lit = pso;
         lit.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
         CreateWorldStreamTwin( lit, World.StreamLitVsBlob.Get(), World.StreamLitPsBlob.Get(), World.PSOStream.ReleaseAndGetAddressOf(), "world lit" );
+        if ( dryTwins && CompileWorldStream( "PSMain", Shadermodel_PS, false, World.DryPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl", kWorldStreamDryDefines ) )
+            CreateWorldStreamTwin( lit, World.StreamLitVsBlob.Get(), World.DryPsBlob.Get(), World.DryPSOStream.ReleaseAndGetAddressOf(), "world lit, dry" );
         if ( World.OpaquePSO && CompileWorldStream( "PSMainOpaque", Shadermodel_PS, false, World.StreamLitOpaquePsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl" ) ) {
             lit.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
             CreateWorldStreamTwin( lit, World.StreamLitVsBlob.Get(), World.StreamLitOpaquePsBlob.Get(), World.OpaquePSOStream.ReleaseAndGetAddressOf(), "world opaque" );
+            if ( dryTwins && CompileWorldStream( "PSMainOpaque", Shadermodel_PS, false, World.DryOpaquePsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl", kWorldStreamDryDefines ) )
+                CreateWorldStreamTwin( lit, World.StreamLitVsBlob.Get(), World.DryOpaquePsBlob.Get(), World.DryOpaquePSOStream.ReleaseAndGetAddressOf(), "world opaque, dry" );
         }
         if ( SampleCount == 1 && CompileWorldStream( "PSAlphaRim", Shadermodel_PS, false, World.StreamRimPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl" ) ) {
             SetAlphaRimState( lit );
             CreateWorldStreamTwin( lit, World.StreamLitVsBlob.Get(), World.StreamRimPsBlob.Get(), World.RimPSOStream.ReleaseAndGetAddressOf(), "world alpha rim" );
+            if ( dryTwins && CompileWorldStream( "PSAlphaRim", Shadermodel_PS, false, World.DryRimPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, false, "World.hlsl", kWorldStreamDryDefines ) )
+                CreateWorldStreamTwin( lit, World.StreamLitVsBlob.Get(), World.DryRimPsBlob.Get(), World.DryRimPSOStream.ReleaseAndGetAddressOf(), "world alpha rim, dry" );
         }
     }
 
@@ -1648,6 +1664,10 @@ bool D3D12PipelineState::CreateVob() {
     World.VobIndirectPSOStream.Reset();
     World.VobRimPSOStream.Reset();
     World.VobAttachPSOStream.Reset();
+    World.VobDryPSOStream.Reset();
+    World.VobDryRimPSOStream.Reset();
+    World.VobAttachDryPSOStream.Reset();
+    const bool dryTwins = D3D12ShaderBackend::LitShadersHaveWeather();
     if ( CompileWorldStream( "PSMainBindless", Shadermodel_PS, false, World.VobStreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true ) ) {
         if ( CompileWorldStream( "VSMain", Shadermodel_VS, false, World.VobStreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) )
             CreateWorldStreamTwin( pso, World.VobStreamLitVsBlob.Get(), World.VobStreamLitPsBlob.Get(), World.VobIndirectPSOStream.ReleaseAndGetAddressOf(), "VOB lit", true );
@@ -1655,9 +1675,15 @@ bool D3D12PipelineState::CreateVob() {
             Rhi::GraphicsPipelineStateDesc rim = pso;
             SetAlphaRimState( rim );
             CreateWorldStreamTwin( rim, World.VobStreamLitVsBlob.Get(), World.VobStreamRimPsBlob.Get(), World.VobRimPSOStream.ReleaseAndGetAddressOf(), "VOB alpha rim", true );
+            if ( dryTwins && CompileWorldStream( "PSAlphaRimBindless", Shadermodel_PS, false, World.VobDryRimPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true, nullptr, kVobStreamDryRimDefines ) )
+                CreateWorldStreamTwin( rim, World.VobStreamLitVsBlob.Get(), World.VobDryRimPsBlob.Get(), World.VobDryRimPSOStream.ReleaseAndGetAddressOf(), "VOB alpha rim, dry", true );
         }
         if ( CompileWorldStream( "VSMainAttach", Shadermodel_VS, false, World.VobStreamAttachLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX, true ) )
             CreateWorldStreamTwin( pso, World.VobStreamAttachLitVsBlob.Get(), World.VobStreamLitPsBlob.Get(), World.VobAttachPSOStream.ReleaseAndGetAddressOf(), "VOB attachment lit", true );
+        if ( dryTwins && CompileWorldStream( "PSMainBindless", Shadermodel_PS, false, World.VobDryPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, true, nullptr, kVobStreamDryDefines ) ) {
+            CreateWorldStreamTwin( pso, World.VobStreamLitVsBlob.Get(), World.VobDryPsBlob.Get(), World.VobDryPSOStream.ReleaseAndGetAddressOf(), "VOB lit, dry", true );
+            CreateWorldStreamTwin( pso, World.VobStreamAttachLitVsBlob.Get(), World.VobDryPsBlob.Get(), World.VobAttachDryPSOStream.ReleaseAndGetAddressOf(), "VOB attachment lit, dry", true );
+        }
     }
 
     if ( SampleCount > 1 ) return true;   // blended VOBs draw after the resolve
@@ -2220,9 +2246,13 @@ bool D3D12PipelineState::CreateSkeletal() {
     }
     // SKEL_CMD_STREAM twin of the lit PSO: the material comes from the command stream.
     Skeletal.PSOStream.Reset();
+    Skeletal.DryPSOStream.Reset();
     if ( CompileSkelStream( "VSMain", Shadermodel_VS, false, Skeletal.StreamLitVsBlob, D3D12_SHADER_VISIBILITY_VERTEX )
-        && CompileSkelStream( "PSMain", Shadermodel_PS, false, Skeletal.StreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL ) )
+        && CompileSkelStream( "PSMain", Shadermodel_PS, false, Skeletal.StreamLitPsBlob, D3D12_SHADER_VISIBILITY_PIXEL ) ) {
         CreateSkelStreamTwin( pso, Skeletal.StreamLitVsBlob.Get(), Skeletal.StreamLitPsBlob.Get(), Skeletal.PSOStream.ReleaseAndGetAddressOf(), "skeletal lit" );
+        if ( D3D12ShaderBackend::LitShadersHaveWeather() && CompileSkelStream( "PSMain", Shadermodel_PS, false, Skeletal.StreamDryPsBlob, D3D12_SHADER_VISIBILITY_PIXEL, kSkelStreamDryDefines ) )
+            CreateSkelStreamTwin( pso, Skeletal.StreamLitVsBlob.Get(), Skeletal.StreamDryPsBlob.Get(), Skeletal.DryPSOStream.ReleaseAndGetAddressOf(), "skeletal lit, dry" );
+    }
 
     // Skeletal depth-prepass PSO (P2.9b-4b): same root sig + depth state, but VSDepth/PSDepthClip, the {pos, uv}
     // stream only, and color writes masked off. Lays down NPC/monster depth so the light cull bounds tiles to
