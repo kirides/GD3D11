@@ -452,6 +452,7 @@ float4 PSAlphaRimBindless( VS_OUT i ) : SV_TARGET
 // it was still in the opaque set.
 //
 // Self-fogs by its own position (drawn after the fog pass): BLEND fades to the fog colour, ADD toward black.
+[earlydepthstencil]   // the mip feedback writes a buffer, which would shade hidden pixels too
 float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
 {
     MaterialFxEntry fx = LoadMaterialFx( MatDiffuseIndex );
