@@ -552,7 +552,8 @@ private:
     void BuildSkeletalDrawCommands();
     void LogSkeletalInstancing( std::chrono::steady_clock::time_point buildStart );   // -GPUSKELINSTLOG
     bool CreateParticleInstanceBuffers(); // per-frame dynamic (upload-heap) particle instance ring
-    XRESULT DrawParticleEffects();    // collect visible PFX (backend-neutral) + draw billboards, blended over the scene
+    void CollectParticleEffects();    // this frame's visible PFX (backend-neutral), before the backdrop capture asks who reads it
+    XRESULT DrawParticleEffects();    // draw them: mesh emitters, then billboards, blended over the scene
     bool CreateDecalInstanceBuffers(); // per-frame dynamic (upload-heap) decal instance ring
     bool CreateDecalQuadVB();         // shared unit-quad VB (6 verts) consumed by the m_Pipelines.Decal PSOs
     // Draw the visible decals (blood, arrows, sprites) as instanced camera/surface-aligned quads. lighting=true
@@ -597,8 +598,11 @@ private:
     // deferred to DrawMQuadMarks and drawn with the transparent decals (depth-write off).
     // Both blend classes go through DrawQuadMarkRun; MUL/MUL2 is no longer deferred to a second pass.
     // Mesh-shaped particle effects (zCParticleFX emitters with visShpType 5, e.g. swarms of solid debris).
-    // Called back from GothicAPI::DrawParticlesSimple, i.e. from inside DrawParticleEffects.
+    // Called back from GothicAPI::DrawParticlesSimple, i.e. from inside CollectParticleEffects: only counts the backdrop
+    // readers; DrawParticleEffects draws them.
     void DrawFrameParticleMeshes( std::unordered_map<zCVob*, std::unique_ptr<MeshVisualInfo>>& progMeshes ) override;
+    void DrawParticleMeshes( std::unordered_map<zCVob*, std::unique_ptr<MeshVisualInfo>>& progMeshes );
+    bool m_ParticleMeshesPending = false;   // set only between the two
     // Weapon/spell trails + lightning flashes: DrawPolyStripRun, one dynamic-ring batch per texture.
     // Bink cutscene YUV quad (zBinkPlayer.cpp) — DrawVertexArray's PS_Video special case. Same pre-transformed
     // vertex ring as the FF/UI path, but binds m_VideoTextures[0..2] through Video.RootSig/PSO instead.
@@ -1109,15 +1113,18 @@ private:
         uint32_t WaterEnv = 0;      // water sections with an env-map stage (drawn additive)
         uint32_t VobAdd = 0;        // additive alpha VOB batches
         uint32_t StripAdd = 0;      // poly strips with an ADD material
-        uint32_t ParticleAdd = 0;   // ADD buckets/mesh emitters the last particle pass drew with a visible particle
+        uint32_t ParticleAdd = 0;   // ADD emitters/mesh emitters with a visible particle
         uint32_t Decals = 0, QuadMarks = 0, StripsOther = 0;   // queued, but their shaders never read it
         bool Any() const { return WorldAdd || WaterEnv || VobAdd || StripAdd || ParticleAdd; }
+        bool OnlyParticles() const { return !WorldAdd && !WaterEnv && !VobAdd && !StripAdd; }
     };
     BackdropReaders CountBackdropReaders() const;
     void LogBackdropDecision( const BackdropReaders& readers, bool skipEnabled, bool copied );
-    // ADD particle buckets / mesh emitters the last DrawParticleEffects drew with at least one particle that takes the
-    // gamma-space add (particles collect after the capture, so the next frame decides by these). Starts conservative.
-    uint32_t m_ParticleAddCount = 1;
+    // ADD emitters / mesh emitters of this frame with at least one particle that takes the gamma-space add, and the pixels
+    // their quads can cover (CollectParticleEffects)
+    uint32_t m_ParticleAddCount = 0;
+    D3D12_RECT m_ParticleAddRect = {};
+    void GrowParticleAddRect( const D3D12_RECT& rect );
     std::vector<std::string> m_ParticleAddNames;   // -BACKDROPLOG: the first few of them, "vob|texture@metres"
     static bool BackdropLogEnabled();
     void NoteParticleAddReader( zCVob* source, const zCTexture* texture, float distance = -1.0f, const XMFLOAT3* center = nullptr );
@@ -2503,7 +2510,7 @@ private:
     // for the transparent passes, so it must run every frame regardless of SSR settings.
     void CaptureSsrOpaqueHistory();
     // This frame's opaque scene copy for the transparent passes, or 0xFFFFFFFF (logged once) if not captured.
-    UINT GetOpaqueSceneSrvIndex();
+    UINT GetOpaqueSceneSrvIndex( bool wanted );   // wanted: something reads it, so warn when there is none
 
     // ---- Screen-space GI (D3D12SSGI.cpp, Shaders/D3D12/SSGI.hlsl) -------------------------------------------
     // Half-res one-bounce diffuse GI traced against the prepass depth/normals, lit by m_SsrPrevColor. The lit
@@ -2580,7 +2587,8 @@ private:
     UINT m_TransparencyBackdropSrvSlot = UINT_MAX;
     bool m_TransparencyBackdropAttempted = false;
     bool CreateTransparencyBackdrop( INT2 size );
-    UINT CaptureTransparencyBackdrop( bool withDepth = false );   // SRV slot of this frame's copy, or UINT_MAX
+    // SRV slot of this frame's copy, or UINT_MAX. area: only these pixels (color only)
+    UINT CaptureTransparencyBackdrop( bool withDepth = false, const D3D12_RECT* area = nullptr );
     // Depth beside the backdrop for reflective blended surfaces (include/TransparentReflection.hlsl). Lazy: only
     // created once such a surface is drawn.
     Microsoft::WRL::ComPtr<Rhi::Resource>      m_TransparencyBackdropDepth;
@@ -2619,7 +2627,7 @@ private:
     void DispatchSspr( UINT frameCbv, UINT sceneSlot, UINT depthSlot, float planeY, bool gated = false );   // gated: only with visible water
     UINT WriteTransparencyCamera( DirectX::XMFLOAT4X4& viewProj, uint32_t& viewport );
     UINT WriteTransparencyCameraToFrame();
-    void PrepareTransparencyFrame( UINT backdropSlot );   // after the fog pass, before any transparent draw
+    void PrepareTransparencyFrame( UINT backdropSlot, bool backdropWanted );   // after the fog pass, before any transparent draw
     // TF_MODE_* for a Gothic alpha func, as D3D11's TransparencyFogModeForAlphaFunc.
     static uint32_t TransparencyFogModeForAlphaFunc( int alphaFunc );
     static constexpr uint32_t kTransparencyFogBlend = 1;

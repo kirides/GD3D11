@@ -8090,6 +8090,10 @@ void GothicAPI::SetIntParamFromConfig( const std::string& param, int value ) {
     State->ConfigIntValues[param] = value;
 }
 
+std::unordered_map<zCVob*, std::unique_ptr<MeshVisualInfo>>& GothicAPI::GetParticleEffectProgMeshes() {
+    return State->ParticleEffectProgMeshes;
+}
+
 /** Returns the frame particle info collected from all DrawParticleFX-Calls */
 std::map<zCTexture*, ParticleRenderInfo>& GothicAPI::GetFrameParticleInfo() {
     return State->FrameParticleInfo;

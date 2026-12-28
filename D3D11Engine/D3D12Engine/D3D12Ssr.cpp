@@ -264,12 +264,12 @@ void D3D12GraphicsEngine::CopySsrHistoryGated() {
     m_CmdList->TransitionBarriers( post, n );
 }
 
-UINT D3D12GraphicsEngine::GetOpaqueSceneSrvIndex() {
+UINT D3D12GraphicsEngine::GetOpaqueSceneSrvIndex( bool wanted ) {
     if ( m_OpaqueSceneCapturedThisFrame && m_SsrPrevColorSrvSlot != UINT_MAX ) {
         return m_SsrPrevColorSrvSlot;
     }
     static bool s_Warned = false;
-    if ( !s_Warned ) {
+    if ( wanted && !s_Warned ) {
         s_Warned = true;
         Logging::Wrn( "D3D12: opaque scene copy not captured this frame - additive transparency falls back to linear-space adds (fainter than D3D11)." );
     }
