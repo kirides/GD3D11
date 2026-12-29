@@ -154,13 +154,14 @@ D3D12RenderTarget* D3D12AliasedTextureArena::Acquire( UINT64 slotOffset, UINT wi
     newResource->SetName( L"D3D12RenderGraph_Aliased" );
 
     if ( !slot->Texture ) {
-        // First-ever resource at this offset: nothing to alias against, but it still needs initializing.
+        // First-ever resource at this offset: nothing to alias against, but it still needs initializing. Aliasing
+        // off too: D3D12MA puts small targets (FogSkyVis is 1x1) into shared heaps, where they start as garbage.
         slot->Texture = std::make_unique<D3D12RenderTarget>();
         if ( !slot->Texture->InitPlaced( m_Device, newResource.Get(), m_Engine, &m_RtvHeap, width, height, format, needsUav, L"D3D12RenderGraph_Aliased" ) ) {
             slot->Texture.reset();
             return nullptr;
         }
-        if ( m_Aliasing ) cmdList.AliasingBarrier( nullptr, D3D12_RESOURCE_STATE_COMMON, newResource.Get() );
+        cmdList.AliasingBarrier( nullptr, D3D12_RESOURCE_STATE_COMMON, newResource.Get() );
     } else {
         Rhi::Resource* oldResource = slot->Texture->GetResource();
         const D3D12_RESOURCE_STATES oldState = slot->Texture->State;
@@ -168,7 +169,7 @@ D3D12RenderTarget* D3D12AliasedTextureArena::Acquire( UINT64 slotOffset, UINT wi
             return nullptr;   // old resource/views stay bound to what was there before — still valid, just stale
         // oldResource is kept alive by ReplaceResource's deferred-release queue, so it is still a valid
         // pointer here even though slot->Texture no longer holds its own reference to it.
-        if ( m_Aliasing ) cmdList.AliasingBarrier( oldResource, oldState, newResource.Get() );
+        cmdList.AliasingBarrier( m_Aliasing ? oldResource : nullptr, oldState, newResource.Get() );
     }
 
     slot->Width = width;
