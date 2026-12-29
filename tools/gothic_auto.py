@@ -314,8 +314,12 @@ class Game:
 
     def _watch_foreground(self):
         """Background: the game must never hold the foreground. If it does (a GothicAutomation.dll from before the
-        process-wide block, a window nobody thought of), say so and give the foreground back to the window that had it."""
+        process-wide block, a window nobody thought of), say so and give the foreground back to the window that had it.
+        An older DLL can also leave no window in front at all. The user closing or minimizing a window does the same, so
+        with a current DLL that is only mentioned: neither counted as a grab nor answered with a focus change."""
         proc, last, pid, nobody = self.proc, self._user_window, wt.DWORD(), 0
+        plugin = self.system / 'GothicAutomation.dll'
+        old_dll = not plugin.exists() or b'kept in the background' not in plugin.read_bytes()
         while proc.poll() is None:
             h = u32.GetForegroundWindow()
             if h:
@@ -325,6 +329,8 @@ class Game:
                 nobody += 1
             if h and pid.value != proc.pid:
                 last = h
+            elif not h and nobody == 10 and not old_dll:
+                print(f'  note: no window had the foreground for 0.2 s at {time.strftime("%H:%M:%S")} (not the game\'s doing as far as known)')
             elif h or nobody == 10:
                 self.foreground_grabs += 1
                 if self.foreground_grabs <= 5:
