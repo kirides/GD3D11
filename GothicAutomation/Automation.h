@@ -44,7 +44,8 @@ namespace Steps {
 }
 
 namespace Background {
-    /** Call between BeginHooks and CommitHooks: no window of the process is activated, focused or put in front. */
+    /** Call between BeginHooks and CommitHooks: no window of the process is activated, focused or put in front,
+        and the process neither clips nor moves the cursor. */
     void Install();
 }
 

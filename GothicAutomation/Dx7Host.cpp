@@ -44,11 +44,7 @@ namespace Dx7Host {
 
         bool g_Installed = false;
 
-        // Nothing here may reach the desktop: cursor, display mode. Focus and activation: Background.cpp.
-        decltype( &ClipCursor ) g_OrigClipCursor = ClipCursor;
-        BOOL WINAPI HookedClipCursor( const RECT* ) { return TRUE; }
-        decltype( &SetCursorPos ) g_OrigSetCursorPos = SetCursorPos;
-        BOOL WINAPI HookedSetCursorPos( int, int ) { return TRUE; }
+        // The display mode stays as it is. Focus, activation and the cursor: Background.cpp.
         decltype( &ChangeDisplaySettingsA ) g_OrigChangeDisplaySettingsA = ChangeDisplaySettingsA;
         LONG WINAPI HookedChangeDisplaySettingsA( DEVMODEA*, DWORD ) { return DISP_CHANGE_SUCCESSFUL; }
 
@@ -107,8 +103,6 @@ namespace Dx7Host {
         Attach( g_OrigReadReal, &HookedReadReal );
         if ( !HasArg( "-GAUTOMATIONVIDEOS" ) ) Attach( g_OrigOpenVideo, &SkipVideo );
         if ( !HasArg( "-GAUTOMATIONFG" ) ) {
-            Attach( g_OrigClipCursor, &HookedClipCursor );
-            Attach( g_OrigSetCursorPos, &HookedSetCursorPos );
             Attach( g_OrigChangeDisplaySettingsA, &HookedChangeDisplaySettingsA );
         }
         if ( CommitHooks() ) Inf( "no renderer registered, running with the game's own" );

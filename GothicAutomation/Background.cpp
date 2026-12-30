@@ -7,7 +7,8 @@ using namespace Automation;
 // SetForegroundWindow and SetFocus on its main window, hidden or not, and Union shows a splash. The activation hook in
 // Automation.cpp only covers the main thread and only refuses an activation that Windows has already begun, so these calls
 // are stopped before they reach Windows. They are hooked in win32u.dll, where user32's own calls (message boxes, dialogs)
-// arrive too.
+// arrive too. The cursor is the user's as well: Gothic2NB's raw input dinput.dll assumes that the game starts in front and
+// clips the cursor to its window until the game loses the foreground, which it never has here.
 namespace Background {
     namespace {
         decltype( &ShowWindow ) g_ShowWindow = nullptr;
@@ -19,6 +20,8 @@ namespace Background {
         decltype( &SetFocus ) g_SetFocus = nullptr;
         decltype( &AttachThreadInput ) g_AttachThreadInput = nullptr;
         decltype( &SwitchToThisWindow ) g_SwitchToThisWindow = nullptr;
+        decltype( &ClipCursor ) g_ClipCursor = nullptr;
+        decltype( &SetCursorPos ) g_SetCursorPos = nullptr;
         decltype( &CreateWindowExA ) g_CreateWindowExA = CreateWindowExA;
         decltype( &CreateWindowExW ) g_CreateWindowExW = CreateWindowExW;
 
@@ -85,6 +88,14 @@ namespace Background {
         /** Sharing an input queue with the user's window would let the game change its focus. */
         BOOL WINAPI HookedAttachThreadInput( DWORD, DWORD, BOOL ) { return TRUE; }
 
+        /** Releasing the clip is stopped too: it can only be another program's. */
+        BOOL WINAPI HookedClipCursor( const RECT* rect ) {
+            static std::atomic<bool> reported = false;
+            if ( rect && !reported.exchange( true ) ) Report( "ClipCursor", nullptr );
+            return TRUE;
+        }
+        BOOL WINAPI HookedSetCursorPos( int, int ) { return TRUE; }
+
         // A top-level window created with WS_VISIBLE is shown and activated inside the kernel: create it hidden, then show it.
         template <typename Fn, typename Str> HWND Create( Fn original, DWORD exStyle, Str className, Str title, DWORD style, int x, int y,
             int width, int height, HWND parent, HMENU menu, HINSTANCE instance, LPVOID param ) {
@@ -128,6 +139,8 @@ namespace Background {
         AttachCall( g_SetFocus, &HookedSetFocus, "NtUserSetFocus", "SetFocus" );
         AttachCall( g_AttachThreadInput, &HookedAttachThreadInput, "NtUserAttachThreadInput", "AttachThreadInput" );
         AttachCall( g_SwitchToThisWindow, &HookedSwitchToThisWindow, "NtUserSwitchToThisWindow", "SwitchToThisWindow" );
+        AttachCall( g_ClipCursor, &HookedClipCursor, "NtUserClipCursor", "ClipCursor" );
+        AttachCall( g_SetCursorPos, &HookedSetCursorPos, "NtUserSetCursorPos", "SetCursorPos" );
         Attach( g_CreateWindowExA, &HookedCreateWindowExA );
         Attach( g_CreateWindowExW, &HookedCreateWindowExW );
     }
