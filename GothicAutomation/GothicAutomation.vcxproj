@@ -65,6 +65,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Automation.cpp" />
+    <ClCompile Include="Background.cpp" />
     <ClCompile Include="Dx7Host.cpp" />
     <ClCompile Include="Engine.cpp" />
     <ClCompile Include="Input.cpp" />
