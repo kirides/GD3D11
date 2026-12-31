@@ -93,15 +93,10 @@ namespace ZTex {
             && h.Width <= 16384 && h.Height <= 16384;
     }
 
-    /** Converts one mip into the GPU layout. `src` holds SrcMipBytes, `dst` GpuMipBytes. */
-    inline void ConvertMip( const Header& h, const Layout& l, uint32_t mip, const uint8_t* src, uint8_t* dst ) {
-        if ( !l.Swizzle ) {
-            std::memcpy( dst, src, GpuMipBytes( h, l, mip ) );
-            return;
-        }
-        const size_t pixels = size_t( MipDim( h.Width, mip ) ) * MipDim( h.Height, mip );
+    /** Converts `pixels` pixels of a Swizzle format into the GPU layout. */
+    inline void ConvertPixels( uint32_t format, const uint8_t* src, uint8_t* dst, size_t pixels ) {
         for ( size_t i = 0; i < pixels; ++i, dst += 4 ) {
-            switch ( h.Format ) {
+            switch ( format ) {
             case ARGB_8888: dst[0] = src[3]; dst[1] = src[2]; dst[2] = src[1]; dst[3] = src[0]; src += 4; break;
             case ABGR_8888: dst[0] = src[1]; dst[1] = src[2]; dst[2] = src[3]; dst[3] = src[0]; src += 4; break;
             case RGB_888:   dst[0] = src[2]; dst[1] = src[1]; dst[2] = src[0]; dst[3] = 0xFF; src += 3; break;
@@ -110,18 +105,35 @@ namespace ZTex {
         }
     }
 
-    /** Builds the GPU mip chain (largest first) for mips firstMip..last from the file's pixel data (smallest first).
-        `pixelData` must hold at least SrcTailBytes(firstMip). Returns the bytes written. */
-    inline size_t BuildChain( const Header& h, const Layout& l, uint32_t firstMip, const uint8_t* pixelData, uint8_t* dst ) {
-        size_t srcEnd = SrcTailBytes( h, l, firstMip );
-        size_t out = 0;
-        for ( uint32_t m = firstMip; m < h.MipCount; ++m ) {
-            const size_t srcBytes = SrcMipBytes( h, l, m );
-            srcEnd -= srcBytes;   // mip m sits after all smaller mips
-            ConvertMip( h, l, m, pixelData + srcEnd, dst + out );
-            out += GpuMipBytes( h, l, m );
+    /** Bytes of one stored row (of blocks for BC formats) of mip `mip`. */
+    inline size_t SrcRowBytes( const Header& h, const Layout& l, uint32_t mip ) {
+        const uint32_t w = MipDim( h.Width, mip );
+        return l.SrcBytesPerPixel ? size_t( w ) * l.SrcBytesPerPixel : DDS::RowPitch( l.Gpu, w );
+    }
+
+    /** Reads rows of file mip `mip` in the GPU layout. `created`: the mips below mip 0, smallest first, when the file
+        only holds mip 0 (h.MipCount counts them all); else null. `scratch` holds rows that need converting. */
+    template <class File>
+    bool ReadRows( File& file, const Header& h, const Layout& l, const std::vector<uint8_t>* created, uint32_t mip, uint32_t firstRow,
+        uint32_t rowCount, uint8_t* dst, std::vector<uint8_t>& scratch ) {
+        const size_t rowBytes = SrcRowBytes( h, l, mip ), bytes = rowBytes * rowCount;
+        size_t at = rowBytes * firstRow;
+        if ( !created || mip > 0 ) at += SrcTailBytes( h, l, mip + 1 );   // smaller mips come first
+        uint8_t* to = dst;
+        if ( l.Swizzle ) {
+            if ( scratch.size() < bytes ) scratch.resize( bytes );
+            to = scratch.data();
         }
-        return out;
+        if ( created && mip > 0 ) {
+            if ( at + bytes > created->size() ) return false;
+            std::memcpy( to, created->data() + at, bytes );
+        } else {
+            const long pos = static_cast<long>( sizeof( Header ) + at );
+            if ( file.Pos() != pos && file.Seek( pos ) != 0 ) return false;
+            if ( file.Read( to, static_cast<long>( bytes ) ) != static_cast<long>( bytes ) ) return false;
+        }
+        if ( l.Swizzle ) ConvertPixels( h.Format, to, dst, bytes / l.SrcBytesPerPixel );
+        return true;
     }
 
     inline size_t GpuChainBytes( const Header& h, const Layout& l, uint32_t firstMip ) {

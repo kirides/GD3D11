@@ -535,12 +535,34 @@ OceanSurfaceSample OceanAt( float2 xz, float footprintM, float4 field )
 
 #include "../include/WaterShading.hlsl"
 
+#ifdef GD_MSAA
+// The pixel whose floor depth and scene colour the water is shaded with: where an object hides the centre, a neighbour that
+// sees water. The object itself would count as a floor right under the surface (foam, no refraction).
+float2 WaterFloorPixel( float4 clip )
+{
+    static const int2 kNeighbours[8] = { int2( 1, 0 ), int2( -1, 0 ), int2( 0, 1 ), int2( 0, -1 ), int2( 1, 1 ), int2( -1, -1 ), int2( 1, -1 ), int2( -1, 1 ) };
+    Texture2D<float> sceneDepth = GD_HEAP( DepthIndex );
+    [branch] if ( sceneDepth.Load( int3( clip.xy, 0 ) ) <= clip.z ) return clip.xy;
+    [loop] for ( uint n = 0; n < 8; ++n )
+    {
+        const int2 pixel = int2( clip.xy ) + kNeighbours[n];
+        if ( any( pixel < 0 ) || any( pixel >= int2( RI_ViewportSize ) ) ) continue;   // outside, Load returns 0 = sky
+        if ( sceneDepth.Load( int3( pixel, 0 ) ) < clip.z ) return pixel + 0.5f;
+    }
+    return clip.xy;
+}
+#endif
+
 //--------------------------------------------------------------------------------------
 // Pixel Shader
 //--------------------------------------------------------------------------------------
 float4 PSMain( VS_OUT Input ) : SV_TARGET
 {
+#ifdef GD_MSAA
+    g_WaterScreenUV = WaterFloorPixel( Input.clip ) / RI_ViewportSize;
+#else
     g_WaterScreenUV = Input.clip.xy / RI_ViewportSize;
+#endif
     WaterPixel px;
     px.screenUV = g_WaterScreenUV;
     px.texcoord = Input.uv;

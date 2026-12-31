@@ -392,6 +392,10 @@ public:
         its backdrop instead (the backends put it there in OnBeginFrame), the one the thumbnail will show. */
     bool IsWorldDrawSkipped() const;
 
+    /** Puts the previous frame's world image into the open frame, for 2D screens Gothic draws over its old backbuffer.
+        No-op on D3D11, which never clears that backbuffer. */
+    virtual void ShowPreviousWorldImage() {}
+
     uint32_t GetWorldDraws() const { return m_WorldDraws; }
 
     /** Pipelines for changed settings are built on a thread; frames go on with the old ones until then. */
@@ -542,7 +546,7 @@ public:
     bool IsOutputWindowRevealed() const { return m_OutputWindowRevealed; }
 
     /** Per-frame window upkeep, called by every backend at the top of its frame before it applies
-        `requestedResolution` (its pending resize): re-acquires Gothic's DirectInput devices after the window
+        `requestedResolution` (its pending resize): re-acquires Gothic's DirectInput keyboard after the window
         became active, and when the window moved to another monitor or the desktop mode changed, retargets
         `requestedResolution` (follows the monitor when the player's resolution was the full monitor, clamps
         it down when it no longer fits) or re-fits the window when the resolution stays. */
@@ -597,6 +601,7 @@ protected:
         OnBeginFrame. */
     bool m_WorldImageReady = false;
     bool m_WorldWasFrozen = false;   // IsWorldFrozen at the last ExpireWorldImage
+    bool m_LastWorldImageKept = false;   // the scene targets still hold the image of the frame before this one
     uint32_t m_WorldDraws = 0;   // world renders that finished, for the automation "state"
     int m_UI2DScopeDepth = 0;
 
@@ -616,14 +621,14 @@ protected:
         so it follows the monitor both ways. */
     INT2 m_PreferredResolution = {};
     bool m_PreferredIsMonitorSize = false;
-    /** Frames left to retry acquiring Gothic's DirectInput devices after the window became active. */
+    /** Frames left to retry acquiring Gothic's DirectInput keyboard after the window became active. */
     int m_InputAcquireFramesLeft = 0;
 
     /** Shows and activates the window (once). Called by the first Present, or by a timeout fallback. */
     void RevealOutputWindow();
     /** Brings the output window to the foreground and gives it keyboard focus. */
     void ForceActivateOutputWindow();
-    /** Acquires Gothic's DirectInput keyboard/mouse (those Gothic has enabled). True once all succeeded. */
+    /** Acquires Gothic's DirectInput keyboard (if Gothic has it enabled). True once it succeeded. */
     bool ReacquireGameInput();
     /** While the settings/script UI owns the mouse: keeps the OS cursor shown and Gothic's mouse released. */
     void KeepUICursorUsable();

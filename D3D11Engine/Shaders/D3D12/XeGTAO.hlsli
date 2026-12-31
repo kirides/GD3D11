@@ -19,6 +19,8 @@
 //      defined-to-0 in the FP32 configuration (which is the one this backend uses — see XeGTAO.hlsl), and
 //      `#ifdef` is true for "defined as 0", so FP32 depths were being clamped to the fp16 ceiling of 65504.
 //      That matters here more than in Intel's sample: Gothic's view depths routinely exceed 65504 units.
+//   2. XeGTAO_MainPass: same maths with fewer sqrt/rcp/pow/cos, a `defaultHeuristics` twin for Intel's default
+//      distribution power (2) and thin occluder compensation (0), and no integral for sky pixels.
 // Everything else is Intel's 1.30 release verbatim.
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -251,7 +253,8 @@ lpfloat3x3 XeGTAO_RotFromToMatrix( lpfloat3 from, lpfloat3 to )
 }
 
 void XeGTAO_MainPass( const uint2 pixCoord, lpfloat sliceCount, lpfloat stepsPerSlice, const lpfloat2 localNoise, lpfloat3 viewspaceNormal, const GTAOConstants consts, 
-    Texture2D<lpfloat> sourceViewspaceDepth, SamplerState depthSampler, RWTexture2D<uint> outWorkingAOTerm, RWTexture2D<unorm float> outWorkingEdges )
+    Texture2D<lpfloat> sourceViewspaceDepth, SamplerState depthSampler, RWTexture2D<uint> outWorkingAOTerm, RWTexture2D<unorm float> outWorkingEdges,
+    const uniform bool defaultHeuristics )
 {                                                                       
     float2 normalizedScreenPos = (pixCoord + 0.5.xx) * consts.ViewportPixelSize;
 
@@ -269,6 +272,14 @@ void XeGTAO_MainPass( const uint2 pixCoord, lpfloat sliceCount, lpfloat stepsPer
 
     lpfloat4 edgesLRTB  = XeGTAO_CalculateEdges( (lpfloat)viewspaceZ, (lpfloat)pixLZ, (lpfloat)pixRZ, (lpfloat)pixTZ, (lpfloat)pixBZ );
     outWorkingEdges[pixCoord] = XeGTAO_PackEdges(edgesLRTB);
+
+    // Sky (cleared depth): nothing occludes it, and this is what the integral gives there
+    [branch]
+    if( viewspaceZ > 1e8 )
+    {
+        XeGTAO_OutputWorkingTerm( pixCoord, pow( 1.05, (lpfloat)consts.FinalValuePower ), viewspaceNormal, outWorkingAOTerm );
+        return;
+    }
 
 	// Generating screen space normals in-place is faster than generating normals in a separate pass but requires
 	// use of 32bit depth buffer (16bit works but visibly degrades quality) which in turn slows everything down. So to
@@ -374,14 +385,19 @@ void XeGTAO_MainPass( const uint2 pixCoord, lpfloat sliceCount, lpfloat stepsPer
         // this is the min distance to start sampling from to avoid sampling from the center pixel (no useful data obtained from sampling center pixel)
         const lpfloat minS = (lpfloat)pixelTooCloseThreshold / screenspaceRadius;
 
+        // direction of slice 0; each further slice turns by PI / sliceCount
+        const lpfloat phi0 = noiseSlice / sliceCount * XE_GTAO_PI;
+        const lpfloat turnCos = cos( XE_GTAO_PI / sliceCount );
+        const lpfloat turnSin = sin( XE_GTAO_PI / sliceCount );
+        lpfloat2 sliceDir = lpfloat2( cos(phi0), sin(phi0) );
+
         //[unroll]
         for( lpfloat slice = 0; slice < sliceCount; slice++ )
         {
-            lpfloat sliceK = (slice+noiseSlice) / sliceCount;
             // lines 5, 6 from the paper
-            lpfloat phi = sliceK * XE_GTAO_PI;
-            lpfloat cosPhi = cos(phi);
-            lpfloat sinPhi = sin(phi);
+            const lpfloat cosPhi = sliceDir.x;
+            const lpfloat sinPhi = sliceDir.y;
+            sliceDir = lpfloat2( cosPhi * turnCos - sinPhi * turnSin, sinPhi * turnCos + cosPhi * turnSin );
             lpfloat2 omega = lpfloat2(cosPhi, -sinPhi);       //lpfloat2 on omega causes issues with big radii
 
             // convert to screen units (pixels) for later use
@@ -395,7 +411,7 @@ void XeGTAO_MainPass( const uint2 pixCoord, lpfloat sliceCount, lpfloat stepsPer
 
             // line 10 from the paper
             //axisVec is orthogonal to directionVec and viewVec, used to define projectedNormal
-            const lpfloat3 axisVec = normalize( cross(orthoDirectionVec, viewVec) );
+            const lpfloat3 axisVec = normalize( cross(directionVec, viewVec) );
 
             // alternative line 9 from the paper
             // float3 orthoDirectionVec = cross( viewVec, axisVec );
@@ -407,15 +423,18 @@ void XeGTAO_MainPass( const uint2 pixCoord, lpfloat sliceCount, lpfloat stepsPer
             lpfloat signNorm = (lpfloat)sign( dot( orthoDirectionVec, projectedNormalVec ) );
 
             // line 14 from the paper
-            lpfloat projectedNormalVecLength = length(projectedNormalVec);
-            lpfloat cosNorm = (lpfloat)saturate(dot(projectedNormalVec, viewVec) / projectedNormalVecLength);
+            const lpfloat projectedNormalVecLengthSq = max( dot(projectedNormalVec, projectedNormalVec), 1e-20 );
+            const lpfloat projectedNormalVecRcpLength = rsqrt( projectedNormalVecLengthSq );
+            lpfloat projectedNormalVecLength = projectedNormalVecLengthSq * projectedNormalVecRcpLength;
+            lpfloat cosNorm = (lpfloat)saturate(dot(projectedNormalVec, viewVec) * projectedNormalVecRcpLength);
 
             // line 15 from the paper
             lpfloat n = signNorm * XeGTAO_FastACos(cosNorm);
 
             // this is a lower weight target; not using -1 as in the original paper because it is under horizon, so a 'weight' has different meaning based on the normal
-            const lpfloat lowHorizonCos0  = cos(n+XE_GTAO_PI_HALF);
-            const lpfloat lowHorizonCos1  = cos(n-XE_GTAO_PI_HALF);
+            const lpfloat sinN            = sin(n);
+            const lpfloat lowHorizonCos0  = -sinN;     // cos(n+PI/2)
+            const lpfloat lowHorizonCos1  = sinN;      // cos(n-PI/2)
 
             // lines 17, 18 from the paper, manually unrolled the 'side' loop
             lpfloat horizonCos0           = lowHorizonCos0; //-1;
@@ -432,7 +451,10 @@ void XeGTAO_MainPass( const uint2 pixCoord, lpfloat sliceCount, lpfloat stepsPer
                 lpfloat s = (step+stepNoise) / (stepsPerSlice); // + (lpfloat2)1e-6f);
 
                 // additional distribution modifier
-                s       = (lpfloat)pow( s, (lpfloat)sampleDistributionPower );
+                if( defaultHeuristics )
+                    s   = s * s;
+                else
+                    s   = (lpfloat)pow( s, (lpfloat)sampleDistributionPower );
 
                 // avoid sampling center pixel
                 s       += minS;
@@ -440,7 +462,7 @@ void XeGTAO_MainPass( const uint2 pixCoord, lpfloat sliceCount, lpfloat stepsPer
                 // approx lines 21-22 from the paper, unrolled
                 lpfloat2 sampleOffset = s * omega;
 
-                lpfloat sampleOffsetLength = length( sampleOffset );
+                lpfloat sampleOffsetLength = s * screenspaceRadius;     // omega has this length
 
                 // note: when sampling, using point_point_point or point_point_linear sampler works, but linear_linear_linear will cause unwanted interpolation between neighbouring depth values on the same MIP level!
                 const lpfloat mipLevel    = (lpfloat)clamp( log2( sampleOffsetLength ) - consts.DepthMIPSamplingOffset, 0, XE_GTAO_DEPTH_MIP_LEVELS );
@@ -473,28 +495,31 @@ void XeGTAO_MainPass( const uint2 pixCoord, lpfloat sliceCount, lpfloat stepsPer
 
                 float3 sampleDelta0     = (samplePos0 - float3(pixCenterPos)); // using lpfloat for sampleDelta causes precision issues
                 float3 sampleDelta1     = (samplePos1 - float3(pixCenterPos)); // using lpfloat for sampleDelta causes precision issues
-                lpfloat sampleDist0     = (lpfloat)length( sampleDelta0 );
-                lpfloat sampleDist1     = (lpfloat)length( sampleDelta1 );
-
-                // approx lines 23, 24 from the paper, unrolled
-                lpfloat3 sampleHorizonVec0 = (lpfloat3)(sampleDelta0 / sampleDist0);
-                lpfloat3 sampleHorizonVec1 = (lpfloat3)(sampleDelta1 / sampleDist1);
+                const float sampleDistSq0    = dot( sampleDelta0, sampleDelta0 );
+                const float sampleDistSq1    = dot( sampleDelta1, sampleDelta1 );
+                const float sampleRcpDist0   = rsqrt( sampleDistSq0 );
+                const float sampleRcpDist1   = rsqrt( sampleDistSq1 );
 
                 // any sample out of radius should be discarded - also use fallof range for smooth transitions; this is a modified idea from "4.3 Implementation details, Bounding the sampling area"
 #if XE_GTAO_USE_DEFAULT_CONSTANTS != 0 && XE_GTAO_DEFAULT_THIN_OBJECT_HEURISTIC == 0
-                lpfloat weight0         = saturate( sampleDist0 * falloffMul + falloffAdd );
-                lpfloat weight1         = saturate( sampleDist1 * falloffMul + falloffAdd );
+                lpfloat weight0         = saturate( sampleDistSq0 * sampleRcpDist0 * falloffMul + falloffAdd );
+                lpfloat weight1         = saturate( sampleDistSq1 * sampleRcpDist1 * falloffMul + falloffAdd );
 #else
                 // this is our own thickness heuristic that relies on sooner discarding samples behind the center
-                lpfloat falloffBase0    = length( lpfloat3(sampleDelta0.x, sampleDelta0.y, sampleDelta0.z * (1+thinOccluderCompensation) ) );
-                lpfloat falloffBase1    = length( lpfloat3(sampleDelta1.x, sampleDelta1.y, sampleDelta1.z * (1+thinOccluderCompensation) ) );
+                lpfloat falloffBase0    = sampleDistSq0 * sampleRcpDist0;
+                lpfloat falloffBase1    = sampleDistSq1 * sampleRcpDist1;
+                if( !defaultHeuristics )
+                {
+                    falloffBase0        = length( lpfloat3(sampleDelta0.x, sampleDelta0.y, sampleDelta0.z * (1+thinOccluderCompensation) ) );
+                    falloffBase1        = length( lpfloat3(sampleDelta1.x, sampleDelta1.y, sampleDelta1.z * (1+thinOccluderCompensation) ) );
+                }
                 lpfloat weight0         = saturate( falloffBase0 * falloffMul + falloffAdd );
                 lpfloat weight1         = saturate( falloffBase1 * falloffMul + falloffAdd );
 #endif
 
                 // sample horizon cos
-                lpfloat shc0 = (lpfloat)dot(sampleHorizonVec0, viewVec);
-                lpfloat shc1 = (lpfloat)dot(sampleHorizonVec1, viewVec);
+                lpfloat shc0 = (lpfloat)(dot(sampleDelta0, viewVec) * sampleRcpDist0);
+                lpfloat shc1 = (lpfloat)(dot(sampleDelta1, viewVec) * sampleRcpDist1);
 
                 // discard unwanted samples
                 shc0 = lerp( lowHorizonCos0, shc0, weight0 ); // this would be more correct but too expensive: cos(lerp( acos(lowHorizonCos0), acos(shc0), weight0 ));
@@ -547,8 +572,8 @@ void XeGTAO_MainPass( const uint2 pixCoord, lpfloat sliceCount, lpfloat stepsPer
             h0 = n + clamp( h0-n, (lpfloat)-XE_GTAO_PI_HALF, (lpfloat)XE_GTAO_PI_HALF );
             h1 = n + clamp( h1-n, (lpfloat)-XE_GTAO_PI_HALF, (lpfloat)XE_GTAO_PI_HALF );
 #endif
-            lpfloat iarc0 = ((lpfloat)cosNorm + (lpfloat)2 * (lpfloat)h0 * (lpfloat)sin(n)-(lpfloat)cos((lpfloat)2 * (lpfloat)h0-n))/(lpfloat)4;
-            lpfloat iarc1 = ((lpfloat)cosNorm + (lpfloat)2 * (lpfloat)h1 * (lpfloat)sin(n)-(lpfloat)cos((lpfloat)2 * (lpfloat)h1-n))/(lpfloat)4;
+            lpfloat iarc0 = ((lpfloat)cosNorm + (lpfloat)2 * (lpfloat)h0 * sinN-(lpfloat)cos((lpfloat)2 * (lpfloat)h0-n))/(lpfloat)4;
+            lpfloat iarc1 = ((lpfloat)cosNorm + (lpfloat)2 * (lpfloat)h1 * sinN-(lpfloat)cos((lpfloat)2 * (lpfloat)h1-n))/(lpfloat)4;
             lpfloat localVisibility = (lpfloat)projectedNormalVecLength * (lpfloat)(iarc0+iarc1);
             visibility += localVisibility;
 

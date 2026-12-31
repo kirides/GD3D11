@@ -39,6 +39,8 @@ public:
     bool EnsureScene( float vobRadius, bool indoorVobs );
     /** False once the world BLAS could not be built for the loaded world. */
     bool CanTrace() const;
+    /** Whether a pass built the scene recently; it holds the main view's skeletals, off-screen ones included. */
+    bool InUse() const;
 
     /** Skeletal vobs carrying a light that excludes its carrier; their instances get kMaskCarrier. */
     std::vector<const zCVob*>& CarrierVobs();

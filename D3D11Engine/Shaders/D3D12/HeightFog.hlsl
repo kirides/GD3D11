@@ -256,28 +256,9 @@ float4 ComputeHeightFog( float2 texcoord, out float3 glaze )
     // Dawn and dusk: haze toward a low sun forward-scatters its warm light. Covered haze sees no sun.
     float3 sunGlow = TimeOfDaySunGlow( HF_SunGlow.rgb, AC_LightPos, posOriginal - HF_CameraPosition ) * skyVis;
     fogRgb = saturate( fogRgb + sunGlow );
-    // Sky coupling: the glow is also in-scattered sunlight ADDED over the scene (see PSComposite), so thin haze in
-    // front of dark trees reads as a golden glaze rather than a khaki mix of gold fog and green leaves.
-    // Only through air: the floor that lets it show over thin haze fades in with distance, so near trees and roofs
-    // in front of the sun are not painted orange (the fog coverage below already rises with distance itself).
-    float glazeCover = max( saturate( fog ) * maxFogOpacity,
-        HF_Glaze.w * smoothstep( HF_Glaze.z, HF_Glaze.z + 9500.0, length( posOriginal - HF_CameraPosition ) ) );
-    // A higher sun (07:00) still lights the haze band along the horizon under it: there the lobe follows the
-    // sun's azimuth, fading out upward so it does not stand in the sky as a column.
-    float3 glazeGlow = sunGlow;
-    [branch] if ( HF_Glaze.x > 0.0 )
-    {
-        float3 v = posOriginal - HF_CameraPosition;
-        float3 flatSun = float3( AC_LightPos.x, 0.0, AC_LightPos.z );
-        float3 flatView = float3( v.x, 0.0, v.z );
-        [branch] if ( dot( flatSun, flatSun ) > 1e-6 && dot( flatView, flatView ) > 1e-6 )
-        {
-            float3 azGlow = TimeOfDaySunGlow( HF_SunGlow.rgb, normalize( flatSun ), flatView ) * skyVis;
-            float band = 1.0 - smoothstep( 0.0, 0.25, normalize( v ).y );
-            glazeGlow = max( sunGlow, azGlow * ( HF_Glaze.x * band ) );
-        }
-    }
-    glaze = glazeGlow * ( HF_SkyHaze.x * HF_Glaze.y ) * glazeCover;
+    // The glow is also added over the scene (see FogTerms)
+    glaze = HazeGlaze( sunGlow, HF_SunGlow.rgb, HF_Glaze, HF_SkyHaze.x, AC_LightPos, posOriginal - HF_CameraPosition,
+        saturate( fog ) * maxFogOpacity, skyVis );
 
     return float4( fogRgb, saturate( fog ) * maxFogOpacity );
 }
@@ -310,8 +291,8 @@ float4 FogTerms( float2 uv, out float3 ditherRef )
     float3 rgb = fog.rgb * fog.a;   // premultiplied — see the file header
     ditherRef = fog.rgb;
     // Golden glaze: light, so the scene behind is not dimmed; a floor of haze lets it show over near ground too
-    rgb += glaze * 0.8;
-    ditherRef += glaze * 0.8;
+    rgb += glaze;
+    ditherRef += glaze;
     // Fog Glow: the haze picks up the probes' local light (torches, spells, bounce). Added light, so the
     // scene behind is not dimmed; a thin floor of haze keeps it visible where Gothic's fog is near zero.
     [branch] if ( DdgiIrradianceIndex != 0u && GiFogGlow > 0.0 )

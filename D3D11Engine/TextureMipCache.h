@@ -25,9 +25,10 @@ namespace TextureMipCache {
     /** Reads the created mips (1..ChainMips-1, smallest first) of the texture with these mip 0 pixels. Any thread. */
     bool TryLoad( uint32_t format, uint32_t width, uint32_t height, const uint8_t* pixels, size_t bytes, std::vector<uint8_t>& mips );
 
-    /** Same by texture name (TextureHeaders::KeyOf): `readPixels` only runs until the name's hash is known. */
+    /** Same by texture name (TextureHeaders::KeyOf). `readNext` reads the next bytes of mip 0; only used until the
+        name's hash is known. */
     bool TryLoad( const std::string& name, uint32_t format, uint32_t width, uint32_t height,
-        const std::function<bool( std::vector<uint8_t>& )>& readPixels, std::vector<uint8_t>& mips );
+        const std::function<bool( uint8_t* dst, size_t bytes )>& readNext, std::vector<uint8_t>& mips );
 
     /** Main thread: create the mips of `name`, then tell TextureStreamer::OnMipsReady. */
     void Request( const std::string& name );

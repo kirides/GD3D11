@@ -22,6 +22,7 @@ namespace {
         UINT SceneIndex, DepthIndex, HalfSize, HeightIndex;
     };
     static_assert( sizeof( SsprConsts ) == 24 * 4, "Sspr root constants are 24 DWORDs" );
+    static_assert( D3D12GraphicsEngine::kSsprMaxMips == 5, "SsrGate.hlsl CSArgs writes the arguments of mips 1..4" );
 }
 
 bool D3D12GraphicsEngine::CreateSsprResources( INT2 fullSize ) {
@@ -207,11 +208,13 @@ bool D3D12GraphicsEngine::RenderWaterSspr( UINT sceneSlot, UINT depthSlot ) {
 
     DX_ZONE( m_CmdList.Get(), "Water planar reflections" );
     TracyD3D12ZoneCGX( m_CmdList.Get(), "Water planar reflections" );
-    DispatchSspr( frameCbv, sceneSlot, depthSlot, m_WaterSsprPlaneY );
+    // No visible water pixel: the gate wrote zero groups (SsrGate.hlsl [64])
+    const bool gated = m_WaterVisibilityTested && m_SsrGatedThisFrame && !m_OpaqueSceneCapturedThisFrame;
+    DispatchSspr( frameCbv, sceneSlot, depthSlot, m_WaterSsprPlaneY, gated );
     return true;
 }
 
-void D3D12GraphicsEngine::DispatchSspr( UINT frameCbv, UINT sceneSlot, UINT depthSlot, float planeY ) {
+void D3D12GraphicsEngine::DispatchSspr( UINT frameCbv, UINT sceneSlot, UINT depthSlot, float planeY, bool gated ) {
     Engine::GAPI->SetViewTransformXM( Engine::GAPI->GetViewMatrixXM() );   // as PrepareTransparencyFrame
     const XMFLOAT4X4& viewM = Engine::GAPI->GetRendererState().TransformState.TransformView;
     const XMFLOAT4X4& projM = Engine::GAPI->GetProjectionMatrix();
@@ -229,17 +232,23 @@ void D3D12GraphicsEngine::DispatchSspr( UINT frameCbv, UINT sceneSlot, UINT dept
     m_CmdList->OMSetRenderTargets( 0, nullptr, FALSE, nullptr );
     m_CmdList->TransitionBarrier( m_SsprColor.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
     m_CmdList->TransitionBarrier( m_SsprHeight.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
+    // Dispatch `index` of SsrGate.hlsl's SSPR arguments when gated, else the given groups
+    auto dispatch = [&]( UINT index, UINT x, UINT y ) {
+        if ( gated ) m_CmdList->ExecuteIndirect( m_SsrGateDispatchSig.Get(), 1, m_SsrGate.Get(), kSsrGateSsprArgsOffset + index * sizeof( D3D12_DISPATCH_ARGUMENTS ), nullptr, 0 );
+        else m_CmdList->Dispatch( x, y, 1 );
+    };
+    if ( gated ) m_CmdList->TransitionBarrier( m_SsrGate.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT );
     m_CmdList->SetComputeRootSignature( m_Pipelines.Sspr.RootSig.Get() );
     m_CmdList->SetComputeRoot32BitConstants( 0, 24, &c, 0 );
     const UINT gx = ( static_cast<UINT>( m_SsprSize.x ) + 7 ) / 8, gy = ( static_cast<UINT>( m_SsprSize.y ) + 7 ) / 8;
     m_CmdList->SetPipelineState( m_Pipelines.Sspr.ClearPSO.Get() );
-    m_CmdList->Dispatch( gx, gy, 1 );
+    dispatch( 0, gx, gy );
     m_CmdList->UAVBarrier( m_SsprHash.Get() );
     m_CmdList->SetPipelineState( m_Pipelines.Sspr.ProjectPSO.Get() );   // one thread per full-res source texel
-    m_CmdList->Dispatch( ( static_cast<UINT>( m_Resolution.x ) + 7 ) / 8, ( static_cast<UINT>( m_Resolution.y ) + 7 ) / 8, 1 );
+    dispatch( 1, ( static_cast<UINT>( m_Resolution.x ) + 7 ) / 8, ( static_cast<UINT>( m_Resolution.y ) + 7 ) / 8 );
     m_CmdList->UAVBarrier( m_SsprHash.Get() );
     m_CmdList->SetPipelineState( m_Pipelines.Sspr.ResolvePSO.Get() );
-    m_CmdList->Dispatch( gx, gy, 1 );
+    dispatch( 0, gx, gy );
 
     // The blur chain: each mip a 2x2 box of the one above, read and written as UAVs
     m_CmdList->SetPipelineState( m_Pipelines.Sspr.DownsamplePSO.Get() );
@@ -250,8 +259,9 @@ void D3D12GraphicsEngine::DispatchSspr( UINT frameCbv, UINT sceneSlot, UINT dept
         m_CmdList->SetComputeRoot32BitConstants( 0, 1, &mip[0], offsetof( SsprConsts, ColorIndex ) / 4 );
         m_CmdList->SetComputeRoot32BitConstants( 0, 1, &mip[1], offsetof( SsprConsts, SceneIndex ) / 4 );
         m_CmdList->SetComputeRoot32BitConstants( 0, 1, &mip[2], offsetof( SsprConsts, HalfSize ) / 4 );
-        m_CmdList->Dispatch( ( w + 7 ) / 8, ( h + 7 ) / 8, 1 );
+        dispatch( 1 + m, ( w + 7 ) / 8, ( h + 7 ) / 8 );
     }
+    if ( gated ) m_CmdList->TransitionBarrier( m_SsrGate.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
     m_CmdList->TransitionBarrier( m_SsprColor.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
     m_CmdList->TransitionBarrier( m_SsprHeight.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
 }

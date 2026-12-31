@@ -20,7 +20,7 @@ StructuredBuffer<uint>      LightGridBuf  : register(t2);
 // No t0 diffuse texture: EVERY entry point in this file (lit, depth-prepass, shadow-clip and ghost) fetches its
 // diffuse bindlessly from MaterialCB.MatDiffuseIndex, so neither Skeletal.RootSig nor GhostSkeletal.RootSig
 // carries an SRV descriptor table — see the note on MaterialCB below.
-SamplerState smp : register(s0);
+GD_MATERIAL_SAMPLER( smp );
 
 // CSM sun-shadow sampling (P2.9c-4b). Skeletal already uses b3 (fog) + b4 (light count), so the shadow CB
 // lands at b5 here (world/VOB use b3); t4/s2 are free. Same select+PCF math as the world/VOB block.

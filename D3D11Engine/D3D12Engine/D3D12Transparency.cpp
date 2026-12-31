@@ -595,7 +595,7 @@ void D3D12GraphicsEngine::CollectTransparencyQueue() {
     when they draw), the additive env stage of water sections (Simple variant, stage alpha > 0, env pipeline present),
     additive VOB batches that take the ADD shader path, and poly strips with an ADD material. Decals (Decal.hlsl) and
     quad marks (PSQuadMark lit, MUL/MUL2 unlit) never read it, whatever their blend; they are only counted for the log.
-    Particles are collected after the capture, so they go by the previous frame. */
+    After CollectParticleEffects, which counted the particles. */
 D3D12GraphicsEngine::BackdropReaders D3D12GraphicsEngine::CountBackdropReaders() const {
     BackdropReaders r;
     const bool portals = Engine::GAPI->GetRendererState().RendererSettings.DrawG1ForestPortals;
@@ -644,7 +644,7 @@ bool D3D12GraphicsEngine::BackdropLogEnabled() {
     return enabled;
 }
 
-/** One ADD particle emitter the particle pass drew with a visible particle on screen: counts it as next frame's backdrop
+/** One ADD particle emitter with a visible particle on screen: counts it as a backdrop
     reader. -BACKDROPLOG keeps the first four as "vob|texture@metres(x,y,z)" (particle box centre, world units): the vob's name, else "<class>^<parent name>" for
     the unnamed effect vobs that ride an item or NPC; '-' for an empty part, no distance for mesh emitters. */
 void D3D12GraphicsEngine::NoteParticleAddReader( zCVob* source, const zCTexture* texture, float distance, const XMFLOAT3* center ) {
@@ -672,6 +672,15 @@ void D3D12GraphicsEngine::NoteParticleAddReader( zCVob* source, const zCTexture*
     if ( center ) entry += "(" + std::to_string( static_cast<int>( center->x ) ) + "," + std::to_string( static_cast<int>( center->y ) )
         + "," + std::to_string( static_cast<int>( center->z ) ) + ")";
     m_ParticleAddNames.push_back( std::move( entry ) );
+}
+
+void D3D12GraphicsEngine::GrowParticleAddRect( const D3D12_RECT& r ) {
+    const LONG w = m_Resolution.x, h = m_Resolution.y;
+    const D3D12_RECT c = { std::clamp<LONG>( r.left, 0, w ), std::clamp<LONG>( r.top, 0, h ), std::clamp<LONG>( r.right, 0, w ), std::clamp<LONG>( r.bottom, 0, h ) };
+    if ( c.left >= c.right || c.top >= c.bottom ) return;
+    D3D12_RECT& a = m_ParticleAddRect;
+    if ( a.left >= a.right ) { a = c; return; }
+    a = { std::min( a.left, c.left ), std::min( a.top, c.top ), std::max( a.right, c.right ), std::max( a.bottom, c.bottom ) };
 }
 
 void D3D12GraphicsEngine::CountParticleAddReaders( const std::map<zCTexture*, std::vector<ParticleInstanceInfo>>& particles,
@@ -715,6 +724,8 @@ void D3D12GraphicsEngine::CountParticleAddReaders( const std::map<zCTexture*, st
             if ( !any ) continue;
             // Outside the view when all eight corners are beyond one clip plane (sides, or behind the eye)
             uint32_t outMask = 0x1F;
+            bool behind = false;   // a corner behind the eye has no screen position
+            float x0 = 1.0f, y0 = 1.0f, x1 = -1.0f, y1 = -1.0f;
             for ( int k = 0; k < 8; ++k ) {
                 const XMVECTOR corner = XMVectorSelect( bmin, bmax, XMVectorSelectControl( k & 1, ( k >> 1 ) & 1, ( k >> 2 ) & 1, 0 ) );
                 XMFLOAT4 clip;
@@ -726,8 +737,16 @@ void D3D12GraphicsEngine::CountParticleAddReaders( const std::map<zCTexture*, st
                 if ( clip.y > clip.w ) m |= 8;
                 if ( clip.w <= 0.0f ) m |= 16;
                 outMask &= m;
+                if ( clip.w <= 1.0f ) { behind = true; continue; }
+                const float x = std::clamp( clip.x / clip.w, -1.0f, 1.0f ), y = std::clamp( clip.y / clip.w, -1.0f, 1.0f );
+                x0 = std::min( x0, x ); x1 = std::max( x1, x );
+                y0 = std::min( y0, y ); y1 = std::max( y1, y );
             }
             if ( outMask ) continue;
+            if ( behind ) { x0 = y0 = -1.0f; x1 = y1 = 1.0f; }
+            const float w = static_cast<float>( m_Resolution.x ), h = static_cast<float>( m_Resolution.y );
+            GrowParticleAddRect( { static_cast<LONG>( ( x0 * 0.5f + 0.5f ) * w ) - 2, static_cast<LONG>( ( 0.5f - y1 * 0.5f ) * h ) - 2,
+                static_cast<LONG>( ( x1 * 0.5f + 0.5f ) * w ) + 3, static_cast<LONG>( ( 0.5f - y0 * 0.5f ) * h ) + 3 } );
             // Distance from the eye to the box (0 inside), for the log
             const XMVECTOR d = XMVectorMax( XMVectorZero(), XMVectorMax( XMVectorSubtract( bmin, camPos ), XMVectorSubtract( camPos, bmax ) ) );
             XMFLOAT3 center;
@@ -748,13 +767,13 @@ void D3D12GraphicsEngine::LogBackdropDecision( const BackdropReaders& r, bool sk
     const auto now = std::chrono::steady_clock::now();
     if ( now - last < std::chrono::seconds( 1 ) ) return;
     last = now;
-    std::string particleNames;   // of the particle pass that decided this frame (the previous frame's)
+    std::string particleNames;
     for ( const std::string& n : m_ParticleAddNames ) {
         if ( !particleNames.empty() ) particleNames += ", ";
         particleNames += n;
     }
     Logging::Inf( "Backdrop: copied {}/{} frames, skip={} fog={} snapshot={} | readers worldAdd={} waterEnv={} vobAdd={} stripAdd={} "
-        "particleAdd(prev)={} [{}] | non-readers decals={} quadMarks={} strips={}",
+        "particleAdd={} [{}] | non-readers decals={} quadMarks={} strips={}",
         copies, frames, skipEnabled ? 1 : 0, m_TransparencyFogActive ? 1 : 0, m_OpaqueSceneCapturedThisFrame ? 1 : 0,
         r.WorldAdd, r.WaterEnv, r.VobAdd, r.StripAdd, r.ParticleAdd, particleNames, r.Decals, r.QuadMarks, r.StripsOther );
     frames = copies = 0;
