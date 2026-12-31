@@ -146,6 +146,10 @@ void Registry::RegisterAll( Registry& r ) {
     // General rendering
     GDX_INT( FpsLimit ).Range( 0, 1000 );
     GDX_INT( PausedFpsLimit ).Range( RS::PausedFpsLimitMin, RS::PausedFpsLimitMax );
+    GDX_ENUM( FpsDisplay, RS::FPS_DISPLAY_OFF, RS::FPS_DISPLAY_GRAPH );
+    GDX_INT( FpsDisplayX ).Range( 0, RS::FpsDisplayPosMax );
+    GDX_INT( FpsDisplayY ).Range( 0, RS::FpsDisplayPosMax );
+    GDX_BOOL( FpsDisplayLocked );
     GDX_BOOL( DrawVOBs );
     GDX_BOOL( DrawDynamicVOBs );
     GDX_INT( DrawWorldMesh ).Range( 0, 3 );

@@ -158,6 +158,29 @@ float3 TimeOfDaySunGlow( float3 glow, float3 sunDir, float3 viewVec )
     return glow * ( 0.55 * mu4 + 0.9 * mu8 * mu8 * mu8 );
 }
 
+// Golden glaze: the low sun's glow as light ADDED over the scene (sky coupling), so thin haze in front of dark trees
+// reads golden rather than khaki. sunGlow = TimeOfDaySunGlow toward viewVec, fogAlpha = the fog's coverage there.
+float3 HazeGlaze( float3 sunGlow, float3 glow, float4 glazeParams, float skyCouple, float3 sunDir, float3 viewVec, float fogAlpha, float skyVis )
+{
+    // The coverage floor fades in with distance, so near trees and roofs in front of the sun are not painted orange
+    const float cover = max( fogAlpha, glazeParams.w * smoothstep( glazeParams.z, glazeParams.z + 9500.0, length( viewVec ) ) );
+    // A higher sun (07:00) still lights the haze band along the horizon under it: there the lobe follows the
+    // sun's azimuth, fading out upward so it does not stand in the sky as a column.
+    float3 light = sunGlow;
+    [branch] if ( glazeParams.x > 0.0 )
+    {
+        const float3 flatSun = float3( sunDir.x, 0.0, sunDir.z );
+        const float3 flatView = float3( viewVec.x, 0.0, viewVec.z );
+        [branch] if ( dot( flatSun, flatSun ) > 1e-6 && dot( flatView, flatView ) > 1e-6 )
+        {
+            const float3 azGlow = TimeOfDaySunGlow( glow, normalize( flatSun ), flatView ) * skyVis;
+            const float band = 1.0 - smoothstep( 0.0, 0.25, normalize( viewVec ).y );
+            light = max( sunGlow, azGlow * ( glazeParams.x * band ) );
+        }
+    }
+    return light * ( skyCouple * glazeParams.y * 0.8 ) * cover;
+}
+
 // --- Sky-dome half (Shaders/D3D12/Sky.hlsl) -------------------------------------------------------------
 // Ported verbatim from Shaders/AtmosphericScattering.h. Only the helpers the two dome functions need are
 // copied; the ground term above uses AC_Escale only.

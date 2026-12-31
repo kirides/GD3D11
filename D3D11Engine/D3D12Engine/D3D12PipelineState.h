@@ -501,8 +501,8 @@ public:
     // The MSAA phase's resolve to the single-sample scene colour (Shaders/D3D12/MsaaResolve.hlsl).
     struct MsaaResolvePipeline {
         Microsoft::WRL::ComPtr<Rhi::RootSignature> RootSig;
-        Microsoft::WRL::ComPtr<ID3DBlob>            VsBlob, PsBlob;
-        Microsoft::WRL::ComPtr<Rhi::PipelineState> PSO;
+        Microsoft::WRL::ComPtr<ID3DBlob>            VsBlob, PsBlob, WaterPsBlob;
+        Microsoft::WRL::ComPtr<Rhi::PipelineState> PSO, WaterPSO;   // WaterPSO: only the pixels the water changed
     };
 
     // SMAA anti-aliasing (runtime toggle, RendererSettings.AntiAliasingMode == AA_SMAA). One bindless root

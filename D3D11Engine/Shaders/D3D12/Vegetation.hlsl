@@ -25,7 +25,7 @@ StructuredBuffer<uint>      LightGridBuf  : register(t3);
 
 Texture2D    tx       : register(t0);   // grass blade texture (GVegetationBox::VegetationTexture)
 Texture2D    txGround : register(t1);   // ground/undercoat texture (GVegetationBox::MeshTexture) — tints the blades
-SamplerState smp       : register(s0);
+GD_MATERIAL_SAMPLER( smp );
 
 // Grass applies no wetness (no Wetness.hlsl include here), but ShadowCB.hlsl's fields must still be
 // declared so the sky-IBL tail lands at the byte offset UploadSkyIblConstants writes it to — this CB is

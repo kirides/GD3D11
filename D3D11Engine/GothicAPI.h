@@ -1202,6 +1202,9 @@ public:
     /** Returns the frame particle info collected from all DrawParticleFX-Calls */
     std::map<zCTexture*, ParticleRenderInfo>& GetFrameParticleInfo();
 
+    /** Meshes of the mesh-shaped particle effects, by emitter vob */
+    std::unordered_map<zCVob*, std::unique_ptr<MeshVisualInfo>>& GetParticleEffectProgMeshes();
+
     /** Returns this frame's collected particle instances (populated by DrawParticlesSimple). */
     std::map<zCTexture*, std::vector<ParticleInstanceInfo>>& GetFrameParticles();
 

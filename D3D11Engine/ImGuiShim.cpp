@@ -19,6 +19,7 @@
 #include <ShellScalingApi.h>
 
 #include "ImGuiEditorView.h"
+#include "ImGuiFpsOverlay.h"
 #include "ImGuiSettingsWindow.h"
 #include "ImGuiWidgets.h"
 #include "MorphGpu.h"
@@ -472,6 +473,8 @@ void ImGuiShim::BuildFrameUI()
             Engine::GAPI->GetRendererState().RendererSettings.ApplyFeatureLevel10Downgrades();
         }
     }
+    // After the comparison above: dragging it doesn't make the graphics preset "Custom".
+    ImGuiFpsOverlay::Render( Engine::GAPI->GetRendererState().RendererSettings, SettingsVisible || AdvancedSettingsVisible );
     //if ( DemoVisible )
     //    ImGui::ShowDemoWindow();
 

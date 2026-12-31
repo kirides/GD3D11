@@ -40,7 +40,7 @@ GD_SLOT_CBUFFER( FX, MATERIAL, FxMaterialCB )
 #include "include/TransparencyFog.hlsl"
 #include "include/MaterialFx.hlsl"
 
-SamplerState smp : register( s0 );
+GD_MATERIAL_SAMPLER( smp );
 
 struct VS_IN {
     float3 pos   : POSITION;

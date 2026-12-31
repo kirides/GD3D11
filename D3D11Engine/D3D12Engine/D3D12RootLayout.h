@@ -114,22 +114,17 @@ public:
     UINT AddTable( Range range, D3D12_SHADER_VISIBILITY vis );
 
     void AddStaticSampler( const D3D12_STATIC_SAMPLER_DESC& sampler );
+    /** s0 of the pixel shader is the material sampler (GD_MATERIAL_SAMPLER): not static, see Rhi::Device::SetMaterialSampler. */
+    void AddMaterialSampler() { m_MaterialSampler = true; }
 
-    /** Mip LOD bias baked into every SamplerAniso built after this call (the material sampler, i.e. this
-        backend's DefaultSamplerState — see D3D11GraphicsEngine::CreateAndBindDefaultSampler). Static
-        samplers live in the serialized root signature blob, so this has no live effect: D3D12GraphicsEngine
-        rebuilds every root signature and PSO to apply it. */
-    static void  SetAnisoMipLodBias( float bias );
-    static float GetAnisoMipLodBias();
-    // Max anisotropy SamplerAniso uses when none is passed (1 = trilinear); same rebuild rule as the bias.
-    static void  SetMaterialAnisotropy( UINT anisotropy );
-    static UINT  GetMaterialAnisotropy();
+    /** The material sampler: this backend's DefaultSamplerState, see D3D11GraphicsEngine::CreateAndBindDefaultSampler.
+        Anisotropy 1 = trilinear. */
+    static D3D12_STATIC_SAMPLER_DESC MaterialSampler( float mipLodBias, UINT anisotropy );
 
     // Static-sampler factories for the shapes this backend actually uses. All set MaxLOD to
-    // FLOAT32_MAX and leave MinLOD at zero, matching what the hand-written descs did; only the
-    // anisotropic one carries a MipLODBias (see SetAnisoMipLodBias).
+    // FLOAT32_MAX and leave MinLOD at zero, matching what the hand-written descs did.
     static D3D12_STATIC_SAMPLER_DESC SamplerAniso( UINT shaderRegister, D3D12_SHADER_VISIBILITY vis,
-        UINT maxAnisotropy = 0, D3D12_TEXTURE_ADDRESS_MODE address = D3D12_TEXTURE_ADDRESS_MODE_WRAP );   // 0 = material setting
+        UINT maxAnisotropy, D3D12_TEXTURE_ADDRESS_MODE address = D3D12_TEXTURE_ADDRESS_MODE_WRAP );
     static D3D12_STATIC_SAMPLER_DESC SamplerLinear( UINT shaderRegister, D3D12_SHADER_VISIBILITY vis,
         D3D12_TEXTURE_ADDRESS_MODE address = D3D12_TEXTURE_ADDRESS_MODE_CLAMP );
     static D3D12_STATIC_SAMPLER_DESC SamplerPoint( UINT shaderRegister, D3D12_SHADER_VISIBILITY vis,
@@ -195,6 +190,7 @@ private:
     uint32_t m_PerDrawConstants = 0;            // bit per AddPerDrawConstants parameter
     std::deque<Range> m_Ranges;                 // stable storage; tables index into this
     std::vector<D3D12_STATIC_SAMPLER_DESC> m_StaticSamplers;
+    bool m_MaterialSampler = false;
     Microsoft::WRL::ComPtr<Rhi::RootSignature> m_RootSig;
     const char* m_DebugName = "<unnamed>";
 };

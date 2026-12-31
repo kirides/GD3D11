@@ -42,9 +42,10 @@ namespace {
         uint32_t HiZIndex, HiZWidth, HiZHeight, HiZMipCount;
         XMFLOAT3 ConeEye;
         uint32_t ExtFlags;
+        XMFLOAT4 ReceiverEdge[2];
     };
     static_assert( sizeof( SectionGpu ) == 32 && sizeof( MeshGpu ) == 40 && sizeof( ClusterGpu ) == 32, "WorldCull.hlsl structs" );
-    static_assert( sizeof( ConeGpu ) == 32 && sizeof( WorldCullExtCB ) == 96, "WorldCull.hlsl ClusterCone / WorldCullExtCB" );
+    static_assert( sizeof( ConeGpu ) == 32 && sizeof( WorldCullExtCB ) == 128, "WorldCull.hlsl ClusterCone / WorldCullExtCB" );
     static_assert( sizeof( WorldCullCB ) == 31 * sizeof( uint32_t ), "CreateWorldCull's 31 root constants" );
 
     constexpr uint32_t kMeshMain = 1u, kMeshCaster = 2u, kMeshPoint = 4u;
@@ -688,6 +689,10 @@ bool D3D12GpuWorld::Cull( Rhi::CmdList& cmd, const View* views, UINT first, UINT
         if ( compact[v] ) {
             ext.HiZViewProj = views[i].CompactViewProj;
             ext.HiZWidth = ext.HiZHeight = views[i].CompactMapSize;
+            for ( UINT k = 0; k < 2; ++k ) {
+                const XMFLOAT3& e = views[i].ReceiverEdge[k];
+                ext.ReceiverEdge[k] = { e.x, e.y, e.z, 0.0f };
+            }
         }
         cmd.SetComputeRootUnorderedAccessView( 13, compact[v] ? m_Compact[v]->GetGPUVirtualAddress() : m_History->GetGPUVirtualAddress() );
         memcpy( m_ExtCbPtr[frame] + v * kExtCbStride, &ext, sizeof( ext ) );

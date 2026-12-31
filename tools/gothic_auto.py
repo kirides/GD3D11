@@ -155,6 +155,7 @@ class Game:
         self.keys = None
         self._rt_overrides = {}
         self.error_box = None
+        self.foreground_grabs = 0
         self.title = title or default_title()
         self.dx7 = False
 
@@ -218,7 +219,7 @@ class Game:
         self._log_offset = self.log_path.stat().st_size if self.log_path.exists() else 0
         si = subprocess.STARTUPINFO()
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        si.wShowWindow = 4  # SW_SHOWNOACTIVATE: not even Gothic's first window takes the foreground
+        si.wShowWindow = 4  # SW_SHOWNOACTIVATE: covers the process's first window only, GothicAutomation.dll keeps the others back
         if self.dx7:
             self._log_offset = 0  # auto_log.txt starts anew with every run
             args = ['-zwindow', *args]
@@ -226,9 +227,12 @@ class Game:
         (self.system / 'auto_events.txt').unlink(missing_ok=True)  # the previous run's log; the DLL starts a new one
         env = dict(os.environ, GD3D11_AUTOMATION_TITLE=self.title)  # the DLL keeps "[<title>" on the window
         seed_union_layers(self.exe)
+        self._user_window = u32.GetForegroundWindow()
         self.proc = subprocess.Popen([str(self.exe), '-GAUTOMATION', *quiet, *args], cwd=str(self.root), startupinfo=si, env=env)
         self.error_box = None
         threading.Thread(target=self._watch_error_boxes, daemon=True).start()
+        if not any(a.upper() == '-GAUTOMATIONFG' for a in args):
+            threading.Thread(target=self._watch_foreground, daemon=True).start()
         t0 = time.time()
         while time.time() - t0 < timeout:
             if self.proc.poll() is not None:
@@ -307,6 +311,34 @@ class Game:
                     proc.kill()
                     return
             time.sleep(0.5)
+
+    def _watch_foreground(self):
+        """Background: the game must never hold the foreground. If it does (a GothicAutomation.dll from before the
+        process-wide block, a window nobody thought of), say so and give the foreground back to the window that had it.
+        An older DLL can also leave no window in front at all. The user closing or minimizing a window does the same, so
+        with a current DLL that is only mentioned: neither counted as a grab nor answered with a focus change."""
+        proc, last, pid, nobody = self.proc, self._user_window, wt.DWORD(), 0
+        plugin = self.system / 'GothicAutomation.dll'
+        old_dll = not plugin.exists() or b'kept in the background' not in plugin.read_bytes()
+        while proc.poll() is None:
+            h = u32.GetForegroundWindow()
+            if h:
+                nobody = 0
+                u32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+            else:  # also for a moment in every normal window switch
+                nobody += 1
+            if h and pid.value != proc.pid:
+                last = h
+            elif not h and nobody == 10 and not old_dll:
+                print(f'  note: no window had the foreground for 0.2 s at {time.strftime("%H:%M:%S")} (not the game\'s doing as far as known)')
+            elif h or nobody == 10:
+                self.foreground_grabs += 1
+                if self.foreground_grabs <= 5:
+                    print(f'  FAILURE: the game took the foreground (window class {_class_name(h)!r}), giving it back' if h else
+                          '  WARNING: no window has had the foreground for 0.2 s, giving it back to the last one')
+                if u32.IsWindow(last):
+                    u32.SetForegroundWindow(last)
+            time.sleep(0.02)
 
     def _find_window(self):
         found = []

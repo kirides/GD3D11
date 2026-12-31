@@ -1,4 +1,4 @@
-// Per-sample depth of the multisampled opaque scene, for fullscreen passes over the resolved picture (GD_MSAA = samples).
+// Per-sample depth of the multisampled scene (opaque and water), for fullscreen passes over the resolved picture (GD_MSAA = samples).
 #ifndef D3D12_MSAAEDGE_HLSL
 #define D3D12_MSAAEDGE_HLSL
 
@@ -6,7 +6,7 @@
 float MsaaResolveWeight( float3 rgb ) { return 1.0 / ( 1.0 + max( rgb.r, max( rgb.g, rgb.b ) ) ); }
 
 // The sample depths (reversed-Z) of a pixel that sees more than one surface; false for the others and for pixels a later
-// single-sample draw (water, decals) covers, whose own depth `pixelDepth` then lies outside the samples' range.
+// single-sample draw (decals) covers, whose own depth `pixelDepth` then lies outside the samples' range.
 bool MsaaEdgeDepths( uint depthIndex, int2 px, float pixelDepth, out float d[GD_MSAA] )
 {
     Texture2DMS<float> depthTex = GD_HEAP( depthIndex );

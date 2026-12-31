@@ -110,7 +110,7 @@ lpfloat3 LoadNormal( int2 pos )
         // uploaded. That mistake shipped once: it is exact when the camera faces the identity direction and
         // grows with yaw until dot(N, viewVec) flips sign, at which point XeGTAO's horizon integral degenerates
         // to fully occluded and large flat walls turn black as you turn.
-        return (lpfloat3)normalize( mul( float4( n, 0.0 ), g_ViewMatrix ).xyz );
+        return (lpfloat3)mul( float4( n, 0.0 ), g_ViewMatrix ).xyz;     // a rotation: n stays normalized
     }
 
     Texture2D<uint> srcNormalmap = GD_HEAP( g_NormalsIndex );
@@ -123,9 +123,31 @@ lpfloat3 LoadNormal( int2 pos )
 // both; the LUT saves a handful of ALU ops and costs a resource + a heap slot). NoiseIndex is the frame counter
 // mod 64 when TAA is on and 0 otherwise, so the spatial dither only rotates temporally when something is
 // actually accumulating it.
+// XeGTAO.h's HilbertIndex() on whole words: `swapXY` and `flip` are masks, the low bit of each digit is x ^ y.
+uint HilbertIndex64( uint x, uint y )
+{
+    const uint lowBits = x ^ y;
+    uint highBits = 0, swapXY = 0, flip = 0;
+    [unroll]
+    for ( int bit = 5; bit >= 0; --bit )
+    {
+        const uint ry = ( ( swapXY & x ) | ( ~swapXY & y ) ) ^ flip;
+        const uint keep = (uint)( (int)( ry << ( 31 - bit ) ) >> 31 );      // all ones when ry's bit is set
+        const uint diff = (uint)( (int)( lowBits << ( 31 - bit ) ) >> 31 );
+        highBits |= ( ry ^ lowBits ) & ( 1u << bit );
+        swapXY ^= ~keep;
+        flip ^= diff & ~keep;
+    }
+    uint p = ( lowBits & 63u ) | ( highBits << 16 );
+    p = ( p | ( p << 4 ) ) & 0x0F0F0F0Fu;
+    p = ( p | ( p << 2 ) ) & 0x33333333u;
+    p = ( p | ( p << 1 ) ) & 0x55555555u;
+    return ( p & 0xFFFFu ) | ( p >> 15 );
+}
+
 lpfloat2 SpatioTemporalNoise( uint2 pixCoord, uint temporalIndex )
 {
-    uint index = HilbertIndex( pixCoord.x, pixCoord.y );
+    uint index = HilbertIndex64( pixCoord.x, pixCoord.y );
     index += 288 * ( temporalIndex % 64 );
     return lpfloat2( frac( 0.5 + index * float2( 0.75487766624669276005, 0.5698402909980532659114 ) ) );
 }
@@ -183,9 +205,15 @@ void CSGenerateNormals( const uint2 pixCoord : SV_DispatchThreadID )
     Texture2D<lpfloat>          srcWorkingDepth = GD_HEAP( g_WorkingDepthIndex );               \
     RWTexture2D<uint>           outWorkingAOTerm = GD_HEAP( g_Out0Index );                      \
     RWTexture2D<unorm float>    outWorkingEdges = GD_HEAP( g_Out1Index );                       \
-    XeGTAO_MainPass( pixCoord, sliceCount, stepsPerSlice,                                                   \
-        SpatioTemporalNoise( pixCoord, g_GTAOConsts.NoiseIndex ), LoadNormal( pixCoord ),                    \
-        g_GTAOConsts, srcWorkingDepth, g_samplerPointClamp, outWorkingAOTerm, outWorkingEdges )
+    const lpfloat2 noise = SpatioTemporalNoise( pixCoord, g_GTAOConsts.NoiseIndex );                        \
+    const lpfloat3 normal = LoadNormal( pixCoord );                                                         \
+    [branch]                                                                                                \
+    if ( g_GTAOConsts.SampleDistributionPower == 2.0 && g_GTAOConsts.ThinOccluderCompensation == 0.0 )      \
+        XeGTAO_MainPass( pixCoord, sliceCount, stepsPerSlice, noise, normal, g_GTAOConsts, srcWorkingDepth, \
+            g_samplerPointClamp, outWorkingAOTerm, outWorkingEdges, true );                                 \
+    else                                                                                                    \
+        XeGTAO_MainPass( pixCoord, sliceCount, stepsPerSlice, noise, normal, g_GTAOConsts, srcWorkingDepth, \
+            g_samplerPointClamp, outWorkingAOTerm, outWorkingEdges, false )
 
 [numthreads( XE_GTAO_NUMTHREADS_X, XE_GTAO_NUMTHREADS_Y, 1 )]
 void CSGTAOLow( const uint2 pixCoord : SV_DispatchThreadID )    { XE_GTAO_MAIN_PASS_BODY( 1, 2 ); }

@@ -28,7 +28,7 @@ def layout_bindings(chunk):
     layouts = {}
     for m in re.finditer(r"D3D12RootLayout&?\s+(\w+)\s*(?:=|;)", chunk):
         layouts.setdefault(m.group(1), {})
-    for m in re.finditer(r"\b(\w+)\.(AddConstants|AddPerDrawConstants|AddCBV|AddSRV|AddUAV|AddTable|AddStaticSampler)\s*\(", chunk):
+    for m in re.finditer(r"\b(\w+)\.(AddConstants|AddPerDrawConstants|AddCBV|AddSRV|AddUAV|AddTable|AddStaticSampler|AddMaterialSampler)\s*\(", chunk):
         var, fn = m.group(1), m.group(2)
         if var not in layouts:
             continue
@@ -53,6 +53,8 @@ def layout_bindings(chunk):
                     regs = list(range(int(loop[-1][0]), int(loop[-1][1]))) if loop else []
                 for reg in regs:
                     out[SHIFT[kind[0]] + reg] = kind[1]
+        elif fn == "AddMaterialSampler":
+            out[SHIFT["s"]] = "sampler"
         elif fn == "AddStaticSampler":
             r = re.search(r"Sampler\w*\(\s*(\d+)", first)
             reg = int(r.group(1)) if r else None

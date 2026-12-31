@@ -341,6 +341,55 @@ namespace TextureZstd {
         std::vector<uint8_t> Out;       // one decoded frame
     };
 
+    /** Decodes tight rows of a plain 2D texture on demand, holding one frame at a time. `ReadAt( offset, dst, bytes )`
+        reads from the envelope (offset 0 = FileHeader). */
+    template <class ReadAt>
+    class RowDecoder {
+    public:
+        RowDecoder( const View& v, DecodeBuffers& buf, ReadAt readAt ) : m_View( v ), m_Buf( buf ), m_ReadAt( std::move( readAt ) ) {}
+
+        bool Read( uint32_t sub, uint32_t firstRow, uint32_t rowCount, uint8_t* dst ) {
+            if ( sub >= m_View.Header->SubresourceCount ) return false;
+            const Subresource& s = m_View.Subs[sub];
+            for ( const uint32_t end = firstRow + rowCount; firstRow < end; ) {
+                if ( !Holds( m_Current, sub, firstRow ) && !Decode( sub, firstRow ) ) return false;
+                const Frame& fr = m_View.Frames[m_Current];
+                const bool rows = fr.Dest == DestRows;
+                const uint32_t begin = rows ? fr.FirstRow : 0, stop = std::min( end, begin + ( rows ? fr.RowCount : s.Rows ) );
+                const uint8_t* src = m_Buf.Out.data() + ( rows ? 0 : static_cast<size_t>( s.Offset - m_View.Subs[fr.FirstSubresource].Offset ) );
+                for ( ; firstRow < stop; ++firstRow, dst += s.RowBytes )
+                    memcpy( dst, src + size_t( firstRow - begin ) * s.RowPitch, s.RowBytes );
+            }
+            return true;
+        }
+
+    private:
+        bool Holds( uint32_t frame, uint32_t sub, uint32_t row ) const {
+            if ( frame >= m_View.Header->FrameCount ) return false;
+            const Frame& fr = m_View.Frames[frame];
+            if ( fr.Dest == DestRows ) return fr.FirstSubresource == sub && row >= fr.FirstRow && row - fr.FirstRow < fr.RowCount;
+            return sub >= fr.FirstSubresource && sub - fr.FirstSubresource < fr.SubresourceCount && row < m_View.Subs[sub].Rows;
+        }
+        bool Decode( uint32_t sub, uint32_t row ) {
+            uint32_t i = 0;
+            while ( i < m_View.Header->FrameCount && !Holds( i, sub, row ) ) ++i;
+            m_Current = UINT32_MAX;
+            if ( i == m_View.Header->FrameCount ) return false;
+            const Frame& fr = m_View.Frames[i];
+            m_Buf.Frame.resize( fr.CompressedBytes );
+            m_Buf.Out.resize( fr.UncompressedBytes );
+            if ( !m_ReadAt( fr.FileOffset, m_Buf.Frame.data(), fr.CompressedBytes ) || !DecodeFrame( fr, m_Buf.Frame.data(), m_Buf.Out.data(), m_Buf.Scratch ) )
+                return false;
+            m_Current = i;
+            return true;
+        }
+
+        const View& m_View;
+        DecodeBuffers& m_Buf;
+        ReadAt m_ReadAt;
+        uint32_t m_Current = UINT32_MAX;
+    };
+
     template <class ReadFrame>
     bool DecodeTight( const View& v, uint32_t first, uint32_t count, std::vector<uint8_t>& out, size_t prefix, ReadFrame&& readFrame,
         DecodeBuffers& buf ) {
