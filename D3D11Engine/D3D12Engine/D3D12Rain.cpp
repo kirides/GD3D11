@@ -471,6 +471,7 @@ void D3D12GraphicsEngine::UploadWetnessConstants() {
     // would sample last frame's rain camera against this frame's geometry.
     static_assert( kWetnessCbOffset + sizeof( WetnessCBData ) == kAoReprojCbOffset,
         "wetness CB block must end exactly where the AO-reprojection block starts" );
+    m_SceneDry = m_ActorsDry = false;
     if ( !m_ShadowCBMapped[m_FrameIndex] ) return;
 
     WetnessCBData cb = {};
@@ -529,6 +530,8 @@ void D3D12GraphicsEngine::UploadWetnessConstants() {
     // (roofs and caves stay clear) and skip snow without one, like wetness.
     SnowCBData snow = {};
     snow.Cover = SnowTracks::ShadedCover();   // shared with D3D11
+    m_SceneDry = cb.SceneWetness <= 0.0f && snow.Cover <= 0.0f;
+    m_ActorsDry = m_SceneDry && !SnowTracks::AnyActorWeather();
     // Footprints: the map as the last D3D12SnowTracks::Record left it (index ~0 while there is none)
     const D3D12SnowTracks::ShadeConstants prints = m_SnowTracks ? m_SnowTracks->Shading() : D3D12SnowTracks::ShadeConstants{};
     snow.PrintIndex = snow.Cover > 0.0f ? prints.index : 0xFFFFFFFFu;
