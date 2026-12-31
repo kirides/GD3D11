@@ -1029,6 +1029,12 @@
     <ClInclude Include="DriverCache.h">
       <Filter>Engine</Filter>
     </ClInclude>
+    <ClInclude Include="UpdateNotifier.h">
+      <Filter>Engine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Shared\UpdaterProtocol.h">
+      <Filter>Engine</Filter>
+    </ClInclude>
     <ClInclude Include="ImGuiPreviewSheet.h">
       <Filter>Engine</Filter>
     </ClInclude>
@@ -1534,6 +1540,9 @@
       <Filter>Engine</Filter>
     </ClCompile>
     <ClCompile Include="DriverCache.cpp">
+      <Filter>Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="UpdateNotifier.cpp">
       <Filter>Engine</Filter>
     </ClCompile>
     <ClCompile Include="GfxTexture.cpp">

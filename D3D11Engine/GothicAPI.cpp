@@ -83,6 +83,7 @@
 #include "WaterWakes.h"
 #include "SnowTracks.h"
 #include "SkeletalNodeAttachments.h"
+#include "UpdateNotifier.h"
 
 #ifndef PUBLIC_RELEASE
 #define OPT_DBG_NOINLINE __declspec(noinline)
@@ -734,6 +735,11 @@ void GothicAPI::OnGameStart() {
 #endif
     void RegisterBinkPlayerHooks();
     RegisterBinkPlayerHooks();
+
+    UpdateNotifier::OnGameStart();
+    if ( RendererState.RendererSettings.CheckForUpdates && !AutomationInput::IsActive() ) {
+        UpdateNotifier::Check( static_cast<UpdateNotifier::EChannel>( RendererState.RendererSettings.UpdateChannel ) );
+    }
 }
 
 /** Called to update the multi thread resource manager state */
@@ -7015,7 +7021,8 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "General", "BloomRadius", float_to_string( s.BloomRadius, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "DefaultMaterialRoughness", float_to_string( s.DefaultMaterialRoughness, 2 ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "EnableDebugLog", to_string_locale_independent( s.EnableDebugLog ? TRUE : FALSE ).c_str(), ini.c_str() );
-    WritePrivateProfileStringA( "General", "EnableAutoupdates", to_string_locale_independent( s.EnableAutoupdates ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "General", "CheckForUpdates", to_string_locale_independent( s.CheckForUpdates ? TRUE : FALSE ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "General", "UpdateChannel", to_string_locale_independent( static_cast<int>( s.UpdateChannel ) ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "EnableGodRays", to_string_locale_independent( s.EnableGodRays ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "EnableDoF", to_string_locale_independent( s.EnableDoF ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "DoFGaussBlur", to_string_locale_independent( s.DoFGaussBlur ? TRUE : FALSE ).c_str(), ini.c_str() );
@@ -7345,7 +7352,9 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         s.DefaultMaterialRoughness = DefaultRoughness::ForStep( DefaultRoughness::StepFor(
             GetPrivateProfileFloatA( "General", "DefaultMaterialRoughness", ds.DefaultMaterialRoughness, ini ) ) );
         s.EnableDebugLog = GetPrivateProfileBoolA( "General", "EnableDebugLog", ds.EnableDebugLog, ini );
-        s.EnableAutoupdates = GetPrivateProfileBoolA( "General", "EnableAutoupdates", ds.EnableAutoupdates, ini );
+        // Not the old "EnableAutoupdates": former versions saved a 1 there that nobody had chosen.
+        s.CheckForUpdates = GetPrivateProfileBoolA( "General", "CheckForUpdates", ds.CheckForUpdates, ini );
+        s.UpdateChannel = static_cast<GothicRendererSettings::E_UpdateChannel>( std::clamp<INT>( GetPrivateProfileIntA( "General", "UpdateChannel", ds.UpdateChannel, ini.c_str() ), 0, 1 ) );
         s.EnableGodRays = GetPrivateProfileBoolA( "General", "EnableGodRays", ds.EnableGodRays, ini );
         s.EnableDoF = GetPrivateProfileBoolA( "General", "EnableDoF", ds.EnableDoF, ini );
         s.DoFGaussBlur = GetPrivateProfileBoolA( "General", "DoFGaussBlur", ds.DoFGaussBlur, ini );

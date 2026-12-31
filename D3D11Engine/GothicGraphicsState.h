@@ -715,6 +715,12 @@ struct GothicRendererSettings {
         INVENTORY_RENDER_FULL = 2,
     };
 
+    /** Which builds the update check looks at. An older build is never offered, whatever the channel. */
+    enum E_UpdateChannel {
+        UPDATE_CHANNEL_STABLE = 0,
+        UPDATE_CHANNEL_NIGHTLY = 1,
+    };
+
     /** Selects which graphics backend the engine creates on startup. Read very early
         (before the full settings load) in Engine::CreateGraphicsEngine(). D3D12 and Vulkan
         fall back to D3D11 when their device can't be created. */
@@ -1098,6 +1104,8 @@ struct GothicRendererSettings {
         CompressedNormalsSupport = true;
 
         AllowNumpadKeys = false;
+        // Tagged builds ("v17.9.7-<hash>") start on the stable channel, all others on nightly.
+        UpdateChannel = VERSION_NUMBER[0] == 'v' ? UPDATE_CHANNEL_STABLE : UPDATE_CHANNEL_NIGHTLY;
         EnableDebugLog = false;
         EnableCustomFontRendering = true;
         NativeUIRenderer = true;
@@ -1481,7 +1489,9 @@ struct GothicRendererSettings {
     // deferred render pass geometry Z-Prepass.
     // doesn't help much if at all.
     bool DoZPrepass;
-    bool EnableAutoupdates = false;
+    /** Looks for newer builds at every start and tells the player. Installing always takes a click. See UpdateNotifier. */
+    bool CheckForUpdates = false;
+    E_UpdateChannel UpdateChannel;
     bool EnableOcclusionCulling;
     /** Skip VOBs of rooms the camera cannot see into through any chain of portals.
         Only applies to portal-compiled outdoor worlds; see BspPortalCuller. */

@@ -104,6 +104,7 @@ runs:
         name: ${{ inputs.artifact-name || inputs.configuration }}
         path: |
           ${{ steps.build.outputs.artifact-base-path }}.dll
+          ${{ steps.build.outputs.artifact-base-path }}.exe
           ${{ steps.build.outputs.artifact-base-path }}.pdb
         if-no-files-found: error
         compression-level: 1

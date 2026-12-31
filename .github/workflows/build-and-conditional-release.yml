@@ -42,6 +42,11 @@ jobs:
             artifact-name: GDX_Fixes
 
           - configuration: Release
+            project: GDX_Updater/GDX_Updater.vcxproj
+            output-file: GDX_Updater.exe
+            artifact-name: GDX_Updater
+
+          - configuration: Release
             project: D3D11Engine/D3D11Engine.vcxproj
             output-file: g2a.dll
 
