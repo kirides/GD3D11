@@ -753,6 +753,9 @@
     <ClInclude Include="ImGuiPreviewImages.h">
       <Filter>Engine</Filter>
     </ClInclude>
+    <ClInclude Include="ImGuiFpsOverlay.h">
+      <Filter>Engine</Filter>
+    </ClInclude>
     <ClInclude Include="ImGuiSettingsWindow.h">
       <Filter>Engine</Filter>
     </ClInclude>
@@ -1027,6 +1030,9 @@
       <Filter>Engine</Filter>
     </ClInclude>
     <ClInclude Include="ImGuiPreviewSheet.h">
+      <Filter>Engine</Filter>
+    </ClInclude>
+    <ClInclude Include="ReplacementTextures.h">
       <Filter>Engine</Filter>
     </ClInclude>
     <ClInclude Include="D3D12Engine\D3D12Device.h">
@@ -1530,6 +1536,12 @@
     <ClCompile Include="DriverCache.cpp">
       <Filter>Engine</Filter>
     </ClCompile>
+    <ClCompile Include="GfxTexture.cpp">
+      <Filter>Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="ReplacementTextures.cpp">
+      <Filter>Engine</Filter>
+    </ClCompile>
     <ClCompile Include="D3D12Engine\D3D12Device.cpp">
       <Filter>Engine\D3D12</Filter>
     </ClCompile>
@@ -1783,6 +1795,9 @@
       <Filter>Engine</Filter>
     </ClCompile>
     <ClCompile Include="ImGuiPreviewImages.cpp">
+      <Filter>Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="ImGuiFpsOverlay.cpp">
       <Filter>Engine</Filter>
     </ClCompile>
     <ClCompile Include="ImGuiSettingsWindow.cpp">

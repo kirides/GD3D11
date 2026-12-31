@@ -3,7 +3,10 @@
 #include <d3d12.h>
 #include <DirectXMath.h>
 #include <wrl/client.h>
+#include <atomic>
 #include <cstdint>
+#include <memory>
+#include <thread>
 
 class D3D12GraphicsEngine;
 namespace Rhi { class CmdList; }
@@ -16,8 +19,14 @@ using D3D12CmdList = Rhi::CmdList;
     prepass, the sun cascades and the lit pass. Built ahead of the prepass from last frame's rain map. */
 class D3D12SnowShell {
 public:
-    explicit D3D12SnowShell( D3D12GraphicsEngine& engine ) : E( engine ) {}
+    explicit D3D12SnowShell( D3D12GraphicsEngine& engine );
+    ~D3D12SnowShell();
 
+    /** Frame start: swaps in a finished pipeline set and builds a missing one on a thread. The snow stays flat meanwhile. */
+    void UpdatePipelines();
+    bool IsBuildingPipelines() const { return m_Build != nullptr; }
+    /** Shutdown: stops a running build and waits for its thread. */
+    void CancelBuild();
     /** Main thread, before the shadow recorders start: decides whether this frame has snow geometry. */
     void Prepare();
     /** Main thread, ahead of the depth prepass (after UploadWetnessConstants): height map and field. */
@@ -38,25 +47,26 @@ public:
     UINT GridSrv() const { return m_GridSrv; }
 
 private:
+    struct PipelineSet;   // everything the snow geometry draws and dispatches with, built as a whole
+    struct PipelineBuild {
+        std::unique_ptr<PipelineSet> Set;   // the thread's until Done
+        std::atomic<bool> Done{ false }, Cancel{ false };
+        bool Ok = false;
+        std::thread Thread;
+    };
+
+    static bool SettingsWant();
     bool Wanted() const;
-    bool EnsurePipelines();
+    bool Usable( const PipelineSet& set ) const;
     bool EnsureBuffers();
     bool EnsureTextures();
     void LogOverflow();
     void BindGridState( D3D12CmdList& cmd, const DirectX::XMFLOAT4X4* viewProj ) const;
 
     D3D12GraphicsEngine& E;
-    Microsoft::WRL::ComPtr<Rhi::RootSignature> m_RootSig;
-    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_ResetPso, m_SelectPso, m_FinalizePso, m_FieldPso, m_BlurXPso, m_BlurYPso, m_PressXPso, m_PressYPso,
-        m_ResetStatsPso, m_GridPso, m_CoarsePso;
-    // World.RootSig: height map, lit grid, prepass depth-only, prepass motion G-buffer, sun caster
-    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_HeightPso, m_DrawPso, m_DepthPso, m_GBufPso, m_CasterPso;
-    Microsoft::WRL::ComPtr<Rhi::PipelineState> m_MsaaDrawPso, m_MsaaDepthPso, m_MsaaVisPso;   // for the MSAA phase, at m_MsaaSamples
-    UINT m_MsaaSamples = 0;
-    bool m_MsaaVis = false;      // m_MsaaVisPso is built
-    Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_DrawSig;
-    Rhi::RootSignature* m_BuiltFor = nullptr;   // World.RootSig the draw PSOs were made for (rebuilt with it)
-    bool m_PipelinesFailed = false;
+    std::unique_ptr<PipelineSet> m_Pipes;    // the live set; replaced at frame start only
+    std::unique_ptr<PipelineSet> m_Failed;   // what could not be built, so it is not retried every frame
+    std::unique_ptr<PipelineBuild> m_Build;
 
     static constexpr UINT kFrames = 3;   // D3D12GraphicsEngine::kBackBufferMax
     static constexpr UINT kArgsBytes = 80;   // D3D12_DRAW_ARGUMENTS, counter, vertices wanted, field stats
@@ -70,8 +80,7 @@ private:
     Microsoft::WRL::ComPtr<Rhi::Resource> m_Grid;
     UINT m_GridSrv = UINT_MAX, m_GridUav = UINT_MAX;
     bool m_GridInUav = true;
-    bool m_GBufVis = false;      // m_GBufPso writes the visibility buffer (PSSnowFieldVis)
-    bool m_VisWritten = false;   // ...and drew this frame
+    bool m_VisWritten = false;   // this frame's prepass wrote the sheet's IDs into the visibility buffer
 
     // Height map (D32, topmost surface) + its baked light (R8), the field's raw/blurred (depth, valid) and the final
     // (surface, depth, light), and the smoothed press map (prints) around the camera.

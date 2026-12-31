@@ -172,8 +172,8 @@ namespace {
 
     class CommandListImpl final : public Rhi::CommandList {
     public:
-        CommandListImpl( ComPtr<ID3D12GraphicsCommandList> list, CommandAllocatorImpl* allocator, const Rhi::Caps& caps )
-            : m_List( std::move( list ) ), m_Allocator( allocator ) {
+        CommandListImpl( ComPtr<ID3D12GraphicsCommandList> list, CommandAllocatorImpl* allocator, const Rhi::Caps& caps, ID3D12DescriptorHeap* samplerHeap )
+            : m_List( std::move( list ) ), m_SamplerHeap( samplerHeap ), m_Allocator( allocator ) {
             if ( caps.EnhancedBarriers ) m_List.As( &m_List7 );   // stays null on a runtime without the interface
             if ( caps.RayQuery ) m_List.As( &m_List4 );
             if ( caps.AsyncClears ) m_List.As( &m_List12 );
@@ -220,8 +220,9 @@ namespace {
         void SetComputeRootSignature( Rhi::RootSignature* rs ) override { m_List->SetComputeRootSignature( D3D12Rhi::Native( rs ) ); }
         void SetDescriptorHeaps( UINT numHeaps, Rhi::DescriptorHeap* const* heaps ) override {
             ID3D12DescriptorHeap* native[2] = {};
-            numHeaps = std::min<UINT>( numHeaps, 2 );   // CBV_SRV_UAV + SAMPLER is the D3D12 maximum
+            numHeaps = std::min<UINT>( numHeaps, 1 );   // CBV_SRV_UAV; the material sampler's heap goes with it
             for ( UINT i = 0; i < numHeaps; ++i ) native[i] = D3D12Rhi::Native( heaps[i] );
+            native[numHeaps++] = m_SamplerHeap;
             m_List->SetDescriptorHeaps( numHeaps, native );
         }
         void IASetPrimitiveTopology( D3D12_PRIMITIVE_TOPOLOGY topology ) override { m_List->IASetPrimitiveTopology( topology ); }
@@ -453,6 +454,7 @@ namespace {
         }
 
         ComPtr<ID3D12GraphicsCommandList> m_List;
+        ID3D12DescriptorHeap* m_SamplerHeap;   // the device's
         PipelineStateImpl* m_Pso = nullptr;             // last bound, for the debug root-signature check
         ID3D12RootSignature* m_GfxRootSig = nullptr;
         ComPtr<ID3D12GraphicsCommandList7> m_List7;   // non-null only with enhanced barriers
@@ -891,6 +893,13 @@ namespace {
         bool Init() {
             if ( !m_D3D.Init() ) return false;
 
+            const D3D12_DESCRIPTOR_HEAP_DESC samplers = { D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
+            if ( FAILED( Native()->CreateDescriptorHeap( &samplers, IID_PPV_ARGS( m_SamplerHeap.GetAddressOf() ) ) ) ) {
+                Logging::Err( "D3D12: failed to create the sampler heap." );
+                return false;
+            }
+            m_SamplerHeap->SetName( L"Material sampler heap" );
+
             D3D12MA::ALLOCATOR_DESC allocatorDesc{};
             allocatorDesc.pDevice = m_D3D.GetDevice();
             allocatorDesc.pAdapter = m_D3D.GetAdapter();
@@ -1126,6 +1135,11 @@ namespace {
             Native()->CreateConstantBufferView( desc, dest );
         }
 
+        bool SetMaterialSampler( const D3D12_STATIC_SAMPLER_DESC& s ) override {
+            const D3D12_SAMPLER_DESC desc = { s.Filter, s.AddressU, s.AddressV, s.AddressW, s.MipLODBias, s.MaxAnisotropy, s.ComparisonFunc, {}, s.MinLOD, s.MaxLOD };
+            Native()->CreateSampler( &desc, m_SamplerHeap->GetCPUDescriptorHandleForHeapStart() );
+            return true;
+        }
         HRESULT CreateRootSignature( const D3D12_ROOT_SIGNATURE_DESC1& desc, const char* debugName, Rhi::RootSignature** outRootSig,
             uint32_t, const uint32_t* ) override {
             const char* name = debugName ? debugName : "<unnamed>";
@@ -1247,7 +1261,7 @@ namespace {
             const HRESULT hr = Native()->CreateCommandList( 0, type, D3D12Rhi::Native( allocator ), D3D12Rhi::Native( initialState ),
                 IID_PPV_ARGS( list.GetAddressOf() ) );
             if ( g_MemLog.On ) g_MemLog.CommandLists.fetch_add( 1, std::memory_order_relaxed );
-            if ( SUCCEEDED( hr ) ) *outList = new CommandListImpl( std::move( list ), static_cast<CommandAllocatorImpl*>( allocator ), m_Caps );
+            if ( SUCCEEDED( hr ) ) *outList = new CommandListImpl( std::move( list ), static_cast<CommandAllocatorImpl*>( allocator ), m_Caps, m_SamplerHeap.Get() );
             return hr;
         }
         HRESULT CreateFence( UINT64 initialValue, Rhi::Fence** outFence ) override {
@@ -1307,6 +1321,7 @@ namespace {
         // The allocator is released before the device it allocates from.
         D3D12Device m_D3D;
         ComPtr<D3D12MA::Allocator> m_Allocator;
+        ComPtr<ID3D12DescriptorHeap> m_SamplerHeap;   // SetMaterialSampler; bound with every SRV heap
         std::unique_ptr<MemTelemetry> m_MemLog;   // -D3D12MEMLOG; stopped before the allocator goes
         ComPtr<ID3D12Device10> m_Device10;   // CreatePlacedResource2; null without enhanced barriers
         std::vector<ComPtr<ID3D12Heap>> m_LoggedHeaps;   // -D3D12MEMLOG: tile pool and transient arena, which never shrink

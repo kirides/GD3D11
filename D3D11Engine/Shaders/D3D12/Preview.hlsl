@@ -31,7 +31,7 @@ cbuffer ViewProjCB : register(b0) { float4x4 ViewProj; };   // set once per pass
 PREVIEW_CBUFFER( WORLD, WorldCB )
 
 Texture2D    tx  : register(t0);
-SamplerState smp : register(s0);
+GD_MATERIAL_SAMPLER( smp );
 
 struct VS_IN  { float3 pos : POSITION; float2 uv : TEXCOORD0; };
 struct VS_OUT { float4 clip : SV_POSITION; float2 uv : TEXCOORD0; };

@@ -17,6 +17,7 @@
 #include "D3D7/MyDirect3DVertexBuffer7.h"
 
 #include <algorithm>
+#include "ReplacementTextures.h"
 #include "TextureStreamer.h"
 #include "TextureMipCache.h"
 #include "TextureZstdLoader.h"
@@ -163,6 +164,7 @@ namespace Engine {
         // Create threadpool
         RenderingThreadPool = new ThreadPool(L"GD3D11-Render");
         WorkerThreadPool = new ThreadPool(L"GD3D11-Worker");
+        ReplacementTextures::StartListing( GAPI->GetStartDirectory(), GAPI->GetGameName() );
     }
 
     /** Creates the Global GAPI-Object */

@@ -148,11 +148,7 @@ void D3D12RenderGraph::Compile() {
         if ( size == 0 ) continue;   // GetAllocationInfo failed (no device) — leave unassigned, Execute skips it
 
         const UINT64 offset = m_arena->ReserveNamedRange( desc.name, size, alignment );
-        if ( offset == UINT64_MAX ) {
-            Logging::Wrn( "D3D12RenderGraph: aliasing arena exhausted ({} MB) — a transient resource will be skipped this frame.",
-                ( D3D12AliasedTextureArena::kArenaCapacityBytes / (1024*1024) ) );
-            continue;   // m_resourceHasOffset[i] stays false; AllocateResourcesForPass skips it
-        }
+        if ( offset == UINT64_MAX ) continue;   // no memory (the arena logged it): AllocateResourcesForPass skips it
         m_resourceOffsets[i] = offset;
         m_resourceHasOffset[i] = true;
     }

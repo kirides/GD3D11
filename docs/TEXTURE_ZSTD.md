@@ -79,6 +79,8 @@ On Vulkan, DirectStorage could only write to memory, with the zstd decode done o
 
 - `-NOZTX`: ignore `.ZTX` files.
 - `-NODSTORAGE`: never use DirectStorage.
+- `-GLIVETEXTURES`: check every replacement map on disk each time a texture loads, so files and folders added while the
+  game runs are found. Without it, the loose replacement folders are listed once per launch. Applies to `.DDS` too.
 
 ### Format-90 `-C.TEX` files
 

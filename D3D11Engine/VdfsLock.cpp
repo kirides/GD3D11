@@ -52,6 +52,17 @@ namespace VdfsLock {
         if ( again ) Logging::Wrn( "VDFS lock: the engine's was gone, GD3D11's put back" );
     }
 
+    bool Supported() { return true; }
+
+    // By vtable slot: the lock may be the engine's own zCCriticalSection
+    Scope::Scope() : m_Held( EnginePointer() ) {
+        if ( m_Held ) ( *reinterpret_cast<int( __thiscall*** )( void*, unsigned long )>( m_Held ) )[1]( m_Held, INFINITE );
+    }
+
+    Scope::~Scope() {
+        if ( m_Held ) ( *reinterpret_cast<int( __thiscall*** )( void* )>( m_Held ) )[2]( m_Held );
+    }
+
     void LogState() {
         const EngineLock* current = EnginePointer();
         if ( !g_Ours ) Logging::Inf( "VDFS lock: the engine's own" );
@@ -61,6 +72,9 @@ namespace VdfsLock {
     }
 #else
     void Install() {}
+    bool Supported() { return false; }
+    Scope::Scope() {}
+    Scope::~Scope() {}
     void LogState() {}
 #endif
 }
