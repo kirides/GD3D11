@@ -45,6 +45,7 @@ public:
         bool Compact = false;                   // cascade: draw only triangles that can cover a shadow-map texel
         DirectX::XMFLOAT4X4 CompactViewProj = {};   // the cascade's render view-proj (transposed like CullViewProj)
         UINT CompactMapSize = 0;
+        DirectX::XMFLOAT3 ReceiverEdge[2] = {};     // D3D12ShadowMap::ReceiverEdges in CompactViewProj's x,y; 0 = none
     };
 
     /** Water, portals, waterfall foam and alpha-blended meshes: the main view still collects them on the CPU. */

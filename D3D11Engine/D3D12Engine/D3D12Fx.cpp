@@ -39,7 +39,7 @@ namespace {
     // PS_Simple modulates by the vertex color and does not alpha-test.
     constexpr uint32_t kFxAlphaTest = 1;     // PS_World's unconditional DoAlphaTest(color.a)
     constexpr uint32_t kFxVertexColor = 2;   // PS_Simple's `color *= Input.vDiffuse`
-    constexpr uint32_t kFxFogModeShift = 2;  // bits 2-3: TF_MODE_* (Fx.hlsl FX_FOG_MODE)
+    constexpr uint32_t kFxFogModeShift = 2;  // bits 2-4: TF_MODE_* (Fx.hlsl FX_FOG_MODE)
 
     // b2 payload: { diffuse SRV slot, flags, alpha ref, TransparencyFrameData CBV slot }.
     struct FxMaterialConsts { uint32_t DiffuseIndex; uint32_t Flags; float AlphaRef; uint32_t TransparencyFrameIndex; };
@@ -350,10 +350,28 @@ namespace {
 }
 
 void D3D12GraphicsEngine::DrawFrameParticleMeshes( std::unordered_map<zCVob*, std::unique_ptr<MeshVisualInfo>>& progMeshes ) {
+    if ( progMeshes.empty() ) return;
+    m_ParticleMeshesPending = true;
+
+    const float vfxRadius = Engine::GAPI->GetRendererState().RendererSettings.VisualFXDrawRadius;
+    const XMVECTOR vVfxRadiusSq = XMVectorReplicate( vfxRadius * vfxRadius );
+    const XMVECTOR camPos = Engine::GAPI->GetCameraPositionXM();
+    for ( auto const& it : progMeshes ) {
+        if ( XMVector3Greater( XMVector3LengthSq( it.first->GetPositionWorldXM() - camPos ), vVfxRadiusSq ) ) continue;
+        zCParticleFX* particle = reinterpret_cast<zCParticleFX*>( it.first->GetVisual() );
+        zCParticleEmitter* emitter = particle ? particle->GetEmitter() : nullptr;
+        if ( !emitter || emitter->GetVisShpType() != 5 || emitter->GetVisShpRender() != 2 ) continue;   // 2 = ADD
+        // A backdrop reader only when it can land on screen: these draw by VFX radius alone, not by the frustum
+        if ( !ParticleMeshInFrustum( it.first, *it.second ) ) continue;
+        NoteParticleAddReader( it.first, nullptr );
+        GrowParticleAddRect( { 0, 0, m_Resolution.x, m_Resolution.y } );
+    }
+}
+
+void D3D12GraphicsEngine::DrawParticleMeshes( std::unordered_map<zCVob*, std::unique_ptr<MeshVisualInfo>>& progMeshes ) {
     // Port of D3D11GraphicsEngine::DrawFrameParticleMeshes (:9066) — the mesh-shaped particle effects, i.e.
-    // emitters whose visShpType is 5 (a prog-mesh visual) instead of the usual billboard quad. GothicAPI
-    // calls this from inside DrawParticlesSimple, so it runs in the middle of DrawParticleEffects, before
-    // that pass binds its own root signature — nothing here has to be restored.
+    // emitters whose visShpType is 5 (a prog-mesh visual) instead of the usual billboard quad. DrawParticleEffects
+    // calls this before it binds its own root signature — nothing here has to be restored.
     //
     // Same shape as the poly-strip pass: ExVertexStruct geometry drawn unlit (D3D11 binds PS_Simple) with a
     // per-emitter blend mode and depth-write off. The one difference is the geometry source — these are the
@@ -436,10 +454,6 @@ void D3D12GraphicsEngine::DrawFrameParticleMeshes( std::unordered_map<zCVob*, st
         // Fx.hlsl's `mul( float4( pos, 1 ), World )` expects.
         const XMFLOAT4X4 world = *it.first->GetWorldMatrixPtr();
         m_CmdList->SetGraphicsRoot32BitConstants( 1, 16, &world, 0 );
-        // A backdrop reader only when it can land on screen: these draw by VFX radius alone, not by the frustum
-        const bool addReader = TransparencyFogModeForAlphaFunc( currentBlend ) == kTransparencyFogAdd
-            && ParticleMeshInFrustum( it.first, *it.second );
-        bool addCounted = false;
 
         for ( auto const& mat : it.second->Meshes ) {
             const UINT diffuseSlot = ResolveDiffuseSlot( mat.first );
@@ -455,10 +469,6 @@ void D3D12GraphicsEngine::DrawFrameParticleMeshes( std::unordered_map<zCVob*, st
                 if ( !BindStaticMesh( mesh.get(), draw ) ) continue;
                 m_CmdList->DrawIndexedInstanced( draw.IndexCountPerInstance, 1, draw.StartIndexLocation, draw.BaseVertexLocation, 0 );
                 drawnIndices += draw.IndexCountPerInstance;
-                if ( addReader && !addCounted ) {
-                    NoteParticleAddReader( it.first, nullptr );
-                    addCounted = true;
-                }
             }
         }
     }

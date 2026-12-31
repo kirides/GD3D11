@@ -1358,9 +1358,14 @@ void GothicAPI::SetEnableGothicInput( bool value ) {
 
 #ifndef BUILD_SPACER
 #ifndef BUILD_SPACER_NET
-    // zMouse, false
-    input->SetDeviceEnabled( 2, value ? 1 : 0 );
-    input->SetDeviceEnabled( 1, value ? 1 : 0 );
+    // Back to what Gothic had (the player may have the mouse off in Gothic's options).
+    static int s_KeyboardWasEnabled = 1, s_MouseWasEnabled = 1;
+    if ( !value ) {
+        s_KeyboardWasEnabled = input->GetDeviceEnabled( 1 );
+        s_MouseWasEnabled = input->GetDeviceEnabled( 2 );
+    }
+    input->SetDeviceEnabled( 2, value ? s_MouseWasEnabled : 0 );
+    input->SetDeviceEnabled( 1, value ? s_KeyboardWasEnabled : 0 );
 
     // ClearKeyBuffer - when using GD3D11 settings some keys will remain as pressed unless we do this
     input->ClearKeyBuffer();
@@ -1374,11 +1379,10 @@ void GothicAPI::SetEnableGothicInput( bool value ) {
 
     IDirectInputDevice7A* dInputMouse = *reinterpret_cast<IDirectInputDevice7A**>(GothicMemoryLocations::GlobalObjects::DInput7DeviceMouse);
     IDirectInputDevice7A* dInputKeyboard = *reinterpret_cast<IDirectInputDevice7A**>(GothicMemoryLocations::GlobalObjects::DInput7DeviceKeyboard);
-    if ( dInputMouse ) {
-        if ( !value )
-            dInputMouse->Unacquire();
-        else
-            dInputMouse->Acquire();
+    // Release only: Gothic acquires its exclusive mouse itself on the next poll, unless a mouse wrapper
+    // (Union) keeps it unacquired so Win32 cursors keep moving.
+    if ( dInputMouse && !value ) {
+        dInputMouse->Unacquire();
     }
 
     if ( dInputKeyboard ) {
@@ -6100,8 +6104,11 @@ static void CVVH_AddNotDrawnVobToList(
         }
         if ( portalLeaf ) {
             const zTBBox3D& bb = it->LastRenderBBox;
-            if ( !ctx.portalCuller->IsBoxVisibleInLeafSectors( *portalLeaf, bb.Min, bb.Max ) )
+            if ( !ctx.portalCuller->IsBoxVisibleInLeafSectors( *portalLeaf, bb.Min, bb.Max ) ) {
+                // Only hidden in this leaf's rooms: a leaf in another room may still show the vob.
+                visitor->UndoVisit( it );
                 continue;
+            }
         }
         if ( vobFlags.VisualAlphaEnabled ) {
             ctx.queue->PushTransparencyVob( TransparencyVobInfo{ std::sqrtf( XMVectorGetX( vvdSq ) ), it->Vob->GetVobTransparency(), nullptr, it } );
@@ -7051,6 +7058,10 @@ XRESULT GothicAPI::SaveMenuSettings( const std::string& file ) {
     WritePrivateProfileStringA( "General", "CreateMissingMips", to_string_locale_independent( s.CreateMissingMips ? TRUE : FALSE ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "FpsLimit", to_string_locale_independent( s.FpsLimit ).c_str(), ini.c_str() );
     WritePrivateProfileStringA( "General", "PausedFpsLimit", to_string_locale_independent( s.PausedFpsLimit ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "FpsDisplay", to_string_locale_independent( static_cast<int>( s.FpsDisplay ) ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "FpsDisplayX", to_string_locale_independent( s.FpsDisplayX ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "FpsDisplayY", to_string_locale_independent( s.FpsDisplayY ).c_str(), ini.c_str() );
+    WritePrivateProfileStringA( "Display", "FpsDisplayLocked", to_string_locale_independent( s.FpsDisplayLocked ? TRUE : FALSE ).c_str(), ini.c_str() );
     
     // The player's chosen resolution, not one the game fell back to because the window is on a smaller monitor.
     auto res = Engine::GraphicsEngine->GetPreferredResolution();
@@ -7381,6 +7392,11 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
         // inside the allowed band (0/garbage included) - it can't switch the cap off.
         s.PausedFpsLimit = std::clamp( s.PausedFpsLimit,
             GothicRendererSettings::PausedFpsLimitMin, GothicRendererSettings::PausedFpsLimitMax );
+        s.FpsDisplay = static_cast<GothicRendererSettings::E_FpsDisplay>( std::clamp<int>( GetPrivateProfileIntA( "Display", "FpsDisplay", ds.FpsDisplay, ini.c_str() ),
+            GothicRendererSettings::FPS_DISPLAY_OFF, GothicRendererSettings::FPS_DISPLAY_GRAPH ) );
+        s.FpsDisplayX = std::clamp<int>( GetPrivateProfileIntA( "Display", "FpsDisplayX", ds.FpsDisplayX, ini.c_str() ), 0, GothicRendererSettings::FpsDisplayPosMax );
+        s.FpsDisplayY = std::clamp<int>( GetPrivateProfileIntA( "Display", "FpsDisplayY", ds.FpsDisplayY, ini.c_str() ), 0, GothicRendererSettings::FpsDisplayPosMax );
+        s.FpsDisplayLocked = GetPrivateProfileBoolA( "Display", "FpsDisplayLocked", ds.FpsDisplayLocked, ini );
 
         // override INI settings with GMP minimum values.
         if ( GMPModeActive ) {
@@ -7581,7 +7597,7 @@ XRESULT GothicAPI::LoadMenuSettings( const std::string& file ) {
             s.WaterWakes = false;
         }
 #endif
-        s.WorldTessDebug = std::clamp( static_cast<int>( GetPrivateProfileIntA( "Display", "WorldTessDebug", ds.WorldTessDebug, ini.c_str() ) ), 0, 2 );
+        s.WorldTessDebug = std::clamp( static_cast<int>( GetPrivateProfileIntA( "Display", "WorldTessDebug", ds.WorldTessDebug, ini.c_str() ) ), 0, 1 );
         if ( !s.SetOceanIdentifiers( GetPrivateProfileStringA( "Display", "OceanIdentifiers", ds.OceanIdentifiers, ini ) ) ) {
             Logging::Wrn( "[Display] OceanIdentifiers is longer than {} characters and was truncated", sizeof( s.OceanIdentifiers ) - 1 );
         }
@@ -8028,7 +8044,12 @@ void GothicAPI::AddThunderPolyStrip( zCPolyStrip* polyStrip ) {
 
 /** Returns wether the camera is underwater or not */
 bool GothicAPI::IsUnderWater() {
-    zCSkyController_Outdoor* skyController = GetSceneSkyController();
+    zCWorld* world = GetSceneWorld();
+    if ( !world ) return false;
+
+    // The camera sets the flag on the sky controller ZenGin picks by BSP mode
+    zCSkyController* skyController = world->GetBspTree()->GetBspTreeMode() == zBSP_MODE_INDOOR
+        ? world->GetSkyControllerIndoor() : world->GetSkyControllerOutdoor();
     return skyController && skyController->GetUnderwaterFX() != 0;
 }
 
@@ -8070,6 +8091,10 @@ int GothicAPI::GetIntParamFromConfig( const std::string& param ) {
 /** Sets the given int param into the internal ini-cache. That does not set the actual value for the game! */
 void GothicAPI::SetIntParamFromConfig( const std::string& param, int value ) {
     State->ConfigIntValues[param] = value;
+}
+
+std::unordered_map<zCVob*, std::unique_ptr<MeshVisualInfo>>& GothicAPI::GetParticleEffectProgMeshes() {
+    return State->ParticleEffectProgMeshes;
 }
 
 /** Returns the frame particle info collected from all DrawParticleFX-Calls */

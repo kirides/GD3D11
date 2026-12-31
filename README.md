@@ -40,6 +40,7 @@ The new renderer is able to utilize more of the current GPU generation's power. 
   * Rewritten bink player for better compatibility with bink videos
 * Display
   * FPS-Limiter, plus a separate limit while the game is paused
+  * FPS display with an optional frame time graph, placed anywhere on the screen
   * Low-Latency borderless fullscreen
     Frame latency on a 144Hz refresh rate with v-sync
     * Borderless Fullscreen: ~28ms

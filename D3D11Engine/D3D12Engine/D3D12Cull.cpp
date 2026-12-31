@@ -620,6 +620,14 @@ bool D3D12GraphicsEngine::CullGpuSceneCasters( const GpuSceneCasterView* views, 
         cb.OutdoorRadius = views[c].OutdoorRadius;
         cb.SmallRadius = views[c].SmallRadius;
         cb.MobRadius = views[c].MobRadius;
+        // VobCull.hlsl RECEIVER_EDGE0/1: the main view's Hi-Z and LOD fields carry the cascade's receiver edges.
+        const XMFLOAT3* edge = views[c].ReceiverEdge;
+        cb.HiZIndex = std::bit_cast<uint32_t>( edge[0].x );
+        cb.HiZSize = std::bit_cast<uint32_t>( edge[0].y );
+        cb.HiZMipCount = std::bit_cast<uint32_t>( edge[0].z );
+        cb.EnableOcclusion = std::bit_cast<uint32_t>( edge[1].x );
+        cb.LodDistance = edge[1].y;
+        cb.IndoorRadius = edge[1].z;
         cb.OutputOffset = ( first + c ) * slots;
         m_CmdList->SetComputeRoot32BitConstants( 0, kVobCullConstants, &cb, 0 );
         m_CmdList->SetComputeRootUnorderedAccessView( 4, scene.CasterCounts()->GetGPUVirtualAddress() + ( first + c ) * scene.CasterCountsStride() );

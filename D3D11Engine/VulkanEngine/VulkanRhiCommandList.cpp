@@ -724,13 +724,17 @@ namespace VulkanRhi {
         // vkCmdPushDescriptorSet: even immutable samplers must be pushed before use. The sampler
         // comes from the layout. Push each binding once per bind point and root signature change.
         if ( !b.SetPushed ) {
-            if ( rs->m_PushSamplerBindings.size() > kMaxWrites - n ) {
+            if ( rs->m_PushSamplerBindings.size() + 1 > kMaxWrites - n ) {
                 Logging::Err( "Vulkan: push descriptor capacity exceeded for '{}'.", rs->m_Name );
                 return false;
             }
             for ( uint32_t binding : rs->m_PushSamplerBindings ) {
                 write( binding, VK_DESCRIPTOR_TYPE_SAMPLER );
                 images[n++] = {};
+            }
+            if ( rs->m_MaterialSamplerBinding ) {
+                write( rs->m_MaterialSamplerBinding, VK_DESCRIPTOR_TYPE_SAMPLER );
+                images[n++] = { m_Device->MaterialSampler(), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
             }
         }
         // Keep the set-0 fallback for layouts with only push constants (VUID-vkCmdDraw-None-08600).

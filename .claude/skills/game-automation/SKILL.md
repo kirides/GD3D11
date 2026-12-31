@@ -19,7 +19,9 @@ focus, keys go straight into Gothic's DirectInput through `System\auto_keys.bin`
 itself (PrintWindow), sound is off (`-znosound`; `--sound` keeps the game's real sound system, e.g. to test step or
 effect sounds: set `[SOUND] soundVolume=0` in the copy's Gothic.ini to keep it silent), and Bink videos are skipped. Never launch Gothic without it on a machine someone
 is using, never send real input (SendInput), and kill your own process at once if it ever becomes the foreground
-window. `-GAUTOMATIONFG` (game may take the foreground; menus like inventory then open) is for attended runs only.
+window. The DLL stops every call that would bring one of the game's windows forward (log: "kept in the background: ..."), and
+the tool prints `FAILURE: the game took the foreground` and hands it back if one gets through, e.g. in a copy with an older
+`GothicAutomation.dll`: copy a current one into its `System\`. `-GAUTOMATIONFG` (game may take the foreground; menus like inventory then open) is for attended runs only.
 
 **Label your run.** Pass `--title "<your thread/task name>"`: the game window shows `[<title> | <current step>] Gothic II`,
 so whoever looks at the taskbar knows which job owns the running game (default: worktree folder + branch). A launcher

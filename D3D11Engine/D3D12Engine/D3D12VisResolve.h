@@ -25,8 +25,8 @@ public:
     /** `samples` > 1: the resolver of the MSAA phase, over the multisampled visibility buffer (D3D12Msaa.cpp). */
     explicit D3D12VisResolve( D3D12GraphicsEngine& engine, UINT samples = 1 ) : E( engine ), m_Samples( samples ) {}
 
-    /** Builds every pipeline up front (on the MSAA build thread); false when one failed. */
-    bool Prepare();
+    /** Builds every pipeline up front, to go with `worldRs` (on the MSAA and the reload build thread); false when one failed. */
+    bool Prepare( Rhi::RootSignature* worldRs );
 
     /** In DrawWorldMesh, ahead of its opaque run: true when it shaded the opaque world, which the caller then skips.
         Leaves the scene color and depth bound and the caller's root state unset. */
@@ -57,9 +57,9 @@ private:
 
     bool Enabled() const;
     bool EnsureShared();
-    bool EnsureWorldPipeline();
-    bool EnsureVobPipeline();
-    bool EnsureSkelPipeline();
+    bool EnsureWorldPipeline( Rhi::RootSignature* worldRs );
+    bool EnsureVobPipeline( Rhi::RootSignature* worldRs );
+    bool EnsureSkelPipeline( Rhi::RootSignature* worldRs );
     bool EnsureTiles();
     /** The pass's pixel shader, and its VIS_MATERIAL_LOOP=1 twin (null when that one fails to compile). */
     bool CompileResolvePs( const char* file, const char* entry, Microsoft::WRL::ComPtr<ID3DBlob>& ps,

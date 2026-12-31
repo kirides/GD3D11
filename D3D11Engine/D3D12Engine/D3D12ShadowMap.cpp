@@ -74,10 +74,13 @@ namespace {
     std::vector<ShadowWorldCaster> g_WorldCasters;
 
     // SUN_BLOCKER shells (MaterialInfo::MT_SunBlocker), drawn per cascade with m_CasterWorldTwoSidedPSO. Like every
-    // non-MT_None material they are in neither the CPU casters above nor the GPU world's caster set. Resolved in
-    // Phase A, culled per cascade in CullCascade.
-    std::vector<ShadowWorldCaster> g_SunBlockerCasters;
-    std::vector<const ShadowWorldCaster*> g_SunBlockerDraws[kShadowCascades];
+    // non-MT_None material they are in neither the CPU casters above nor the GPU world's caster set.
+    struct SunBlockerShell {
+        const WorldMeshInfo* mesh;   // freed only by a world reset, which invalidates the list
+        D3D12ShadowMap::SunBlockerDraw draw;
+    };
+    std::vector<SunBlockerShell> g_SunBlockers;   // the loaded world's, see RefreshSunBlockers
+    std::vector<D3D12ShadowMap::SunBlockerDraw> g_SunBlockerDraws[kShadowCascades];
 
     // Per-cascade grass caster boxes surviving that cascade's frustum. Culled in CullCascade so RecordCascade
     // does nothing but issue draws.
@@ -96,6 +99,9 @@ namespace {
     struct ShadowGrassCBData { float Time; float WindStrength; float HeroAffectStrength; float _pad0; XMFLOAT3 PlayerPosWS; float _pad1; };
     static_assert( sizeof( ShadowGrassCBData ) == 8 * sizeof( float ), "Grass.RootSig param 3 pushes 8 root constants" );
     ShadowGrassCBData g_GrassCB = {};
+
+    // How far beyond the view a pixel samples a cascade: 4 texels of filter (PBRLighting.hlsl kPcfMaxTexels), one of normal bias
+    constexpr float kReceiverMarginTexels = 8.0f;
 
     // A cascade's static-VOB caster radii from the camera; shared by the leaf walk and the GPU scene's cull.
     struct CasterRadii { float Outdoor; float Small; };
@@ -258,7 +264,7 @@ bool D3D12ShadowMap::CreateCasterPipelines() {
 	pso.BlendState.RenderTarget[0].RenderTargetWriteMask = 0;
 	pso.DepthStencilState.DepthEnable = TRUE;
 	pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-	pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;   // normal-Z
+	pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;   // normal-Z; not LESS_EQUAL: pancaked casters sit at the receiver mask's depth 0
 	pso.DepthStencilState.StencilEnable = FALSE;
 	if ( FAILED( m_E->m_Rhi->CreateGraphicsPipelineState( &pso, m_CasterWorldPSO.ReleaseAndGetAddressOf() ) ) ) {
 		Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (shadow caster)." );
@@ -274,7 +280,7 @@ bool D3D12ShadowMap::CreateCasterPipelines() {
 			m_CasterWorldNoAlphaPSO.Reset();
 		}
 	}
-	// Two-sided twin for the SUN_BLOCKER shells (see g_SunBlockerCasters): untextured, so no pixel shader either.
+	// Two-sided twin for the SUN_BLOCKER shells (see g_SunBlockers): untextured, so no pixel shader either.
 	// Front-culling skipped every shell face that points at the sun, and a one-layer shell then cast nothing.
 	{
 		Rhi::GraphicsPipelineStateDesc twoSided = pso;
@@ -283,6 +289,21 @@ bool D3D12ShadowMap::CreateCasterPipelines() {
 		if ( FAILED( m_E->m_Rhi->CreateGraphicsPipelineState( &twoSided, m_CasterWorldTwoSidedPSO.ReleaseAndGetAddressOf() ) ) ) {
 			Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (shadow caster, two-sided) — SUN_BLOCKER meshes cast front-culled." );
 			m_CasterWorldTwoSidedPSO.Reset();
+		}
+	}
+
+	// The receiver mask (DrawReceiverMask), optional: without it the casters fill the whole slice.
+	m_ReceiverMaskPSO.Reset();
+	ComPtr<ID3DBlob> maskVs;
+	if ( m_E->m_ShaderBackend.CompileFromFile( "DepthPrepass.hlsl", "VSReceiverMask", Shadermodel_VS, maskVs.ReleaseAndGetAddressOf() ) ) {
+		Rhi::GraphicsPipelineStateDesc mask = pso;
+		mask.VS = { maskVs->GetBufferPointer(), maskVs->GetBufferSize() };
+		mask.PS = {};
+		mask.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+		mask.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+		if ( FAILED( m_E->m_Rhi->CreateGraphicsPipelineState( &mask, m_ReceiverMaskPSO.ReleaseAndGetAddressOf() ) ) ) {
+			Logging::Wrn( "D3D12: CreateGraphicsPipelineState failed (shadow receiver mask)." );
+			m_ReceiverMaskPSO.Reset();
 		}
 	}
 
@@ -414,7 +435,7 @@ bool D3D12ShadowMap::CreateGrassCaster() {
 	pso.BlendState.RenderTarget[0].RenderTargetWriteMask = 0;
 	pso.DepthStencilState.DepthEnable = TRUE;
 	pso.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-	pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;   // normal-Z, matches the other casters
+	pso.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;   // normal-Z, matches the other casters
 	pso.DepthStencilState.StencilEnable = FALSE;
 
 	Rhi::Device* device = m_E->m_Rhi.Get();
@@ -538,6 +559,80 @@ bool D3D12ShadowMap::UpdateFarCascadeFade() {
 }
 
 
+D3D12ShadowMap::ReceiverEdges D3D12ShadowMap::ComputeReceiverEdges( const XMMATRIX& viewProj, const ReceiverView& view, float marginNdc ) {
+	// Along the light the view pyramid is a cone from the eye spanned by its four corner rays. A ray with the other three
+	// on one side is an edge; there is none when the light runs inside the pyramid.
+	XMFLOAT2 apex, r[4];
+	XMStoreFloat2( &apex, XMVector3Transform( XMLoadFloat3( &view.Eye ), viewProj ) );
+	for ( int i = 0; i < 4; ++i ) {
+		const XMVECTOR d = XMVector3TransformNormal( XMLoadFloat3( &view.Rays[i] ), viewProj );
+		if ( XMVectorGetX( XMVector2LengthSq( d ) ) < 1e-20f ) return {};
+		XMStoreFloat2( &r[i], XMVector2Normalize( d ) );
+	}
+	ReceiverEdges out = {};
+	UINT n = 0;
+	for ( int i = 0; i < 4 && n < 2; ++i ) {
+		float lo = 0.0f, hi = 0.0f;
+		for ( int j = 0; j < 4; ++j ) {
+			const float side = r[i].x * r[j].y - r[i].y * r[j].x;
+			lo = std::min( lo, side );
+			hi = std::max( hi, side );
+		}
+		constexpr float kEps = 1e-4f;
+		if ( ( lo < -kEps ) == ( hi > kEps ) ) continue;   // inside the cone, or all four on one line
+		const float s = hi > kEps ? 1.0f : -1.0f;
+		const XMFLOAT3 edge = { -r[i].y * s, r[i].x * s, ( r[i].y * apex.x - r[i].x * apex.y ) * s + marginNdc };
+		// Two corner rays can project onto the same edge
+		if ( n == 1 && fabsf( edge.x - out.E[0].x ) + fabsf( edge.y - out.E[0].y ) < 1e-3f ) continue;
+		out.E[n++] = edge;
+	}
+	return out;
+}
+
+
+bool D3D12ShadowMap::FrozenCascadeCovers( UINT cascade, const ReceiverView& view, const XMFLOAT3& sliceCenter ) const {
+	// A drift within the blend band to the next cascade shows nothing; a cut or a jump does.
+	const XMFLOAT4& drawn = m_CascadeSphere[cascade];
+	const float dx = sliceCenter.x - drawn.x, dy = sliceCenter.y - drawn.y, dz = sliceCenter.z - drawn.z;
+	if ( dx * dx + dy * dy + dz * dz > 0.01f * drawn.w * drawn.w ) return false;
+	const XMMATRIX viewProj = XMMatrixTranspose( XMLoadFloat4x4( &m_CascadeViewProj[cascade] ) );
+	const float margin = kReceiverMarginTexels * 2.0f / static_cast<float>( m_MapSize );
+	for ( const XMFLOAT3& e : m_ReceiverEdges[cascade].E ) {
+		if ( e.x == 0.0f && e.y == 0.0f ) continue;
+		const XMVECTOR n = XMVectorSet( e.x, e.y, 0.0f, 0.0f );
+		if ( XMVectorGetX( XMVector2Dot( XMVector3Transform( XMLoadFloat3( &view.Eye ), viewProj ), n ) ) + e.z < margin ) return false;
+		for ( const XMFLOAT3& ray : view.Rays )
+			if ( XMVectorGetX( XMVector2Dot( XMVector3TransformNormal( XMLoadFloat3( &ray ), viewProj ), n ) ) < 0.0f ) return false;
+	}
+	return true;
+}
+
+
+void D3D12ShadowMap::DrawReceiverMask( UINT cascade, D3D12CmdList& cmdList ) {
+	const ReceiverEdges& edges = m_ReceiverEdges[cascade];
+	if ( !m_ReceiverMaskPSO ) return;
+	bool bound = false;
+	for ( const XMFLOAT3& e : edges.E ) {
+		if ( e.x == 0.0f && e.y == 0.0f ) continue;
+		if ( !bound ) {
+			bound = true;
+			cmdList->SetPipelineState( m_ReceiverMaskPSO.Get() );
+			cmdList->SetGraphicsRootSignature( m_E->m_Pipelines.World.RootSig.Get() );
+			cmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP );
+		}
+		// The quad ( -1..1, 0..1 ) from the edge's foot point outwards, larger than the slice.
+		constexpr float kReach = 4.0f;
+		const XMFLOAT4X4 quad = { -e.y * kReach, e.x * kReach, 0, 0,   -e.x * kReach, -e.y * kReach, 0, 0,   0, 0, 1, 0,
+			-e.x * e.z, -e.y * e.z, 0, 1 };
+		XMFLOAT4X4 transposed;
+		XMStoreFloat4x4( &transposed, XMMatrixTranspose( XMLoadFloat4x4( &quad ) ) );
+		cmdList->SetGraphicsRoot32BitConstants( 0, 16, &transposed, 0 );
+		cmdList->DrawInstanced( 4, 1, 0, 0 );
+	}
+	if ( bound ) cmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+}
+
+
 void D3D12ShadowMap::ComputeCascadeMatrices() {
 	// P2.9c-3a: stable, frustum-fit + texel-snapped cascades — mirrors D3D11 CalculateCascadeMatrices
 	// (D3D11ShadowMap.cpp). Per cascade: fit a bounding SPHERE to the camera's frustum SLICE [splitNear,splitFar]
@@ -630,17 +725,17 @@ void D3D12ShadowMap::ComputeCascadeMatrices() {
 	const float lightDotUp = std::max( fabsf( XMVectorGetX( XMVector3Dot( lightDir, worldUp ) ) ), 0.05f );
 	const float dynamicPullback = std::clamp( 4000.0f / lightDotUp, 2000.0f, 15000.0f );
 
-	// Lazy update decision for this frame (see kLazyLastCascadeInterval). Resolved HERE, ahead of the per-cascade
-	// loop, because a frozen cascade must keep its matrices as well as its depth — recomputing the view-proj of a
-	// slice we are not going to re-render would make the lit pass sample last frame's depth with this frame's
-	// transform. Mirrors D3D11ShadowMap's frameCount-modulo gate.
+	// Which cascades may stay frozen this frame (see kLazyLastCascadeInterval); the loop below decides. A frozen one
+	// keeps its matrices as well as its depth.
 	++m_LazyFrameCounter;
 	const bool lazyUpdate = shadowDirSettings.DebugSettings.ShadowCascades.LazyCascadeUpdate && m_CascadeMatricesValid;
-	for ( UINT c = 0; c < kShadowCascades; ++c ) m_ShouldUpdateCascade[c] = true;
-	// A cascade skipped last frame holds stale depth, so it may not be frozen
-	if ( lazyUpdate && lastCascade >= kSkeletalShadowCascades && !m_CascadeHasAnimatedCaster[lastCascade]
-		&& !m_CascadeSkipped[lastCascade] )
-		m_ShouldUpdateCascade[lastCascade] = (m_LazyFrameCounter % kLazyLastCascadeInterval) == 0;
+	bool mayFreeze[kShadowCascades] = {};
+	for ( UINT c = 0; c < kShadowCascades; ++c ) {
+		m_ShouldUpdateCascade[c] = true;
+		// A cascade skipped last frame holds stale depth, so it may not be frozen
+		mayFreeze[c] = lazyUpdate && c >= kSkeletalShadowCascades && c == lastCascade && !m_CascadeHasAnimatedCaster[c]
+			&& !m_CascadeSkipped[c] && ( m_LazyFrameCounter % kLazyLastCascadeInterval ) != 0;
+	}
 	m_CascadeMatricesValid = true;
 
 	// Skip the cascades whose whole slice lies within the ray-traced sun's own range. A pixel at view depth d is
@@ -656,11 +751,19 @@ void D3D12ShadowMap::ComputeCascadeMatrices() {
 		m_ShouldUpdateCascade[lastCascade] = false;
 	}
 
+	// The camera's view for the receiver edges, 1% wider for the temporal jitter, and one that allows for turning.
+	auto receiverView = [&]( float widen ) {
+		ReceiverView v;
+		XMStoreFloat3( &v.Eye, invView.r[3] );
+		const float x = 1.01f / projXScale + widen, y = 1.01f / projYScale + widen;
+		for ( int i = 0; i < 4; ++i )
+			XMStoreFloat3( &v.Rays[i], XMVector3TransformNormal( XMVectorSet( ( i & 1 ) ? x : -x, ( i & 2 ) ? y : -y, 1.0f, 0.0f ), invView ) );
+		return v;
+	};
+	const ReceiverView view = receiverView( 0.0f ), wideView = receiverView( 0.1f );
+
 	for ( UINT c = numCascades; c < kShadowCascades; ++c ) m_CascadeTexelWorld[c] = 0.0f;   // tells the lit passes which is the last
 	for ( UINT c = 0; c < numCascades; ++c ) {
-		// Frozen: keep m_CascadeViewProj/m_CascadeFrustum/m_CascadeTexelWorld. Skipped ones still get fresh matrices.
-		if ( !m_ShouldUpdateCascade[c] && !m_CascadeSkipped[c] ) continue;
-
 		// 8 world-space corners of the camera frustum slice [splits[c], splits[c+1]].
 		XMFLOAT3 corners[8];
 		int ci = 0;
@@ -686,6 +789,14 @@ void D3D12ShadowMap::ComputeCascadeMatrices() {
 		float farRSq = XMVectorGetX( XMVector3LengthSq( XMVectorSubtract( XMLoadFloat3( &corners[4] ), farC ) ) );
 		float optimalX = std::clamp( (L * L + farRSq - nearRSq) / std::max( 2.0f * L, 1e-4f ), 0.0f, L );
 		XMVECTOR frustumCenter = XMVectorAdd( nearC, XMVectorScale( viewDir, optimalX ) );
+
+		// Frozen: keep the matrices, frustum and texel size. Skipped ones still get fresh ones.
+		XMFLOAT3 sliceCenter;
+		XMStoreFloat3( &sliceCenter, frustumCenter );
+		if ( mayFreeze[c] && !m_CascadeSkipped[c] && FrozenCascadeCovers( c, view, sliceCenter ) ) {
+			m_ShouldUpdateCascade[c] = false;
+			continue;
+		}
 
 		float radius = 0.0f;
 		for ( int i = 0; i < 8; ++i )
@@ -771,6 +882,12 @@ void D3D12ShadowMap::ComputeCascadeMatrices() {
 		const XMMATRIX cullProj = XMMatrixOrthographicOffCenterLH( -cullHalf, cullHalf, -cullHalf, cullHalf,
 			cullNear - ext.ExtendSide, orthoFar + ext.ExtendFront );
 		XMStoreFloat4x4( &m_CascadeCullViewProj[c], XMMatrixTranspose( XMMatrixMultiply( lightView, cullProj ) ) );
+
+		// Only the camera's own pixels sample the cascades. One that may stay frozen is drawn for a wider view.
+		const bool lazy = shadowDirSettings.DebugSettings.ShadowCascades.LazyCascadeUpdate && c == lastCascade && c >= kSkeletalShadowCascades;
+		m_ReceiverEdges[c] = ComputeReceiverEdges( XMMatrixMultiply( lightView, proj ), lazy ? wideView : view,
+			( lazy ? 4.0f : 1.0f ) * kReceiverMarginTexels * 2.0f / static_cast<float>( m_MapSize ) );
+		XMStoreFloat4( &m_CascadeSphere[c], XMVectorSetW( frustumCenter, radius ) );
 	}
 }
 
@@ -860,6 +977,31 @@ void D3D12ShadowMap::UploadSamplingConstants( bool sunUp ) {
 	cb.SunSpecularEnabled = ( set.SpecularHighlightsFlags & GothicRendererSettings::SH_SUN ) ? 1.0f : 0.0f;
 	memcpy( mapped, &cb, sizeof( cb ) );
 	m_SunLight = { cb.SunColor, cb.SunIntensity, cb.AmbientStrength };
+}
+
+
+void D3D12ShadowMap::RefreshSunBlockers() {
+	if ( !m_SunBlockersDirty ) return;
+	m_SunBlockersDirty = false;
+	g_SunBlockers.clear();
+	// Every section: a shell outside the visible ones can still sit between the sun and the view.
+	for ( auto& [x, row] : Engine::GAPI->GetWorldSections() ) {
+		for ( auto& [y, section] : row ) {
+			for ( auto const& [meshKey, mesh] : section.WorldMeshes ) {
+				if ( !mesh || mesh->Indices.empty() || !meshKey.Info ) continue;
+				if ( meshKey.Info->MaterialType != MaterialInfo::MT_SunBlocker ) continue;
+				g_SunBlockers.push_back( { mesh, { static_cast<UINT>( mesh->Indices.size() ), mesh->BaseIndexLocation } } );
+			}
+		}
+	}
+}
+
+
+void D3D12ShadowMap::CullSunBlockers( const Frustum& frustum, std::vector<SunBlockerDraw>& out ) {
+	out.clear();
+	for ( const SunBlockerShell& shell : g_SunBlockers ) {
+		if ( Engine::GAPI->IsWorldMeshVisibleInFrustum( shell.mesh, frustum ) ) out.push_back( shell.draw );
+	}
 }
 
 
@@ -961,28 +1103,16 @@ if ( !m_E->m_FrameOpen || !m_Map || !m_CasterWorldPSO || !m_DsvHeap || !m_E->m_P
 			views[c].Compact = compact;
 			views[c].CompactViewProj = m_CascadeViewProj[c];
 			views[c].CompactMapSize = m_MapSize;
+			for ( UINT k = 0; k < 2; ++k ) views[c].ReceiverEdge[k] = m_ReceiverEdges[c].E[k];
 		}
 		const D3D12GpuTimerScope cullTimer( m_E->m_GpuTimers.get(), m_E->m_CmdList, "csm cull" );
 		m_WorldGpu = m_E->m_GpuWorld->Cull( m_E->m_CmdList, views, 1, kShadowCascades );
 	}
 
 	g_WorldCasters.clear();
-	g_SunBlockerCasters.clear();
-	const bool twoSidedBlockers = m_CasterWorldTwoSidedPSO != nullptr;
-	if ( haveWorld && castersNeeded && twoSidedBlockers ) {
-		// SUN_BLOCKER shells, for the GPU and the CPU world path alike. Walks every section: a shell outside the
-		// union frustum's sections can still sit between the sun and the view.
-		for ( auto& [x, row] : Engine::GAPI->GetWorldSections() ) {
-			for ( auto& [y, section] : row ) {
-				for ( auto const& [meshKey, mesh] : section.WorldMeshes ) {
-					if ( !mesh || mesh->Indices.empty() || !meshKey.Info ) continue;
-					if ( meshKey.Info->MaterialType != MaterialInfo::MT_SunBlocker ) continue;
-					g_SunBlockerCasters.push_back( { mesh, m_E->m_BlackTexture->GetSrvSlot(),
-						static_cast<UINT>( mesh->Indices.size() ), mesh->BaseIndexLocation, false } );
-				}
-			}
-		}
-	}
+	// SUN_BLOCKER shells, for the GPU and the CPU world path alike. Before the jobs, which read the list.
+	m_CastSunBlockers = haveWorld && castersNeeded && m_CasterWorldTwoSidedPSO;
+	if ( m_CastSunBlockers ) RefreshSunBlockers();
 	if ( haveWorld && castersNeeded && !m_WorldGpu ) {
 		const Frustum& unionShadowFrustum = m_CascadeFrustum[m_NumCascades - 1];
 		static std::vector<WorldMeshSectionInfo*> shadowSections;
@@ -1068,6 +1198,12 @@ if ( !m_E->m_FrameOpen || !m_Map || !m_CasterWorldPSO || !m_DsvHeap || !m_E->m_P
 			views[c] = { m_CascadeCullViewProj[c], minTexels > 0.0f ? m_CascadeTexelWorld[c] * minTexels : 0.0f,
 				radii.Outdoor, radii.Small, mobRadius, static_cast<int>( c ) >= firstLod, m_ShouldUpdateCascade[c] };
 			m_SceneAnimatedCaster[c] = views[c].Active && m_E->m_GpuScene->AnyAnimatedCasterIn( m_CascadeFrustum[c] );
+			// The cull box is wider than the slice, so the edges' normals scale with it.
+			const float widen = 1.0f + 2.0f * rsA.DebugSettings.ShadowCascades.ExtendBack / std::max( 1.0f, m_CascadeTexelWorld[c] * m_MapSize );
+			for ( UINT k = 0; k < 2; ++k ) {
+				const XMFLOAT3& e = m_ReceiverEdges[c].E[k];
+				views[c].ReceiverEdge[k] = { e.x * widen, e.y * widen, e.z };
+			}
 		}
 		m_SceneCasters = m_E->CullGpuSceneCasters( views, 0, kShadowCascades );
 	}
@@ -1351,10 +1487,8 @@ void D3D12ShadowMap::CullCascade( UINT cascade ) {
 	const UINT c = cascade;
 	const Frustum& frustum = m_CascadeFrustum[c];
 
-	g_SunBlockerDraws[c].clear();
-	for ( const ShadowWorldCaster& caster : g_SunBlockerCasters ) {
-		if ( Engine::GAPI->IsWorldMeshVisibleInFrustum( caster.mesh, frustum ) ) g_SunBlockerDraws[c].push_back( &caster );
-	}
+	if ( m_CastSunBlockers ) CullSunBlockers( frustum, g_SunBlockerDraws[c] );
+	else g_SunBlockerDraws[c].clear();
 
 	// --- World mesh: bbox-test the pre-resolved caster set into this cascade's ExecuteIndirect arg buffer ---
 	m_WorldDrawCount[c] = 0;
@@ -1528,6 +1662,7 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 	cmdList->RSSetViewports( 1, &vp );
 	cmdList->RSSetScissorRects( 1, &sc );
 	cmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+	DrawReceiverMask( c, cmdList );
 
 	MeshInfo* wm = Engine::GAPI->GetWrappedWorldMesh();
 	D3D12VertexBuffer* vb = wm ? D3D12VertexBuffer::From( wm->GetMeshVertexBuffer() ) : nullptr;
@@ -1599,11 +1734,11 @@ void D3D12ShadowMap::RecordCascade( UINT cascade, D3D12CmdList& cmdList, bool su
 		const D3D12_INDEX_BUFFER_VIEW  ibv = { ib->GetGpuVirtualAddress(), ib->GetSizeInBytes(), DXGI_FORMAT_R32_UINT };
 		cmdList->IASetVertexBuffers( 0, 1, &vbv );
 		cmdList->IASetIndexBuffer( &ibv );
-		for ( const ShadowWorldCaster* caster : g_SunBlockerDraws[c] ) {
+		for ( const SunBlockerDraw& draw : g_SunBlockerDraws[c] ) {
 			// b6 MaterialCB as the indirect world command writes it (root parameter 10, five values)
-			const uint32_t material[5] = { 0xFFFFFFFFu, m_E->GetDefaultOrmSrvSlot(), caster->diffuseIdx, 0u, 0u };
+			const uint32_t material[5] = { 0xFFFFFFFFu, m_E->GetDefaultOrmSrvSlot(), m_E->m_BlackTexture->GetSrvSlot(), 0u, 0u };
 			cmdList->SetGraphicsRoot32BitConstants( 10, 5, material, 0 );
-			cmdList->DrawIndexedInstanced( caster->indexCount, 1, caster->startIndex, 0, 0 );
+			cmdList->DrawIndexedInstanced( draw.IndexCount, 1, draw.StartIndex, 0, 0 );
 		}
 	}
 
