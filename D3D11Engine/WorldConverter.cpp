@@ -1754,17 +1754,14 @@ HRESULT WorldConverter::ConvertWorldMesh( zCPolygon** polys, unsigned int numPol
     std::vector<ExVertexStruct> wrappedVertices;
     std::vector<unsigned int> wrappedIndices;
     std::vector<unsigned int> offsets;
-    std::vector<ExVertexStruct> wrappedShadowVertices;
     std::vector<unsigned int> wrappedShadowIndices;
     std::vector<unsigned int> shadowOffsets;
 
-    // Calculate fat vertexbuffer. The shadow-index pass is D3D11's alone; it also built a second full copy of
-    // every vertex only to throw it away, the largest allocation of the whole world load.
+    // Calculate fat vertexbuffer. The shadow indices are D3D11's alone and share its vertices.
     const bool shadowIndexBuffer = !Engine::IsModernBackend();
     WorldConverter::WrapVertexBuffers( vertexBuffers, indexBuffers, wrappedVertices, wrappedIndices, offsets );
     if ( shadowIndexBuffer ) {
-        WorldConverter::WrapVertexBuffers( vertexBuffers, shadowIndexBuffers, wrappedShadowVertices, wrappedShadowIndices, shadowOffsets );
-        std::vector<ExVertexStruct>().swap( wrappedShadowVertices );
+        WorldConverter::WrapIndexBuffers( vertexBuffers, shadowIndexBuffers, wrappedShadowIndices, shadowOffsets );
     } else {
         shadowOffsets = offsets;
     }
@@ -2180,18 +2177,13 @@ void WorldConverter::ExtractSkeletalMeshFromVob( zCModel* model, std::span<zCMes
             bmi->Indices = mi->Indices; // copy them
             bmi->Vertices = std::move(bindPoseVertices);
 
-            // The modern renderer draws skinned meshes from its skeletal arena (D3D12MeshArena) and never
-            // draws the bind pose, so neither gets per-mesh GPU buffers there.
+            // The modern renderer draws skinned meshes from its skeletal arena (D3D12MeshArena). No renderer draws the
+            // bind pose; it only serves CPU ray tests, so it gets no GPU buffers.
             if ( !Engine::IsModernBackend() ) {
                 Engine::GraphicsEngine->CreateVertexBuffer( mi->MeshVertexBuffer );
                 Engine::GraphicsEngine->CreateVertexBuffer( mi->MeshIndexBuffer );
                 mi->MeshVertexBuffer->Init( &mi->Vertices[0], mi->Vertices.size() * sizeof( ExSkelVertexStruct ), D3D11VertexBuffer::B_VERTEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
                 mi->MeshIndexBuffer->Init( &mi->Indices[0], mi->Indices.size() * sizeof( VERTEX_INDEX ), D3D11VertexBuffer::B_INDEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
-
-                Engine::GraphicsEngine->CreateVertexBuffer( bmi->MeshVertexBuffer );
-                Engine::GraphicsEngine->CreateVertexBuffer( bmi->MeshIndexBuffer );
-                bmi->MeshVertexBuffer->Init( &bmi->Vertices[0], bmi->Vertices.size() * sizeof( ExVertexStruct ), D3D11VertexBuffer::B_VERTEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
-                bmi->MeshIndexBuffer->Init( &bmi->Indices[0], bmi->Indices.size() * sizeof( VERTEX_INDEX ), D3D11VertexBuffer::B_INDEXBUFFER, D3D11VertexBuffer::U_IMMUTABLE );
             }
 
             Engine::GAPI->GetRendererState().RendererInfo.SkeletalVerticesDataSize += mi->Vertices.size() * sizeof( ExVertexStruct );
@@ -3304,26 +3296,33 @@ void WorldConverter::WrapVertexBuffers( const std::list<std::vector<ExVertexStru
     std::vector<ExVertexStruct>& outVertices,
     std::vector<unsigned int>& outIndices,
     std::vector<unsigned int>& outOffsets ) {
-    // Pre-calculate totals to avoid reallocations
+    // Pre-calculate the total to avoid reallocations
     size_t totalVertices = 0;
-    size_t totalIndices = 0;
     for ( auto const& itv : vertexBuffers ) totalVertices += itv->size();
-    for ( auto const& iti : indexBuffers )  totalIndices  += iti->size();
-
-    std::vector<unsigned int> vxOffsets;
-    vxOffsets.reserve( vertexBuffers.size() + 1 );
-    vxOffsets.emplace_back( 0 );
-
     outVertices.reserve( outVertices.size() + totalVertices );
-    outIndices.reserve( outIndices.size() + totalIndices );
-    outOffsets.reserve( indexBuffers.size() + 1 );
 
     // Pack vertices
     for ( auto const& itv : vertexBuffers ) {
         outVertices.insert( outVertices.end(), itv->begin(), itv->end() );
-
-        vxOffsets.emplace_back( vxOffsets.back() + itv->size() );
     }
+
+    WrapIndexBuffers( vertexBuffers, indexBuffers, outIndices, outOffsets );
+}
+
+/** The index half of WrapVertexBuffers, for a second index set over the same vertices */
+void WorldConverter::WrapIndexBuffers( const std::list<std::vector<ExVertexStruct>*>& vertexBuffers,
+    const std::list<std::vector<VERTEX_INDEX>*>& indexBuffers,
+    std::vector<unsigned int>& outIndices,
+    std::vector<unsigned int>& outOffsets ) {
+    size_t totalIndices = 0;
+    for ( auto const& iti : indexBuffers ) totalIndices += iti->size();
+    outIndices.reserve( outIndices.size() + totalIndices );
+    outOffsets.reserve( indexBuffers.size() + 1 );
+
+    std::vector<unsigned int> vxOffsets;
+    vxOffsets.reserve( vertexBuffers.size() + 1 );
+    vxOffsets.emplace_back( 0 );
+    for ( auto const& itv : vertexBuffers ) vxOffsets.emplace_back( vxOffsets.back() + itv->size() );
 
     // Pack indices
     outOffsets.emplace_back( 0 );

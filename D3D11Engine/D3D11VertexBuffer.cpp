@@ -220,9 +220,6 @@ XRESULT D3D11VertexBuffer::UpdateBuffer( void* data, UINT size ) {
             if ( size ) {
                 size = std::min(size, bsize);
             }
-            if ( size < bsize ) {
-                ZeroMemory( mappedData, SizeInBytes );
-            }
             // Copy data
             if ( data ) {
                 memcpy( mappedData, data, size );

@@ -15,6 +15,7 @@
 #ifdef __clang__
 #pragma clang diagnostic pop
 #endif
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -28,6 +29,7 @@ namespace {
     std::unordered_map<std::string, MaterialLayers::Layer> g_Layers;   // file stem -> layer
     std::unordered_map<zCMaterial*, bool> g_HasCache;                  // per material: has a layer file (cleared by Reload)
     bool g_Loaded = false;
+    std::atomic<bool> g_NoLayers = false;   // lock-free "no" for the per-draw checks of a game without layer files
 
     // Layer textures by upper-case name. Each holds the reference zCTexture::Load returned for the whole session (also
     // across Reload): the table may name their slots until the next FillTable, and a handful of textures is cheap.
@@ -76,6 +78,7 @@ namespace {
     }
 
     int LoadLocked() {
+        g_NoLayers.store( false, std::memory_order_release );
         g_Layers.clear();
         g_HasCache.clear();
         g_Loaded = true;
@@ -97,6 +100,7 @@ namespace {
 
     const MaterialLayers::Layer* FindLocked( zCMaterial* mat ) {
         if ( !g_Loaded ) LoadLocked();   // first use before Reload ran: plain file reads, no engine calls
+        g_NoLayers.store( g_Layers.empty(), std::memory_order_release );
         if ( g_Layers.empty() ) return nullptr;
         const std::string stem = MaterialLayers::FileStem( mat->GetNameView() );
         if ( stem.empty() ) return nullptr;
@@ -138,7 +142,7 @@ int MaterialLayers::Reload() {
 }
 
 bool MaterialLayers::Has( zCMaterial* mat ) {
-    if ( !mat ) return false;
+    if ( !mat || g_NoLayers.load( std::memory_order_acquire ) ) return false;
     std::lock_guard lock( g_Mutex );
     if ( auto it = g_HasCache.find( mat ); it != g_HasCache.end() ) return it->second;
     const bool has = FindLocked( mat ) != nullptr;

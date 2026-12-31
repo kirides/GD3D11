@@ -4364,7 +4364,7 @@ void GothicAPI::DrawTriangle( float3 pos = { 0.0f,0.0f,0.0f } ) {
         i.Position.z += pos.z;
     }
 
-    vxb->UpdateBuffer( vx );
+    vxb->UpdateBuffer( vx, sizeof( vx ) );
 
     Engine::GraphicsEngine->DrawVertexBuffer( vxb.get(), 6 );
 }
