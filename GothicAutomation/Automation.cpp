@@ -66,13 +66,14 @@ namespace Automation {
             g_Active = true;
             Inf( "active in {}, command line '{}'", g_Engine->Name, GetCommandLineA() );
 
-            // Every window of Gothic's main thread is refused activation, its splash included: the game never takes the
-            // foreground or the keyboard focus. -GAUTOMATIONFG (attended runs only) leaves activation alone.
+            // The game never takes the foreground or the keyboard focus: Background.cpp stops the calls that would, this hook
+            // refuses whatever is left on the main thread. -GAUTOMATIONFG (attended runs only) leaves activation alone.
             if ( HasArg( "-GAUTOMATIONFG" ) ) Log( 1, "-GAUTOMATIONFG, the game window may take the foreground" );
             else if ( !( g_ActivationBlock = SetWindowsHookExA( WH_CBT, ActivationBlockProc, nullptr, GetCurrentThreadId() ) ) )
                 Err( "activation block failed ({})", GetLastError() );
 
             BeginHooks();
+            if ( !HasArg( "-GAUTOMATIONFG" ) ) Background::Install();
             Attach( g_OrigCreateFileMappingA, &HookedCreateFileMappingA );
             Steps::InstallLoadSave();
             if ( !CommitHooks() ) Err( "hooks failed" );

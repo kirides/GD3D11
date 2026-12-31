@@ -14,6 +14,9 @@ CGameManagerWrite_Savegame original_CGameManagerWrite_Savegame;
 typedef void( __thiscall* CGameManagerDone_t )(void*);
 CGameManagerDone_t original_CGameManagerDone = nullptr;
 
+typedef int( __thiscall* CGameManagerIntroduceChapter_t )(void*);
+CGameManagerIntroduceChapter_t original_CGameManagerIntroduceChapter = nullptr;
+
 typedef void( __cdecl* CGameManagerRunLoop_sysEvent_t )();
 CGameManagerRunLoop_sysEvent_t original_CGameManagerRunLoop_sysEvent = nullptr;
 DWORD g_CGameManagerRunLoop_ReturnAddr = 0;
@@ -71,6 +74,7 @@ public:
 
     static void Hook() {
         HookDone();
+        HookIntroduceChapter();
 
 #if BUILD_GOTHIC_2_6_fix
 
@@ -141,6 +145,21 @@ public:
     static void __fastcall hooked_Done( void* thisptr, void* /*edx*/ ) {
         Engine::OnGameManagerDone();
         original_CGameManagerDone( thisptr );
+    }
+
+    /** The chapter screen draws no world: Gothic expects the last frame's image to be in the backbuffer still. */
+    static void HookIntroduceChapter() {
+        if ( !GothicMemoryLocations::CGameManager::IntroduceChapter )
+            return;
+        original_CGameManagerIntroduceChapter = reinterpret_cast<CGameManagerIntroduceChapter_t>(GothicMemoryLocations::CGameManager::IntroduceChapter);
+        DetourAttachTyped( &original_CGameManagerIntroduceChapter, hooked_IntroduceChapter );
+    }
+
+    static int __fastcall hooked_IntroduceChapter( void* thisptr, void* /*edx*/ ) {
+        // Called every loop. Vid_Blit has already opened (and cleared) the frame the screen draws into.
+        if ( *reinterpret_cast<const bool*>(GothicMemoryLocations::CGameManager::ChapterPending) && Engine::GraphicsEngine )
+            Engine::GraphicsEngine->ShowPreviousWorldImage();
+        return original_CGameManagerIntroduceChapter( thisptr );
     }
 
     static void HookRunLoopFramePacing() {

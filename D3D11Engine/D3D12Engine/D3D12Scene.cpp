@@ -439,12 +439,14 @@ void D3D12GraphicsEngine::OnVobsReset() {
 void D3D12GraphicsEngine::OnWorldMeshesChanged() {
     // The GPU world holds &MeshKey into the section maps; it rebuilds from them next frame.
     m_GpuWorld->Reset();
+    m_ShadowMap.InvalidateSunBlockers();
 }
 
 
 void D3D12GraphicsEngine::OnWorldMeshReset() {
     // Not every load mode reaches OnLoadWorld, and the GPU world points into the sections being deleted.
     m_GpuWorld->Reset();
+    m_ShadowMap.InvalidateSunBlockers();
     m_WorldTessTableVersion = UINT32_MAX;   // re-evaluated next frame; an empty table releases the resource
     m_MaterialMapsTexVersion = UINT32_MAX;
 }
@@ -456,6 +458,7 @@ void D3D12GraphicsEngine::OnLoadWorld()
     m_PointShadows.ReleaseAllSlots();   // old-world bakes must not carry over to lights at reused addresses
     m_VisPick->Invalidate();
     m_GpuWorld->Reset();
+    m_ShadowMap.InvalidateSunBlockers();
     m_WorldTessTableVersion = UINT32_MAX;
     m_MaterialMapsTexVersion = UINT32_MAX;
     m_MenuBackdropValid = false;   // shows the old world
@@ -2031,10 +2034,9 @@ bool D3D12GraphicsEngine::CreateParticleInstanceBuffers() {
 
 
 
-XRESULT D3D12GraphicsEngine::DrawParticleEffects() {
-	if ( !m_FrameOpen || !m_Pipelines.Particle.RootSig || !m_DepthBuffer )
-		return XR_SUCCESS;
-
+/** Fills FrameParticles (instances bucketed by texture) + FrameParticleInfo (blend mode per texture) and notes which of
+    them read the transparency backdrop, so it runs before that is captured. Records no draws. */
+void D3D12GraphicsEngine::CollectParticleEffects() {
 	auto& particles = Engine::GAPI->GetFrameParticles();
 	auto& info = Engine::GAPI->GetFrameParticleInfo();
 
@@ -2046,18 +2048,28 @@ XRESULT D3D12GraphicsEngine::DrawParticleEffects() {
 	info.clear();
 	m_ParticleAddCount = 0;   // ADD mesh emitters (DrawFrameParticleMeshes) and ADD buckets below
 	m_ParticleAddNames.clear();
+	m_ParticleAddRect = {};
+	m_ParticleMeshesPending = false;
+	if ( !m_FrameOpen || !m_Pipelines.Particle.RootSig || !m_DepthBuffer ) return;
 
-	// Collect this frame's visible particle effects (backend-neutral). Fills FrameParticles (instances
-	// bucketed by texture) + FrameParticleInfo (blend mode per texture). It also calls back into
-	// DrawFrameParticleMeshes (D3D12Fx.cpp) for the mesh-shaped emitters, which draw right there —
-	// before this pass binds the Particle root signature below, so no state has to be restored.
 	Engine::GAPI->GetFrameEffectLights().clear();
 	Engine::GAPI->DrawParticlesSimple();
 	m_EffectLights = Engine::GAPI->GetFrameEffectLights();
-	// Backdrop readers for the next frame: ADD emitters with a particle that reaches FinishTransparentColor's gamma-space
+	// Backdrop readers: ADD emitters with a particle that reaches FinishTransparentColor's gamma-space
 	// add inside the view. GetVisibleParticleEffectsList passes an emitter on its vob box, which can lag behind or overshoot
 	// where its particles are (torches and fires drawn far off screen still counted); this tests the particles themselves.
 	CountParticleAddReaders( particles, info );
+}
+
+XRESULT D3D12GraphicsEngine::DrawParticleEffects() {
+	if ( !m_FrameOpen || !m_Pipelines.Particle.RootSig || !m_DepthBuffer )
+		return XR_SUCCESS;
+
+	if ( m_ParticleMeshesPending ) DrawParticleMeshes( Engine::GAPI->GetParticleEffectProgMeshes() );
+	m_ParticleMeshesPending = false;
+
+	auto& particles = Engine::GAPI->GetFrameParticles();
+	auto& info = Engine::GAPI->GetFrameParticleInfo();
 	if ( particles.empty() ) return XR_SUCCESS;
 
 	// ViewProj — identical derivation to DrawWorldMesh (particle positions are world-space).
@@ -2345,7 +2357,13 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 		// ZenGin draws blended decals at full texture brightness; 2 = that, blended as over stored colors
 		const bool plainBlend = !lighting && ( shadeLit || drawAlphaFunc == zMAT_ALPHA_FUNC_ADD ) && GetStaticLightFarField().UsesEngineLight();
 		const float shadeMode = plainBlend ? 2.0f : shadeLit ? 1.0f : 0.0f;
-		inst.Color = XMFLOAT4( shadeMode, 1.0f, 1.0f, ghostAlpha );
+		inst.Color = XMFLOAT4( shadeMode, 1.0f, 0.0f, ghostAlpha );
+		// Blended decals draw after the fog pass and fog themselves (Decal.hlsl fogBits), multiply ones draw before it
+		if ( !lighting ) {
+			const bool selfFog = m_TransparencyFrameIndex != UINT_MAX && !static_cast<zCDecal*>( vob->GetVisual() )->IsMultiply();
+			const uint32_t fogBits = ( selfFog ? m_TransparencyFrameIndex + 1 : 0u ) | ( TransparencyFogModeForAlphaFunc( drawAlphaFunc ) << 28 );
+			memcpy( &inst.Color.z, &fogBits, sizeof( fogBits ) );
+		}
 		gpu.push_back( inst );
 		meta.push_back( { aniTex, drawAlphaFunc } );
 	}
@@ -2465,6 +2483,10 @@ void D3D12GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals, bool
 			// The ani texture re-derived a mode this pass doesn't draw (NONE/TEST belong to the lit pass).
 			// D3D11 skips those too rather than falling back to alpha blending.
 			default: continue;
+			}
+			if ( meta[i].alphaFunc == zMAT_ALPHA_FUNC_MUL || meta[i].alphaFunc == zMAT_ALPHA_FUNC_MUL2 ) {
+				blend.SrcBlendAlpha = GothicBlendStateInfo::BF_ZERO;   // scene alpha still holds the GI bounce weight here
+				blend.DestBlendAlpha = GothicBlendStateInfo::BF_ONE;
 			}
 			pso = m_Pipelines.GetOrCreateDecalBlendPipeline( blend );
 			if ( !pso ) continue;
@@ -3083,6 +3105,13 @@ void D3D12GraphicsEngine::ShowWorldImage() {
 	graph.Execute( m_CmdList );
 }
 
+void D3D12GraphicsEngine::ShowPreviousWorldImage() {
+	// m_PresentPending: this frame drew its own world, which is on the display target already.
+	if ( !m_FrameOpen || m_PresentPending || !m_LastWorldImageKept || !m_SceneEnabled ) return;
+	FlushUI2D();
+	ShowWorldImage();
+}
+
 
 XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 
@@ -3194,7 +3223,13 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// reroute of ghost NPCs into TransparencyVobs is that function's job. Static MOBs (g_FrameMobs) keep the
 	// plain drop — D3D11 does not reroute them either.
 	const zCVob* skeletalFocusVob = ComputeSkeletalFocusVob();
-	PrepareFrameSkeletals( Engine::GAPI->GetAnimatedSkeletalMeshVobs(), nullptr, -1, nullptr, 0.0f, 1, true, skeletalFocusVob );
+	Frustum skeletalFrustum = Frustum::AlwaysContainingFrustum();
+	if ( auto cam = Engine::GAPI->GetWorldCamera(); cam && !( m_RayTracing && m_RayTracing->InUse() ) ) {
+		const auto& camView = cam->trafoView;
+		const auto& camProj = cam->trafoProjection;
+		skeletalFrustum.BuildPerspective( XMMatrixTranspose( XMLoadFloat4x4( &camView ) ), XMLoadFloat4x4( &camProj ) );
+	}
+	PrepareFrameSkeletals( Engine::GAPI->GetAnimatedSkeletalMeshVobs(), &skeletalFrustum, -1, nullptr, 0.0f, 1, true, skeletalFocusVob );
 	PrepareFrameSkeletals( g_FrameMobs, nullptr, -1, nullptr, 0.0f, 1, false, skeletalFocusVob, m_GpuSceneActive );
 	// Upload what those two just met for the first time (and what last frame's shadow passes met), so new
 	// NPCs draw this frame. Before the cascade jobs launch, which read the arenas lock-free.
@@ -3369,7 +3404,8 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		// submit. No-ops (and both passes fall back to the CPU-written arg ring) when m_GpuVobCullActive is false.
 		if ( m_GpuVobCullActive ) {
 			const D3D12GpuTimerScope cullTimer( m_GpuTimers.get(), m_CmdList, "hiz+vob cull" );
-			BuildHiZ();
+			// The two-phase world left a Hi-Z of its early depth, which can only hide less than a fresh one.
+			if ( !m_GpuWorldTwoPhase || !m_HiZInSrvState ) BuildHiZ();
 			CullVobsGPU();
 		}
 	    {
@@ -3481,6 +3517,16 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 		DX_ZONE( m_CmdList.Get(), "Draw decals (opaque)" );
 		TracyD3D12ZoneCGX( m_CmdList.Get(), "Draw decals (opaque)" );
 		DrawDecalList( frameDecals, true );
+
+		// Before water, fog and mist, so those cover a multiply decal exactly like the surface it lies on
+		if ( Engine::GAPI->GetRendererState().RendererSettings.DrawParticleEffects ) {
+			static std::vector<zCVob*> multiplyDecals;   // static to get around reallocations; emptied below
+			for ( zCVob* vob : frameDecals ) {
+				if ( static_cast<zCDecal*>( vob->GetVisual() )->IsMultiply() ) multiplyDecals.push_back( vob );
+			}
+			DrawDecalList( multiplyDecals, false );
+			multiplyDecals.clear();
+		}
 	}
 	// Footprints and actor probes (D3D12SnowTracks.h): after every opaque pass that reads the footprint map, so the
 	// whole next frame (prepass, tessellation, lit, resolves) sees the same map; after the rain map of this frame.
@@ -3516,20 +3562,22 @@ XRESULT D3D12GraphicsEngine::OnStartWorldRendering() {
 	// VOBs, ghosts, blended decals, quad marks and poly strips. CPU only; before the capture, which it decides.
 	// Must run every frame - it drains the per-kind lists.
 	CollectTransparencyQueue();
+	CollectParticleEffects();   // after the queue: poly strips it adds join the next frame's
 
 	// Without fog the opaque snapshot above is the backdrop, unless nothing needed it this frame. Only additive
 	// draws read it; frames without one skip the full-screen copy (GpuDebug::TransparencyBackdropSkip).
 	// Reflective blended surfaces (frozen lakes) march the backdrop and its depth, so both are copied when one draws
 	m_FrameTransparentReflections = TransparentReflectionsActive();
-	const bool backdropSkip = GpuDebug::TransparencyBackdropSkip(
-		Engine::GAPI->GetRendererState().RendererSettings.DebugSettings.FeatureSet.IntegratedGpuTuning );
+	const bool backdropSkip = GpuDebug::TransparencyBackdropSkip();
 	const BackdropReaders backdropReaders = CountBackdropReaders();
 	const bool backdrop = ( ( m_TransparencyFogActive || !m_OpaqueSceneCapturedThisFrame )
 		&& ( !backdropSkip || backdropReaders.Any() ) ) || m_FrameTransparentReflections;
 	LogBackdropDecision( backdropReaders, backdropSkip, backdrop );
-	const UINT backdropSlot = backdrop ? CaptureTransparencyBackdrop( m_FrameTransparentReflections ) : UINT_MAX;
+	// Particles only read behind their own quads
+	const D3D12_RECT* backdropArea = backdropSkip && backdropReaders.OnlyParticles() ? &m_ParticleAddRect : nullptr;
+	const UINT backdropSlot = backdrop ? CaptureTransparencyBackdrop( m_FrameTransparentReflections, backdropArea ) : UINT_MAX;
 	PickSsprPlane();
-	PrepareTransparencyFrame( backdropSlot );
+	PrepareTransparencyFrame( backdropSlot, backdrop );
 	RenderSspr( backdropSlot );
 	// Fog leaves the depth readable; Gothic's transparency state machine can write it again.
 	TransitionSceneDepth( m_CmdList, D3D12_RESOURCE_STATE_DEPTH_WRITE );
@@ -5552,9 +5600,7 @@ XRESULT D3D12GraphicsEngine::DrawWorldMesh( bool /*noTextures*/ ) {
     // Tessellated (patch) twins while m_WorldTessActive, matching the prepass of this frame.
     const D3D12PipelineState::WorldPipeline& wp = pipes.World;
     Rhi::PipelineState* clipPso = WorldTessPick( wp.PSO.Get(), wp.TessPSO.Get() );
-    // [Display] WorldTessDebug=2 (test only): the tessellated opaque run keeps GREATER_EQUAL instead of EQUAL
-    const bool tessNoEqual = m_WorldTessActive && Engine::GAPI->GetRendererState().RendererSettings.WorldTessDebug == 2;
-    Rhi::PipelineState* opaquePso = m_WorldPrepassDrawn && wp.OpaquePSO && !tessNoEqual
+    Rhi::PipelineState* opaquePso = m_WorldPrepassDrawn && wp.OpaquePSO
         ? WorldTessPick( wp.OpaquePSO.Get(), wp.TessOpaquePSO.Get() )
         : clipPso;
     m_WorldPrepassDrawn = false;
@@ -6197,8 +6243,8 @@ void D3D12GraphicsEngine::PrepareFrameSkeletals( std::vector<SkeletalVobInfo*>& 
         if ( XMVector3Greater( XMVector3LengthSq( cullOrigin - vi->Vob->GetPositionWorldXM() ), cullRadiusSq ) )
             continue;   // out of skeletal-draw range (player radius, or the light's sphere for point shadows)
 
-        // Cull against the caller's frustum — the player's view for the main pass (no filter needed; that list
-        // is already pre-culled by the caller) or the cascade frusta for shadows. In multi-cascade mode the
+        // Cull against the caller's frustum: the player's view for the main pass (none for the MOBs, which
+        // CollectVisibleVobs culled already) or the cascade frusta for shadows. In multi-cascade mode the
         // per-cascade results are remembered so the append at the bottom doesn't have to re-test.
         uint32_t cascadeMask = 0;   // bit c set => visible in cullFrustum[c]; only meaningful when numCascades > 1
         if ( cullFrustum ) {

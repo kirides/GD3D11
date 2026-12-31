@@ -346,19 +346,24 @@ float WaterPlumbDepth( float3 surfaceWS, float3 cameraWS, float maxDepth, float 
     const WaterLine down = WaterLineFrom( surfaceWS, float3( 0.0f, -1.0f, 0.0f ) );
     float lo = 0.0f;
     float hi = maxDepth * 2.0f;
-    float gap = 0.0f;
-    [loop]
+    float hiGap = 0.0f;
+    float state = 0.0f;   // of the last probe; the walk ends at the first one that is not open water
+    // Unrolled, no early out: as a [loop] with a return inside, the version -D3D12GBV patches page-faults on RDNA3
+    [unroll]
     for ( int i = 1; i <= steps; ++i )
     {
-        float t = stepLen * i;
-        float state = WaterProbeSolid( down, t, surfaceWS.y - t, cameraWS, surfaceWS.y, thickness, gap );
-        if ( state < 0.0f ) return -1.0f;
-        if ( state > 0.0f ) { hi = t; break; }
-        lo = t;
+        [branch] if ( state == 0.0f )
+        {
+            float t = stepLen * i;
+            float gap;
+            state = WaterProbeSolid( down, t, surfaceWS.y - t, cameraWS, surfaceWS.y, thickness, gap );
+            if ( state > 0.0f ) { hi = t; hiGap = gap; }
+            else if ( state == 0.0f ) lo = t;
+        }
     }
-    if ( hi > maxDepth ) return hi;
+    if ( state < 0.0f ) return -1.0f;
+    if ( state == 0.0f ) return hi;
 
-    float hiGap = gap;
     [unroll]
     for ( int j = 0; j < 4; ++j )
     {

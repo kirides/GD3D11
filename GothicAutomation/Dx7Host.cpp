@@ -6,7 +6,7 @@
 using namespace Automation;
 
 // Without a renderer client (the game's own DirectX 7 renderer, dgVoodoo, DXVK, ...) nobody else keeps the window in the
-// background, so this does. The user32 hooks only cover calls made through this process's functions.
+// background, so this does (Background.cpp keeps it from being activated).
 namespace Dx7Host {
     namespace {
         WNDPROC g_GameWndProc = nullptr;
@@ -42,29 +42,9 @@ namespace Dx7Host {
             Inf( "game window adopted, it stays behind every other window" );
         }
 
-        decltype( &ShowWindow ) g_OrigShowWindow = ShowWindow;
-        BOOL WINAPI HookedShowWindow( HWND hwnd, int cmd ) {
-            if ( hwnd == Global<HWND>( g_Engine->Window ) ) Adopt( hwnd );
-            if ( cmd == SW_HIDE ) return g_OrigShowWindow( hwnd, cmd );
-            if ( cmd == SW_SHOWMINIMIZED || cmd == SW_MINIMIZE || cmd == SW_SHOWMINNOACTIVE ) return TRUE;
-            return g_OrigShowWindow( hwnd, SW_SHOWNOACTIVATE );
-        }
+        bool g_Installed = false;
 
-        // Nothing here may reach the desktop: focus, cursor, input queues of other threads, display mode.
-        decltype( &SetForegroundWindow ) g_OrigSetForegroundWindow = SetForegroundWindow;
-        BOOL WINAPI HookedSetForegroundWindow( HWND ) { return TRUE; }
-        decltype( &SetActiveWindow ) g_OrigSetActiveWindow = SetActiveWindow;
-        HWND WINAPI HookedSetActiveWindow( HWND hwnd ) { return hwnd; }
-        decltype( &SetFocus ) g_OrigSetFocus = SetFocus;
-        HWND WINAPI HookedSetFocus( HWND hwnd ) { return hwnd; }
-        decltype( &BringWindowToTop ) g_OrigBringWindowToTop = BringWindowToTop;
-        BOOL WINAPI HookedBringWindowToTop( HWND ) { return TRUE; }
-        decltype( &AttachThreadInput ) g_OrigAttachThreadInput = AttachThreadInput;
-        BOOL WINAPI HookedAttachThreadInput( DWORD, DWORD, BOOL ) { return TRUE; }
-        decltype( &ClipCursor ) g_OrigClipCursor = ClipCursor;
-        BOOL WINAPI HookedClipCursor( const RECT* ) { return TRUE; }
-        decltype( &SetCursorPos ) g_OrigSetCursorPos = SetCursorPos;
-        BOOL WINAPI HookedSetCursorPos( int, int ) { return TRUE; }
+        // The display mode stays as it is. Focus, activation and the cursor: Background.cpp.
         decltype( &ChangeDisplaySettingsA ) g_OrigChangeDisplaySettingsA = ChangeDisplaySettingsA;
         LONG WINAPI HookedChangeDisplaySettingsA( DEVMODEA*, DWORD ) { return DISP_CHANGE_SUCCESSFUL; }
 
@@ -105,7 +85,12 @@ namespace Dx7Host {
         }
     }
 
+    void OnShowWindow( HWND hwnd ) {
+        if ( g_Installed && hwnd == Global<HWND>( g_Engine->Window ) ) Adopt( hwnd );
+    }
+
     void Install() {
+        g_Installed = true;
         g_Silent = HasArg( "-znosound" );
         auto engine = []( auto& original, unsigned address ) { original = reinterpret_cast<std::remove_reference_t<decltype( original )>>( static_cast<uintptr_t>( address ) ); };
         engine( g_OrigSysEvent, g_Engine->SysEvent );
@@ -118,14 +103,6 @@ namespace Dx7Host {
         Attach( g_OrigReadReal, &HookedReadReal );
         if ( !HasArg( "-GAUTOMATIONVIDEOS" ) ) Attach( g_OrigOpenVideo, &SkipVideo );
         if ( !HasArg( "-GAUTOMATIONFG" ) ) {
-            Attach( g_OrigShowWindow, &HookedShowWindow );
-            Attach( g_OrigSetForegroundWindow, &HookedSetForegroundWindow );
-            Attach( g_OrigSetActiveWindow, &HookedSetActiveWindow );
-            Attach( g_OrigSetFocus, &HookedSetFocus );
-            Attach( g_OrigBringWindowToTop, &HookedBringWindowToTop );
-            Attach( g_OrigAttachThreadInput, &HookedAttachThreadInput );
-            Attach( g_OrigClipCursor, &HookedClipCursor );
-            Attach( g_OrigSetCursorPos, &HookedSetCursorPos );
             Attach( g_OrigChangeDisplaySettingsA, &HookedChangeDisplaySettingsA );
         }
         if ( CommitHooks() ) Inf( "no renderer registered, running with the game's own" );

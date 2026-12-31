@@ -19,6 +19,7 @@
 #include "../ImGuiShim.h"
 #include "../oCGame.h"
 #include "../DXGIHelpers.h"
+#include "../DDSFormat.h"
 #include "../WindAnimation.h"
 #include "../GMeshSimple.h"
 #include "../Toolbox.h"
@@ -72,11 +73,22 @@ namespace {
     static constexpr UINT64 kCopyBatchFlushThresholdBytes = 32ull * 1024 * 1024;
     // Submitted but unfinished staging above this stalls the uploader (dxvk's 32-bit throttle): mapped staging costs VA.
     static constexpr UINT64 kCopyBytesInFlightLimit = 3 * kCopyBatchFlushThresholdBytes;
+    // Texture strips: this much per copy, submitted often enough that chunks return while a large texture still reads.
+    constexpr UINT kTextureStripBytes = 256u * 1024;
+    constexpr UINT kTextureStripRowAlign = 16;   // Vulkan transfer queues only copy whole granules (up to 16 rows)
+    constexpr UINT64 kTextureStripFlushBytes = 8ull * 1024 * 1024;
+    constexpr size_t kTextureStripKeepChunks = 2;   // staging chunks strips leave to buffer uploads
     constexpr UINT kSrvHeapCapacity = 65536;
     // The display chain reads its source from both pixel shaders (SMAA, sharpen) and compute (the underwater
     // blur), so the scratches take one combined read state rather than a per-pass one.
     constexpr D3D12_RESOURCE_STATES kDisplayChainReadState =
         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+    /** Rows of blocks per strip at this pitch. */
+    UINT TextureStripRows( UINT rowPitch ) {
+        const UINT rows = kTextureStripBytes / std::max( 1u, rowPitch );
+        return std::max( kTextureStripRowAlign, rows - rows % kTextureStripRowAlign );
+    }
 }
 
 D3D12GraphicsEngine::D3D12GraphicsEngine( Rhi::Backend api ) : m_Api( api ), m_VobArena( std::make_unique<D3D12VobArena>() ),
@@ -97,12 +109,8 @@ D3D12GraphicsEngine::D3D12GraphicsEngine( Rhi::Backend api ) : m_Api( api ), m_V
     m_BackbufferResolution = m_NewResolution = Engine::GAPI->GetRendererState().RendererSettings.LoadedResolution;
     m_Resolution = ComputeRenderResolution( m_BackbufferResolution );
     m_AppliedResolutionScalePercent = Engine::GAPI->GetRendererState().RendererSettings.ResolutionScalePercent;
-    // Static samplers are serialized into the root signature blob, so the bias has to be right before Init()
-    // builds any of them. A later change goes through RebakeMaterialSampler.
     m_AppliedMipLodBias = ComputeMipLodBias( m_Resolution, m_BackbufferResolution );
-    D3D12RootLayout::SetAnisoMipLodBias( m_AppliedMipLodBias );
-    D3D12RootLayout::SetMaterialAnisotropy( static_cast<UINT>( Engine::GAPI->GetRendererState().RendererSettings.AnisotropicFiltering ) );
-    m_AppliedAnisotropy = D3D12RootLayout::GetMaterialAnisotropy();
+    m_AppliedAnisotropy = static_cast<UINT>( std::clamp( Engine::GAPI->GetRendererState().RendererSettings.AnisotropicFiltering, 1, 16 ) );
     // Same LowLatency toggle D3D11 uses for its swapchain waitable object. kBackBufferCount is always
     // N+1 - 1 slot for the frame currently in flight plus N queued behind it - so normally N=2 queued
     // (3 slots) and LowLatency trims that to N=1 queued (2 slots, matching D3D11's non-low-latency
@@ -157,10 +165,15 @@ void D3D12GraphicsEngine::OnMeshVisualInfoDestroyed( MeshVisualInfo* visual ) {
     if ( m_VisPick ) m_VisPick->Invalidate();
 }
 
+bool D3D12GraphicsEngine::IsBuildingPipelines() const {
+    return m_MsaaBuildThread.joinable() || m_PipelineBuildThread.joinable() || ( m_SnowShell && m_SnowShell->IsBuildingPipelines() );
+}
+
 void D3D12GraphicsEngine::FinishPipelineBuilds() {
     D3D12ShaderBackend::CancelPrecompile();
     if ( m_PipelineBuildThread.joinable() ) m_PipelineBuildThread.join();
     if ( m_MsaaBuildThread.joinable() ) m_MsaaBuildThread.join();
+    if ( m_SnowShell ) m_SnowShell->CancelBuild();
 }
 
 D3D12GraphicsEngine::~D3D12GraphicsEngine() {
@@ -335,9 +348,10 @@ XRESULT D3D12GraphicsEngine::Init() {
     // The workers run ahead of / next to the serial pipeline creation below: a shader that is still being compiled
     // is waited for, one nobody started yet is compiled by the pass that needs it.
     D3D12ShaderBackend::SetMsaaReplay( static_cast<uint32_t>( Engine::GAPI->GetRendererState().RendererSettings.MSAASamples ) );
-    m_ShaderBackend.StartPrecompile( "startup", false,
-        D3D12ShaderBackend::SettingsKey( Engine::GAPI->GetRendererState().RendererSettings ) );
+    D3D12ShaderBackend::FreezeSettings( Engine::GAPI->GetRendererState().RendererSettings );
+    m_ShaderBackend.StartPrecompile( "startup", false, D3D12ShaderBackend::CompiledSettingsKey() );
     LogAddressSpace( "init: after descriptor heaps, texture pool and transient arena", false );
+    m_Rhi->SetMaterialSampler( D3D12RootLayout::MaterialSampler( m_AppliedMipLodBias, m_AppliedAnisotropy ) );   // before the root signatures
     if ( !m_Pipelines.Init( m_Rhi.Get(), &m_ShaderBackend ) ) {
         Logging::Err( "D3D12GraphicsEngine::Init: failed to init the pipeline-state module." );
         return XR_FAILED;
@@ -841,7 +855,21 @@ bool D3D12GraphicsEngine::UploadTextureSubresources( Rhi::Resource* dst, const D
         }
     }
 
-    // Bigger than a chunk, or the pool is at its cap: a dedicated staging resource, freed after the batch's fence.
+    // Bigger than a chunk: strip by strip, so no staging buffer as large as the texture.
+    if ( totalBytes > kStagingChunkSize && desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D ) {
+        for ( UINT i = 0; i < numSubresources; ++i ) {
+            const UINT strip = TextureStripRows( layouts[i].Footprint.RowPitch );
+            const auto* src = static_cast<const uint8_t*>( subresources[i].pData );
+            const size_t pitch = static_cast<size_t>( subresources[i].RowPitch );
+            for ( UINT row = 0; row < numRows[i]; row += strip ) {
+                if ( !UploadTextureStrip( dst, firstSubresource + i, layouts[i], rowSizes[i], row, std::min( strip, numRows[i] - row ),
+                    src + pitch * row, pitch ) ) return false;
+            }
+        }
+        return true;
+    }
+
+    // The pool is at its cap: a dedicated staging resource, freed after the batch's fence.
     D3D12_RESOURCE_DESC bufDesc = {};
     bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
     bufDesc.Width = totalBytes;
@@ -875,8 +903,85 @@ bool D3D12GraphicsEngine::UploadTextureSubresources( Rhi::Resource* dst, const D
 }
 
 
+bool D3D12GraphicsEngine::UploadTextureStrip( Rhi::Resource* dst, UINT subresource, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& whole,
+    UINT64 rowBytes, UINT firstRow, UINT rows, const uint8_t* src, size_t srcPitch ) {
+    const UINT pitch = whole.Footprint.RowPitch, blockRows = DDS::IsBC( whole.Footprint.Format ) ? 4u : 1u;
+    const UINT64 bytes = static_cast<UINT64>( pitch ) * rows;
+    uint8_t* cpu = nullptr;
+    bool flush = false;
+    {
+        std::unique_lock lock( m_CopyQueueMutex );
+        Rhi::Resource* staging = nullptr;
+        UINT64 offset = 0;
+        for ( ;; ) {
+            ReleaseCompletedCopyResources( m_CopyFence->GetCompletedValue() );
+            if ( !BeginCopyBatch() ) return false;
+            if ( AcquireStagingSpaceLocked( bytes, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, &staging, &offset, &cpu, kTextureStripKeepChunks ) ) break;
+            if ( !m_CopyBatchStagingChunks.empty() ) {
+                FlushTextureUploadsLocked();
+            } else if ( !m_PendingCopyReleases.empty() ) {
+                const UINT64 oldest = m_PendingCopyReleases.front().FenceValue;
+                lock.unlock();   // other uploads go on meanwhile
+                WaitForCopyFence( oldest );
+                lock.lock();
+            } else {
+                return false;   // no chunk in use anywhere: creating one failed
+            }
+        }
+        Rhi::TextureCopyLocation to = {};
+        to.pResource = dst;
+        to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        to.SubresourceIndex = subresource;
+        Rhi::TextureCopyLocation from = {};
+        from.pResource = staging;
+        from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        from.PlacedFootprint = whole;
+        from.PlacedFootprint.Offset = offset;
+        from.PlacedFootprint.Footprint.Height = std::min( rows * blockRows, whole.Footprint.Height - firstRow * blockRows );
+        m_CopyBatchList->CopyTextureRegion( &to, 0, firstRow * blockRows, 0, &from, nullptr );
+        if ( m_CopyBatchDestResources.empty() || m_CopyBatchDestResources.back().Get() != dst ) m_CopyBatchDestResources.emplace_back( dst );
+        m_CopyBatchBytes += bytes;
+        m_CopyBatchWriters.fetch_add( 1, std::memory_order_relaxed );
+        flush = m_CopyBatchBytes >= kTextureStripFlushBytes;
+    }
+    for ( UINT row = 0; row < rows; ++row )
+        memcpy( cpu + static_cast<size_t>( pitch ) * row, src + srcPitch * row, static_cast<size_t>( rowBytes ) );
+    m_CopyBatchWriters.fetch_sub( 1, std::memory_order_release );
+    if ( flush ) {
+        std::scoped_lock lock( m_CopyQueueMutex );
+        if ( m_CopyBatchBytes >= kTextureStripFlushBytes ) FlushTextureUploadsLocked();
+    }
+    return true;
+}
+
+
+bool D3D12GraphicsEngine::UploadTextureRows( Rhi::Resource* dst, UINT firstMip, UINT mipCount, const TextureRowSource& rows ) {
+    if ( !dst || !rows.Read || mipCount == 0 ) return false;
+    ZoneScopedN( "UploadTextureRows" );
+    const D3D12_RESOURCE_DESC desc = dst->GetDesc();
+    thread_local std::vector<uint8_t> t_Strip;
+    for ( UINT i = 0; i < mipCount; ++i ) {
+        const UINT mip = firstMip + ( rows.SmallestFirst ? mipCount - 1 - i : i );
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout = {};
+        UINT numRows = 0;
+        UINT64 rowBytes = 0, total = 0;
+        m_Rhi->GetCopyableFootprints( &desc, mip, 1, 0, &layout, &numRows, &rowBytes, &total );
+        const UINT strip = TextureStripRows( layout.Footprint.RowPitch );
+        for ( UINT row = 0; row < numRows; row += strip ) {
+            const UINT count = std::min( strip, numRows - row );
+            const size_t bytes = static_cast<size_t>( rowBytes ) * count;
+            if ( t_Strip.size() < bytes ) t_Strip.resize( bytes );
+            // Read before staging is reserved: a flush waits for whoever still fills its chunks.
+            if ( !rows.Read( mip, row, count, t_Strip.data() ) ) return false;
+            if ( !UploadTextureStrip( dst, mip, layout, rowBytes, row, count, t_Strip.data(), static_cast<size_t>( rowBytes ) ) ) return false;
+        }
+    }
+    return true;
+}
+
+
 bool D3D12GraphicsEngine::AcquireStagingSpaceLocked( UINT64 size, UINT64 alignment,
-	Rhi::Resource** outResource, UINT64* outOffset, uint8_t** outCpuPtr ) {
+	Rhi::Resource** outResource, UINT64* outOffset, uint8_t** outCpuPtr, size_t keepChunks ) {
 	// Caller holds m_CopyQueueMutex.
 	if ( size > kStagingChunkSize ) return false;   // too big to pool — dedicated resource instead
 	m_StagingLastUse = GetTickCount64();
@@ -897,6 +1002,8 @@ bool D3D12GraphicsEngine::AcquireStagingSpaceLocked( UINT64 size, UINT64 alignme
 	for ( auto it = m_CopyBatchStagingChunks.rbegin(); it != m_CopyBatchStagingChunks.rend(); ++it ) {
 		if ( tryFit( *it ) ) return true;
 	}
+
+	if ( keepChunks && m_FreeStagingChunks.size() + ( kMaxStagingChunks - m_LiveStagingChunks ) <= keepChunks ) return false;
 
 	// Take an idle chunk (its copies have completed — see ReleaseCompletedCopyResources).
 	if ( !m_FreeStagingChunks.empty() ) {
@@ -1751,6 +1858,7 @@ bool D3D12GraphicsEngine::CreateSceneColorTarget( INT2 size ) {
 	// are rebuilt). DEFAULT-heap GPU memory (64bpp, or 32 when CompressBackBuffer picked R11G11B10 at init),
 	// so it barely touches the 32-bit CPU address space.
 	m_WorldImageReady = false;
+	m_LastWorldImageKept = false;
 	if ( size.x <= 0 || size.y <= 0 ) return false;
 	Rhi::Device* device = m_Rhi.Get();
 	if ( !device || !m_RtvHeap ) return false;
@@ -2340,34 +2448,22 @@ INT2 D3D12GraphicsEngine::GetAoTargetResolution( INT2 renderSize ) {
 }
 
 
-/** Re-bakes the mip bias + max anisotropy into every root signature's static material sampler. A static sampler
-    lives in the root signature blob and a PSO binds its root signature at creation, so this is a full rebuild
-    through the shader hot-reload path (backup + rollback included) — seconds, not milliseconds, hence the
-    debounces. The caller must have idled the GPU. */
-bool D3D12GraphicsEngine::RebakeMaterialSampler( float newBias, UINT newAnisotropy ) {
-    D3D12RootLayout::SetAnisoMipLodBias( newBias );
-    D3D12RootLayout::SetMaterialAnisotropy( newAnisotropy );
-
-    D3D12PipelineState backup = m_Pipelines;   // cheap AddRef pass — see ApplyPendingShaderReload
-    std::vector<std::string> failedFatal, failedOptional;
-    if ( !m_Pipelines.ReloadAll( m_HdrOutputActive, m_SceneEnabled, failedFatal, failedOptional ) ) {
-        m_Pipelines = backup;
-        D3D12RootLayout::SetAnisoMipLodBias( m_AppliedMipLodBias );
-        D3D12RootLayout::SetMaterialAnisotropy( m_AppliedAnisotropy );
-        std::string names;
-        for ( const auto& n : failedFatal ) { if ( !names.empty() ) names += ", "; names += n; }
-        Logging::Wrn( "D3D12: could not re-bake the texture sampler ({} failed to rebuild) — keeping the previous pipelines.",
-            names );
-        return false;
+bool D3D12GraphicsEngine::ApplyMaterialSampler( float newBias, UINT newAnisotropy ) {
+    if ( !m_Rhi->SetMaterialSampler( D3D12RootLayout::MaterialSampler( newBias, newAnisotropy ) ) ) {
+        // Vulkan with descriptor heaps: the sampler is part of every pipeline, so rebuild them as a shader reload does (seconds).
+        D3D12PipelineState backup = m_Pipelines;   // cheap AddRef pass — see ApplyPendingShaderReload
+        std::vector<std::string> failedFatal, failedOptional;
+        if ( !m_Pipelines.ReloadAll( m_HdrOutputActive, m_SceneEnabled, failedFatal, failedOptional ) ) {
+            m_Pipelines = backup;
+            m_Rhi->SetMaterialSampler( D3D12RootLayout::MaterialSampler( m_AppliedMipLodBias, m_AppliedAnisotropy ) );
+            Logging::Wrn( "D3D12: could not rebuild the pipelines for the new texture sampler ({} failed) — keeping the previous ones.", failedFatal.size() );
+            return false;
+        }
+        if ( !failedOptional.empty() ) Logging::Wrn( "D3D12: texture-sampler rebuild finished with {} degraded passes.", failedOptional.size() );
+        RebuildRootSignatureDependents();
     }
-    if ( !failedOptional.empty() ) {
-        std::string names;
-        for ( const auto& n : failedOptional ) { if ( !names.empty() ) names += ", "; names += n; }
-        Logging::Wrn( "D3D12: texture-sampler rebuild finished with degraded passes ({}).", names );
-    }
-    RebuildRootSignatureDependents();
     m_AppliedMipLodBias = newBias;
-    m_AppliedAnisotropy = D3D12RootLayout::GetMaterialAnisotropy();
+    m_AppliedAnisotropy = newAnisotropy;
     return true;
 }
 
@@ -2756,6 +2852,8 @@ XRESULT D3D12GraphicsEngine::OpenFrame() {
     // Same spot, same reasoning, for a pending shader hot-reload request (ReloadShaders only records it —
     // see ApplyPendingShaderReload's comment for the GPU-flush + rollback-on-failure this does).
     ApplyPendingShaderReload();
+    // Ahead of the first snowfall: built when it starts, the pipelines would stall that frame (D3D12SnowShell.h)
+    if ( m_SceneEnabled && m_SnowShell ) m_SnowShell->UpdatePipelines();
 
     // Same spot, same reasoning, for the shadow-map quality setting (mirrors D3D11ShadowMap::PrepareRender's
     // per-frame settings check). Clamp+snap here too so the ImGui slider/ini can't leave an in-between size.
@@ -4203,12 +4301,10 @@ void D3D12GraphicsEngine::ApplyPendingResolutionScale() {
         return;
     }
 
-    // Skipped when the bias barely moved — a 1% slider step is ~0.014 of a mip, not worth a pipeline rebuild.
-    // Failure is non-fatal: the old pipelines stay, just sampling a little blurrier than ideal.
+    // Skipped when the bias barely moved: a 1% slider step is ~0.014 of a mip.
     const float newBias = ComputeMipLodBias( m_Resolution, m_BackbufferResolution );
     if ( std::abs( newBias - m_AppliedMipLodBias ) > 0.02f ) {
-        Engine::GAPI->PrintMessageTimed( INT2( 30, 30 ), "Applying render scale..." );
-        RebakeMaterialSampler( newBias, m_AppliedAnisotropy );
+        ApplyMaterialSampler( newBias, m_AppliedAnisotropy );
     }
 
     m_AppliedResolutionScalePercent = requested;
@@ -4218,7 +4314,7 @@ void D3D12GraphicsEngine::ApplyPendingResolutionScale() {
 
 
 /** Picks up a change to RendererSettings.AnisotropicFiltering from the top of OnBeginFrame. Debounced because
-    each step of a slider drag would otherwise rebuild every pipeline. */
+    each step of a slider drag waits for the GPU. */
 void D3D12GraphicsEngine::ApplyPendingTextureFiltering() {
     if ( !m_SwapChainReady ) return;
     const int requested = std::clamp( Engine::GAPI->GetRendererState().RendererSettings.AnisotropicFiltering, 1, 16 );
@@ -4236,9 +4332,8 @@ void D3D12GraphicsEngine::ApplyPendingTextureFiltering() {
     m_PendingAnisotropy = 0;
     m_AnisotropyStableFrames = 0;
 
-    Engine::GAPI->PrintMessageTimed( INT2( 30, 30 ), "Applying texture filtering..." );
-    WaitForGpuIdle();   // the old PSOs are still referenced by in-flight frames
-    if ( !RebakeMaterialSampler( m_AppliedMipLodBias, static_cast<UINT>( requested ) ) ) {
+    WaitForGpuIdle();   // in-flight frames still read the old sampler
+    if ( !ApplyMaterialSampler( m_AppliedMipLodBias, static_cast<UINT>( requested ) ) ) {
         m_AppliedAnisotropy = static_cast<UINT>( requested );   // don't retry the failed rebuild every frame
         return;
     }
@@ -4357,6 +4452,8 @@ void D3D12GraphicsEngine::ApplyPendingShaderReload() {
         return;
     }
     if ( m_PendingShaderReload == ShaderCategory::None || m_MsaaBuildSamples ) return;   // the MSAA build holds the sources
+    // The first rain asks for both: reading the shader sources would wait for that worker's hundreds of files on VDFS
+    if ( RainTexturesLoading() ) return;
 
     // Clear now: the pipeline set built below covers everything requested up to this point; a request that
     // arrives while it is being built starts the next reload once this one has swapped in.
@@ -4364,8 +4461,8 @@ void D3D12GraphicsEngine::ApplyPendingShaderReload() {
     Logging::Inf( "D3D12: reloading shaders..." );
 
     D3D12ShaderBackend::HoldSources( true );   // the pass threads read the same sources: keep them off VDFS
-    m_ShaderBackend.StartPrecompile( "reload", true,
-        D3D12ShaderBackend::SettingsKey( Engine::GAPI->GetRendererState().RendererSettings ) );   // false: nothing to replay
+    D3D12ShaderBackend::FreezeSettings( Engine::GAPI->GetRendererState().RendererSettings );
+    m_ShaderBackend.StartPrecompile( "reload", true, D3D12ShaderBackend::CompiledSettingsKey() );   // false: nothing to replay
 
     // Copy of the working set (every member is a ComPtr, a container of them or trivially copyable, so this is a
     // cheap AddRef pass). The worker rebuilds the copy; a failed rebuild is simply dropped, the live set was never
@@ -4377,10 +4474,14 @@ void D3D12GraphicsEngine::ApplyPendingShaderReload() {
     m_PipelineFailedOptional.clear();
     D3D12ShaderBackend::BeginPipelineBuild();
     m_ReloadStage = ReloadStage::Building;
+    // The visibility-buffer resolve is rebuilt with it: on its first use after the swap it would stall that frame
+    const bool resolve = m_SceneEnabled && m_Pipelines.VisBuffer && Engine::GAPI->GetRendererState().RendererSettings.VisBufferResolve;
+    m_PendingVisResolve = resolve ? std::make_unique<D3D12VisResolve>( *this ) : nullptr;
     const bool hdr = m_HdrOutputActive, scene = m_SceneEnabled;
     const unsigned threads = std::clamp( std::thread::hardware_concurrency() / 2u, 2u, 8u );   // leave the game its cores
     auto build = [this, hdr, scene, threads] {
         m_PipelineBuildOk = m_PendingPipelines->ReloadAll( hdr, scene, m_PipelineFailedFatal, m_PipelineFailedOptional, threads );
+        if ( m_PipelineBuildOk && m_PendingVisResolve ) m_PendingVisResolve->Prepare( m_PendingPipelines->World.RootSig.Get() );
         m_PipelineBuildDone.store( true, std::memory_order_release );
     };
     try {
@@ -4397,6 +4498,7 @@ void D3D12GraphicsEngine::FinishPipelineSwap() {
     D3D12ShaderBackend::StopPrecompile();   // what is left of the batch only warms shaders nobody asked for yet
     D3D12ShaderBackend::HoldSources( false );
     std::unique_ptr<D3D12PipelineState> next = std::move( m_PendingPipelines );
+    std::unique_ptr<D3D12VisResolve> nextResolve = std::move( m_PendingVisResolve );
 
     if ( !m_PipelineBuildOk || !next ) {
         std::string names;
@@ -4419,6 +4521,7 @@ void D3D12GraphicsEngine::FinishPipelineSwap() {
     // flush drains exactly the in-flight work.
     WaitForGpuIdle();
     m_Pipelines = *next;
+    if ( nextResolve ) m_VisResolve = std::move( nextResolve );
     RebuildRootSignatureDependents();
     D3D12ShaderBackend::LogAndResetCacheStats( "reload" );
     D3D12ShaderBackend::SaveManifest();

@@ -76,8 +76,10 @@ namespace {
         uint32_t MistDepthIndex;
         uint32_t CloudLayerIndex;
         uint32_t CloudDepthIndex;
+        uint32_t GodRayIndex;
+        uint32_t Pad[3];
     };
-    static_assert( sizeof( TransparencyFrameCB ) == 272, "TransparencyFrameCB must match the HLSL TransparencyFrameData" );
+    static_assert( sizeof( TransparencyFrameCB ) == 288, "TransparencyFrameCB must match the HLSL TransparencyFrameData" );
 
     // The depth buffer is still bound as the DSV from the geometry passes — dropped (color target only)
     // before transitioning it to a shader-resource state. Combined NON_PIXEL|PIXEL because the god-ray mask
@@ -224,6 +226,7 @@ bool D3D12GraphicsEngine::CreateTransparencyBackdrop( INT2 size ) {
     dd.MipLevels = 1;
     dd.Format = kSceneColorFormat;
     dd.SampleDesc.Count = 1;
+    if ( m_Api == Rhi::Backend::Vulkan ) dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;   // CopySceneCompute
     if ( FAILED( m_Rhi->CreateResource( heapDefault.HeapType, &dd, kBackdropReadState, nullptr, m_TransparencyBackdrop.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) ) {
         Logging::Wrn( "D3D12: failed to create the transparency backdrop ({}x{}) - additive transparency uses the unfogged scene as its reference.",
             size.x, size.y );
@@ -240,7 +243,18 @@ bool D3D12GraphicsEngine::CreateTransparencyBackdrop( INT2 size ) {
     srv.Format = kSceneColorFormat;
     m_Rhi->CreateShaderResourceView( m_TransparencyBackdrop.Get(), &srv,
         GetSrvCpuHandle( m_TransparencyBackdropSrvSlot ) );
+    CreateBackdropUav( m_TransparencyBackdrop.Get(), kSceneColorFormat, m_TransparencyBackdropUavSlot );
     return true;
+}
+
+void D3D12GraphicsEngine::CreateBackdropUav( Rhi::Resource* resource, DXGI_FORMAT format, UINT& slot ) {
+    if ( m_Api != Rhi::Backend::Vulkan ) return;
+    if ( slot == UINT_MAX ) slot = AllocateSrvSlot();
+    if ( slot == UINT_MAX ) return;   // CopyResource then
+    D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
+    uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    uav.Format = format;
+    m_Rhi->CreateUnorderedAccessView( resource, nullptr, &uav, GetSrvCpuHandle( slot ) );
 }
 
 bool D3D12GraphicsEngine::CreateTransparencyBackdropDepth( INT2 size ) {
@@ -254,6 +268,7 @@ bool D3D12GraphicsEngine::CreateTransparencyBackdropDepth( INT2 size ) {
     dd.MipLevels = 1;
     dd.Format = DXGI_FORMAT_R32_FLOAT;   // CopyResource target of the typeless depth, like the water depth copy
     dd.SampleDesc.Count = 1;
+    if ( m_Api == Rhi::Backend::Vulkan ) dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     if ( FAILED( m_Rhi->CreateResource( D3D12_HEAP_TYPE_DEFAULT, &dd, kBackdropReadState, nullptr,
         m_TransparencyBackdropDepth.ReleaseAndGetAddressOf(), Rhi::RESOURCE_FLAG_TRACK_LAYOUT ) ) ) {
         Logging::Wrn( "D3D12: failed to create the transparency backdrop depth ({}x{}) - ice keeps its sky-cube sheen.", size.x, size.y );
@@ -268,13 +283,42 @@ bool D3D12GraphicsEngine::CreateTransparencyBackdropDepth( INT2 size ) {
     srv.Texture2D.MipLevels = 1;
     srv.Format = DXGI_FORMAT_R32_FLOAT;
     m_Rhi->CreateShaderResourceView( m_TransparencyBackdropDepth.Get(), &srv, GetSrvCpuHandle( m_TransparencyBackdropDepthSrvSlot ) );
+    CreateBackdropUav( m_TransparencyBackdropDepth.Get(), DXGI_FORMAT_R32_FLOAT, m_TransparencyBackdropDepthUavSlot );
+    return true;
+}
+
+/** Scene color and depth into two resting textures in one dispatch, Vulkan only: a depth to color CopyResource goes through a
+    buffer there, which took longer than the rest of the copy. False = use CopyResource. */
+bool D3D12GraphicsEngine::CopySceneCompute( Rhi::Resource* color, UINT colorUavSlot, Rhi::Resource* depth, UINT depthUavSlot, D3D12_RESOURCE_STATES readState ) {
+    if ( m_Api != Rhi::Backend::Vulkan || !m_Pipelines.SsrGate.CopyPSO || !m_DepthBuffer || !color || !depth || colorUavSlot == UINT_MAX
+        || depthUavSlot == UINT_MAX || m_SceneColorSrvSlot == UINT_MAX || m_DepthSrvSlot == UINT_MAX ) return false;
+    Rhi::ResourceTransition t[4];
+    UINT n = 0;
+    if ( SceneColorTransition( D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, t[n] ) ) ++n;
+    if ( SceneDepthTransition( D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, t[n] ) ) ++n;
+    t[n++] = { color, readState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+    t[n++] = { depth, readState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+    m_CmdList->TransitionBarriers( t, n );
+
+    const UINT w = static_cast<UINT>( m_Resolution.x ), h = static_cast<UINT>( m_Resolution.y );
+    const UINT c[8] = { 0u, 0u, m_SceneColorSrvSlot, m_DepthSrvSlot, colorUavSlot, depthUavSlot, w, h };
+    m_CmdList->SetPipelineState( m_Pipelines.SsrGate.CopyPSO.Get() );
+    m_CmdList->SetComputeRootSignature( m_Pipelines.SsrGate.RootSig.Get() );
+    m_CmdList->SetComputeRoot32BitConstants( 0, 8, c, 0 );
+    m_CmdList->Dispatch( ( w + 7 ) / 8, ( h + 7 ) / 8, 1 );
+
+    n = 0;
+    if ( SceneColorTransition( D3D12_RESOURCE_STATE_RENDER_TARGET, t[n] ) ) ++n;
+    t[n++] = { color, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, readState };
+    t[n++] = { depth, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, readState };
+    m_CmdList->TransitionBarriers( t, n );
     return true;
 }
 
 /** Copies the fogged scene (opaque + water + fog) for the transparent passes' gamma-space add, and with withDepth
     its depth for the reflective ones. Called right after the fog composite, which leaves the scene color a bound
     RENDER_TARGET and the depth readable. */
-UINT D3D12GraphicsEngine::CaptureTransparencyBackdrop( bool withDepth ) {
+UINT D3D12GraphicsEngine::CaptureTransparencyBackdrop( bool withDepth, const D3D12_RECT* area ) {
     m_TransparencyBackdropDepthValid = false;
     if ( !m_FrameOpen || !m_CmdList || !m_SceneColor ) return UINT_MAX;
     if ( !m_TransparencyBackdrop ) {
@@ -285,12 +329,31 @@ UINT D3D12GraphicsEngine::CaptureTransparencyBackdrop( bool withDepth ) {
 
     DX_ZONE( m_CmdList.Get(), "Transparency backdrop" );
     m_CmdList->OMSetRenderTargets( 0, nullptr, FALSE, nullptr );
+    if ( withDepth && m_DepthBuffer && !m_TransparencyBackdropDepth && !m_TransparencyBackdropDepthAttempted ) {
+        m_TransparencyBackdropDepthAttempted = true;
+        CreateTransparencyBackdropDepth( m_Resolution );
+    }
+    if ( withDepth && CopySceneCompute( m_TransparencyBackdrop.Get(), m_TransparencyBackdropUavSlot, m_TransparencyBackdropDepth.Get(),
+        m_TransparencyBackdropDepthUavSlot, kBackdropReadState ) ) {
+        m_TransparencyBackdropDepthValid = true;
+        return m_TransparencyBackdropSrvSlot;
+    }
     Rhi::ResourceTransition pre[2];
     UINT n = 0;
     if ( SceneColorTransition( D3D12_RESOURCE_STATE_COPY_SOURCE, pre[n] ) ) ++n;
     pre[n++] = { m_TransparencyBackdrop.Get(), kBackdropReadState, D3D12_RESOURCE_STATE_COPY_DEST };
     m_CmdList->TransitionBarriers( pre, n );
-    m_CmdList->CopyResource( m_TransparencyBackdrop.Get(), m_SceneColor.Get() );
+    if ( area && !withDepth ) {
+        Rhi::TextureCopyLocation dst = {}, src = {};
+        dst.pResource = m_TransparencyBackdrop.Get();
+        src.pResource = m_SceneColor.Get();
+        dst.Type = src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        const D3D12_BOX box = { static_cast<UINT>( area->left ), static_cast<UINT>( area->top ), 0,
+            static_cast<UINT>( area->right ), static_cast<UINT>( area->bottom ), 1 };
+        m_CmdList->CopyTextureRegion( &dst, box.left, box.top, 0, &src, &box );
+    } else {
+        m_CmdList->CopyResource( m_TransparencyBackdrop.Get(), m_SceneColor.Get() );
+    }
     Rhi::ResourceTransition post[2];
     n = 0;
     if ( SceneColorTransition( D3D12_RESOURCE_STATE_RENDER_TARGET, post[n] ) ) ++n;
@@ -298,10 +361,6 @@ UINT D3D12GraphicsEngine::CaptureTransparencyBackdrop( bool withDepth ) {
     m_CmdList->TransitionBarriers( post, n );
 
     if ( withDepth && m_DepthBuffer ) {
-        if ( !m_TransparencyBackdropDepth && !m_TransparencyBackdropDepthAttempted ) {
-            m_TransparencyBackdropDepthAttempted = true;
-            CreateTransparencyBackdropDepth( m_Resolution );
-        }
         if ( m_TransparencyBackdropDepth ) {
             Rhi::ResourceTransition dpre[2];
             n = 0;
@@ -318,14 +377,14 @@ UINT D3D12GraphicsEngine::CaptureTransparencyBackdrop( bool withDepth ) {
 
 /** Fills this frame's TransparencyFrameData and publishes its CBV for the transparent passes. Runs after
     RenderFogAndGodRays, which wrote the fog blocks it points at. */
-void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot ) {
+void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot, bool backdropWanted ) {
     m_TransparencyFrameIndex = UINT_MAX;
     if ( !m_TransparencyFrameCbvReady || !m_FogCBMapped[m_FrameIndex] ) return;
 
     static_assert( sizeof( TransparencyFrameCB ) <= kTransparencyFrameCbSize, "transparency frame block overflow" );
     TransparencyFrameCB data = {};
     // The gamma-space add measures against what is actually behind: the fogged copy when fog ran.
-    data.OpaqueSceneIndex = backdropSlot != UINT_MAX ? backdropSlot : GetOpaqueSceneSrvIndex();
+    data.OpaqueSceneIndex = backdropSlot != UINT_MAX ? backdropSlot : GetOpaqueSceneSrvIndex( backdropWanted );
     data.HeightfogIndex = m_FogHeightfogCbvSlot[m_FrameIndex];
     data.AtmosphereIndex = m_FogAtmosphereCbvSlot[m_FrameIndex];
     data.FogActive = m_TransparencyFogActive ? 1u : 0u;
@@ -337,6 +396,7 @@ void D3D12GraphicsEngine::PrepareTransparencyFrame( UINT backdropSlot ) {
     const bool clouds = m_LowCloudLayerSrvSlot != UINT_MAX && m_LowCloudDepthSrvSlot != UINT_MAX;
     data.CloudLayerIndex = clouds ? m_LowCloudLayerSrvSlot : UINT_MAX;
     data.CloudDepthIndex = clouds ? m_LowCloudDepthSrvSlot : UINT_MAX;
+    data.GodRayIndex = m_GodRaySrvSlot;
 
     // Particle weather (include/ParticleWeather.hlsl, host side shared with D3D11 in ParticleWeather.h). The rain
     // map is the one the lit passes' wetness reads (same validity test as UploadWetnessConstants); it doubles as the
@@ -451,6 +511,7 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
     // Both halves need the depth buffer (sky detection for the rays, position reconstruction for the fog) and
     // both go through the composition draw, so its PSO/root sig/CB are hard requirements for the whole pass.
     m_TransparencyFogActive = false;
+    m_GodRaySrvSlot = UINT_MAX;
     if ( !m_FrameOpen || !m_CmdList || !m_SceneColor || !m_DepthBuffer || m_DepthSrvSlot == UINT_MAX ) return;
     if ( !m_Pipelines.Fog.CompositePSO || !m_Pipelines.Fog.CompositeRootSig || !m_FogCBMapped[m_FrameIndex] ) return;
 
@@ -599,6 +660,7 @@ void D3D12GraphicsEngine::RenderFogAndGodRays( D3D12RenderGraph& graph ) {
                 cmdList.TransitionBarrier( zoom->GetResource(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
                 zoom->State = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
                 *godRayZoomSrvSlot = zoom->GetSrvSlot();
+                m_GodRaySrvSlot = zoom->GetSrvSlot();   // the alpha rims, drawn later this frame, add the rays too
                 };
             } );
     }

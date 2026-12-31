@@ -98,7 +98,7 @@ bool D3D12GraphicsEngine::CreateSsrHistoryResources( INT2 size ) {
     if ( !m_SsrGate && ensureSlot( m_SsrGateUavSlot ) ) {
         D3D12_RESOURCE_DESC bd = {};
         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        bd.Width = 64;
+        bd.Width = 144;
         bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
         bd.Format = DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count = 1;
         bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -109,7 +109,7 @@ bool D3D12GraphicsEngine::CreateSsrHistoryResources( INT2 size ) {
             D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
             uav.Format = DXGI_FORMAT_R32_TYPELESS;
             uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-            uav.Buffer.NumElements = 16;
+            uav.Buffer.NumElements = 36;
             uav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
             device->CreateUnorderedAccessView( m_SsrGate.Get(), nullptr, &uav, GetSrvCpuHandle( m_SsrGateUavSlot ) );
         } else {
@@ -206,24 +206,26 @@ void D3D12GraphicsEngine::CaptureSsrOpaqueHistory() {
 
     m_CmdList->OMSetRenderTargets( 0, nullptr, FALSE, nullptr );
 
-    Rhi::ResourceTransition pre[4];
-    UINT preCount = 0;
-    if ( SceneColorTransition( D3D12_RESOURCE_STATE_COPY_SOURCE, pre[preCount] ) ) ++preCount;
-    pre[preCount++] = { m_SsrPrevColor.Get(), kSsrPrevReadState, D3D12_RESOURCE_STATE_COPY_DEST };
-    pre[preCount++] = { m_SsrPrevDepth.Get(), kSsrPrevReadState, D3D12_RESOURCE_STATE_COPY_DEST };
-    if ( SceneDepthTransition( D3D12_RESOURCE_STATE_COPY_SOURCE, pre[preCount] ) ) ++preCount;
-    m_CmdList->TransitionBarriers( pre, preCount );
+    if ( !CopySceneCompute( m_SsrPrevColor.Get(), m_SsrPrevColorUavSlot, m_SsrPrevDepth.Get(), m_SsrPrevDepthUavSlot, kSsrPrevReadState ) ) {
+        Rhi::ResourceTransition pre[4];
+        UINT preCount = 0;
+        if ( SceneColorTransition( D3D12_RESOURCE_STATE_COPY_SOURCE, pre[preCount] ) ) ++preCount;
+        pre[preCount++] = { m_SsrPrevColor.Get(), kSsrPrevReadState, D3D12_RESOURCE_STATE_COPY_DEST };
+        pre[preCount++] = { m_SsrPrevDepth.Get(), kSsrPrevReadState, D3D12_RESOURCE_STATE_COPY_DEST };
+        if ( SceneDepthTransition( D3D12_RESOURCE_STATE_COPY_SOURCE, pre[preCount] ) ) ++preCount;
+        m_CmdList->TransitionBarriers( pre, preCount );
 
-    m_CmdList->CopyResource( m_SsrPrevColor.Get(), m_SceneColor.Get() );
-    m_CmdList->CopyResource( m_SsrPrevDepth.Get(), m_DepthBuffer.Get() );
+        m_CmdList->CopyResource( m_SsrPrevColor.Get(), m_SceneColor.Get() );
+        m_CmdList->CopyResource( m_SsrPrevDepth.Get(), m_DepthBuffer.Get() );
 
-    // The depth stays readable: the low-cloud march and the water copy read it next.
-    Rhi::ResourceTransition post[3];
-    UINT postCount = 0;
-    if ( SceneColorTransition( D3D12_RESOURCE_STATE_RENDER_TARGET, post[postCount] ) ) ++postCount;
-    post[postCount++] = { m_SsrPrevColor.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kSsrPrevReadState };
-    post[postCount++] = { m_SsrPrevDepth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kSsrPrevReadState };
-    m_CmdList->TransitionBarriers( post, postCount );
+        // The depth stays readable: the low-cloud march and the water copy read it next.
+        Rhi::ResourceTransition post[3];
+        UINT postCount = 0;
+        if ( SceneColorTransition( D3D12_RESOURCE_STATE_RENDER_TARGET, post[postCount] ) ) ++postCount;
+        post[postCount++] = { m_SsrPrevColor.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kSsrPrevReadState };
+        post[postCount++] = { m_SsrPrevDepth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kSsrPrevReadState };
+        m_CmdList->TransitionBarriers( post, postCount );
+    }
 
     // Next frame's march may read it (SsrGate.hlsl: "this frame took the snapshot").
     if ( gate ) RunSsrGate( m_Pipelines.SsrGate.ArgsPSO.Get(), 1u );
@@ -262,12 +264,12 @@ void D3D12GraphicsEngine::CopySsrHistoryGated() {
     m_CmdList->TransitionBarriers( post, n );
 }
 
-UINT D3D12GraphicsEngine::GetOpaqueSceneSrvIndex() {
+UINT D3D12GraphicsEngine::GetOpaqueSceneSrvIndex( bool wanted ) {
     if ( m_OpaqueSceneCapturedThisFrame && m_SsrPrevColorSrvSlot != UINT_MAX ) {
         return m_SsrPrevColorSrvSlot;
     }
     static bool s_Warned = false;
-    if ( !s_Warned ) {
+    if ( wanted && !s_Warned ) {
         s_Warned = true;
         Logging::Wrn( "D3D12: opaque scene copy not captured this frame - additive transparency falls back to linear-space adds (fainter than D3D11)." );
     }

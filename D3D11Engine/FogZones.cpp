@@ -317,6 +317,31 @@ float SubLightAtCamera() {
     return FillSubSlots( Engine::GAPI->GetCameraPosition(), centerAmount, invRadiusInner );
 }
 
+/** Drops the picked zones whose ellipsoid no view ray can hit; the shader marches nothing outside it. Returns how many stay. */
+static uint32_t CullToView( const FogZoneConstantBuffer& cb, const XMFLOAT3& camPos, uint32_t* picked, uint32_t count ) {
+    // Rays as FogZoneWorldPosition builds them: world.x = dot( view position, first row )
+    const XMMATRIX toWorld = XMMatrixTranspose( XMLoadFloat4x4( &cb.FZ_InvView ) );
+    auto ray = [&]( float x, float y ) { return XMVector3TransformNormal( XMVectorSet( x * cb.FZ_InvProj.x, y * cb.FZ_InvProj.y, 1.0f, 0.0f ), toWorld ); };
+    const XMVECTOR forward = ray( 0.0f, 0.0f );
+    const XMVECTOR corners[4] = { ray( -1.0f, 1.0f ), ray( 1.0f, 1.0f ), ray( 1.0f, -1.0f ), ray( -1.0f, -1.0f ) };
+    XMVECTOR planes[5] = { forward };
+    for ( int i = 0; i < 4; ++i ) {
+        const XMVECTOR n = XMVector3Cross( corners[i], corners[( i + 1 ) % 4] );
+        planes[i + 1] = XMVectorGetX( XMVector3Dot( n, forward ) ) < 0.0f ? -n : n;
+    }
+    uint32_t kept = 0;
+    for ( uint32_t i = 0; i < count; ++i ) {
+        const Zone& z = s_Zones[picked[i]];
+        const XMVECTOR toCenter = Center( z ) - XMLoadFloat3( &camPos ), radius = HalfExtent( z );
+        bool visible = true;
+        for ( const XMVECTOR& n : planes ) {
+            visible &= XMVectorGetX( XMVector3Dot( n, toCenter ) ) + XMVectorGetX( XMVector3Length( n * radius ) ) >= 0.0f;
+        }
+        if ( visible ) picked[kept++] = picked[i];
+    }
+    return kept;
+}
+
 uint32_t FillConstants( FogZoneConstantBuffer& cb ) {
     const auto& settings = Engine::GAPI->GetRendererState().RendererSettings;
     GSky* sky = Engine::GAPI->GetSky();
@@ -336,6 +361,8 @@ uint32_t FillConstants( FogZoneConstantBuffer& cb ) {
     XMStoreFloat4x4( &cb.FZ_InvView, XMMatrixInverse( nullptr, Engine::GAPI->GetViewMatrixXM() ) );
     const XMFLOAT4X4& proj = Engine::GAPI->GetProjectionMatrix();
     cb.FZ_InvProj = XMFLOAT2( 1.0f / proj._11, 1.0f / proj._22 );
+    count = CullToView( cb, camPos, picked, count );
+    if ( !count && cb.FZ_SubCamera >= 0.999f ) return 0;
     cb.FZ_Time = Engine::GAPI->GetTimeSeconds();
     cb.FZ_Frame = settings.GetIsTAAEnabled() ? static_cast<float>( Engine::GAPI->GetFrameNumber() % 64 ) : 0.0f;
     cb.FZ_CameraPos = camPos;

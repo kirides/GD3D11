@@ -30,6 +30,7 @@ SaveWriteBuffer=0
 | `VdfReadAhead` | G2, G1 | Small VDF reads are served from a 64 KiB buffer per file (faster loading). Opening and closing files is serialized (heap corruption in Union's vdfs32g). With Union's vdfs32g, archive files are read at their own offset without any global lock, the engine's included. `-GNOVDFREADAHEAD` also turns it off, `-GVDFVERIFY` checks every read. |
 | `OctreeBuild` | G2 | Ray-cast octrees compute each polygon's center once and sort polygons into all 8 children in one SIMD pass (after each world load). `-GOCTREEVERIFY` compares with the game's build. |
 | `NpcCleanUpModel` | G2 | NPC disposal doesn't rebuild a shrunk NPC's model just to throw it away. |
+| `HeroFloorReset` | G2 | After a world change the hero's floor is looked up in the new world, as for every inserted NPC. It kept a polygon of the freed one (rare crash on the first step). |
 | `ZSpyBroadcast` | G2, G1 | zSpy control messages go to the zSpy window only, not as a broadcast to every window. |
 | `LowFpsNaNCheck` | G2, G1 | A NaN position no longer makes each ray walk the whole BSP tree (framerate collapse). |
 | `IntegerOverflowCrash` | G2, G1 | The game timer no longer crashes with an integer overflow after long uptimes. |

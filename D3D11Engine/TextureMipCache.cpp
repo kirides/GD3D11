@@ -25,6 +25,7 @@ namespace {
     constexpr uint64_t kCacheLimitBytes = 256ull << 20;
     constexpr uint32_t kMaxDim = 8192;
     constexpr uint32_t kStripRows = 64;                 // mip 0 is decoded in strips: no full-size RGBA copy
+    constexpr size_t kHashPartBytes = 256u << 10;       // a multiple of 8, so the hash equals that of the whole mip
     constexpr uint32_t kGraveyardFrames = 4;            // as TextureStreamer: readers on pool threads
     constexpr char kCompiledDir[] = R"(\_WORK\DATA\TEXTURES\_COMPILED\)";
 
@@ -75,9 +76,14 @@ namespace {
         return n;
     }
 
-    CacheKey KeyFor( uint32_t format, uint32_t width, uint32_t height, const uint8_t* pixels, size_t bytes ) {
+    CacheKeyHasher HasherFor( uint32_t format, uint32_t width, uint32_t height ) {
         CacheKeyHasher h( ( static_cast<uint64_t>( kFormatVersion ) << 32 ) | format );
         h.AddPod( ( static_cast<uint64_t>( width ) << 32 ) | height );
+        return h;
+    }
+
+    CacheKey KeyFor( uint32_t format, uint32_t width, uint32_t height, const uint8_t* pixels, size_t bytes ) {
+        CacheKeyHasher h = HasherFor( format, width, height );
         h.Add( pixels, bytes );
         return h.Finish();
     }
@@ -300,7 +306,7 @@ bool TryLoad( uint32_t format, uint32_t width, uint32_t height, const uint8_t* p
 }
 
 bool TryLoad( const std::string& name, uint32_t format, uint32_t width, uint32_t height,
-    const std::function<bool( std::vector<uint8_t>& )>& readPixels, std::vector<uint8_t>& mips ) {
+    const std::function<bool( uint8_t* dst, size_t bytes )>& readNext, std::vector<uint8_t>& mips ) {
     CacheKey key;
     bool known = false;
     {
@@ -311,9 +317,15 @@ bool TryLoad( const std::string& name, uint32_t format, uint32_t width, uint32_t
         }
     }
     if ( !known ) {
-        std::vector<uint8_t> pixels;
-        if ( !readPixels( pixels ) ) return false;
-        key = KeyFor( format, width, height, pixels.data(), pixels.size() );
+        CacheKeyHasher h = HasherFor( format, width, height );
+        std::vector<uint8_t> part( kHashPartBytes );
+        for ( size_t left = MipBytes( format, width, height, 0 ); left; ) {
+            const size_t n = std::min( left, part.size() );
+            if ( !readNext( part.data(), n ) ) return false;
+            h.Add( part.data(), n );
+            left -= n;
+        }
+        key = h.Finish();
         std::scoped_lock lock( s_KeyMutex );
         s_Keys[name] = key;
     }

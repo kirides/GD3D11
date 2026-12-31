@@ -11,6 +11,7 @@
 #include "../SkyWeather.h"
 #include "../AdditionalTextures.h"
 #include "../DDSFormat.h"
+#include "../ReplacementTextures.h"
 #include "../TextureZstdLoader.h"
 
 #include <unordered_set>
@@ -249,49 +250,42 @@ void MyDirectDrawSurface7::BindToSlot( int slot ) {
 }
 
 namespace {
-    static constexpr char vdfsWorkPath[] { R"(\_WORK\DATA\TEXTURES\REPLACEMENTS\)" };
-    static constexpr char systemWorkPath[] { R"(\SYSTEM\GD3D11\TEXTURES\REPLACEMENTS\)" };
-
-    /** In-flight async additional-resource loads, keyed by surface. Registered/pruned/waited by whoever
-        calls LoadAdditionalResources (the game thread, or Gothic's own loader thread via the deferred
-        Unlock path) — but never by the worker job itself, which is what lets a waiter hold the mutex
-        while waiting on a job without deadlocking against it. Mirrors WorldConverter's node-visual
-        registry. */
-    struct PendingSurfaceLoad {
-        MyDirectDrawSurface7* Surface;
-        TaskHandle<void> Task;
+    /** Surfaces whose map job has not finished. A queued job is dropped with its entry, only a running one is waited for. */
+    struct PendingMaps {
+        uint32_t Ticket;   // tells a job whose surface died from one for a new surface at the same address
+        bool Running;
     };
-    std::mutex s_PendingSurfaceLoadsMutex;
-    std::vector<PendingSurfaceLoad> s_PendingSurfaceLoads;
+    std::mutex s_PendingMapsMutex;
+    std::condition_variable s_PendingMapsCv;
+    std::unordered_map<MyDirectDrawSurface7*, PendingMaps> s_PendingMaps;
+    uint32_t s_PendingMapsTicket = 0;
 
-    /** Caller must hold s_PendingSurfaceLoadsMutex. */
-    void PruneFinishedSurfaceLoadsLocked() {
-        std::erase_if( s_PendingSurfaceLoads, []( const PendingSurfaceLoad& p ) {
-            return !p.Task.future.valid()
-                || p.Task.future.wait_for( std::chrono::seconds( 0 ) ) == std::future_status::ready;
-        } );
-    }
-
-    /** Probes both replacement roots for '<textureName><suffix>' and returns the path that exists, or
-        an empty string. Existence-only: no open, no read, no decode — cheap enough to keep on the game
-        thread, which is what lets the caller decide up front whether a worker job is needed at all.
-        With `zstd`, a .ZTX beside the .DDS wins within the same root. */
-    std::string ResolveResourcePath( const std::string& textureName, const char* suffix, const std::string& gameName, bool zstd ) {
-        const std::string ztx = zstd ? TextureZstdLoader::ZtxSuffix( suffix ) : std::string();
-        std::string candidate;
-        candidate.reserve( 255 );
-        auto probe = [&]( const std::string& dir ) {
-            for ( const char* s : { zstd ? ztx.c_str() : nullptr, suffix } ) {
-                if ( !s ) continue;
-                candidate.assign( dir ).append( textureName ).append( s );
-                if ( auto file = zFILE_VDFS::Create( candidate ); file && file->Exists() ) return true;
+    /** Marks the job of `surface` as running until the scope ends. */
+    class RunningMapJob {
+    public:
+        RunningMapJob( MyDirectDrawSurface7* surface, uint32_t ticket ) : m_Surface( surface ) {
+            std::scoped_lock lock( s_PendingMapsMutex );
+            const auto it = s_PendingMaps.find( surface );
+            m_Owns = it != s_PendingMaps.end() && it->second.Ticket == ticket;
+            if ( m_Owns ) it->second.Running = true;
+        }
+        ~RunningMapJob() {
+            if ( !m_Owns ) return;
+            {
+                std::scoped_lock lock( s_PendingMapsMutex );
+                s_PendingMaps.erase( m_Surface );
             }
-            return false;
-        };
-        if ( probe( vdfsWorkPath ) ) return candidate;
-        if ( probe( std::string( systemWorkPath ) + "Normalmaps_" + gameName + "\\" ) ) return candidate;
-        return {};
-    }
+            s_PendingMapsCv.notify_all();
+        }
+        RunningMapJob( const RunningMapJob& ) = delete;
+        RunningMapJob& operator=( const RunningMapJob& ) = delete;
+        /** False if the surface is gone. */
+        explicit operator bool() const { return m_Owns; }
+
+    private:
+        MyDirectDrawSurface7* m_Surface;
+        bool m_Owns = false;
+    };
 
     bool IsZtxPath( const std::string& path ) {
         return path.size() > 4 && _stricmp( path.c_str() + path.size() - 4, ".ZTX" ) == 0;
@@ -302,11 +296,9 @@ namespace {
     thread: the VDFS is read-only and thread safe, and both backends' GfxTexture::Init only use
     free-threaded device calls (D3D11 CreateDDSTextureFromMemory / D3D12 CreateResource) plus the
     internally-locked D3D12 upload batch — neither touches an immediate context. */
-/** A plain 2D DDS (no cube, volume or array) minus its top `skip` mips: reads only the smaller mips (they follow the
-    larger ones in the file) and uploads them as a smaller texture. False if the file is not one, or the skip does not
-    leave a valid texture; the caller then loads the whole file. */
-static bool LoadResourceSkipping( zFILE_VDFS* file, long size, uint32_t skip, const std::string& name,
-    std::vector<uint8_t>& storage, GfxTexture** ppTexture, uint64_t& bytes, uint32_t& skipped ) {
+/** A plain 2D DDS (no cube, volume or array) minus its top `skip` mips (they come first in the file), uploaded as it is
+    read. False if the file is not one, or nothing is gained over loading the whole file; the caller then does that. */
+static bool LoadResourceRows( zFILE_VDFS* file, long size, uint32_t skip, const std::string& name, GfxTexture** ppTexture, uint64_t& bytes, uint32_t& skipped ) {
     uint8_t hdr[148] = {};
     if ( size < 128 || file->Read( hdr, 128 ) != 128 ) return false;
     auto rd = [&]( size_t off ) { uint32_t v; memcpy( &v, hdr + off, 4 ); return v; };
@@ -334,20 +326,27 @@ static bool LoadResourceSkipping( zFILE_VDFS* file, long size, uint32_t skip, co
     // A block-compressed top mip must stay a multiple of 4 on both sides.
     auto dim = []( uint32_t v, uint32_t m ) { return std::max( 1u, v >> m ); };
     while ( skip > 0 && ( skip >= mips || ( DDS::IsBC( fmt ) && ( dim( width, skip ) % 4 || dim( height, skip ) % 4 ) ) ) ) --skip;
-    if ( skip == 0 ) return false;
+    Engine::GraphicsEngine->CreateTexture( ppTexture );
+    if ( !*ppTexture ) return false;
+    if ( skip == 0 && !( *ppTexture )->StreamsRows() ) {
+        SAFE_DELETE( *ppTexture );
+        return false;
+    }
 
     size_t skippedBytes = 0, kept = 0;
     for ( uint32_t m = 0; m < mips; ++m ) {
         ( m < skip ? skippedBytes : kept ) += DDS::SurfaceBytes( fmt, dim( width, m ), dim( height, m ) );
     }
-    if ( static_cast<size_t>( size ) < offset + skippedBytes + kept ) return false;
-    if ( file->Seek( offset + static_cast<long>( skippedBytes ) ) != zERROR_NONE ) return false;
-    storage.resize( kept );
-    if ( file->Read( storage.data(), static_cast<long>( kept ) ) != static_cast<long>( kept ) ) return false;
-
-    Engine::GraphicsEngine->CreateTexture( ppTexture );
+    const TextureRowSource rows{ [&]( uint32_t mip, uint32_t firstRow, uint32_t rowCount, uint8_t* dst ) {
+        size_t at = static_cast<size_t>( offset );
+        for ( uint32_t m = 0; m < skip + mip; ++m ) at += DDS::SurfaceBytes( fmt, dim( width, m ), dim( height, m ) );
+        const size_t rowBytes = DDS::RowPitch( fmt, dim( width, skip + mip ) );
+        const long pos = static_cast<long>( at + rowBytes * firstRow ), count = static_cast<long>( rowBytes * rowCount );
+        return ( file->Pos() == pos || file->Seek( pos ) == zERROR_NONE ) && file->Read( dst, count ) == count;
+    } };
     const INT2 top( static_cast<int>( dim( width, skip ) ), static_cast<int>( dim( height, skip ) ) );
-    if ( XR_SUCCESS != ( *ppTexture )->Init( top, static_cast<GfxTexture::ETextureFormat>( fmt ), mips - skip, storage.data(), name ) ) {
+    if ( static_cast<size_t>( size ) < offset + skippedBytes + kept
+        || XR_SUCCESS != ( *ppTexture )->InitFromRows( top, static_cast<GfxTexture::ETextureFormat>( fmt ), mips - skip, rows, name ) ) {
         SAFE_DELETE( *ppTexture );
         return false;
     }
@@ -383,15 +382,13 @@ static bool LoadResource(
         return false;
     }
     auto size = file->Size();
-    if ( skipMips > 0 ) {
-        if ( LoadResourceSkipping( file.get(), size, skipMips, name, storage, ppTexture, *bytes, *skipped ) ) {
-            (void)file->Close();
-            return true;
-        }
-        if ( file->Seek( 0 ) != zERROR_NONE ) {
-            (void)file->Close();
-            return false;
-        }
+    if ( LoadResourceRows( file.get(), size, skipMips, name, ppTexture, *bytes, *skipped ) ) {
+        (void)file->Close();
+        return true;
+    }
+    if ( file->Seek( 0 ) != zERROR_NONE ) {
+        (void)file->Close();
+        return false;
     }
     storage.resize(size);
 
@@ -429,33 +426,34 @@ namespace AdditionalTextures {
         Set set;
         if ( textureName.empty() || !ctx.AllowNormalmaps ) return set;
 
-        const std::string normalPath = ResolveResourcePath( textureName, "_NORMAL.DDS", ctx.GameName, ctx.Zstd );
+        using ReplacementTextures::Kind;
+        const ReplacementTextures::Lookup files( textureName, ctx.GameName, ctx.Zstd );
+        const std::string normalPath = files.Find( Kind::Normal );
 
         // The modern backends prefer a full PBR set and fall back through the partial variants; D3D11 only knows
         // the legacy specular map. First hit wins.
-        static constexpr std::pair<const char*, EAdditionalMaterial> modernVariants[] = {
-            { "_ORM.DDS",   EAdditionalMaterial::ORM },
-            { "_OR.DDS",    EAdditionalMaterial::AoRoughness },
-            { "_ROUGH.DDS", EAdditionalMaterial::Roughness },
+        struct Variant { Kind File; const char* Suffix; EAdditionalMaterial Material; };
+        static constexpr Variant modernVariants[] = {
+            { Kind::Orm,                "_ORM.DDS",   EAdditionalMaterial::ORM },
+            { Kind::OcclusionRoughness, "_OR.DDS",    EAdditionalMaterial::AoRoughness },
+            { Kind::Roughness,          "_ROUGH.DDS", EAdditionalMaterial::Roughness },
         };
-        static constexpr std::pair<const char*, EAdditionalMaterial> d3d11Variants[] = {
-            { "_FX.DDS",    EAdditionalMaterial::Specular },
+        static constexpr Variant d3d11Variants[] = {
+            { Kind::Fx,                 "_FX.DDS",    EAdditionalMaterial::Specular },
         };
-        using VariantSpan = std::span<const std::pair<const char*, EAdditionalMaterial>>;
-        const VariantSpan variants = ctx.ModernBackend ? VariantSpan{ modernVariants } : VariantSpan{ d3d11Variants };
 
         std::string materialPath;
-        for ( const auto& [suffix, type] : variants ) {
-            materialPath = ResolveResourcePath( textureName, suffix, ctx.GameName, ctx.Zstd );
+        for ( const Variant& v : ctx.ModernBackend ? std::span<const Variant>{ modernVariants } : std::span<const Variant>{ d3d11Variants } ) {
+            materialPath = files.Find( v.File );
             if ( !materialPath.empty() ) {
-                set.FxSuffix = suffix;
-                set.FxMaterial = type;
+                set.FxSuffix = v.Suffix;
+                set.FxMaterial = v.Material;
                 break;
             }
         }
 
         // Height maps are only sampled by the modern backends' tessellation.
-        const std::string heightPath = ctx.ModernBackend ? ResolveResourcePath( textureName, "_HEIGHT.DDS", ctx.GameName, ctx.Zstd ) : std::string{};
+        const std::string heightPath = ctx.ModernBackend ? files.Find( Kind::Height ) : std::string{};
 
         set.Normal = normalPath.empty() ? nullptr : AcquireAdditionalTexture( normalPath, skipMips );
         set.Fx = materialPath.empty() ? nullptr : AcquireAdditionalTexture( materialPath, skipMips );
@@ -505,19 +503,20 @@ void MyDirectDrawSurface7::ReleaseAllEngineTextures() {
 }
 
 void MyDirectDrawSurface7::WaitForPendingAdditionalResources() {
-    std::scoped_lock lock( s_PendingSurfaceLoadsMutex );
-    for ( auto& pending : s_PendingSurfaceLoads ) {
-        if ( pending.Surface == this && pending.Task.future.valid() ) {
-            pending.Task.future.wait();
-        }
+    std::unique_lock lock( s_PendingMapsMutex );
+    const auto it = s_PendingMaps.find( this );
+    if ( it == s_PendingMaps.end() ) return;
+    if ( !it->second.Running ) {
+        s_PendingMaps.erase( it );
+        return;
     }
-    PruneFinishedSurfaceLoadsLocked();
+    s_PendingMapsCv.wait( lock, [this] { return !s_PendingMaps.contains( this ); } );
 }
 
 /** Loads additional resources if possible */
 void MyDirectDrawSurface7::LoadAdditionalResources( zCTexture* ownedTexture ) {
     // Gothic unlocks every mip level of a texture and each of them ends up here (the mip surfaces are
-    // views onto this one). Everything below — the VDFS probes, the cache lookups, the worker job —
+    // views onto this one). Everything below — the file lookups, the cache lookups, the worker job —
     // is keyed off TextureName, which is latched from the first zCTexture this surface is associated
     // with and never changes afterwards, so every repeat call would redo identical work. A re-cached
     // texture gets a brand new surface, so nothing needs this to be re-resolvable.
@@ -571,81 +570,47 @@ void MyDirectDrawSurface7::LoadAdditionalResources( zCTexture* ownedTexture ) {
         return;
     }
 
-    // --- Probe on the game thread ---
-    // Existence checks only; the common vanilla case (nothing exists) costs a few VDFS index lookups and no job.
-    AdditionalTextures::Set maps = AdditionalTextures::Resolve( TextureName, AdditionalTextures::CaptureContext() );
-    if ( maps.Empty() ) {
-        return; // No replacements for this texture — nothing to hand off.
+    // Finding the files and loading them both happen on a worker. Until the maps land the surface renders without them,
+    // like any texture that has none.
+    AdditionalTextures::Context ctx = AdditionalTextures::CaptureContext();
+    if ( !Engine::WorkerThreadPool ) {
+        ResolveAndLoadMaps( TextureName, ctx );
+        return;
     }
-    const char* materialSuffix = maps.FxSuffix;
-    const EAdditionalMaterial materialType = static_cast<EAdditionalMaterial>( maps.FxMaterial );
 
-    // Refcounts are taken on this thread, so the entries can't be destroyed underneath a worker still decoding.
+    uint32_t ticket;
+    {
+        std::scoped_lock lock( s_PendingMapsMutex );
+        ticket = ++s_PendingMapsTicket;
+        s_PendingMaps[this] = { ticket, false };
+    }
+    Engine::WorkerThreadPool->enqueue( [this, ticket, name = TextureName, ctx = std::move( ctx )]( const std::stop_token& token ) {
+        // Cancelled (world change / pool flush): the maps stay null until the texture is cached in again.
+        if ( const RunningMapJob job( this, ticket ); job && !token.stop_requested() ) ResolveAndLoadMaps( name, ctx );
+    } );
+}
+
+void MyDirectDrawSurface7::ResolveAndLoadMaps( const std::string& name, const AdditionalTextures::Context& ctx ) {
+    AdditionalTextures::Set maps = AdditionalTextures::Resolve( name, ctx );
+    if ( maps.Empty() ) return;
     NormalmapRef = std::move( maps.Normal );
     FxMapRef = std::move( maps.Fx );
     HeightmapRef = std::move( maps.Height );
     HeightmapFileExists.store( HeightmapRef != nullptr, std::memory_order_release );
 
-    // Another surface already loaded these files (or this texture was cached back in while another
-    // surface still held them). Publish straight away — no file IO, no upload, no job.
-    if ( IsAdditionalTextureResolved( NormalmapRef ) && IsAdditionalTextureResolved( FxMapRef ) ) {
-        GfxTexture* fx = PeekAdditionalTexture( FxMapRef );
-        Normalmap.store( PeekAdditionalTexture( NormalmapRef ), std::memory_order_release );
-        AvailableMaterials.store( fx ? materialType : EAdditionalMaterial::None, std::memory_order_release );
-        FxMap.store( fx, std::memory_order_release );
-        if ( IsAdditionalTextureResolved( HeightmapRef ) ) {
-            Heightmap.store( PeekAdditionalTexture( HeightmapRef ), std::memory_order_release );
-            return;
-        }
-        // Only the height map still needs loading: fall through to the job (normal/FX are already published).
-    }
+    // EnsureLoaded reads each file once per process; a second worker that wants the same file waits for the first.
+    std::vector<uint8_t> storage;
+    GfxTexture* nrm = NormalmapRef ? NormalmapRef->EnsureLoaded( name + "_NORMAL.DDS", storage ) : nullptr;
+    GfxTexture* fx = FxMapRef ? FxMapRef->EnsureLoaded( name + maps.FxSuffix, storage ) : nullptr;
 
-    // --- Read + decode + upload on a worker ---
-    // This is the part that cost up to 20ms per cache-in burst on the game thread. Until it lands the
-    // surface simply renders without its extra maps, which is the same state it is in for any texture
-    // that has no replacement files.
-    if ( !Engine::WorkerThreadPool ) {
-        std::vector<uint8_t> storage;
-        GfxTexture* nrm = NormalmapRef ? NormalmapRef->EnsureLoaded( TextureName + "_NORMAL.DDS", storage ) : nullptr;
-        GfxTexture* fx = FxMapRef ? FxMapRef->EnsureLoaded( TextureName + materialSuffix, storage ) : nullptr;
-        Normalmap.store( nrm, std::memory_order_release );
-        AvailableMaterials.store( fx ? materialType : EAdditionalMaterial::None, std::memory_order_release );
-        FxMap.store( fx, std::memory_order_release );
-        GfxTexture* hgt = HeightmapRef ? HeightmapRef->EnsureLoaded( TextureName + "_HEIGHT.DDS", storage ) : nullptr;
-        Heightmap.store( hgt, std::memory_order_release );
-        return;
-    }
+    // AvailableMaterials must be visible before FxMap: every reader gates on GetFxMap() being non-null and then trusts
+    // GetAvailableMaterials() to say what its channels mean.
+    Normalmap.store( nrm, std::memory_order_release );
+    AvailableMaterials.store( fx ? static_cast<EAdditionalMaterial>( maps.FxMaterial ) : EAdditionalMaterial::None, std::memory_order_release );
+    FxMap.store( fx, std::memory_order_release );
 
-    auto task = Engine::WorkerThreadPool->enqueue(
-        [this, nrmRef = NormalmapRef, fxRef = FxMapRef, hgtRef = HeightmapRef, materialType, materialSuffix, name = TextureName]( const std::stop_token& token ) {
-            if ( token.stop_requested() ) {
-                // Cancelled before a worker picked it up (world change / pool flush). Leave the maps
-                // null; the surface renders diffuse-only until the texture is cached in again.
-                return;
-            }
-
-            std::vector<uint8_t> storage;
-
-            // EnsureLoaded does the work at most once per file across the whole process; a second
-            // worker that wants the same file waits here instead of decoding it a second time.
-            GfxTexture* nrm = nrmRef ? nrmRef->EnsureLoaded( name + "_NORMAL.DDS", storage ) : nullptr;
-            GfxTexture* fx = fxRef ? fxRef->EnsureLoaded( name + materialSuffix, storage ) : nullptr;
-
-            // Publish. AvailableMaterials must be visible before FxMap, because every reader gates on
-            // GetFxMap() being non-null and then trusts GetAvailableMaterials() to say what its
-            // channels mean — the reverse order could decode an ORM map as a roughness-only one.
-            Normalmap.store( nrm, std::memory_order_release );
-            AvailableMaterials.store( fx ? materialType : EAdditionalMaterial::None, std::memory_order_release );
-            FxMap.store( fx, std::memory_order_release );
-
-            // Last, so a large or missing height file never delays the normal/FX maps.
-            GfxTexture* hgt = hgtRef ? hgtRef->EnsureLoaded( name + "_HEIGHT.DDS", storage ) : nullptr;
-            Heightmap.store( hgt, std::memory_order_release );
-        } );
-
-    std::scoped_lock lock( s_PendingSurfaceLoadsMutex );
-    PruneFinishedSurfaceLoadsLocked();
-    s_PendingSurfaceLoads.emplace_back( this, std::move( task ) );
+    // Last, so a large or missing height file never delays the normal/FX maps.
+    Heightmap.store( HeightmapRef ? HeightmapRef->EnsureLoaded( name + "_HEIGHT.DDS", storage ) : nullptr, std::memory_order_release );
 }
 
 HRESULT MyDirectDrawSurface7::QueryInterface( REFIID riid, LPVOID* ppvObj ) {

@@ -129,6 +129,9 @@ float4 PSMain( VS_OUT i ) : SV_TARGET
     // A dark world's fog must stay as faint as over stored colors (BlendAlphaOverDark); i.dif.a is gamma'd already
     if ( FogMode == TF_MODE_BLEND && i.center.w > 0.5 ) c.a = pow( c.a, 2.2 );
     c *= i.dif;   // color = texture * particle diffuse (blend picks add/alpha/mul)
+    // Both scale by the alpha, and black adds nothing: skip the weather, the backdrop and the fog
+    [branch] if ( ( FogMode == TF_MODE_BLEND && c.a <= 0.0 ) || ( FogMode == TF_MODE_ADD && ( c.a <= 0.0 || all( c.rgb <= 0.0 ) ) ) )
+        return float4( 0.0, 0.0, 0.0, c.a );
     float3 s = saturate( c.rgb );
     float3 lin = SrgbToLinear( s );   // linearize rgb for the linear HDR buffer (emissive)
     [branch] if ( FogMode == TF_MODE_BLEND && TransparencyFrameIndex != 0xFFFFFFFFu )

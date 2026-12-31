@@ -91,7 +91,8 @@ int __fastcall BinkPlayerPlayHandleEvents(DWORD BinkPlayer)
 	BinkVideo* video = *reinterpret_cast<BinkVideo**>(BinkPlayer + GothicMemoryLocations::zCBinkPlayer::Offset_VideoHandle);
 	if(*reinterpret_cast<int*>(BinkPlayer + GothicMemoryLocations::zCBinkPlayer::Offset_DisallowInputHandling)) return 0;
 	if(!video) return 0;
-	if(!(*reinterpret_cast<int*>(BinkPlayer + GothicMemoryLocations::zCBinkPlayer::Offset_DoHandleEvents))) return 1;
+	// The base function only returns !mDoHandleEvents, but plugins hook it to insert keys (zGamePad: skip on a button)
+	if(reinterpret_cast<int(__thiscall*)(DWORD)>(GothicMemoryLocations::zCBinkPlayer::PlayHandleEvents_Base)(BinkPlayer)) return 1;
 
 	DWORD zInput = *reinterpret_cast<DWORD*>(GothicMemoryLocations::GlobalObjects::zCInput);
 	WORD key = reinterpret_cast<WORD(__thiscall*)(DWORD, int, int)>(*reinterpret_cast<DWORD*>

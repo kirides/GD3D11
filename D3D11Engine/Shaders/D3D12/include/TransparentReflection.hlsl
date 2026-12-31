@@ -4,9 +4,9 @@
 #define D3D12_TRANSPARENT_REFLECTION_HLSL
 
 #include "TransparencyFog.hlsl"
+#include "../../include/SsrThickness.hlsl"
 
 #define TREFL_MAX_DISTANCE  30000.0   // world units a ray may travel, as the water march
-#define TREFL_THICKNESS     350.0     // largest depth gap that still counts as a hit, far away
 #define TREFL_MAX_RADIANCE  4096.0
 
 // The look (tuned for dark fantasy ice, not physics): blurred with distance from the surface, frosted toward a dim
@@ -171,8 +171,7 @@ float3 TraceTransparentReflection( TransparentReflectionFrame f, uint sceneIndex
 
         const float sceneZ = TReflSceneZ( f, uv );
         // A crossing behind a surface no nearer than the last sample; much nearer ones are occluders the ray passes behind
-        // Thin near the camera: a ray passing behind a creature must not smear it downward
-        const float thickness = clamp( curZ * 0.02, 40.0, TREFL_THICKNESS );
+        const float thickness = SsrHitThickness( curZ );
         if ( curZ - sceneZ >= 0.0 && sceneZ >= prevZ - thickness )
         {
             float3 lo = prevPos, hi = curPos;

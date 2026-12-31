@@ -115,24 +115,17 @@ void D3D12RootLayout::AddStaticSampler( const D3D12_STATIC_SAMPLER_DESC& sampler
     m_StaticSamplers.push_back( sampler );
 }
 
-// See SetAnisoMipLodBias: only takes effect on the next Build().
-static float g_AnisoMipLodBias = 0.0f;
-
-void D3D12RootLayout::SetAnisoMipLodBias( float bias ) { g_AnisoMipLodBias = bias; }
-float D3D12RootLayout::GetAnisoMipLodBias() { return g_AnisoMipLodBias; }
-
-static UINT g_MaterialAnisotropy = 16;
-
-void D3D12RootLayout::SetMaterialAnisotropy( UINT anisotropy ) { g_MaterialAnisotropy = std::clamp( anisotropy, 1u, 16u ); }
-UINT D3D12RootLayout::GetMaterialAnisotropy() { return g_MaterialAnisotropy; }
+D3D12_STATIC_SAMPLER_DESC D3D12RootLayout::MaterialSampler( float mipLodBias, UINT anisotropy ) {
+    D3D12_STATIC_SAMPLER_DESC s = SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL, std::clamp( anisotropy, 1u, 16u ) );
+    s.MipLODBias = mipLodBias;
+    return s;
+}
 
 D3D12_STATIC_SAMPLER_DESC D3D12RootLayout::SamplerAniso( UINT shaderRegister, D3D12_SHADER_VISIBILITY vis,
     UINT maxAnisotropy, D3D12_TEXTURE_ADDRESS_MODE address ) {
-    if ( maxAnisotropy == 0 ) maxAnisotropy = g_MaterialAnisotropy;
     D3D12_STATIC_SAMPLER_DESC s = MakeSampler( shaderRegister, vis,
         maxAnisotropy > 1 ? D3D12_FILTER_ANISOTROPIC : D3D12_FILTER_MIN_MAG_MIP_LINEAR, address );
     s.MaxAnisotropy = maxAnisotropy;
-    s.MipLODBias = g_AnisoMipLodBias;
     return s;
 }
 
@@ -161,6 +154,7 @@ void D3D12RootLayout::Reset( const char* debugName ) {
     m_PerDrawConstants = 0;
     m_Ranges.clear();
     m_StaticSamplers.clear();
+    m_MaterialSampler = false;
     m_RootSig.Reset();
     m_DebugName = debugName ? debugName : "<unnamed>";
 }
@@ -217,7 +211,7 @@ bool D3D12RootLayout::Build( Rhi::Device* device, D3D12_ROOT_SIGNATURE_FLAGS fla
     desc1.pParameters = params1.empty() ? nullptr : params1.data();
     desc1.NumStaticSamplers = static_cast<UINT>( m_StaticSamplers.size() );
     desc1.pStaticSamplers = m_StaticSamplers.empty() ? nullptr : m_StaticSamplers.data();
-    desc1.Flags = flags;
+    desc1.Flags = m_MaterialSampler ? flags | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED : flags;
     return SUCCEEDED( device->CreateRootSignature( desc1, m_DebugName, m_RootSig.ReleaseAndGetAddressOf(), m_PerDrawConstants,
         anyPushOffset ? pushOffsets.data() : nullptr ) );
 }
@@ -376,6 +370,7 @@ void D3D12RootLayout::ValidateShaders( std::initializer_list<ShaderRef> shaders 
 
             // Static samplers satisfy 's' bindings without a root parameter.
             if ( !covered && cls == RegClass::S ) {
+                covered = m_MaterialSampler && bind.BindPoint == 0 && bind.Space == 0;
                 for ( const D3D12_STATIC_SAMPLER_DESC& ss : m_StaticSamplers ) {
                     if ( ss.RegisterSpace != bind.Space || ss.ShaderRegister != bind.BindPoint ) continue;
                     if ( VisibilityCovers( ss.ShaderVisibility, s.Stage ) ) { covered = true; visibilityMismatch = false; }

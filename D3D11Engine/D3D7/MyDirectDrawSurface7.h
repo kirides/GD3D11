@@ -28,6 +28,7 @@ class GfxTexture;
 /** One decoded replacement texture (normalmap / ORM / specular), shared by every surface whose
     material resolved to the same file. Defined in MyDirectDrawSurface7.cpp. */
 struct SharedAdditionalTexture;
+namespace AdditionalTextures { struct Context; }
 
 class MyDirectDrawSurface7 : public IDirectDrawSurface7 {
 public:
@@ -114,16 +115,15 @@ public:
     /** Returns the height map (_HEIGHT.DDS, modern backends only). Null until loaded or when there is none. */
     GfxTexture* GetHeightmap();
 
-    /** True when a _HEIGHT.DDS file exists for this texture (loaded or still loading). */
+    /** True when a _HEIGHT.DDS file exists for this texture (known once the worker looked). */
     bool HasHeightmapFile() const { return HeightmapFileExists.load( std::memory_order_acquire ); }
 
     /** Loads additional resources if possible.
-        Probing for which replacement files exist happens synchronously; the actual read + decode +
-        GPU upload is handed to a worker thread, because doing it inline cost up to 20ms on the game
-        thread whenever a batch of textures cached in (world load, cache invalidation, teleport, or
-        just turning around onto unseen NPCs/VOBs). Until the job lands, GetNormalmap()/GetFxMap()
-        return nullptr and the material renders with its diffuse only — the same thing that happens
-        for a texture that has no replacement at all.
+        Finding the replacement files, reading, decoding and the GPU upload all happen on a worker thread:
+        inline they cost up to 20ms on the game thread whenever a batch of textures cached in (world load,
+        cache invalidation, teleport, or just turning around onto unseen NPCs/VOBs). Until the job lands,
+        GetNormalmap()/GetFxMap() return nullptr and the material renders with its diffuse only — the same
+        thing that happens for a texture that has no replacement at all.
 
         Called once per Unlock of *every* mip level (Gothic uploads the whole chain through
         FakeDirectDrawSurface7, which forwards to this surface), so repeat calls for a zCTexture that
@@ -153,6 +153,8 @@ public:
 
     EAdditionalMaterial GetAvailableMaterials() const { return AvailableMaterials.load( std::memory_order_acquire ); };
 private:
+    /** Finds and loads the maps and publishes them; on a worker, unless there is no pool. */
+    void ResolveAndLoadMaps( const std::string& name, const AdditionalTextures::Context& ctx );
 
     /** Faked attached surfaces for the mipmaps */
     std::vector<MyDirectDrawSurface7*> attachedSurfaces;
@@ -190,9 +192,8 @@ private:
     std::atomic<GfxTexture*> Heightmap;
     std::atomic<bool> HeightmapFileExists{ false };
 
-    /** Keeps this surface's share of the cached replacement textures alive. Only ever touched by the
-        thread that calls LoadAdditionalResources (and by the destructor, after joining the loader),
-        never by the render thread — that one reads the atomics above. */
+    /** Keeps this surface's share of the cached replacement textures alive. Only touched by the map job, and by
+        LoadAdditionalResources and the destructor once no job runs; the render thread reads the atomics above. */
     std::shared_ptr<SharedAdditionalTexture> NormalmapRef;
     std::shared_ptr<SharedAdditionalTexture> FxMapRef;
     std::shared_ptr<SharedAdditionalTexture> HeightmapRef;

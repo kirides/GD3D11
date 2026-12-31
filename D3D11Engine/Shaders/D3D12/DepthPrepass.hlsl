@@ -6,7 +6,7 @@
 #include "include/WorldCmdStream.hlsl"
 WORLD_CBUFFER( VIEWPROJ, WorldCB )   // default column-major packing (see world shader)
 Texture2D    tx  : register(t0);                          // CSM shadow caster (PSShadowClip) still binds diffuse here
-SamplerState smp : register(s0);
+GD_MATERIAL_SAMPLER( smp );
 // b6 material indices (ExecuteIndirect, P2.11): the world depth prepass (PSClip) samples its diffuse bindless so
 // it can be driven by ExecuteIndirect like the color pass. Only MatDiffuseIndex (DWORD 2) is read here; the
 // normal/ORM slots share the layout with the world color shader's MaterialCB so ONE command signature drives both.
@@ -84,12 +84,21 @@ float4 PSClip( VS_OUT i MSAA_COVERAGE_OUT ) : SV_TARGET
 
 // Shadow caster (P2.9c): void PS (no SV_Target) so the depth-only shadow PSO binds NO render target without a
 // validation warning. Only alpha-clips foliage/fence cutouts so their gaps don't cast solid shadows.
+SamplerState smpShadowClip : register( s3 );   // trilinear: anisotropic taps only cost on casters steep to the sun
 void PSShadowClip( VS_OUT i )
 {
     WORLD_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
-    clip( difTex.Sample( smp, i.uv ).a - 0.5 );}
+    clip( difTex.Sample( smpShadowClip, i.uv ).a - 0.5 );
+}
+
+// Fills the part of a cascade behind one receiver edge at depth 0, so no caster is rasterized there.
+// ViewProj places the quad ( -1..1, 0..1 ).
+float4 VSReceiverMask( uint vid : SV_VertexID ) : SV_POSITION
+{
+    return mul( float4( ( vid & 1u ) ? 1.0 : -1.0, ( vid & 2u ) ? 1.0 : 0.0, 0.0, 1.0 ), ViewProj );
+}
 
 // --- G-buffer prepass variant: depth + motion vectors + normals ---
 // Separate entry points rather than an extension of VSWorld/PSClip above, because those two blobs are ALSO what
