@@ -769,15 +769,16 @@ void D3D12GraphicsEngine::PrepareRainShadowmap() {
         return;
 
     auto& state = Engine::GAPI->GetRendererState();
-    // Rain redraws every frame (D3D11's gate — see AdvanceRain's comment on RendererSettings.EnableRain). While dry
-    // the map is still the sky-visibility source for the IBL and for drying surfaces, so refresh it on a budget.
+    // Static casters seen from above: redrawn on a budget, more often in rain so moved vobs keep sheltering. While dry
+    // the map is still the sky-visibility source for the IBL and for drying surfaces.
     const XMFLOAT3 camNow = Engine::GAPI->GetCameraPosition();
-    if ( Engine::GAPI->GetRainFXWeight() <= 0.0f ) {
+    {
+        const bool raining = Engine::GAPI->GetRainFXWeight() > 0.0f;
         // Outdoors it also tells the flat ambient which spots are under cover (ComputeSunLightingPBR), IBL or not.
-        const bool wanted = !Engine::GAPI->IsIndoorWorld() || Engine::GAPI->GetSceneWetness() > 0.0f;
+        const bool wanted = raining || !Engine::GAPI->IsIndoorWorld() || Engine::GAPI->GetSceneWetness() > 0.0f;
         if ( !wanted ) return;
         const float dx = camNow.x - m_OcclusionMapCenter.x, dy = camNow.y - m_OcclusionMapCenter.y, dz = camNow.z - m_OcclusionMapCenter.z;
-        const bool stale = !m_RainShadowViewProjValid || ++m_OcclusionMapAge >= kOcclusionMapRefreshFrames
+        const bool stale = !m_RainShadowViewProjValid || ++m_OcclusionMapAge >= ( raining ? kRainMapRefreshFrames : kOcclusionMapRefreshFrames )
             || dx * dx + dy * dy + dz * dz > kOcclusionMapRefreshDistance * kOcclusionMapRefreshDistance;
         if ( !stale ) return;
     }
@@ -881,22 +882,18 @@ void D3D12GraphicsEngine::PrepareRainShadowmap() {
     // nor the sky visibility read from this map (SampleSkyVisibility) gets in under them. Every section, CPU and
     // GPU world alike: neither caster set holds them (MT_SunBlocker is not MT_None).
     if ( m_ShadowMap.GetWorldCasterTwoSidedPSO() ) {
-        for ( auto& [x, row] : Engine::GAPI->GetWorldSections() ) {
-            for ( auto& [y, section] : row ) {
-                for ( auto const& [meshKey, mesh] : section.WorldMeshes ) {
-                    if ( !mesh || mesh->Indices.empty() || !meshKey.Info ) continue;
-                    if ( meshKey.Info->MaterialType != MaterialInfo::MT_SunBlocker ) continue;
-                    if ( !Engine::GAPI->IsWorldMeshVisibleInFrustum( mesh, m_RainShadowFrustum ) ) continue;
-                    RainShadowDraw d;
-                    d.indexCount = static_cast<UINT>( mesh->Indices.size() );
-                    d.startIndex = mesh->BaseIndexLocation;
-                    d.OrmIdx = GetDefaultOrmSrvSlot();
-                    d.DiffuseIdx = m_BlackTexture->GetSrvSlot();
-                    d.alphaTested = false;
-                    d.twoSided = true;
-                    g_RainShadowDraws.push_back( d );
-                }
-            }
+        static std::vector<D3D12ShadowMap::SunBlockerDraw> shells;
+        m_ShadowMap.RefreshSunBlockers();
+        D3D12ShadowMap::CullSunBlockers( m_RainShadowFrustum, shells );
+        for ( const D3D12ShadowMap::SunBlockerDraw& shell : shells ) {
+            RainShadowDraw d;
+            d.indexCount = shell.IndexCount;
+            d.startIndex = shell.StartIndex;
+            d.OrmIdx = GetDefaultOrmSrvSlot();
+            d.DiffuseIdx = m_BlackTexture->GetSrvSlot();
+            d.alphaTested = false;
+            d.twoSided = true;
+            g_RainShadowDraws.push_back( d );
         }
     }
 

@@ -3,7 +3,8 @@
 // The single-sample depth prepass and everything that reads it (light cull, AO, GI, ray tracing, Hi-Z, water, fog) stay as
 // they are. After them, BeginMsaaPhase lays the same draws into a multisampled depth buffer, the sky and the lit passes
 // shade against that EQUAL per sample, and EndMsaaPhase resolves the colour into m_SceneColor. ScenePipes() hands the
-// draw functions the multisampled twin of their pipelines meanwhile.
+// draw functions the multisampled twin of their pipelines meanwhile. Water reads that resolve and is then drawn into the
+// multisampled targets as well (BeginMsaaWater), so that an edge in front of it mixes with water, not with what lies behind.
 //
 // With [Display] VisBufferResolve that prepass also writes a multisampled visibility buffer, and a second D3D12VisResolve
 // shades from it: every pixel once per triangle it sees (Shaders/D3D12/include/VisMsaa.hlsl).
@@ -261,19 +262,42 @@ void D3D12GraphicsEngine::EndMsaaPhase() {
         m_CmdList->TransitionBarrier( m_MsaaColor.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
         m_CmdList->TransitionBarrier( m_MsaaDepth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
         m_MsaaReadable = m_MsaaSceneReady = true;
-        const D3D12PipelineState::MsaaResolvePipeline& rp = m_MsaaPipelines->MsaaResolve;
-        const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( m_Resolution.x ), static_cast<float>( m_Resolution.y ), 0.0f, 1.0f };
-        const D3D12_RECT sc = { 0, 0, m_Resolution.x, m_Resolution.y };
-        m_CmdList->OMSetRenderTargets( 1, &m_SceneColorRtv, FALSE, nullptr );
-        m_CmdList->SetPipelineState( rp.PSO.Get() );
-        m_CmdList->SetGraphicsRootSignature( rp.RootSig.Get() );
-        m_CmdList->SetGraphicsRoot32BitConstants( 0, 1, &m_MsaaColorSrvSlot, 0 );
-        m_CmdList->RSSetViewports( 1, &vp );
-        m_CmdList->RSSetScissorRects( 1, &sc );
-        m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
-        m_CmdList->DrawInstanced( 3, 1, 0, 0 );
+        DrawMsaaResolve( m_MsaaPipelines->MsaaResolve.PSO.Get(), { m_MsaaColorSrvSlot } );
     }
     BindSceneColorTarget();
     // The lit grass pass usually writes the depth of the boxes past the prepass range; it wrote the multisampled one.
     DrawVegetationDepthPrepass( true );
+}
+
+/** One fullscreen pass of MsaaResolve.hlsl into m_SceneColor; `consts` is its MsaaResolveCB. */
+void D3D12GraphicsEngine::DrawMsaaResolve( Rhi::PipelineState* pso, const std::array<UINT, 5>& consts ) {
+    const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( m_Resolution.x ), static_cast<float>( m_Resolution.y ), 0.0f, 1.0f };
+    const D3D12_RECT sc = { 0, 0, m_Resolution.x, m_Resolution.y };
+    m_CmdList->OMSetRenderTargets( 1, &m_SceneColorRtv, FALSE, nullptr );
+    m_CmdList->SetPipelineState( pso );
+    m_CmdList->SetGraphicsRootSignature( m_MsaaPipelines->MsaaResolve.RootSig.Get() );
+    m_CmdList->SetGraphicsRoot32BitConstants( 0, static_cast<UINT>( consts.size() ), consts.data(), 0 );
+    m_CmdList->RSSetViewports( 1, &vp );
+    m_CmdList->RSSetScissorRects( 1, &sc );
+    m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+    m_CmdList->DrawInstanced( 3, 1, 0, 0 );
+}
+
+void D3D12GraphicsEngine::BeginMsaaWater() {
+    m_CmdList->TransitionBarrier( m_MsaaColor.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET );
+    m_CmdList->TransitionBarrier( m_MsaaDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE );
+    m_CmdList->OMSetRenderTargets( 1, &m_MsaaRtv, FALSE, &m_MsaaDsv );
+}
+
+/** `opaqueDepthSrvSlot`: the scene depth from before the water, which the refraction reads too. */
+void D3D12GraphicsEngine::EndMsaaWater( UINT opaqueDepthSrvSlot ) {
+    DX_ZONE( m_CmdList.Get(), "MSAA water resolve" );
+    TracyD3D12ZoneCGX( m_CmdList.Get(), "MSAA water resolve" );
+    const D3D12GpuTimerScope timer( m_GpuTimers.get(), m_CmdList, "msaa water resolve" );
+    m_CmdList->TransitionBarrier( m_MsaaColor.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+    m_CmdList->TransitionBarrier( m_MsaaDepth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE );
+    const bool gated = m_SsrGatedThisFrame && opaqueDepthSrvSlot == m_SsrPrevDepthSrvSlot;
+    DrawMsaaResolve( m_MsaaPipelines->MsaaResolve.WaterPSO.Get(),
+        { m_MsaaColorSrvSlot, m_MsaaDepthSrvSlot, m_DepthSrvSlot, opaqueDepthSrvSlot, gated ? m_SsrGateUavSlot + 1u : 0u } );
+    BindSceneColorTarget();
 }

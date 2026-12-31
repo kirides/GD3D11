@@ -371,7 +371,7 @@ float4 ShadeVob( VS_OUT i, SurfGrad g )
     // Reflection overlay, applied after the lighting: see SurfaceOverlay
     float3 rDx, rDy;
     ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
-    MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );   // after the last ddx/ddy: DXC warns about derivatives behind wave ops
+    if ( !g_AlphaRim ) MipFeedback( MatDiffuseIndex, g.uvDx, g.uvDy );   // after the last ddx/ddy: DXC warns about derivatives behind wave ops
     MaterialLayerFeedback( fx, g );
 #if !METAL_REFLECT_RT
     SurfaceOverlay overlay = SampleObjectOverlay( fx, i.wpos, N, geomN, V, rDx, rDy, albedo, VobGroundLight( i.col ), envLight, orm.r * ssao );
@@ -432,8 +432,7 @@ float4 PSAlphaRimBindless( VS_OUT i ) : SV_TARGET
     const float a = BlendAlphaOverDark( AlphaRimOpacity( g_CutoutAlpha ) );
     float matched;
     const float4 veil = TransparencyVeil( TransparencyFrameAdd - 1u, i.clip.xy, i.clip.z, matched );
-    const float3 fogged = FinishTransparentColor( TransparencyFrameAdd - 1u, TF_MODE_BLEND, i.clip.xy, i.wpos, rgb, rgb, a )
-        + TransparencyAddedLight( TransparencyFrameAdd - 1u, i.clip.xy, i.wpos, smp );
+    const float3 fogged = TransparencyFogAndLight( TransparencyFrameAdd - 1u, i.clip.xy, i.wpos, rgb, smp );
     return float4( fogged * ( 1.0 - veil.a ) + veil.rgb, a * matched );
 }
 
@@ -453,6 +452,7 @@ float4 PSAlphaRimBindless( VS_OUT i ) : SV_TARGET
 // it was still in the opaque set.
 //
 // Self-fogs by its own position (drawn after the fog pass): BLEND fades to the fog colour, ADD toward black.
+[earlydepthstencil]   // the mip feedback writes a buffer, which would shade hidden pixels too
 float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
 {
     MaterialFxEntry fx = LoadMaterialFx( MatDiffuseIndex );
@@ -471,12 +471,16 @@ float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
     }
     float3 orm = SampleOrm( MatOrmIndex, i.uv, g );
     ApplyMaterialLayer( fx, i.uv, g, geomN, t.rgb, N, orm, false );
+    float3 rDx, rDy;
+    ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
+    // ZenGin blend alpha = material color alpha x texture alpha; i.col is ground light, not an alpha.
+    float a = t.a * MatAlpha;
+    // Both blend modes scale by the alpha, so an empty texel adds nothing: skip its lighting (after the last ddx/ddy).
+    [branch] if ( a <= 0.0 ) return 0.0;
     float3 albedo = SrgbToLinear( ApplyDetailTexture( t.rgb, i.uv, g, fx, smp ) );
     if ( !FarFieldIsAllLight() ) albedo = DelightDiffuse( albedo );
     float shadow = ComputeSunShadowTraced( i.wpos, geomN, VobGroundLight( i.col ) );
     float ssao = SampleScreenSpaceAO( i.clip.xy );
-    float3 rDx, rDy;
-    ReflectGrad( g, i.wpos, CamPosWS, N, rDx, rDy );
     MaterialLayerFeedback( fx, g );
     const SurfaceOverlay overlay = SampleEnvMap( N, geomN, normalize( CamPosWS - i.wpos ), rDx, rDy, ViewAxisX.xyz, ViewAxisY.xyz, fx, envLight, smp );
     float3 rgb = ComputeSunLightingPBR( i.wpos, N, albedo, VobGroundLight( i.col ), shadow, orm.g, orm.b, orm.r, ssao );
@@ -484,8 +488,6 @@ float4 PSAlphaBlendBindless( VS_OUT i ) : SV_TARGET
     if ( FarFieldIsAllLight() ) rgb = FarFieldDiffuse( albedo, 0.0, DecodeVobFarField( i.col ).rgb * EngineVobShade( (uint)round( i.col.g * 255.0 ), N ) );
     rgb += PointLightsOverDark( AccumTiledPointLights( i.clip.xyz, i.wpos, N, albedo, orm.g, orm.b ) );
     rgb = ApplyOverlay( rgb, overlay );
-    // ZenGin blend alpha = material color alpha x texture alpha; i.col is ground light, not an alpha.
-    float a = t.a * MatAlpha;
     const uint frameIndex = ( TransparencyFrameAdd & 0x7FFFFFFFu ) - 1u;   // 0 wraps to 0xFFFFFFFF = none
     const uint mode = ( TransparencyFrameAdd >> 31 ) ? TF_MODE_ADD : TF_MODE_BLEND;
     if ( mode == TF_MODE_BLEND ) a = BlendAlphaOverDark( a );
@@ -502,12 +504,16 @@ float4 PSDepthClipBindless( VS_DEPTH_OUT i MSAA_COVERAGE_OUT ) : SV_TARGET
     return float4( 0, 0, 0, 1 );
 }
 
+#if !RT_SUN_INLINE   // else RtSunInline.hlsl declares it
+SamplerState smpRtWrap : register( s3 );
+#endif
+// Trilinear like the world casters (DepthPrepass.hlsl PSShadowClip)
 void PSShadowClipBindless( VS_DEPTH_OUT i )
 {
     VOB_CMD_PS_LOAD( i );
     i.uv = TexAniUv( i.uv, MatDiffuseIndex );
     Texture2D difTex = GD_HEAP( DiffuseSlot( MatDiffuseIndex ) );
-    clip( difTex.Sample( smp, i.uv ).a - 0.5 );
+    clip( difTex.Sample( smpRtWrap, i.uv ).a - 0.5 );
 }
 
 // --- G-buffer prepass variants: depth + motion vectors + normals (see include/MotionVectors.hlsl) ---

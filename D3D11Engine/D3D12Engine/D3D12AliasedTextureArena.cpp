@@ -38,8 +38,9 @@ bool D3D12AliasedTextureArena::Attach( D3D12GraphicsEngine& engine, bool aliasin
 
 bool D3D12AliasedTextureArena::AddChunk( UINT64 minSize ) {
     const UINT64 base = m_Chunks.empty() ? 0 : m_Chunks.back().Base + m_Chunks.back().Size;
-    const UINT64 size = std::max( kChunkBytes, ( minSize + kChunkBytes - 1 ) / kChunkBytes * kChunkBytes );
-    if ( base + size > kArenaCapacityBytes ) return false;
+    // Whole multiples of the heap alignment, so an offset aligned within its chunk is aligned in its heap.
+    constexpr UINT64 kHeapAlign = D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT;
+    const UINT64 size = std::max( kChunkBytes, ( minSize + kHeapAlign - 1 ) / kHeapAlign * kHeapAlign );
 
     D3D12_HEAP_DESC heapDesc = {};
     heapDesc.SizeInBytes = size;
@@ -77,23 +78,29 @@ UINT64 D3D12AliasedTextureArena::ReserveNamedRange( const std::wstring& name, UI
     // A grown name (e.g. AO Half -> Full without a resize) moves to a fresh range rather than spilling into its
     // neighbour; the old range stays unused until Clear().
     auto alignUp = [alignment]( UINT64 v ) { return alignment ? ( v + alignment - 1 ) / alignment * alignment : v; };
-    UINT64 offset = alignUp( m_BumpOffset );
-    if ( m_Aliasing ) {
-        // Into the chunk the cursor is in, else the next one big enough (skipping a too-small rest), else a new one.
-        for ( ;; ) {
-            const Chunk* c = ChunkAt( offset );
-            if ( c && offset + size <= c->Base + c->Size ) break;
-            const Chunk* next = c ? ChunkAt( c->Base + c->Size ) : nullptr;
-            if ( !next && !AddChunk( size ) ) return UINT64_MAX;
-            offset = alignUp( ( c ? c->Base + c->Size : m_Chunks.back().Base ) );
+    UINT64 offset = UINT64_MAX;
+    if ( !m_Aliasing ) {
+        offset = m_NextCommittedOffset;
+        m_NextCommittedOffset += size;
+    } else {
+        auto fits = [&]( const Chunk& c ) { return alignUp( c.Used ) + size <= c.Size; };
+        auto chunk = std::find_if( m_Chunks.begin(), m_Chunks.end(), fits );
+        if ( chunk == m_Chunks.end() && AddChunk( size ) ) chunk = m_Chunks.end() - 1;
+        if ( chunk != m_Chunks.end() ) {
+            const UINT64 local = alignUp( chunk->Used );
+            chunk->Used = local + size;
+            offset = chunk->Base + local;
         }
-    } else if ( offset + size > kArenaCapacityBytes ) {
-        return UINT64_MAX;
     }
-    m_BumpOffset = offset + size;
 
+    // A failure is kept as well: asking the device again every frame would only stall and fill the log.
     m_NamedRanges[name] = { offset, size };
-    Logging::Inf( "D3D12AliasedTextureArena: '{}' {} KiB at {} KiB, {} KiB of the arena used.", Toolbox::ToMultiByte( name ), size >> 10, offset >> 10, m_BumpOffset >> 10 );
+    if ( offset == UINT64_MAX ) {
+        Logging::Wrn( "D3D12AliasedTextureArena: no memory for '{}' ({} KiB), the pass goes without it until the next resolution change.",
+            Toolbox::ToMultiByte( name ), size >> 10 );
+        return offset;
+    }
+    Logging::Inf( "D3D12AliasedTextureArena: '{}' {} KiB at {} KiB.", Toolbox::ToMultiByte( name ), size >> 10, offset >> 10 );
     return offset;
 }
 
@@ -147,13 +154,14 @@ D3D12RenderTarget* D3D12AliasedTextureArena::Acquire( UINT64 slotOffset, UINT wi
     newResource->SetName( L"D3D12RenderGraph_Aliased" );
 
     if ( !slot->Texture ) {
-        // First-ever resource at this offset: nothing to alias against, but it still needs initializing.
+        // First-ever resource at this offset: nothing to alias against, but it still needs initializing. Aliasing
+        // off too: D3D12MA puts small targets (FogSkyVis is 1x1) into shared heaps, where they start as garbage.
         slot->Texture = std::make_unique<D3D12RenderTarget>();
         if ( !slot->Texture->InitPlaced( m_Device, newResource.Get(), m_Engine, &m_RtvHeap, width, height, format, needsUav, L"D3D12RenderGraph_Aliased" ) ) {
             slot->Texture.reset();
             return nullptr;
         }
-        if ( m_Aliasing ) cmdList.AliasingBarrier( nullptr, D3D12_RESOURCE_STATE_COMMON, newResource.Get() );
+        cmdList.AliasingBarrier( nullptr, D3D12_RESOURCE_STATE_COMMON, newResource.Get() );
     } else {
         Rhi::Resource* oldResource = slot->Texture->GetResource();
         const D3D12_RESOURCE_STATES oldState = slot->Texture->State;
@@ -161,7 +169,7 @@ D3D12RenderTarget* D3D12AliasedTextureArena::Acquire( UINT64 slotOffset, UINT wi
             return nullptr;   // old resource/views stay bound to what was there before — still valid, just stale
         // oldResource is kept alive by ReplaceResource's deferred-release queue, so it is still a valid
         // pointer here even though slot->Texture no longer holds its own reference to it.
-        if ( m_Aliasing ) cmdList.AliasingBarrier( oldResource, oldState, newResource.Get() );
+        cmdList.AliasingBarrier( m_Aliasing ? oldResource : nullptr, oldState, newResource.Get() );
     }
 
     slot->Width = width;
@@ -174,5 +182,13 @@ D3D12RenderTarget* D3D12AliasedTextureArena::Acquire( UINT64 slotOffset, UINT wi
 void D3D12AliasedTextureArena::Clear() {
     m_Slots.clear();
     m_NamedRanges.clear();
-    m_BumpOffset = 0;
+    m_NextCommittedOffset = 0;
+    m_LoggedExhaustion = false;
+    if ( m_Chunks.empty() ) return;
+    // The slots above queued their textures through QueueSrvResourceForRelease, which defers twice. Queued after
+    // them with the same two steps, the heaps go right behind the last texture placed in them.
+    m_Engine->QueueAfterFrameRetired( [engine = m_Engine, chunks = std::move( m_Chunks )]() mutable {
+        engine->QueueAfterFrameRetired( [chunks = std::move( chunks )]() {} );
+    } );
+    m_Chunks.clear();
 }

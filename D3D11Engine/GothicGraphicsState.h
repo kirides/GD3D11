@@ -1781,8 +1781,7 @@ struct GothicRendererSettings {
     // Test override, read from the ini only and never written: 0..1 forces that snow cover, negative = simulated.
     float GroundSnowDebugCover;
     // Test override, read from the ini only and never written: 1 colours the tessellated world by how each corner may
-    // move (green free, blue crease, yellow material/UV boundary, red pinned open edge) with its base triangles outlined;
-    // 2 draws the tessellated opaque world with GREATER_EQUAL instead of depth EQUAL against the prepass.
+    // move (green free, blue crease, yellow material/UV boundary, red pinned open edge) with its base triangles outlined.
     int WorldTessDebug;
     // All renderers: how deep full snow is, in world units (cm): characters standing in it sink this far, and a footprint
     // presses down about as much (SnowTracks::ActorSink, SnowTrackMap::PrintDepth). 0 = flat snow, no sinking.

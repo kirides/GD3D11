@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -785,6 +786,8 @@ namespace VulkanRhi {
         uint32_t m_SavedGeneration = 0;   // render thread only, like the two below
         uint32_t m_SeenGeneration = 0;
         uint32_t m_QuietPresents = 0;
+        std::future<void> m_PipelineCacheSave;
+        std::atomic<size_t> m_SavedCacheBytes{ 0 };   // size of the cache file, 0 without one
 
         std::mutex m_StatsMutex;
         RecordStats m_Stats;

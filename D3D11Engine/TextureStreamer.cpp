@@ -122,7 +122,7 @@ namespace {
         uint32_t Generation;
         JobKind Kind;
         uint32_t MaxDim;
-        AdditionalTextures::Context MapCtx;   // Full only
+        AdditionalTextures::Context MapCtx;
         uint32_t CapDim = 0;                  // the quality cap when queued (a tiled texture's size)
         bool Tiles = false;                   // TextureStreamingTiles when queued
         std::shared_ptr<GfxTexture> Target;   // tiled grow: the texture to stream mips into
@@ -509,11 +509,10 @@ namespace {
             job.TileBase = e->TileBase;
             job.Maps = !e->Maps.Empty() || !e->PendingMaps.Empty();   // a texture without maps never gains any by growing
         }
-        if ( kind == JobKind::Full ) {
-            if ( e->Item ) job.MapCtx.AllowNormalmaps = false;
-            else job.MapCtx = AdditionalTextures::CaptureContext();
-            job.Need = HasRecentNeed( *e ) ? static_cast<uint8_t>( e->NeedLog2 + 1 ) : 0;
-        }
+        // Low jobs too: one of a small texture loads it in full and resolves its maps
+        if ( e->Item ) job.MapCtx.AllowNormalmaps = false;
+        else job.MapCtx = AdditionalTextures::CaptureContext();
+        if ( kind == JobKind::Full ) job.Need = HasRecentNeed( *e ) ? static_cast<uint8_t>( e->NeedLog2 + 1 ) : 0;
         {
             std::scoped_lock lock( s_QueueMutex );
             ( kind == JobKind::Low ? s_LowQueue : s_FullQueue ).push_back( std::move( job ) );

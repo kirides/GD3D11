@@ -1862,6 +1862,8 @@ bool D3D12RayTracing::CanTrace() const {
     return !( m->WorldBlas.Failed && m->WorldBlas.Wrapped == Engine::GAPI->GetWrappedWorldMesh() );
 }
 
+bool D3D12RayTracing::InUse() const { return m->IdleFrames < kIdleFramesBeforeRelease; }
+
 std::vector<const zCVob*>& D3D12RayTracing::CarrierVobs() { return m->Carriers; }
 
 const D3D12RayTracing::ShadowStats& D3D12RayTracing::LastShadowStats() const { return m->LastStats; }

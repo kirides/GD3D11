@@ -82,7 +82,8 @@ the engine call into it.
   geometry stay forward. Editor picking reads the vis buffer back.
 - MSAA (`[Display] MSAASamples` 2/4/8, live, `D3D12Msaa.cpp`) wraps the lit block: the single-sample prepass and all its
   readers stay, `BeginMsaaPhase` lays the same draws into a multisampled depth, sky + lit passes shade against it, and
-  `EndMsaaPhase` resolves into `m_SceneColor`. Everything later is single-sample. Draw code picks its PSO through
+  `EndMsaaPhase` resolves into `m_SceneColor`. Water reads that resolve, then draws into the multisampled targets too
+  (`BeginMsaaWater`, a second resolve of its pixels). Everything else later is single-sample. Draw code picks its PSO through
   `ScenePipes()`; a PSO made for the lit scene needs its twin in `D3D12PipelineState::CreateMsaaSet`, its shader file in
   `AddMsaaVariants`. Alpha-tested shaders write coverage (`include/MsaaCoverage.hlsl`), and the fog composites evaluate every
   sample of an edge pixel (`include/MsaaEdge.hlsl`). In the MSAA phase the prepass writes no G-buffer
