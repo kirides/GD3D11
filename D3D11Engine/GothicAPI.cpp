@@ -688,6 +688,7 @@ void GothicAPI::OnGameStart() {
     // Get threadid of main thread here because DllMain can be called from different thread
     MainThreadID = GetCurrentThreadId();
 
+    Engine::RestoreUserSettings();
     LoadMenuSettings( MENU_SETTINGS_FILE );
 
     Logging::Inf( "Running with Commandline: {}", zCOption::GetOptions()->GetCommandline() );
