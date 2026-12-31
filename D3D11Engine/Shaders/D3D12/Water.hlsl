@@ -405,7 +405,7 @@ float3 WaterDistortion( float2 uv )
     return distortionTex.Sample( smp, uv ).xyz;
 }
 
-float3 WaterDiffuse( float2 uv ) { return tx.Sample( smp, uv ).rgb; }   // gamma-encoded texels, used as-is
+float4 WaterDiffuse( float2 uv ) { return tx.Sample( smp, uv ); }   // gamma-encoded texels, used as-is
 
 float3 WaterCube( float3 dir )
 {
