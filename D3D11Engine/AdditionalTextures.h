@@ -27,8 +27,8 @@ namespace AdditionalTextures {
 
     Context CaptureContext();
 
-    /** VDFS existence probes plus shared-cache claims; no decoding. Thread safe. With `skipMips`, the maps leave out
-        that many top mips (where the file allows it): the streamer sizes them like the diffuse texture. */
+    /** File lookups (ReplacementTextures) plus shared-cache claims; no decoding. Thread safe, for workers. With `skipMips`,
+        the maps leave out that many top mips (where the file allows it): the streamer sizes them like the diffuse texture. */
     Set Resolve( const std::string& textureName, const Context& ctx, uint32_t skipMips = 0 );
 
     /** Loads the entry once per process (later callers wait for the first); null if missing or broken. Thread safe. */

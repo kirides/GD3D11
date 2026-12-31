@@ -12,11 +12,10 @@ uint AlphaCoverage( float a )   // a: signed, 0 at the cutoff
 }
 #define MSAA_COVERAGE_OUT , out uint msaaCoverage : SV_Coverage
 #define ALPHA_TEST( a ) { msaaCoverage = AlphaCoverage( a ); if ( msaaCoverage == 0u ) discard; }
-#define MSAA_PRECISE GD_INVARIANT precise   // positions the EQUAL test compares
 #else
 #define MSAA_COVERAGE_OUT
 #define ALPHA_TEST( a ) clip( a )
-#define MSAA_PRECISE
 #endif
+#define MSAA_PRECISE GD_INVARIANT precise   // positions the EQUAL test compares
 
 #endif // D3D12_MSAACOVERAGE_HLSL

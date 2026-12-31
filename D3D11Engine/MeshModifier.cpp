@@ -220,79 +220,6 @@ void MeshModifier::Decimate( const std::vector<ExVertexStruct>& inVertices, cons
     PullVertexData(mesh, outVertices, outIndices);*/
 }
 
-struct PNAENEdge {
-    // "An Edge should consist of the origin index, the destination index, the origin position and the destination position"
-    unsigned int iO;
-    unsigned int iD;
-
-    float3 pO;
-    float3 pD;
-
-    // "Reverse simply flips the sense of the edge"
-    void ReverseEdge() {
-        std::swap( iO, iD );
-        std::swap( pO, pD );
-    }
-
-    bool operator == ( const PNAENEdge& o ) const {
-        if ( iO == o.iO && iD == o.iD )
-            return true;
-
-        if ( pO == o.pO && pD == o.pD )
-            return true;
-
-        return false;
-    }
-
-};
-
-bool operator< ( const PNAENEdge& lhs, const PNAENEdge& rhs ) {
-    return (lhs.iO < rhs.iO) || (lhs.iO == rhs.iO && lhs.iD < rhs.iD);
-}
-
-struct PNAENKeyHasher {
-    static const size_t bucket_size = 10; // mean bucket size that the container should try not to exceed
-    static const size_t min_buckets = (1 << 10); // minimum number of buckets, power of 2, >0
-
-    static std::size_t hash_value( float value ) {
-        std::hash<float> hasher;
-        return hasher( value );
-    }
-
-    static void hash_combine( std::size_t& seed, float value ) {
-        seed ^= hash_value( value ) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-    }
-
-    std::size_t operator()( const PNAENEdge& k ) const {
-        // Start with a hash value of 0    .
-        std::size_t seed = 0;
-
-        // Modify 'seed' by XORing and bit-shifting in
-        // one member of 'Key' after the other:
-
-        hash_combine( seed, k.pO.x );
-        hash_combine( seed, k.pO.y );
-        hash_combine( seed, k.pO.z );
-        //hash_combine(seed, hash_value(k.iO));
-
-        hash_combine( seed, k.pD.x );
-        hash_combine( seed, k.pD.y );
-        hash_combine( seed, k.pD.z );
-        //hash_combine(seed, hash_value(k.iD));
-
-        // Return the result.
-        return seed;
-    }
-
-    /*bool operator()(const PNAENEdge &left, const PNAENEdge &right)
-    {
-        if (left.iD < right.iD || (left.iD == right.iD && left.iO < right.iO))
-            return true;
-
-        return left.pD < right.pD || (left.pD == right.pD && left.pO < right.pO);
-    }*/
-};
-
 // Helper struct which defines == for ExVertexStruct
 struct Vertex {
     Vertex( ExVertexStruct* vx ) {
@@ -335,38 +262,6 @@ struct VertexKeyHasher {
         hash_combine( seed, k.vx->Position.x );
         hash_combine( seed, k.vx->Position.y );
         hash_combine( seed, k.vx->Position.z );
-
-        // Return the result.
-        return seed;
-    }
-};
-
-struct Float3KeyHasher {
-    static const size_t bucket_size = 10; // mean bucket size that the container should try not to exceed
-    static const size_t min_buckets = (1 << 10); // minimum number of buckets, power of 2, >0
-
-    static std::size_t hash_value( float value ) {
-        std::hash<float> hasher;
-        return hasher( value );
-    }
-
-    static void hash_combine( std::size_t& seed, float value ) {
-        seed ^= hash_value( value ) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-    }
-
-    std::size_t operator()( const float3& k ) const {
-        // Start with a hash value of 0    .
-        std::size_t seed = 0;
-
-        // Modify 'seed' by XORing and bit-shifting in
-        // one member of 'Key' after the other:
-        hash_combine( seed, k.x );
-        hash_combine( seed, k.y );
-        hash_combine( seed, k.z );
-
-        hash_combine( seed, k.x );
-        hash_combine( seed, k.y );
-        hash_combine( seed, k.z );
 
         // Return the result.
         return seed;

@@ -519,6 +519,11 @@ void InitializeEngine() {
     EnableCrashingOnCrashes();
     CrashDump::Install();
 
+    if ( AddressSpace::IsLimitedTo2GB() ) {
+        Logging::Wrn( "The game can only use 2 GB of memory: its exe lacks the Large Address Aware flag. "
+            "Large texture packs can use that up and crash the game; a 4 GB patch for the exe avoids it." );
+    }
+
     // 32-bit address space: new threads reserve 2 MiB of stack instead of Gothic2.exe's 8 MiB (see AddressSpace.h).
     // 2 MiB, not the Windows default of 1: shader compilers (DXC, the driver's LLVM) recurse deeply on our compile threads.
     // -GNOSTACKTRIM keeps the exe's value, for A/B or if a third-party thread ever needs the deeper stack.
@@ -813,7 +818,7 @@ static void __cdecl hooked_EntryPoint() {
     exit( -1 );
 }
 
-BOOL WINAPI DllMain( HINSTANCE hInst, DWORD reason, LPVOID ) {
+BOOL WINAPI DllMain( HINSTANCE hInst, DWORD reason, LPVOID reserved ) {
     if ( DetourIsHelperProcess() ) {
         return TRUE;
     }
@@ -876,6 +881,9 @@ BOOL WINAPI DllMain( HINSTANCE hInst, DWORD reason, LPVOID ) {
         ddraw.ReleaseDDThreadLock = GetProcAddress( ddraw.dll, "ReleaseDDThreadLock" );
     } else if ( reason == DLL_PROCESS_DETACH ) {
         Engine::OnProcessDetach();
+
+        // Process exit: every other thread is already dead, so CoUninitialize could wait on one forever
+        if ( reserved ) return TRUE;
 
         if ( comInitialized ) {
             comInitialized = false;

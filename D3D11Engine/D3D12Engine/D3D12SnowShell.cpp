@@ -77,29 +77,100 @@ namespace {
     }
 }
 
-bool D3D12SnowShell::Wanted() const {
+struct D3D12SnowShell::PipelineSet {
+    // What the set is made for
+    Rhi::Device* Device = nullptr;
+    ComPtr<Rhi::RootSignature> WorldRs;   // held, so a new root signature can't take the same address
+    UINT MsaaSamples = 0;                 // 0: no MSAA twins
+    bool MsaaVis = false;                 // MsaaVisIds is built
+    bool Vis = false;                     // GBuf writes the visibility buffer (PSSnowFieldVis)
+    DXGI_FORMAT NormalFormat = DXGI_FORMAT_UNKNOWN;
+    D3D12ShaderBackend Shaders, MsaaShaders;   // copies: the engine may reconfigure its own during a build
+
+    ComPtr<Rhi::RootSignature> RootSig;
+    ComPtr<Rhi::PipelineState> Reset, Select, Finalize, Field, BlurX, BlurY, PressX, PressY, ResetStats, Grid, Coarse;
+    // World.RootSig: height map, lit grid, prepass depth-only, prepass motion G-buffer, sun caster
+    ComPtr<Rhi::PipelineState> Height, Draw, Depth, GBuf, Caster;
+    ComPtr<Rhi::PipelineState> MsaaDraw, MsaaDepth, MsaaVisIds;   // for the MSAA phase, at MsaaSamples
+    ComPtr<Rhi::CommandSignature> DrawSig;
+
+    /** Any thread: compiles the shaders and creates everything above. */
+    bool Create( const std::atomic<bool>& cancel );
+};
+
+D3D12SnowShell::D3D12SnowShell( D3D12GraphicsEngine& engine ) : E( engine ) {}
+D3D12SnowShell::~D3D12SnowShell() { CancelBuild(); }
+
+bool D3D12SnowShell::SettingsWant() {
     const GothicRendererSettings& s = Engine::GAPI->GetRendererState().RendererSettings;
-    if ( !s.SnowGeometry || !s.GroundSnow || s.SnowGeometryDepth <= 0.0f ) return false;
+    return s.SnowGeometry && s.GroundSnow && s.SnowGeometryDepth > 0.0f;
+}
+
+bool D3D12SnowShell::Wanted() const {
+    if ( !SettingsWant() ) return false;
     if ( !E.m_FrameOpen || !E.m_GpuWorldActive || !E.m_GpuWorld || E.m_GpuWorld->MeshCount() == 0 ) return false;
     // Last frame's rain map, still readable: this frame's rain pass runs after the prepass on the GPU
     if ( !m_RainValid || !E.m_RainShadowResourcesReady || E.m_RainShadowMap.Get() != m_RainMap ) return false;
     return SnowTracks::ShadedCover() > 0.0f;
 }
 
-bool D3D12SnowShell::EnsurePipelines() {
-    Rhi::RootSignature* worldRs = E.m_Pipelines.World.RootSig.Get();
+/** The set matches the world root signature (shader reloads recreate it) and the MSAA state. */
+bool D3D12SnowShell::Usable( const PipelineSet& set ) const {
     const UINT msaa = E.m_MsaaPipelines ? E.m_MsaaPipelines->SampleCount : 0u;
-    const bool msaaVis = E.m_MsaaPipelines && E.m_MsaaPipelines->MsaaVis;
-    if ( m_DrawPso && m_BuiltFor == worldRs && m_MsaaSamples == msaa && m_MsaaVis == msaaVis ) return true;
-    // Rebuilt with the world root signature, which shader reloads and sampler changes recreate
-    if ( m_BuiltFor != worldRs || m_MsaaSamples != msaa || m_MsaaVis != msaaVis ) { m_PipelinesFailed = false; m_DrawPso.Reset(); }
-    if ( m_PipelinesFailed || !worldRs || E.m_Pipelines.World.PullRootParam == UINT_MAX ) return false;
-    m_PipelinesFailed = true;   // until everything below succeeded
-    m_BuiltFor = worldRs;
-    m_MsaaSamples = msaa;
-    m_MsaaVis = msaaVis;
-    Rhi::Device* device = E.GetRhi();
+    return set.WorldRs.Get() == E.m_Pipelines.World.RootSig.Get()
+        && ( !msaa || ( set.MsaaSamples == msaa && set.MsaaVis == E.m_MsaaPipelines->MsaaVis ) );
+}
 
+void D3D12SnowShell::CancelBuild() {
+    if ( !m_Build ) return;
+    m_Build->Cancel = true;
+    if ( m_Build->Thread.joinable() ) m_Build->Thread.join();
+    m_Build.reset();
+}
+
+void D3D12SnowShell::UpdatePipelines() {
+    if ( m_Build ) {
+        if ( !Usable( *m_Build->Set ) ) m_Build->Cancel = true;   // outdated: only its thread still has to end
+        if ( !m_Build->Done.load( std::memory_order_acquire ) ) return;
+        if ( m_Build->Thread.joinable() ) m_Build->Thread.join();
+        const std::unique_ptr<PipelineBuild> build = std::move( m_Build );
+        if ( !build->Cancel && Usable( *build->Set ) ) {
+            // The set this replaces was made for a root signature or MSAA state the GPU has been idle since
+            ( build->Ok ? m_Pipes : m_Failed ) = std::move( build->Set );
+            if ( build->Ok ) D3D12ShaderBackend::SaveManifest();
+        }
+    }
+    if ( !SettingsWant() || !E.m_Pipelines.World.RootSig || E.m_Pipelines.World.PullRootParam == UINT_MAX ) return;
+    if ( ( m_Pipes && Usable( *m_Pipes ) ) || ( m_Failed && Usable( *m_Failed ) ) ) return;
+    // A reload is about to replace the root signature, an MSAA build the sample count
+    if ( E.m_ReloadStage != D3D12GraphicsEngine::ReloadStage::Idle || E.m_MsaaBuildSamples ) return;
+
+    m_Build = std::make_unique<PipelineBuild>();
+    m_Build->Set = std::make_unique<PipelineSet>();
+    PipelineSet& set = *m_Build->Set;
+    set.Device = E.GetRhi();
+    set.WorldRs = E.m_Pipelines.World.RootSig;
+    set.MsaaSamples = E.m_MsaaPipelines ? E.m_MsaaPipelines->SampleCount : 0u;
+    set.MsaaVis = E.m_MsaaPipelines && E.m_MsaaPipelines->MsaaVis;
+    set.Vis = E.m_Pipelines.VisBuffer;
+    set.NormalFormat = E.m_Pipelines.NormalFormat;
+    set.Shaders = E.m_ShaderBackend;
+    set.MsaaShaders = E.m_MsaaShaderBackend;
+    auto run = [build = m_Build.get()] {
+        build->Ok = build->Set->Create( build->Cancel );
+        build->Done.store( true, std::memory_order_release );
+    };
+    try {
+        m_Build->Thread = std::thread( [run] {
+            SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL );
+            run();
+        } );
+    } catch ( const std::system_error& ) {
+        run();   // no thread to build on
+    }
+}
+
+bool D3D12SnowShell::PipelineSet::Create( const std::atomic<bool>& cancel ) {
     D3D12RootLayout rs;
     rs.Reset( "SnowShell" );
     rs.AddConstants( 0, sizeof( ShellCB ) / 4, D3D12_SHADER_VISIBILITY_ALL );   // b0 SnowShellCB
@@ -107,7 +178,7 @@ bool D3D12SnowShell::EnsurePipelines() {
     for ( UINT t = 0; t < 5; ++t ) rs.AddSRV( t, D3D12_SHADER_VISIBILITY_ALL );   // t0..t4 meshes, clusters, materials, world IB/VB
     rs.AddUAV( 0, D3D12_SHADER_VISIBILITY_ALL );                                 // u0 selected triangles
     rs.AddUAV( 1, D3D12_SHADER_VISIBILITY_ALL );                                 // u1 arguments
-    if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) ) {
+    if ( !rs.Build( Device, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) ) {
         Logging::Wrn( "D3D12 snow geometry: root signature failed; the snow stays flat." );
         return false;
     }
@@ -115,19 +186,21 @@ bool D3D12SnowShell::EnsurePipelines() {
         "CSResetStats", "CSGrid", "CSPressCoarse" };
     ComPtr<ID3DBlob> cs[11];
     for ( UINT i = 0; i < 11; ++i ) {
-        if ( !E.m_ShaderBackend.CompileFromFile( "SnowShell.hlsl", kCompute[i], "cs_6_6", cs[i].GetAddressOf() ) ) {
+        if ( cancel ) return false;
+        if ( !Shaders.CompileFromFile( "SnowShell.hlsl", kCompute[i], "cs_6_6", cs[i].GetAddressOf() ) ) {
             Logging::Wrn( "D3D12 snow geometry: SnowShell.hlsl failed to compile; the snow stays flat." );
             return false;
         }
     }
     ComPtr<ID3DBlob> vsHeight, psHeight, vs, ps, psGBuf, psVis;
     const D3D_SHADER_MACRO pull[] = { { "VERTEX_PULL", "1" }, { nullptr, nullptr } };
-    if ( !E.m_ShaderBackend.CompileFromFile( "World.hlsl", "VSSnowHeight", "vs_6_6", vsHeight.GetAddressOf(), pull )
-        || !E.m_ShaderBackend.CompileFromFile( "World.hlsl", "PSSnowHeight", "ps_6_6", psHeight.GetAddressOf() )
-        || !E.m_ShaderBackend.CompileFromFile( "World.hlsl", "VSSnowField", "vs_6_6", vs.GetAddressOf() )
-        || !E.m_ShaderBackend.CompileFromFile( "World.hlsl", "PSSnowField", "ps_6_6", ps.GetAddressOf() )
-        || !E.m_ShaderBackend.CompileFromFile( "World.hlsl", "PSSnowFieldGBuf", "ps_6_6", psGBuf.GetAddressOf() )
-        || !E.m_ShaderBackend.CompileFromFile( "World.hlsl", "PSSnowFieldVis", "ps_6_6", psVis.GetAddressOf() ) ) {
+    if ( cancel ) return false;
+    if ( !Shaders.CompileFromFile( "World.hlsl", "VSSnowHeight", "vs_6_6", vsHeight.GetAddressOf(), pull )
+        || !Shaders.CompileFromFile( "World.hlsl", "PSSnowHeight", "ps_6_6", psHeight.GetAddressOf() )
+        || !Shaders.CompileFromFile( "World.hlsl", "VSSnowField", "vs_6_6", vs.GetAddressOf() )
+        || !Shaders.CompileFromFile( "World.hlsl", "PSSnowField", "ps_6_6", ps.GetAddressOf() )
+        || !Shaders.CompileFromFile( "World.hlsl", "PSSnowFieldGBuf", "ps_6_6", psGBuf.GetAddressOf() )
+        || !Shaders.CompileFromFile( "World.hlsl", "PSSnowFieldVis", "ps_6_6", psVis.GetAddressOf() ) ) {
         Logging::Wrn( "D3D12 snow geometry: World.hlsl's snow field shaders failed to compile; the snow stays flat." );
         return false;
     }
@@ -144,18 +217,19 @@ bool D3D12SnowShell::EnsurePipelines() {
         { cs[9].Get(), "SnowShell.hlsl:CSGrid", D3D12_SHADER_VISIBILITY_ALL },
         { cs[10].Get(), "SnowShell.hlsl:CSPressCoarse", D3D12_SHADER_VISIBILITY_ALL },
     } );
+    if ( cancel ) return false;
     Rhi::ComputePipelineStateDesc cdesc = {};
     cdesc.pRootSignature = rs.Get();
     bool ok = true;
-    ComPtr<Rhi::PipelineState>* const computeOut[] = { &m_ResetPso, &m_SelectPso, &m_FinalizePso, &m_FieldPso, &m_BlurXPso, &m_BlurYPso,
-        &m_PressXPso, &m_PressYPso, &m_ResetStatsPso, &m_GridPso, &m_CoarsePso };
+    ComPtr<Rhi::PipelineState>* const computeOut[] = { &Reset, &Select, &Finalize, &Field, &BlurX, &BlurY,
+        &PressX, &PressY, &ResetStats, &Grid, &Coarse };
     for ( UINT i = 0; i < 11; ++i ) {
         cdesc.CS = { cs[i]->GetBufferPointer(), cs[i]->GetBufferSize() };
-        ok = ok && SUCCEEDED( device->CreateComputePipelineState( &cdesc, computeOut[i]->ReleaseAndGetAddressOf() ) );
+        ok = ok && SUCCEEDED( Device->CreateComputePipelineState( &cdesc, computeOut[i]->ReleaseAndGetAddressOf() ) );
     }
 
     Rhi::GraphicsPipelineStateDesc pso = {};
-    pso.pRootSignature = worldRs;
+    pso.pRootSignature = WorldRs.Get();
     pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pso.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     pso.SampleDesc.Count = 1;
@@ -175,7 +249,7 @@ bool D3D12SnowShell::EnsurePipelines() {
     height.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     height.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
     height.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
-    ok = ok && SUCCEEDED( device->CreateGraphicsPipelineState( &height, m_HeightPso.ReleaseAndGetAddressOf() ) );
+    ok = ok && SUCCEEDED( Device->CreateGraphicsPipelineState( &height, Height.ReleaseAndGetAddressOf() ) );
 
     pso.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
     // Lit: exactly where the prepass left the grid
@@ -186,10 +260,10 @@ bool D3D12SnowShell::EnsurePipelines() {
     lit.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     lit.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
     lit.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
-    ok = ok && SUCCEEDED( device->CreateGraphicsPipelineState( &lit, m_DrawPso.ReleaseAndGetAddressOf() ) );
-    if ( msaa ) {
-        lit.SampleDesc.Count = msaa;
-        ok = ok && SUCCEEDED( device->CreateGraphicsPipelineState( &lit, m_MsaaDrawPso.ReleaseAndGetAddressOf() ) );
+    ok = ok && SUCCEEDED( Device->CreateGraphicsPipelineState( &lit, Draw.ReleaseAndGetAddressOf() ) );
+    if ( MsaaSamples ) {
+        lit.SampleDesc.Count = MsaaSamples;
+        ok = ok && SUCCEEDED( Device->CreateGraphicsPipelineState( &lit, MsaaDraw.ReleaseAndGetAddressOf() ) );
     }
 
     // Prepass as the world's (reversed-Z, depth write, no PS); the GBuf variant writes only the normal (velocity masked:
@@ -200,35 +274,33 @@ bool D3D12SnowShell::EnsurePipelines() {
     depth.BlendState.RenderTarget[0].RenderTargetWriteMask = 0;
     depth.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
     depth.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
-    ok = ok && SUCCEEDED( device->CreateGraphicsPipelineState( &depth, m_DepthPso.ReleaseAndGetAddressOf() ) );
-    if ( msaa ) {
+    ok = ok && SUCCEEDED( Device->CreateGraphicsPipelineState( &depth, Depth.ReleaseAndGetAddressOf() ) );
+    if ( MsaaSamples ) {
         Rhi::GraphicsPipelineStateDesc depthMsaa = depth;
-        depthMsaa.SampleDesc.Count = msaa;
-        ok = ok && SUCCEEDED( device->CreateGraphicsPipelineState( &depthMsaa, m_MsaaDepthPso.ReleaseAndGetAddressOf() ) );
-        if ( msaaVis ) {   // the sheet's IDs into the multisampled visibility buffer, its only target
+        depthMsaa.SampleDesc.Count = MsaaSamples;
+        ok = ok && SUCCEEDED( Device->CreateGraphicsPipelineState( &depthMsaa, MsaaDepth.ReleaseAndGetAddressOf() ) );
+        if ( MsaaVis ) {   // the sheet's IDs into the multisampled visibility buffer, its only target
             ComPtr<ID3DBlob> psMsaaVis;
-            ok = ok && E.m_MsaaShaderBackend.CompileFromFile( "World.hlsl", "PSSnowFieldVis", "ps_6_6", psMsaaVis.GetAddressOf() );
+            ok = ok && MsaaShaders.CompileFromFile( "World.hlsl", "PSSnowFieldVis", "ps_6_6", psMsaaVis.GetAddressOf() );
             if ( ok ) {
                 depthMsaa.PS = { psMsaaVis->GetBufferPointer(), psMsaaVis->GetBufferSize() };
                 depthMsaa.RTVFormats[0] = kVisBufferFormat;
                 depthMsaa.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-                ok = SUCCEEDED( device->CreateGraphicsPipelineState( &depthMsaa, m_MsaaVisPso.ReleaseAndGetAddressOf() ) );
+                ok = SUCCEEDED( Device->CreateGraphicsPipelineState( &depthMsaa, MsaaVisIds.ReleaseAndGetAddressOf() ) );
             }
         }
     }
     Rhi::GraphicsPipelineStateDesc gbuf = depth;
-    const bool vis = E.m_Pipelines.VisBuffer;
     gbuf.NumRenderTargets = 2;
     gbuf.RTVFormats[0] = kVelocityFormat;
-    gbuf.RTVFormats[1] = vis ? kVisBufferFormat : E.m_Pipelines.NormalFormat;
+    gbuf.RTVFormats[1] = Vis ? kVisBufferFormat : NormalFormat;
     gbuf.BlendState.IndependentBlendEnable = TRUE;
     gbuf.BlendState.RenderTarget[0].RenderTargetWriteMask = 0;
     gbuf.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     // With the visibility buffer the sheet writes its own IDs: the resolve shades it and VisGBuffer.hlsl rebuilds its normal
-    gbuf.PS = vis ? D3D12_SHADER_BYTECODE{ psVis->GetBufferPointer(), psVis->GetBufferSize() }
+    gbuf.PS = Vis ? D3D12_SHADER_BYTECODE{ psVis->GetBufferPointer(), psVis->GetBufferSize() }
                   : D3D12_SHADER_BYTECODE{ psGBuf->GetBufferPointer(), psGBuf->GetBufferSize() };
-    m_GBufVis = vis;
-    ok = ok && SUCCEEDED( device->CreateGraphicsPipelineState( &gbuf, m_GBufPso.ReleaseAndGetAddressOf() ) );
+    ok = ok && SUCCEEDED( Device->CreateGraphicsPipelineState( &gbuf, GBuf.ReleaseAndGetAddressOf() ) );
 
     // Sun caster: the world casters' normal-Z state, no target, slope bias for a one-layer surface that faces the sun
     Rhi::GraphicsPipelineStateDesc caster = depth;
@@ -238,24 +310,20 @@ bool D3D12SnowShell::EnsurePipelines() {
     caster.RasterizerState.SlopeScaledDepthBias = 1.5f;
     caster.RasterizerState.DepthBiasClamp = 0.01f;
     caster.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
-    ok = ok && SUCCEEDED( device->CreateGraphicsPipelineState( &caster, m_CasterPso.ReleaseAndGetAddressOf() ) );
+    ok = ok && SUCCEEDED( Device->CreateGraphicsPipelineState( &caster, Caster.ReleaseAndGetAddressOf() ) );
 
-    if ( !m_DrawSig ) {
-        D3D12_INDIRECT_ARGUMENT_DESC arg = {};
-        arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
-        D3D12_COMMAND_SIGNATURE_DESC sig = {};
-        sig.ByteStride = sizeof( D3D12_DRAW_ARGUMENTS );
-        sig.NumArgumentDescs = 1;
-        sig.pArgumentDescs = &arg;
-        ok = ok && SUCCEEDED( device->CreateCommandSignature( &sig, nullptr, m_DrawSig.ReleaseAndGetAddressOf() ) );
-    }
+    D3D12_INDIRECT_ARGUMENT_DESC arg = {};
+    arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+    D3D12_COMMAND_SIGNATURE_DESC sig = {};
+    sig.ByteStride = sizeof( D3D12_DRAW_ARGUMENTS );
+    sig.NumArgumentDescs = 1;
+    sig.pArgumentDescs = &arg;
+    ok = ok && SUCCEEDED( Device->CreateCommandSignature( &sig, nullptr, DrawSig.ReleaseAndGetAddressOf() ) );
     if ( !ok ) {
-        m_DrawPso.Reset();
         Logging::Wrn( "D3D12 snow geometry: pipeline creation failed; the snow stays flat." );
         return false;
     }
-    m_RootSig = rs.RootSig();
-    m_PipelinesFailed = false;
+    RootSig = rs.RootSig();
     return true;
 }
 
@@ -452,7 +520,7 @@ void D3D12SnowShell::Prepare() {
     m_Active = false;
     m_VisWritten = false;
     static_assert( kFrames == D3D12GraphicsEngine::kBackBufferMax, "a readback slot per frame in flight" );
-    if ( !Wanted() || !EnsurePipelines() || !EnsureBuffers() || !EnsureTextures() ) return;
+    if ( !Wanted() || !m_Pipes || !Usable( *m_Pipes ) || !EnsureBuffers() || !EnsureTextures() ) return;
     // Everything Build needs is checked here: the cascades draw the grid once this says so
     MeshInfo* wm = Engine::GAPI->GetWrappedWorldMesh();
     D3D12VertexBuffer* wvb = wm && wm->GetMeshVertexBuffer() ? D3D12VertexBuffer::From( wm->GetMeshVertexBuffer() ) : nullptr;
@@ -540,7 +608,7 @@ void D3D12SnowShell::Build() {
         m_FieldReadable = false;
     }
     auto bindCompute = [&]() {
-        cmd->SetComputeRootSignature( m_RootSig.Get() );
+        cmd->SetComputeRootSignature( m_Pipes->RootSig.Get() );
         cmd->SetComputeRoot32BitConstants( kRpConsts, sizeof( cb ) / 4, &cb, 0 );
         cmd->SetComputeRootConstantBufferView( kRpShadowCb, E.m_ShadowCBGpu[E.m_FrameIndex] );
         cmd->SetComputeRootShaderResourceView( kRpMeshes, tables.Meshes->GetGPUVirtualAddress() );
@@ -554,14 +622,14 @@ void D3D12SnowShell::Build() {
 
     // 1. The up-facing world triangles over the field
     if ( reselect ) {
-        cmd->SetPipelineState( m_ResetPso.Get() );
+        cmd->SetPipelineState( m_Pipes->Reset.Get() );
         bindCompute();
         cmd->Dispatch( 1, 1, 1 );
         cmd->UAVBarrier( m_Args.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING );
-        cmd->SetPipelineState( m_SelectPso.Get() );
+        cmd->SetPipelineState( m_Pipes->Select.Get() );
         cmd->Dispatch( cb.Groups, 1, 1 );
         cmd->UAVBarrier( m_Args.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING );
-        cmd->SetPipelineState( m_FinalizePso.Get() );
+        cmd->SetPipelineState( m_Pipes->Finalize.Get() );
         cmd->Dispatch( 1, 1, 1 );
         cmd->TransitionBarriers( {
             { m_Vertices.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE },
@@ -579,14 +647,14 @@ void D3D12SnowShell::Build() {
             const D3D12_RECT sc = { 0, 0, static_cast<LONG>( kHeightN ), static_cast<LONG>( kHeightN ) };
             cmd->RSSetViewports( 1, &vp );
             cmd->RSSetScissorRects( 1, &sc );
-            cmd->SetPipelineState( m_HeightPso.Get() );
+            cmd->SetPipelineState( m_Pipes->Height.Get() );
             cmd->SetGraphicsRootSignature( E.m_Pipelines.World.RootSig.Get() );
             const DirectX::XMFLOAT4X4 viewProj = HeightViewProj( m_Origin, cb.HeightTop );
             cmd->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
             const UINT pull[2] = { m_VertexSlot, 0u };
             cmd->SetGraphicsRoot32BitConstants( E.m_Pipelines.World.PullRootParam, 2, pull, 0 );
             cmd->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
-            cmd->ExecuteIndirect( m_DrawSig.Get(), 1, m_Args.Get(), 0, nullptr, 0 );
+            cmd->ExecuteIndirect( m_Pipes->DrawSig.Get(), 1, m_Args.Get(), 0, nullptr, 0 );
             cmd->TransitionBarriers( {
                 { m_Height.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kRead },
                 { m_Light.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kRead },
@@ -612,29 +680,29 @@ void D3D12SnowShell::Build() {
     cmd->TransitionBarrier( m_Args.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
     if ( !reselect && cb.Stats ) {
         // -SNOWFIELDLOG: the field's counters start over (the selection's stay from its last run)
-        cmd->SetPipelineState( m_ResetStatsPso.Get() );
+        cmd->SetPipelineState( m_Pipes->ResetStats.Get() );
         bindCompute();
         cmd->Dispatch( 1, 1, 1 );
         cmd->UAVBarrier( m_Args.Get(), D3D12_BARRIER_SYNC_COMPUTE_SHADING );
     }
     const UINT groups = kFieldN / 8;
-    cmd->SetPipelineState( m_FieldPso.Get() );
+    cmd->SetPipelineState( m_Pipes->Field.Get() );
     bindCompute();
     cmd->Dispatch( groups, groups, 1 );
     cmd->TransitionBarrier( m_Raw.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead );
-    cmd->SetPipelineState( m_BlurXPso.Get() );
+    cmd->SetPipelineState( m_Pipes->BlurX.Get() );
     cmd->Dispatch( groups, groups, 1 );
     cmd->TransitionBarrier( m_Temp.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead );
-    cmd->SetPipelineState( m_BlurYPso.Get() );
+    cmd->SetPipelineState( m_Pipes->BlurY.Get() );
     cmd->Dispatch( groups, groups, 1 );
     // 4. Prints and trenches, smoothed, around the camera
     const UINT pressGroups = kPressN / 8;
-    cmd->SetPipelineState( m_PressXPso.Get() );
+    cmd->SetPipelineState( m_Pipes->PressX.Get() );
     cmd->Dispatch( pressGroups, pressGroups, 1 );
     cmd->TransitionBarrier( m_PressTemp.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead );
-    cmd->SetPipelineState( m_PressYPso.Get() );
+    cmd->SetPipelineState( m_Pipes->PressY.Get() );
     cmd->Dispatch( pressGroups, pressGroups, 1 );
-    cmd->SetPipelineState( m_CoarsePso.Get() );
+    cmd->SetPipelineState( m_Pipes->Coarse.Get() );
     cmd->Dispatch( kCoarseN / 8, kCoarseN / 8, 1 );
     cmd->TransitionBarriers( {
         { m_Press.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead },
@@ -647,7 +715,7 @@ void D3D12SnowShell::Build() {
         cmd->TransitionBarrier( m_Grid.Get(), kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
         m_GridInUav = true;
     }
-    cmd->SetPipelineState( m_GridPso.Get() );
+    cmd->SetPipelineState( m_Pipes->Grid.Get() );
     cmd->Dispatch( ( kGridRecords + 63u ) / 64u, 1, 1 );
     cmd->TransitionBarriers( {
         { m_Grid.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead },
@@ -680,16 +748,16 @@ void D3D12SnowShell::DrawDepth( const DirectX::XMFLOAT4X4& viewProj, bool gbuf )
     if ( !m_Active ) return;
     D3D12CmdList& cmd = E.m_CmdList;
     DX_ZONE( cmd.Get(), "Snow geometry prepass" );
-    cmd->SetPipelineState( gbuf ? ( E.m_MsaaPhase ? m_MsaaVisPso.Get() : m_GBufPso.Get() ) : E.m_MsaaPhase ? m_MsaaDepthPso.Get() : m_DepthPso.Get() );
-    if ( !E.m_MsaaPhase ) m_VisWritten = gbuf && m_GBufVis;
+    cmd->SetPipelineState( gbuf ? ( E.m_MsaaPhase ? m_Pipes->MsaaVisIds.Get() : m_Pipes->GBuf.Get() ) : E.m_MsaaPhase ? m_Pipes->MsaaDepth.Get() : m_Pipes->Depth.Get() );
+    if ( !E.m_MsaaPhase ) m_VisWritten = gbuf && m_Pipes->Vis;
     BindGridState( cmd, &viewProj );
     cmd->DrawInstanced( kGridVertices, 1, 0, 0 );
 }
 
 void D3D12SnowShell::DrawCaster( D3D12CmdList& cmd, const DirectX::XMFLOAT4X4& viewProj ) const {
-    if ( !m_Active || !m_CasterPso ) return;
+    if ( !m_Active ) return;
     DX_ZONE( cmd.Get(), "Snow geometry" );
-    cmd->SetPipelineState( m_CasterPso.Get() );
+    cmd->SetPipelineState( m_Pipes->Caster.Get() );
     BindGridState( cmd, &viewProj );
     cmd->DrawInstanced( kGridVertices, 1, 0, 0 );
 }
@@ -699,7 +767,7 @@ void D3D12SnowShell::Draw( const DirectX::XMFLOAT4X4& viewProj ) {
     D3D12CmdList& cmd = E.m_CmdList;
     DX_ZONE( cmd.Get(), "Draw snow geometry" );
     const D3D12GpuTimerScope timer( E.m_GpuTimers.get(), cmd, "snow draw" );
-    cmd->SetPipelineState( E.m_MsaaPhase ? m_MsaaDrawPso.Get() : m_DrawPso.Get() );
+    cmd->SetPipelineState( E.m_MsaaPhase ? m_Pipes->MsaaDraw.Get() : m_Pipes->Draw.Get() );
     E.BindWorldFrameRootState( viewProj );
     BindGridState( cmd, nullptr );
     const D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( E.m_Resolution.x ), static_cast<float>( E.m_Resolution.y ), 0.0f, 1.0f };

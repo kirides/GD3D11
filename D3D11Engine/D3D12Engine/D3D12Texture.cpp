@@ -94,6 +94,16 @@ XRESULT D3D12Texture::Init( INT2 size, ETextureFormat format, unsigned int mipMa
     return CreateAndUpload( data ) ? XR_SUCCESS : XR_FAILED;
 }
 
+XRESULT D3D12Texture::InitFromRows( INT2 size, ETextureFormat format, unsigned int mipMapCount, const TextureRowSource& rows, const std::string& fileName ) {
+    m_Format = static_cast<DXGI_FORMAT>( format );
+    m_Size = size;
+    m_MipMapCount = std::max<unsigned int>( 1, mipMapCount );
+    if ( !fileName.empty() ) m_DebugName = fileName;
+    if ( !CreateResource() || !Engine12()->UploadTextureRows( m_Texture.Get(), 0, m_MipMapCount, rows ) ) return XR_FAILED;
+    CreateSRV();
+    return XR_SUCCESS;
+}
+
 XRESULT D3D12Texture::Init( const uint8_t* data, size_t size, const std::string& debugFileName ) {
     if ( !debugFileName.empty() ) m_DebugName = debugFileName;
     return InitFromDDS( data, size, debugFileName );
@@ -204,7 +214,7 @@ XRESULT D3D12Texture::InitFromDDS( const uint8_t* bytes, size_t size, const std:
     return CreateAndUpload( const_cast<uint8_t*>( bytes + dataOffset ) ) ? XR_SUCCESS : XR_FAILED;
 }
 
-bool D3D12Texture::CreateAndUpload( const void* data ) {
+bool D3D12Texture::CreateResource() {
     D3D12GraphicsEngine* engine = Engine12();
     Rhi::Device* device = engine ? engine->GetRhi() : nullptr;
     if ( !device || m_Size.x <= 0 || m_Size.y <= 0 || m_Format == DXGI_FORMAT_UNKNOWN ) {
@@ -243,10 +253,16 @@ bool D3D12Texture::CreateAndUpload( const void* data ) {
         m_Texture->SetNameA( debugName.c_str(), static_cast<UINT>( debugName.size() ) );
     }
 
+    return true;
+}
+
+bool D3D12Texture::CreateAndUpload( const void* data ) {
+    if ( !CreateResource() ) return false;
     if ( !data ) {
         CreateSRV();
         return true;
     }
+    D3D12GraphicsEngine* engine = Engine12();
 
     std::vector<D3D12_SUBRESOURCE_DATA> subs( m_MipMapCount );
     const uint8_t* src = reinterpret_cast<const uint8_t*>( data );
@@ -482,10 +498,10 @@ int D3D12Texture::CreateTiled( INT2 size, ETextureFormat format, unsigned int mi
     return static_cast<int>( m_Tiled->StandardMips );
 }
 
-bool D3D12Texture::StreamInMips( unsigned int first, const void* chain ) {
+bool D3D12Texture::StreamInMips( unsigned int first, const TextureRowSource& rows ) {
     TiledState* st = m_Tiled.get();
     D3D12GraphicsEngine* engine = Engine12();
-    if ( !st || !chain || !engine ) return false;
+    if ( !st || !engine ) return false;
     const bool initial = !m_HasSrv;
     const unsigned int top = st->MappedTop.load();
     // The first upload brings the packed tail along, so it must reach it.
@@ -513,16 +529,17 @@ bool D3D12Texture::StreamInMips( unsigned int first, const void* chain ) {
         QueueMapping( engine, *st->Pool, m_Texture.Get(), m, t.WidthInTiles, t.HeightInTiles, st->MipTiles[m] );
     }
 
-    std::vector<D3D12_SUBRESOURCE_DATA> subs( uploadEnd - first );
-    const uint8_t* src = static_cast<const uint8_t*>( chain );
-    for ( unsigned int i = first; i < uploadEnd; ++i ) {
-        D3D12_SUBRESOURCE_DATA& s = subs[i - first];
-        s.pData = src;
-        s.RowPitch = GetRowPitchBytes( static_cast<int>( i ) );
-        s.SlicePitch = GetSizeInBytes( static_cast<int>( i ) );
-        src += s.SlicePitch;
+    if ( !engine->UploadTextureRows( m_Texture.Get(), first, uploadEnd - first, rows ) ) {
+        // Copies into these tiles may be on their way: they go back to the pool once this frame has retired.
+        std::vector<D3D12TilePool::Tile> unused;
+        for ( unsigned int m = first; m < std::min( top, st->StandardMips ); ++m ) {
+            unused.insert( unused.end(), st->MipTiles[m].begin(), st->MipTiles[m].end() );
+            st->MipTiles[m].clear();
+        }
+        st->TileCount -= unused.size();
+        if ( !unused.empty() ) engine->QueueAfterFrameRetired( [pool = st->Pool, unused = std::move( unused )]() { pool->Free( unused ); } );
+        return false;
     }
-    if ( !engine->UploadTextureSubresources( m_Texture.Get(), subs.data(), static_cast<UINT>( subs.size() ), first ) ) return false;
     st->MappedTop = first;
 
     if ( initial ) {   // not published yet: no frame samples it, so the view can say so right away
