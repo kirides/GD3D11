@@ -185,16 +185,14 @@ namespace GpuDebug {
         const int o = BloomInTonemapOverride().load( std::memory_order_relaxed );
         return o < 0 ? s : o == 1;
     }
-    /** Skip the transparency backdrop copy (full-screen scene colour copy) on frames with no additive transparent draw.
-        Particles are judged by the previous frame, so the first frame of a new additive effect may use the unfogged
-        reference: on by default with integrated-GPU tuning only. `igpufixes backdrop=on|off|default`,
-        -GPUNOBACKDROPSKIP / -GPUBACKDROPSKIP (-1 = follow the tuning, 0 = always copy, 1 = skip). */
+    /** The transparency backdrop (a copy of the scene colour) is only taken on frames with an additive transparent draw,
+        and only the screen box of the particles when nothing else reads it. `igpufixes backdrop=on|off|default`,
+        -GPUNOBACKDROPSKIP (-1 = command line, 0 = always copy the whole screen, 1 = skip). */
     inline std::atomic<int>& TransparencyBackdropSkipOverride() { static std::atomic<int> s{ -1 }; return s; }
-    inline bool TransparencyBackdropSkip( bool integratedGpuTuning ) {
-        static const int s = CommandLineHas( "-GPUNOBACKDROPSKIP" ) ? 0 : CommandLineHas( "-GPUBACKDROPSKIP" ) ? 1 : -1;
-        int o = TransparencyBackdropSkipOverride().load( std::memory_order_relaxed );
-        if ( o < 0 ) o = s;
-        return o < 0 ? integratedGpuTuning : o == 1;
+    inline bool TransparencyBackdropSkip() {
+        static const bool s = !CommandLineHas( "-GPUNOBACKDROPSKIP" );
+        const int o = TransparencyBackdropSkipOverride().load( std::memory_order_relaxed );
+        return o < 0 ? s : o == 1;
     }
     /** SMAA's edge and blend-weight targets are written in full (SMAA_EDGE_NO_DISCARD), so they are not cleared first.
         -GPUSMAACLEAR or `igpufixes smaaclear=on` clears them anyway (A/B; on Vulkan each clear is its own render pass). */

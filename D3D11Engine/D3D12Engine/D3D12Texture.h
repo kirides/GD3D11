@@ -22,6 +22,8 @@ public:
     ~D3D12Texture() override;
 
     XRESULT Init( INT2 size, ETextureFormat format, unsigned int mipMapCount = 1, const void* data = nullptr, const std::string& fileName = "" ) override;
+    XRESULT InitFromRows( INT2 size, ETextureFormat format, unsigned int mipMapCount, const TextureRowSource& rows, const std::string& fileName ) override;
+    bool StreamsRows() const override { return true; }
     XRESULT Init( const std::string& file ) override;
     XRESULT Init( const uint8_t* data, size_t size, const std::string& debugFileName ) override;
 
@@ -63,7 +65,7 @@ public:
     void SetDebugName( const char* debugName ) override;
 
     int CreateTiled( INT2 size, ETextureFormat format, unsigned int mipCount, const std::string& name ) override;
-    bool StreamInMips( unsigned int first, const void* chain ) override;
+    bool StreamInMips( unsigned int first, const TextureRowSource& rows ) override;
     void SetResidentMip( unsigned int first ) override;
     unsigned int GetResidentMip() const override;
     bool IsTiled() const override { return m_Tiled != nullptr; }
@@ -72,6 +74,7 @@ public:
 private:
     struct TiledState;   // shared with deferred jobs, so it can outlive the texture by a frame
     XRESULT InitFromDDS( const uint8_t* bytes, size_t size, const std::string& name );
+    bool CreateResource();                // committed resource only, no pixels, no SRV
     bool CreateAndUpload( const void* data );   // committed resource (+ synchronous upload when data != null)
     void CreateSRV();                     // (re)creates the shader-visible SRV for the current resource
 

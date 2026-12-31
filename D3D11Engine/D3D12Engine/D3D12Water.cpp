@@ -725,13 +725,16 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
         memcpy( m_WaterCBMapped[m_FrameIndex], &cb, sizeof( cb ) );
     }
 
-    m_CmdList->SetGraphicsRootSignature( m_Pipelines.Water.RootSig.Get() );
-    BindWorldPull( m_CmdList, m_Pipelines.Water.PullRootParam );
-    m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
-    if ( copiesReady ) {
+    const D3D12PipelineState::WaterPipeline* wp = &m_Pipelines.Water;   // the MSAA set's for the colour pass with MSAA
+    auto bindRoot = [&] {
+        m_CmdList->SetGraphicsRootSignature( wp->RootSig.Get() );
+        BindWorldPull( m_CmdList, wp->PullRootParam );
+        m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
+        if ( !copiesReady ) return;
         m_CmdList->SetGraphicsRootConstantBufferView( 2, m_WaterCBGpu[m_FrameIndex] );                                  // b2 water
         m_CmdList->SetGraphicsRootConstantBufferView( 3, m_WaterCBGpu[m_FrameIndex] + kWaterAtmosphereCbOffset );       // b1 atmosphere
-    }
+    };
+    bindRoot();
 
     D3D12_VIEWPORT vp = { 0.0f, 0.0f, static_cast<float>( m_Resolution.x ), static_cast<float>( m_Resolution.y ), 0.0f, 1.0f };
     D3D12_RECT     sc = { 0, 0, m_Resolution.x, m_Resolution.y };
@@ -759,13 +762,13 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
     // Per bucket: 0 = triangles, 1 = FFT ocean, 2 = tessellated wave water. Both passes ask here, so they always agree.
     auto pickWaterPso = [&]( UINT ocean, bool depth ) -> Rhi::PipelineState* {
         if ( ocean == 1 && oceanSimulated && copiesReady )
-            return depth ? m_Pipelines.Water.OceanDepthPrepassPSO.Get()
-                         : m_Pipelines.Water.OceanPSO.Get();
+            return depth ? wp->OceanDepthPrepassPSO.Get()
+                         : wp->OceanPSO.Get();
         if ( waveWaterTess && copiesReady )
-            return depth ? m_Pipelines.Water.TessDepthPrepassPSO.Get()
-                         : m_Pipelines.Water.TessPSO.Get();
-        return depth ? m_Pipelines.Water.DepthPrepassPSO.Get()
-                     : m_Pipelines.Water.PSO.Get();
+            return depth ? wp->TessDepthPrepassPSO.Get()
+                         : wp->TessPSO.Get();
+        return depth ? wp->DepthPrepassPSO.Get()
+                     : wp->PSO.Get();
     };
     auto isTessellated = [&]( UINT ocean ) { return copiesReady && ( ( ocean == 1 && oceanSimulated ) || waveWaterTess ); };
 
@@ -776,7 +779,7 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
     // (RenderFogAndGodRays) — would then fog the sea floor / sky rather than the water surface, which is why
     // the fog visibly breaks at the ocean without this pass. Same VB/IB/root constants; only the PSO differs
     // (color writes masked, depth-write on).
-    if ( m_Pipelines.Water.DepthPrepassPSO ) {
+    auto drawDepth = [&] {
         DX_ZONE( m_CmdList.Get(), "Water Z-Prepass" );
         for ( UINT ocean = 0; ocean < 2; ++ocean ) {
             // The CB only carries the FFT and the wave parameters when the copies exist
@@ -791,7 +794,8 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
             }
         }
         m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
-    }
+    };
+    if ( wp->DepthPrepassPSO ) drawDepth();
 
     // Without the scene/depth copies the refraction PS would read unbound descriptors, so skip the color
     // pass entirely (allocation failure only). The Z-prepass above still ran, so height fog stays correct
@@ -841,11 +845,18 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
             patch->RtDistanceIndex = distanceSlot;
         }
         // The trace left a compute root signature and PSO bound; the color pass below rebinds its graphics state.
-        m_CmdList->SetGraphicsRootSignature( m_Pipelines.Water.RootSig.Get() );
-        BindWorldPull( m_CmdList, m_Pipelines.Water.PullRootParam );
-        m_CmdList->SetGraphicsRoot32BitConstants( 0, 16, &viewProj, 0 );
-        m_CmdList->SetGraphicsRootConstantBufferView( 2, m_WaterCBGpu[m_FrameIndex] );
-        m_CmdList->SetGraphicsRootConstantBufferView( 3, m_WaterCBGpu[m_FrameIndex] + kWaterAtmosphereCbOffset );
+        bindRoot();
+    }
+
+    // With MSAA the colour pass draws into the multisampled scene, over its own Z-prepass (D3D12Msaa.cpp)
+    const D3D12PipelineState::WaterPipeline* msaaWater = m_MsaaSceneReady && surfaceDepthSrvSlot != UINT_MAX ? &m_MsaaPipelines->Water : nullptr;
+    if ( msaaWater && msaaWater->PSO && msaaWater->DepthPrepassPSO && ( !oceanSimulated || msaaWater->OceanPSO ) && ( !waveWaterTess || msaaWater->TessPSO ) ) {
+        wp = msaaWater;
+        BeginMsaaWater();
+        bindRoot();
+        m_CmdList->SetGraphicsRootDescriptorTable( 1, blackSrv );
+        m_CmdList->SetGraphicsRoot32BitConstant( 4, 0u, 0 );
+        drawDepth();
     }
 
     unsigned int drawnIndices = 0;
@@ -868,6 +879,7 @@ void D3D12GraphicsEngine::DrawWaterSurfaces() {
     }
     }
     m_CmdList->IASetPrimitiveTopology( D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+    if ( wp == msaaWater ) EndMsaaWater( waterDepthSrvSlot );
 
     Engine::GAPI->GetRendererState().RendererInfo.FrameDrawnTriangles += drawnIndices / 3;
     ClearFrameWaterSurfaces();

@@ -49,7 +49,7 @@ bool D3D12PipelineState::CreateInventoryItem() {
     rs.AddPerDrawConstants( GdLayout_InventoryItem::DRAW, D3D12_SHADER_VISIBILITY_VERTEX );   // 0: b0 { instance, texture }
     rs.AddSRV( 0, D3D12_SHADER_VISIBILITY_VERTEX, 0, D3D12RootLayout::RootDataStatic );   // 1: t0 instances (UI ring)
     rs.AddCBV( 1, D3D12_SHADER_VISIBILITY_VERTEX, 0, D3D12RootLayout::RootDataStatic );   // 2: b1 bone palette (skeletal ring)
-    rs.AddStaticSampler( D3D12RootLayout::SamplerAniso( 0, D3D12_SHADER_VISIBILITY_PIXEL ) );
+    rs.AddMaterialSampler();
 
     if ( !rs.Build( device, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
                           | D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED ) )

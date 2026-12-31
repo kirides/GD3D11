@@ -1,11 +1,13 @@
 #include "pch.h"
 #include "D3D11Texture.h"
+#include "AddressSpace.h"
 #include "Engine.h"
 #include "D3D11GraphicsEngineBase.h"
 #include "GothicAPI.h"
 #include <DDSTextureLoader.h>
 #include "RenderToTextureBuffer.h"
 #include "D3D11_Helpers.h"
+#include "DDSFormat.h"
 #include "TextureConversions.h"
 #include "zCTexture.h"
 #include "zFILE_VDFS.h"
@@ -97,7 +99,20 @@ XRESULT D3D11Texture::Init( INT2 size, ETextureFormat format, UINT mipMapCount, 
         }
     }
 
-    LE( engine->GetDevice()->CreateTexture2D( &textureDesc, data ? initialDataMips.data() : nullptr, Texture.ReleaseAndGetAddressOf() ) );
+    hr = engine->GetDevice()->CreateTexture2D( &textureDesc, data ? initialDataMips.data() : nullptr, Texture.ReleaseAndGetAddressOf() );
+    if ( FAILED( hr ) ) {
+        ShaderResourceView.Reset();
+        // Out of memory once, as every further texture then fails too
+        static std::atomic<bool> outOfMemoryLogged = false;
+        if ( hr != E_OUTOFMEMORY || !outOfMemoryLogged.exchange( true ) ) {
+            const AddressSpace::Usage space = AddressSpace::Query();
+            Logging::Err( "Creating a {}x{} texture (format {}, {} mips) failed with code {:08x}, it stays black{}. Address space: {} MiB free, largest free block {} MiB (of {} MiB).",
+                size.x, size.y, static_cast<int>( format ), mipMapCount, static_cast<uint32_t>( hr ),
+                hr == E_OUTOFMEMORY ? "; further ones are not logged" : "",
+                AddressSpace::Mib( space.FreeBytes ), AddressSpace::Mib( space.LargestFree ), AddressSpace::Mib( space.TotalBytes ) );
+        }
+        return XR_FAILED;
+    }
 
     D3D11_SHADER_RESOURCE_VIEW_DESC descRV = {};
     descRV.Format = DXGI_FORMAT_UNKNOWN;
@@ -329,6 +344,8 @@ UINT D3D11Texture::GetRowPitchBytes( int mip ) {
         return Toolbox::GetDDSRowPitchSize( px, TextureFormat == DXGI_FORMAT_BC1_UNORM );
     } else if ( TextureFormat == DXGI_FORMAT_R16G16B16A16_FLOAT ) {
         return px * 8;
+    } else if ( DDS::IsBC( TextureFormat ) ) { // BC4..BC7 replacement maps
+        return DDS::RowPitch( TextureFormat, std::max( 1, px ) );
     } else { // Use B8G8R8A8
         return px * 4;
     }
@@ -350,6 +367,8 @@ UINT D3D11Texture::GetSizeInBytes( int mip ) {
         return Toolbox::GetDDSStorageRequirements( px, py, TextureFormat == DXGI_FORMAT_BC1_UNORM );
     } else if ( TextureFormat == DXGI_FORMAT_R16G16B16A16_FLOAT ) {
         return px * py * 8;
+    } else if ( DDS::IsBC( TextureFormat ) ) { // BC4..BC7 replacement maps
+        return DDS::SurfaceBytes( TextureFormat, std::max( 1, px ), std::max( 1, py ) );
     } else { // Use B8G8R8A8
         return px * py * 4;
     }

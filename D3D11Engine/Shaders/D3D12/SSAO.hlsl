@@ -33,36 +33,34 @@ float3 ViewPosFromDepth( float2 uv, float depth )
     return float3( ndc.x / ProjScale.x * viewZ, ndc.y / ProjScale.y * viewZ, viewZ );
 }
 
-float3 ViewPosAtOffset( float2 uv, float2 texelOffset )
+float3 ViewPosAtOffset( float2 uv, float2 texelOffset, float depth )
 {
-    float2 sampleUV = uv + texelOffset * InvResolution;
-    float d = DepthTex.SampleLevel( SS_Point, sampleUV, 0 );
-    return ViewPosFromDepth( sampleUV, d );
+    return ViewPosFromDepth( uv + texelOffset * InvResolution, depth );
 }
 
 // Picks the closer neighbour per axis to keep silhouettes crisp (matches D3D11's ReconstructViewNormal).
-float3 ReconstructViewNormal( float3 centerPos, float2 uv )
+// ul/br: the 2x2 texels up to and from the centre, gathered.
+float3 ReconstructViewNormal( float3 centerPos, float2 uv, float4 ul, float4 br )
 {
-    float3 l = ViewPosAtOffset( uv, float2( -1,  0 ) );
-    float3 r = ViewPosAtOffset( uv, float2(  1,  0 ) );
-    float3 d = ViewPosAtOffset( uv, float2(  0, -1 ) );
-    float3 u = ViewPosAtOffset( uv, float2(  0,  1 ) );
+    float3 l = ViewPosAtOffset( uv, float2( -1,  0 ), ul.x );
+    float3 r = ViewPosAtOffset( uv, float2(  1,  0 ), br.z );
+    float3 d = ViewPosAtOffset( uv, float2(  0, -1 ), ul.z );
+    float3 u = ViewPosAtOffset( uv, float2(  0,  1 ), br.x );
 
     float3 dpdx = ( abs( r.z - centerPos.z ) < abs( centerPos.z - l.z ) ) ? ( r - centerPos ) : ( centerPos - l );
     float3 dpdy = ( abs( u.z - centerPos.z ) < abs( centerPos.z - d.z ) ) ? ( u - centerPos ) : ( centerPos - d );
 
     float3 n = normalize( cross( dpdx, dpdy ) );
-    if ( dot( n, -normalize( centerPos ) ) < 0.0 ) n = -n;
+    if ( dot( n, centerPos ) > 0.0 ) n = -n;
     return n;
 }
 
-float2 GetSpiralSample( int index, int count )
+// Half resolution AO reads the full resolution depth: a gather would take neighbours of the depth, not of the AO
+bool DepthMatchesOutput( Texture2D<float> depth, uint2 outSize )
 {
-    float r = sqrt( ( float( index ) + 0.5 ) / float( count ) );
-    float theta = float( index ) * 2.39996323;   // golden angle
-    float sinT, cosT;
-    sincos( theta, sinT, cosT );
-    return float2( r * cosT, r * sinT );
+    uint2 size;
+    depth.GetDimensions( size.x, size.y );
+    return all( size == outSize );
 }
 
 float InterleavedGradientNoise( float2 pos )
@@ -79,7 +77,13 @@ void CSMain( uint3 DTid : SV_DispatchThreadID )
     if ( DTid.x >= outSize.x || DTid.y >= outSize.y ) return;
 
     float2 uv = ( float2( DTid.xy ) + 0.5 ) * InvResolution;
-    float rawDepth = DepthTex.SampleLevel( SS_Point, uv, 0 );
+    const bool gather = DepthMatchesOutput( DepthTex, outSize );
+    float4 depthUL, depthBR;
+    [branch]
+    if ( gather ) depthUL = DepthTex.GatherRed( SS_Point, float2( DTid.xy ) * InvResolution );
+    else          depthUL = DepthTex.SampleLevel( SS_Point, uv, 0 );
+    float rawDepth = depthUL.y;
+    [branch]
     if ( rawDepth <= 0.0 )   // reversed-Z: 0 == cleared (sky / no opaque geometry)
     {
         OutputAO[DTid.xy] = 1.0;
@@ -87,7 +91,15 @@ void CSMain( uint3 DTid : SV_DispatchThreadID )
     }
 
     float3 viewPos = ViewPosFromDepth( uv, rawDepth );
-    float3 viewNormal = ReconstructViewNormal( viewPos, uv );
+    [branch]
+    if ( gather ) depthBR = DepthTex.GatherRed( SS_Point, float2( DTid.xy + 1 ) * InvResolution );
+    else {
+        depthUL.x = DepthTex.SampleLevel( SS_Point, uv - float2( InvResolution.x, 0 ), 0 );
+        depthUL.z = DepthTex.SampleLevel( SS_Point, uv - float2( 0, InvResolution.y ), 0 );
+        depthBR = float4( DepthTex.SampleLevel( SS_Point, uv + float2( 0, InvResolution.y ), 0 ), 0,
+                          DepthTex.SampleLevel( SS_Point, uv + float2( InvResolution.x, 0 ), 0 ), 0 );
+    }
+    float3 viewNormal = ReconstructViewNormal( viewPos, uv, depthUL, depthBR );
 
     // Pixels per world unit at view depth 1: H * P22 / 2. ProjScale.y is P22 here; D3D11's CS_PFX_SAO divides by its
     // 1/P22 constant, and dividing by P22 (as this port did) made the kernel 1/P22^2 (~3-4x) too small.
@@ -97,14 +109,18 @@ void CSMain( uint3 DTid : SV_DispatchThreadID )
     float rotAngle = InterleavedGradientNoise( float2( DTid.xy ) ) * 6.28318530718;
     float sinR, cosR;
     sincos( rotAngle, sinR, cosR );
-    float2x2 rotMatrix = float2x2( cosR, -sinR, sinR, cosR );
+    float2 dir = float2( cosR, -sinR );
 
     float occlusion = 0.0;
     int numSamples = max( NumSamples, 1 );
+    const float radiusSq = Radius * Radius;
+    const float invRadiusSq = 1.0 / radiusSq;
+    const float2 spiralScale = screenRadius * InvResolution * rsqrt( float( numSamples ) );
     for ( int i = 0; i < numSamples; i++ )
     {
-        float2 spiralOffset = mul( GetSpiralSample( i, numSamples ), rotMatrix );
-        float2 sampleUV = uv + spiralOffset * screenRadius * InvResolution;
+        // Radius sqrt( ( i + 0.5 ) / n ), each sample turned by the golden angle (cos, sin below)
+        float2 sampleUV = uv + dir * ( sqrt( float( i ) + 0.5 ) * spiralScale );
+        dir = float2( dir.x * -0.73736888 - dir.y * 0.67549029, dir.y * -0.73736888 + dir.x * 0.67549029 );
         if ( sampleUV.x < 0.0 || sampleUV.x > 1.0 || sampleUV.y < 0.0 || sampleUV.y > 1.0 ) continue;
 
         float sampleDepth = DepthTex.SampleLevel( SS_Point, sampleUV, 0 );
@@ -112,7 +128,6 @@ void CSMain( uint3 DTid : SV_DispatchThreadID )
 
         float3 delta = sampleViewPos - viewPos;
         float dist2 = dot( delta, delta );
-        float radiusSq = Radius * Radius;
         if ( dist2 < 0.0001 || dist2 > radiusSq ) continue;
 
         float invDist = rsqrt( dist2 );
@@ -120,7 +135,7 @@ void CSMain( uint3 DTid : SV_DispatchThreadID )
         // Squared falloff (vs. linear) concentrates weight on close-range samples, so open/flat surfaces
         // (where occluders sit near the radius edge) stay near-unoccluded instead of picking up a uniform
         // wash — only genuine contact/crease geometry (close occluders) contributes strongly.
-        float falloffLin = saturate( 1.0 - dist2 / radiusSq );
+        float falloffLin = saturate( 1.0 - dist2 * invRadiusSq );
         float falloff = falloffLin * falloffLin;
         occlusion += NdotD * falloff;
     }
@@ -152,23 +167,55 @@ Texture2D<float> BlurDepthTex : register( t1 );
 static const int   kBlurRadius = 4;
 static const float kGaussianWeights[5] = { 0.2270270270, 0.1945945946, 0.1216216216, 0.0540540541, 0.0162162162 };
 
-float BlurLinearDepth( float2 uv )
-{
-    float d = BlurDepthTex.SampleLevel( SS_Point, uv, 0 );
-    return Blur_ProjZ.y / ( d - Blur_ProjZ.x );
-}
+// The group's 8x8 pixels plus kBlurRadius on both ends along the blur: rows of kBlurSpan texels along it, 8 across.
+static const uint kBlurSpan = 8 + 2 * kBlurRadius;
+groupshared float gs_BlurAO[kBlurSpan * 8];
+groupshared float gs_BlurDepth[kBlurSpan * 8];   // linear
 
 [numthreads(8, 8, 1)]
-void CSBlur( uint3 DTid : SV_DispatchThreadID )
+void CSBlur( uint3 DTid : SV_DispatchThreadID, uint3 Gid : SV_GroupID, uint3 GTid : SV_GroupThreadID, uint ti : SV_GroupIndex )
 {
+    // Each texel is fetched once: a thread gathers one 2x2 block of the AO (odd) or of the depth (even)
+    const int2 along = int2( Blur_Direction );
+    const uint2 block = uint2( ( ti >> 1 ) & 7u, ti >> 4 ) * 2u;
+    const int2 first = int2( Gid.xy * 8 ) + along * ( int( block.x ) - kBlurRadius ) + along.yx * int( block.y );
+    const float2 corner = float2( first + 1 ) * Blur_InvResolution;
     uint2 outSize;
     OutputAO.GetDimensions( outSize.x, outSize.y );
+    float4 g;
+    [branch]
+    if ( ti & 1u ) g = BlurAOTex.GatherRed( SS_Point, corner );
+    else {
+        [branch]
+        if ( DepthMatchesOutput( BlurDepthTex, outSize ) ) g = BlurDepthTex.GatherRed( SS_Point, corner );
+        else {
+            const float2 h = 0.5 * Blur_InvResolution;
+            g = float4( BlurDepthTex.SampleLevel( SS_Point, corner + float2( -h.x, h.y ), 0 ), BlurDepthTex.SampleLevel( SS_Point, corner + h, 0 ),
+                        BlurDepthTex.SampleLevel( SS_Point, corner + float2( h.x, -h.y ), 0 ), BlurDepthTex.SampleLevel( SS_Point, corner - h, 0 ) );
+        }
+        g = Blur_ProjZ.y / ( g - Blur_ProjZ.x );
+    }
+    if ( along.y != 0 ) g.xz = g.zx;   // gather order is x first; the rows run along the blur
+    const uint at = block.y * kBlurSpan + block.x;
+    [branch]
+    if ( ti & 1u ) {
+        gs_BlurAO[at] = g.w; gs_BlurAO[at + 1] = g.z; gs_BlurAO[at + kBlurSpan] = g.x; gs_BlurAO[at + kBlurSpan + 1] = g.y;
+    } else {
+        gs_BlurDepth[at] = g.w; gs_BlurDepth[at + 1] = g.z; gs_BlurDepth[at + kBlurSpan] = g.x; gs_BlurDepth[at + kBlurSpan + 1] = g.y;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
     if ( DTid.x >= outSize.x || DTid.y >= outSize.y ) return;
 
-    float2 uv = ( float2( DTid.xy ) + 0.5 ) * Blur_InvResolution;
-
-    float centerAO = BlurAOTex.SampleLevel( SS_Point, uv, 0 );
-    float centerDepth = BlurLinearDepth( uv );
+    const uint center = ( along.x != 0 ? GTid.y * kBlurSpan + GTid.x : GTid.x * kBlurSpan + GTid.y ) + kBlurRadius;
+    float centerAO = gs_BlurAO[center];
+    float centerDepth = gs_BlurDepth[center];
+    [branch]
+    if ( !( centerDepth < 1e30 ) )   // sky (infinite depth): unoccluded, and inf - inf below would be NaN
+    {
+        OutputAO[DTid.xy] = 1.0;
+        return;
+    }
 
     float totalAO = centerAO * kGaussianWeights[0];
     float totalWeight = kGaussianWeights[0];
@@ -176,18 +223,14 @@ void CSBlur( uint3 DTid : SV_DispatchThreadID )
     [unroll]
     for ( int i = 1; i <= kBlurRadius; i++ )
     {
-        float2 offset = Blur_Direction * Blur_InvResolution * float( i );
-
-        float2 uvP = uv + offset;
-        float aoP = BlurAOTex.SampleLevel( SS_Point, uvP, 0 );
-        float depthDiffP = abs( BlurLinearDepth( uvP ) - centerDepth );
+        float aoP = gs_BlurAO[center + i];
+        float depthDiffP = abs( gs_BlurDepth[center + i] - centerDepth );
         float weightP = kGaussianWeights[i] * exp( -depthDiffP * Blur_Sharpness );
         totalAO += aoP * weightP;
         totalWeight += weightP;
 
-        float2 uvN = uv - offset;
-        float aoN = BlurAOTex.SampleLevel( SS_Point, uvN, 0 );
-        float depthDiffN = abs( BlurLinearDepth( uvN ) - centerDepth );
+        float aoN = gs_BlurAO[center - i];
+        float depthDiffN = abs( gs_BlurDepth[center - i] - centerDepth );
         float weightN = kGaussianWeights[i] * exp( -depthDiffN * Blur_Sharpness );
         totalAO += aoN * weightN;
         totalWeight += weightN;

@@ -43,6 +43,8 @@ struct GothicMemoryLocations {
         // CGameManager::Done() - the final exit; same fast-exit (ZNOFASTEXIT) structure as Gothic 2's.
         // Verified against GothicMod.exe (base 1.08k build).
         static const unsigned int Done = 0x00424850;
+        static const unsigned int IntroduceChapter = 0x00429590; // int __thiscall (): shows the pending chapter screen until its time is up
+        static const unsigned int ChapterPending = 0x0085E9E0; // bool, set by the script external until the screen is shown
 
         // Not located in this binary yet - the texture-detail refresh/purge in
         // CGameManager::ApplySomeSettings() stays vanilla here (see CGameManager.h).
@@ -506,11 +508,11 @@ struct GothicMemoryLocations {
         static const unsigned int Offset_IsPlaying = 0x20;
         static const unsigned int Offset_SoundOn = 0x24;
         static const unsigned int Offset_VideoHandle = 0x30;
-        static const unsigned int Offset_DoHandleEvents = 0x40;
         static const unsigned int Offset_DisallowInputHandling = 0x84;
 
         static const unsigned int Stop_Offset = 0x20;
 
+        static const unsigned int PlayHandleEvents_Base = 0x0043C9A0;
         static const unsigned int PlayHandleEvents_Func = 0x004223D0;
         static const unsigned int PlayHandleEvents_Vtable = 0x007D1014;
         static const unsigned int SetSoundVolume_Func = 0x0043CB80;

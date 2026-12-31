@@ -22,7 +22,7 @@ StructuredBuffer<ItemInstance> Instances : register( t0 );
 static const int NUM_MAX_BONES = 96;
 cbuffer BonesCB : register( b1 ) { float4x4 Bones[NUM_MAX_BONES]; };
 
-SamplerState smp : register( s0 );
+GD_MATERIAL_SAMPLER( smp );
 
 struct VS_OUT
 {

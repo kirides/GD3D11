@@ -238,6 +238,9 @@ public:
         completed. */
     bool UploadTextureSubresources( Rhi::Resource* dst, const D3D12_SUBRESOURCE_DATA* subresources, UINT numSubresources,
         UINT firstSubresource = 0 );
+    /** Any thread: uploads mips firstMip..firstMip+mipCount-1 of a 2D texture in strips through the pooled staging
+        chunks, waiting for the GPU while those are full. False if `rows` failed; strips may be recorded then. */
+    bool UploadTextureRows( Rhi::Resource* dst, UINT firstMip, UINT mipCount, const TextureRowSource& rows );
     /** Null unless the device has tier-2 tiled resources (D3D12 only for now). */
     const std::shared_ptr<D3D12TilePool>& GetTilePool() const { return m_TilePool; }
     /** Any thread: issued on the copy queue ahead of the next copy batch, so copies recorded after this call see it. */
@@ -396,11 +399,12 @@ private:
     void ResolveSceneToBackBuffer();  // tonemap the HDR scene onto the display target, then rebind it for the 2D UI
     void RecordDisplayResolve( class D3D12RenderGraph& graph, bool newImage );
     void ShowWorldImage();
+    void ShowPreviousWorldImage() override;
 
     // --- Render-resolution scaling (RendererSettings.ResolutionScalePercent) ---------------------------------
     static INT2 ComputeRenderResolution( INT2 backbufferSize );        // backbuffer * ResolutionScalePercent
     static float ComputeMipLodBias( INT2 renderSize, INT2 displaySize );
-    bool RebakeMaterialSampler( float newBias, UINT newAnisotropy );  // false = old pipelines kept
+    bool ApplyMaterialSampler( float newBias, UINT newAnisotropy );  // the GPU must be idle; false = the old one stays
     bool CreateRenderResolutionTargets( INT2 renderSize );             // fatal only for depth/scene color
     void CreateDisplayResolutionTargets( INT2 displaySize );           // post-tonemap targets, all non-fatal
     void ApplyPendingResolutionScale();
@@ -415,12 +419,16 @@ private:
     // --- MSAA of the opaque scene (RendererSettings.MSAASamples, D3D12Msaa.cpp) ------------------------------
     UINT SupportedMsaaSamples( UINT wanted ) const;
     void ApplyPendingMsaaChange();
-    bool IsBuildingPipelines() const override { return m_MsaaBuildThread.joinable() || m_PipelineBuildThread.joinable(); }
+    bool IsBuildingPipelines() const override;
     bool CreateMsaaTargets( INT2 size, UINT samples, bool vis );
     void ReleaseMsaaTargets();
     void InvalidateMsaaPipelines();
     bool BeginMsaaPhase();
     void EndMsaaPhase();
+    void DrawMsaaResolve( Rhi::PipelineState* pso, const std::array<UINT, 5>& consts );
+    /** Water is drawn after EndMsaaPhase, into the multisampled targets again; EndMsaaWater resolves the pixels it changed. */
+    void BeginMsaaWater();
+    void EndMsaaWater( UINT opaqueDepthSrvSlot );
     D3D12VisResolve* SceneVisResolve() const { return m_MsaaPhase ? m_MsaaVisResolve.get() : m_VisResolve.get(); }
     /** The pipelines of the opaque scene passes: the multisampled set between BeginMsaaPhase and EndMsaaPhase. */
     D3D12PipelineState& ScenePipes() { return m_MsaaPhase ? *m_MsaaPipelines : m_Pipelines; }
@@ -544,7 +552,8 @@ private:
     void BuildSkeletalDrawCommands();
     void LogSkeletalInstancing( std::chrono::steady_clock::time_point buildStart );   // -GPUSKELINSTLOG
     bool CreateParticleInstanceBuffers(); // per-frame dynamic (upload-heap) particle instance ring
-    XRESULT DrawParticleEffects();    // collect visible PFX (backend-neutral) + draw billboards, blended over the scene
+    void CollectParticleEffects();    // this frame's visible PFX (backend-neutral), before the backdrop capture asks who reads it
+    XRESULT DrawParticleEffects();    // draw them: mesh emitters, then billboards, blended over the scene
     bool CreateDecalInstanceBuffers(); // per-frame dynamic (upload-heap) decal instance ring
     bool CreateDecalQuadVB();         // shared unit-quad VB (6 verts) consumed by the m_Pipelines.Decal PSOs
     // Draw the visible decals (blood, arrows, sprites) as instanced camera/surface-aligned quads. lighting=true
@@ -589,8 +598,11 @@ private:
     // deferred to DrawMQuadMarks and drawn with the transparent decals (depth-write off).
     // Both blend classes go through DrawQuadMarkRun; MUL/MUL2 is no longer deferred to a second pass.
     // Mesh-shaped particle effects (zCParticleFX emitters with visShpType 5, e.g. swarms of solid debris).
-    // Called back from GothicAPI::DrawParticlesSimple, i.e. from inside DrawParticleEffects.
+    // Called back from GothicAPI::DrawParticlesSimple, i.e. from inside CollectParticleEffects: only counts the backdrop
+    // readers; DrawParticleEffects draws them.
     void DrawFrameParticleMeshes( std::unordered_map<zCVob*, std::unique_ptr<MeshVisualInfo>>& progMeshes ) override;
+    void DrawParticleMeshes( std::unordered_map<zCVob*, std::unique_ptr<MeshVisualInfo>>& progMeshes );
+    bool m_ParticleMeshesPending = false;   // set only between the two
     // Weapon/spell trails + lightning flashes: DrawPolyStripRun, one dynamic-ring batch per texture.
     // Bink cutscene YUV quad (zBinkPlayer.cpp) — DrawVertexArray's PS_Video special case. Same pre-transformed
     // vertex ring as the FF/UI path, but binds m_VideoTextures[0..2] through Video.RootSig/PSO instead.
@@ -694,6 +706,7 @@ private:
     enum class ReloadStage { Idle, Building };
     ReloadStage m_ReloadStage = ReloadStage::Idle;
     std::unique_ptr<D3D12PipelineState> m_PendingPipelines;   // owned by the pipeline thread until m_PipelineBuildDone
+    std::unique_ptr<D3D12VisResolve> m_PendingVisResolve;     // likewise; built against m_PendingPipelines, null with the resolve off
     std::thread m_PipelineBuildThread;
     std::atomic<bool> m_PipelineBuildDone{ false };
     bool m_PipelineBuildOk = false;
@@ -822,11 +835,14 @@ private:
 
     /** Bump-allocates 'size' bytes of persistently-mapped UPLOAD space charged to the currently open
         copy batch. Returns false when the request is bigger than a chunk or the pool is at its cap —
-        the caller then falls back to a dedicated upload resource. Caller holds m_CopyQueueMutex and has
+        the caller then falls back to a dedicated upload resource. `keepChunks` chunks are left to other callers. Caller holds m_CopyQueueMutex and has
         already opened the batch. ('alignment' exists so the texture path can ask for the 512-byte
         D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT its placed footprints require.) */
     bool AcquireStagingSpaceLocked( UINT64 size, UINT64 alignment,
-        Rhi::Resource** outResource, UINT64* outOffset, uint8_t** outCpuPtr );
+        Rhi::Resource** outResource, UINT64* outOffset, uint8_t** outCpuPtr, size_t keepChunks = 0 );
+    /** Copies `rows` rows from `src` to row `firstRow` of a subresource. `whole` is that subresource's footprint. */
+    bool UploadTextureStrip( Rhi::Resource* dst, UINT subresource, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& whole, UINT64 rowBytes,
+        UINT firstRow, UINT rows, const uint8_t* src, size_t srcPitch );
 
 public:
     /** Submits any pending batched texture/buffer uploads to the copy queue and inserts the single
@@ -848,8 +864,8 @@ private:
     // Last RendererSettings.AoResolution the AO resources were built for. No debounce needed (unlike
     // ResolutionScalePercent) - it's a discrete combo box, not a per-drag-frame slider.
     AoResolutionScale m_AppliedAoResolution = AoResolutionScale::Full;
-    float m_AppliedMipLodBias = 0.0f;   // see D3D12RootLayout::SetAnisoMipLodBias
-    UINT  m_AppliedAnisotropy = 16;     // see D3D12RootLayout::SetMaterialAnisotropy
+    float m_AppliedMipLodBias = 0.0f;   // of the material sampler
+    UINT  m_AppliedAnisotropy = 16;
     int   m_PendingAnisotropy = 0;      // 0 = nothing pending
     int   m_AnisotropyStableFrames = 0;
     // Requested resolution (TriggerResize just stores it here — m_NewResolution itself lives on
@@ -1097,15 +1113,18 @@ private:
         uint32_t WaterEnv = 0;      // water sections with an env-map stage (drawn additive)
         uint32_t VobAdd = 0;        // additive alpha VOB batches
         uint32_t StripAdd = 0;      // poly strips with an ADD material
-        uint32_t ParticleAdd = 0;   // ADD buckets/mesh emitters the last particle pass drew with a visible particle
+        uint32_t ParticleAdd = 0;   // ADD emitters/mesh emitters with a visible particle
         uint32_t Decals = 0, QuadMarks = 0, StripsOther = 0;   // queued, but their shaders never read it
         bool Any() const { return WorldAdd || WaterEnv || VobAdd || StripAdd || ParticleAdd; }
+        bool OnlyParticles() const { return !WorldAdd && !WaterEnv && !VobAdd && !StripAdd; }
     };
     BackdropReaders CountBackdropReaders() const;
     void LogBackdropDecision( const BackdropReaders& readers, bool skipEnabled, bool copied );
-    // ADD particle buckets / mesh emitters the last DrawParticleEffects drew with at least one particle that takes the
-    // gamma-space add (particles collect after the capture, so the next frame decides by these). Starts conservative.
-    uint32_t m_ParticleAddCount = 1;
+    // ADD emitters / mesh emitters of this frame with at least one particle that takes the gamma-space add, and the pixels
+    // their quads can cover (CollectParticleEffects)
+    uint32_t m_ParticleAddCount = 0;
+    D3D12_RECT m_ParticleAddRect = {};
+    void GrowParticleAddRect( const D3D12_RECT& rect );
     std::vector<std::string> m_ParticleAddNames;   // -BACKDROPLOG: the first few of them, "vob|texture@metres"
     static bool BackdropLogEnabled();
     void NoteParticleAddReader( zCVob* source, const zCTexture* texture, float distance = -1.0f, const XMFLOAT3* center = nullptr );
@@ -2348,6 +2367,7 @@ private:
     // PS_World.hlsl includes FFFog.h but never calls ComputeFog; only the fixed-function 2D/UI emulation does).
     // Evaluated once per frame at the top of OnStartWorldRendering, before any geometry pass reads it.
     bool m_HeightFogActive = false;
+    UINT m_GodRaySrvSlot = UINT_MAX;          // this frame's god rays (arena texture), UINT_MAX without them
     bool EvaluateHeightFogActive() const;     // DrawFog && outdoor && resources/PSOs present
     bool CreateFogConstantBuffers();          // one-time: the per-frame-in-flight composition CB ring
     void CreateSkyHazeLut();                  // one-time: the sky-coupled haze table (D3D12Fog.cpp)
@@ -2467,12 +2487,13 @@ private:
     // shaders' "a pixel wants SSR" flag decides; the march checks on the GPU that last frame took one.
     UINT m_SsrPrevColorUavSlot = UINT_MAX;
     UINT m_SsrPrevDepthUavSlot = UINT_MAX;
-    Microsoft::WRL::ComPtr<Rhi::Resource>         m_SsrGate;        // 64 B raw buffer, see SsrGate.hlsl for the layout
+    Microsoft::WRL::ComPtr<Rhi::Resource>         m_SsrGate;        // 144 B raw buffer, see SsrGate.hlsl for the layout
     Microsoft::WRL::ComPtr<Rhi::CommandSignature> m_SsrGateDispatchSig;
     UINT m_SsrGateUavSlot = UINT_MAX;
     bool m_SsrGateResetPending = true;   // the next CSBegin marks the history invalid (new textures, new buffer)
     static constexpr UINT kSsrGateArgsOffset = 8;
     static constexpr UINT kSsrGateSkyArgsOffset = 24;   // { taken, 1, 1 }: the water sky average over the snapshot
+    static constexpr UINT kSsrGateSsprArgsOffset = 64;  // the water mirror's dispatches (DispatchSspr): half res, full res, mips 1..4
     bool m_SsrGatedThisFrame = false;      // the snapshot went through the gate: the GPU decided whether it was taken
     bool m_WaterVisibilityTested = false;  // DrawWaterVisibility ran: visible water sets the gate flag itself
     // Water draw modes, resolved once per frame (the ocean simulation runs in ResolveWaterModes).
@@ -2489,7 +2510,7 @@ private:
     // for the transparent passes, so it must run every frame regardless of SSR settings.
     void CaptureSsrOpaqueHistory();
     // This frame's opaque scene copy for the transparent passes, or 0xFFFFFFFF (logged once) if not captured.
-    UINT GetOpaqueSceneSrvIndex();
+    UINT GetOpaqueSceneSrvIndex( bool wanted );   // wanted: something reads it, so warn when there is none
 
     // ---- Screen-space GI (D3D12SSGI.cpp, Shaders/D3D12/SSGI.hlsl) -------------------------------------------
     // Half-res one-bounce diffuse GI traced against the prepass depth/normals, lit by m_SsrPrevColor. The lit
@@ -2566,11 +2587,15 @@ private:
     UINT m_TransparencyBackdropSrvSlot = UINT_MAX;
     bool m_TransparencyBackdropAttempted = false;
     bool CreateTransparencyBackdrop( INT2 size );
-    UINT CaptureTransparencyBackdrop( bool withDepth = false );   // SRV slot of this frame's copy, or UINT_MAX
+    // SRV slot of this frame's copy, or UINT_MAX. area: only these pixels (color only)
+    UINT CaptureTransparencyBackdrop( bool withDepth = false, const D3D12_RECT* area = nullptr );
     // Depth beside the backdrop for reflective blended surfaces (include/TransparentReflection.hlsl). Lazy: only
     // created once such a surface is drawn.
     Microsoft::WRL::ComPtr<Rhi::Resource>      m_TransparencyBackdropDepth;
     UINT m_TransparencyBackdropDepthSrvSlot = UINT_MAX;
+    UINT m_TransparencyBackdropUavSlot = UINT_MAX, m_TransparencyBackdropDepthUavSlot = UINT_MAX;
+    void CreateBackdropUav( Rhi::Resource* resource, DXGI_FORMAT format, UINT& slot );
+    bool CopySceneCompute( Rhi::Resource* color, UINT colorUavSlot, Rhi::Resource* depth, UINT depthUavSlot, D3D12_RESOURCE_STATES readState );
     bool m_TransparencyBackdropDepthAttempted = false;
     bool m_TransparencyBackdropDepthValid = false;   // copied this frame
     bool m_FrameTransparentReflections = false;      // this frame draws a reflective blended surface
@@ -2599,10 +2624,10 @@ private:
     // The ice pass later in the frame reuses the same targets for its plane.
     bool RenderWaterSspr( UINT sceneSlot, UINT depthSlot );
     float m_WaterSsprPlaneY = 0.0f;
-    void DispatchSspr( UINT frameCbv, UINT sceneSlot, UINT depthSlot, float planeY );
+    void DispatchSspr( UINT frameCbv, UINT sceneSlot, UINT depthSlot, float planeY, bool gated = false );   // gated: only with visible water
     UINT WriteTransparencyCamera( DirectX::XMFLOAT4X4& viewProj, uint32_t& viewport );
     UINT WriteTransparencyCameraToFrame();
-    void PrepareTransparencyFrame( UINT backdropSlot );   // after the fog pass, before any transparent draw
+    void PrepareTransparencyFrame( UINT backdropSlot, bool backdropWanted );   // after the fog pass, before any transparent draw
     // TF_MODE_* for a Gothic alpha func, as D3D11's TransparencyFogModeForAlphaFunc.
     static uint32_t TransparencyFogModeForAlphaFunc( int alphaFunc );
     static constexpr uint32_t kTransparencyFogBlend = 1;
@@ -2651,6 +2676,7 @@ private:
     // game thread for seconds); until its slot is published that weather draws nothing.
     std::shared_ptr<struct D3D12RainTextureJob> m_RainTextureJob, m_SnowTextureJob;
     void PollRainTextures( bool snow );
+    bool RainTexturesLoading() const;
     bool LoadRainTextureArray( const char* prefix, int count, Microsoft::WRL::ComPtr<Rhi::Resource>& outTex,
         UINT& outSrvSlot );
 
@@ -2691,6 +2717,7 @@ private:
     // kOcclusionMapRefreshDistance from where it was last drawn, or every kOcclusionMapRefreshFrames.
     static constexpr float kOcclusionMapRefreshDistance = 1500.0f;
     static constexpr UINT  kOcclusionMapRefreshFrames = 120;
+    static constexpr UINT  kRainMapRefreshFrames = 10;   // the same while it rains
     XMFLOAT3 m_OcclusionMapCenter = {};
     UINT     m_OcclusionMapAge = 0;
     Frustum m_RainShadowFrustum;

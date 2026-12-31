@@ -6,6 +6,7 @@
 #include <DS_Defines.h>
 #include <DepthReconstruction.h>
 #include <include/MathHelpers.hlsl>
+#include <include/SsrThickness.hlsl>
 
 cbuffer RefractionInfo : register( b2 )
 {
@@ -115,7 +116,6 @@ struct PS_INPUT
 #endif
 
 #define SSR_MAX_DISTANCE    30000.0f  // view-space units the ray may travel
-#define SSR_THICKNESS       350.0f    // max depth gap that still counts as a hit
 #define SSR_START_BIAS      2.0f     // push off the surface to avoid self-intersection
 
 // Project a view-space position to screen UV. Returns false if behind the camera.
@@ -179,7 +179,8 @@ float3 TraceWaterSSR( float3 worldPos, float3 reflectDirWS, out float confidence
 
 		// Behind a surface no nearer than the previous sample: a crossing. A much nearer surface is a
 		// foreground occluder (player, thin branches) the ray passes behind; the march continues.
-		if ( curDelta >= 0.0f && sceneZ >= prevPos.z - SSR_THICKNESS )
+		const float thickness = SsrHitThickness( curPos.z );
+		if ( curDelta >= 0.0f && sceneZ >= prevPos.z - thickness )
 		{
 			// Binary-search refine; samples behind a foreground occluder count as in front.
 			float3 lo = prevPos;
@@ -195,7 +196,7 @@ float3 TraceWaterSSR( float3 worldPos, float3 reflectDirWS, out float confidence
 					break;
 				float midSceneZ = SSR_SceneZ( midUV );
 				float midGap = mid.z - midSceneZ;
-				if ( midGap >= 0.0f && midSceneZ >= lo.z - SSR_THICKNESS )
+				if ( midGap >= 0.0f && midSceneZ >= lo.z - thickness )
 				{
 					hi = mid;
 					hitUV = midUV;
@@ -207,10 +208,9 @@ float3 TraceWaterSSR( float3 worldPos, float3 reflectDirWS, out float confidence
 				}
 			}
 
-			// After refinement a real surface converges to a small residual gap.
-			// A large residual means the ray passed behind a thin object into empty
-			// space (its far side); reject so we don't smear background over water.
-			if ( hitGap < SSR_THICKNESS )
+			// A real surface converges to a gap within the last search interval; a larger one means the ray passed
+			// behind a thin object, whose outline would smear over the water.
+			if ( hitGap < thickness + length( hi - lo ) )
 			{
 				// Fade only in the outermost sliver near the screen borders (where the
 				// reflected data genuinely runs out), plus at the end of the ray.

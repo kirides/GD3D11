@@ -4385,6 +4385,25 @@ XRESULT D3D11GraphicsEngine::OnStartWorldRendering() {
         } );
     }
 
+    // Before water, fog and mist, so those cover a multiply decal exactly like the surface it lies on
+    if ( rendererState.RendererSettings.DrawParticleEffects ) {
+        graph.AddPass( RG_PASS_NAME( "Draw Multiply Decals" ), [&]( RGBuilder& builder, RenderPass& pass ) {
+            builder.Read( backBufferHandle );
+            builder.Write( backBufferHandle );
+
+            pass.m_executeCallback = [this, backBufferHandle]( const RenderGraph& graph ) {
+                TracyD3D11ZoneCGX( "D3D11GraphicsEngine::Draw Multiply Decals" );
+                GetContext()->PSSetShaderResources( 0, 4, s_nullSRVs ); // depth may still be bound as SRV
+                GetContext()->OMSetRenderTargets( 1, graph.GetPhysicalTexture( backBufferHandle )->GetRenderTargetView().GetAddressOf(),
+                    DepthStencilBuffer->GetDepthStencilView().Get() );
+                zCCamera::GetCamera()->Activate();
+                SetViewport( ViewportInfo( 0, 0, GetResolution() ) );
+                DrawMultiplyDecals();
+                SetDefaultStates();
+            };
+        } );
+    }
+
     // Water has to draw (and depth-write its z-prepass) before the particle pass below: particles
     // never write depth, so if they drew first the water blend pass would have no depth info about
     // them and would always composite over them, even when a particle (e.g. a held fireball) is
@@ -5386,6 +5405,7 @@ void D3D11GraphicsEngine::CollectTransparencyQueue() {
         decals.clear();
         Engine::GAPI->GetVisibleDecalList( decals );
         for ( zCVob* decal : decals ) {
+            if ( static_cast<zCDecal*>( decal->GetVisual() )->IsMultiply() ) continue;   // DrawMultiplyDecals had them
             float distanceSq;
             XMStoreFloat( &distanceSq, XMVector3LengthSq( decal->GetPositionWorldXM() - camPos ) );
             queue.AddDecal( distanceSq, decal );
@@ -9193,6 +9213,14 @@ bool D3D11GraphicsEngine::BindShaderForTexture( zCTexture* texture,
         Resolved_DiffuseNormalmappedAlphatestFxMap );
 }
 
+void D3D11GraphicsEngine::DrawMultiplyDecals() {
+    static std::vector<zCVob*> decals; // static to get around reallocations
+    decals.clear();
+    Engine::GAPI->GetVisibleDecalList( decals );
+    std::erase_if( decals, []( zCVob* vob ) { return !static_cast<zCDecal*>( vob->GetVisual() )->IsMultiply(); } );
+    if ( !decals.empty() ) DrawDecalList( decals, false );
+}
+
 /** Draws the given list of decals */
 void D3D11GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals,
     bool lighting ) {
@@ -9467,7 +9495,9 @@ void D3D11GraphicsEngine::DrawDecalList( const std::vector<zCVob*>& decals,
 
             if ( lastAlphaFunc != alphaFunc ) {
                 Engine::GAPI->GetRendererState().BlendState.SetDirty();
-                BindTransparencyFog( TransparencyFogModeForAlphaFunc( alphaFunc ) );
+                // Multiply decals draw before the fog pass, which then covers them with their surface
+                const bool multiply = alphaFunc == zMAT_ALPHA_FUNC_MUL || alphaFunc == zMAT_ALPHA_FUNC_MUL2;
+                BindTransparencyFog( multiply ? ETransparencyFog::Off : TransparencyFogModeForAlphaFunc( alphaFunc ) );
                 UpdateRenderStates();
                 lastAlphaFunc = alphaFunc;
             }

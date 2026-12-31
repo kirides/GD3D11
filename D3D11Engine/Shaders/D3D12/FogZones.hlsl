@@ -23,7 +23,10 @@ int2 FogZoneLayerSize()
 #define FOG_ZONE_CB_REGISTER b2
 #define FOG_ZONE_BINDLESS_NOISE
 #define FOG_ZONES_COMPOSITE
+#define FOG_ZONE_GATHER
+float4 FogZoneGatherAlpha( float2 uv );
 #include "../include/FogZones.hlsl"
+float4 FogZoneGatherAlpha( float2 uv ) { Texture2D t = GD_HEAP( Idx0 ); return t.GatherAlpha( FZ_NoiseSampler, uv ); }
 
 [numthreads( 8, 8, 1 )]
 void CSGenerate( uint3 id : SV_DispatchThreadID )
