@@ -218,7 +218,7 @@ void D3D12GraphicsEngine::RenderSimpleSSAO() {
         float InvResX, InvResY, _padX, _padY;
     } cb = {
         projM._11, projM._22, projM._33, projM._34,
-        sao.Radius, sao.Bias, sao.Intensity, sao.NumSamples,
+        sao.Radius * 100.0f, sao.Bias, sao.Intensity, sao.NumSamples,   // metres -> Gothic units
         1.0f / m_AoResourceSize.x, 1.0f / m_AoResourceSize.y, 0.0f, 0.0f
     };
 

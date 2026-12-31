@@ -94,6 +94,12 @@ public:
         return true;
     }
 
+    // Takes back the last Visit(), so that another leaf of the vob tests it again.
+    void UndoVisit( VobInfo* vobInfo ) {
+        vobInfo->VisibleInRenderPass.fetch_xor( seen_flag_id, std::memory_order_relaxed );
+        vobs.pop_back();
+    }
+
     void ClearForReuse() {
         for ( auto it : vobs ) { it->VisibleInRenderPass.fetch_xor( seen_flag_id, std::memory_order_relaxed ); }
         for ( auto it : skeltalVobs ) { it->VisibleInRenderPass.fetch_xor( seen_flag_id, std::memory_order_relaxed ); }

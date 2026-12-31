@@ -36,9 +36,6 @@ namespace TextureZstdLoader {
     bool Load( const std::string& vdfsPath, const std::string& name, std::vector<uint8_t>& storage, GfxTexture** ppTexture,
         uint32_t skipMips, uint64_t* bytes, uint32_t* skipped );
 
-    /** "<name><suffix>" with the suffix's extension replaced by .ZTX ("_NORMAL.DDS" -> "_NORMAL.ZTX"). */
-    std::string ZtxSuffix( const char* ddsSuffix );
-
     /** Logs the loads since the last summary (count, bytes read/decoded, time per path). Main thread. */
     void LogSummary( const char* reason );
 

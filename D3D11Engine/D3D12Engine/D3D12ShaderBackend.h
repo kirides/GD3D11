@@ -62,9 +62,12 @@ public:
 
     // The settings that AppendGlobalMacros turns into shader permutations, packed into one value: a change
     // means the compiled shaders no longer match (the engine reloads them). CompiledSettingsKey() is the key
-    // of the most recent compile (~0u before the first).
+    // of the last FreezeSettings (~0u before the first).
     static uint32_t SettingsKey( const struct GothicRendererSettings& s );
     static uint32_t CompiledSettingsKey();
+    // Main thread, before a set of shaders is built: every compile uses these settings until the next call, so one
+    // that changes while the build threads run cannot mix permutations (OpenFrame then sees another key and reloads).
+    static void FreezeSettings( const struct GothicRendererSettings& s );
     // Main thread, once per frame before SettingsKey: notes the first time the scene is wet (rain, or the manual
     // wetness override). With the integrated-GPU tuning the lit shaders are compiled without the wetness code until then
     // and keep it afterwards (one reload per session at most). Likewise for ground snow (FEAT_SNOW) the first time snow settles; that one

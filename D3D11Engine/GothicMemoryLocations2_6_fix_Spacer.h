@@ -51,6 +51,8 @@ struct GothicMemoryLocations {
     struct CGameManager {
         static const unsigned int ExitGame = 0x004899E0;
         static const unsigned int Done = 0x0; // the Spacer has no game manager exit path to hook
+        static const unsigned int IntroduceChapter = 0x0;
+        static const unsigned int ChapterPending = 0x0;
         static const unsigned int RunLoopSysEventCallSite = 0x0;
         static const unsigned int ApplySettingsTexMaxSizeCheck = 0x0;
         static const unsigned int ApplySettingsTexMaxSizeSkip = 0x0;
@@ -134,7 +136,6 @@ struct GothicMemoryLocations {
         static const unsigned int Interpolate = 0; // not determined for Spacer.exe
         static const unsigned int Offset_InitDone = 0x7C;
         static const unsigned int Init = 0; // not determined for Spacer.exe
-        static const unsigned int GetUnderwaterFX = 0x0076AE40;
 
         static const unsigned int SetCameraLocationHint = 0x00526860;
 
@@ -151,6 +152,8 @@ struct GothicMemoryLocations {
         static const unsigned int VTBL_RenderSkyPost = (0x78 / 4);
         static const unsigned int ClearBackground = 0;
         static const unsigned int ADDR_HintLightning = 0; // no zrenderMan.hintLightning in this build
+        // zCSkyControler_Mid, the shared base of the indoor and outdoor controller
+        static const unsigned int GetUnderwaterFX = 0x0076AE40;
     };
 
     struct zCParticleEmitter {

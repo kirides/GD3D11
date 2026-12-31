@@ -226,6 +226,20 @@ void RenderDisplayTab( ImGuiShim& shim, GothicRendererSettings& settings ) {
         "Gothic renders those frames from its own loop without any limit, which can\n"
         "reach thousands of FPS and crash some drivers, so this cap can't be turned off." );
 
+    static constexpr ListItem<GothicRendererSettings::E_FpsDisplay> fpsDisplays[] = {
+        { "Off", GothicRendererSettings::FPS_DISPLAY_OFF },
+        { "FPS", GothicRendererSettings::FPS_DISPLAY_NUMBERS },
+        { "FPS And Frame Time Graph", GothicRendererSettings::FPS_DISPLAY_GRAPH },
+    };
+    ComboRow( "FPS Display", "##FpsDisplay", fpsDisplays, &settings.FpsDisplay,
+        "Shows the frames per second and the time per frame, averaged over half a second.\nThe graph shows every single frame; its lines are at 120, 60, 30 and 10 fps." );
+    if ( settings.FpsDisplay != GothicRendererSettings::FPS_DISPLAY_OFF ) {
+        static constexpr const char* position = "Position on a grid of 4096 x 4096 over the screen, whatever the resolution.\n0 is left or top, 4096 is right or bottom.";
+        SliderIntRow( "FPS Display X", "##FpsDisplayX", &settings.FpsDisplayX, 0, GothicRendererSettings::FpsDisplayPosMax, "%d", position );
+        SliderIntRow( "FPS Display Y", "##FpsDisplayY", &settings.FpsDisplayY, 0, GothicRendererSettings::FpsDisplayPosMax, "%d", position );
+        CheckRow( "Lock FPS Display", &settings.FpsDisplayLocked, "Unlock it to drag the display with the mouse while this window is open." );
+    }
+
     ImGui::SeparatorText( "Render Resolution" );
 
     Label( "Resolution Scale", nullptr );

@@ -88,6 +88,14 @@ GdHeapBabNonUniform GdHeapBabNonUniformAt( uint i ) { GdHeapBabNonUniform r; r.S
 #define GD_HEAP_BAB_NONUNIFORM_T ByteAddressBuffer
 
 #endif
+// The material sampler (Rhi::Device::SetMaterialSampler) of a root signature with AddMaterialSampler(). Not a static one, so
+// that a new render scale or anisotropy needs no new pipelines.
+#ifdef __spirv__
+#define GD_MATERIAL_SAMPLER( name ) SamplerState name : register( s0 )
+#else
+#define GD_MATERIAL_SAMPLER( name ) static const SamplerState name = SamplerDescriptorHeap[0]
+#endif
+
 // For a `precise` SV_POSITION that another pass must reproduce bit for bit (depth EQUAL). DXC's SPIR-V output does not
 // carry `precise` into called functions, so Vulkan needs the Invariant decoration (18) as well.
 // https://github.com/microsoft/DirectXShaderCompiler/issues/8423

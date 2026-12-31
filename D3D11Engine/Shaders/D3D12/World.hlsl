@@ -23,7 +23,7 @@ StructuredBuffer<GPULight>  Lights        : register(t1);   // root SRV — all 
 StructuredBuffer<uint>      LightGridBuf  : register(t2);   // root SRV — per-cluster 64-bit membership mask
 
 Texture2D    tx  : register(t0);
-SamplerState smp : register(s0);
+GD_MATERIAL_SAMPLER( smp );
 
 // CSM sun-shadow sampling (P2.9c-4a). b3 = the per-frame shadow constants (cascade view-projs + sun dir +
 // darkening strength + per-cascade world texel size); t4 = the D32 cascade array (normal-Z, 1.0 == far);
@@ -539,7 +539,7 @@ float4 PSAlphaRim( VS_OUT i ) : SV_TARGET
     const float a = BlendAlphaOverDark( AlphaRimOpacity( c.a ) );
     float matched;
     const float4 veil = TransparencyVeil( AlphaRimFrame - 1u, i.clip.xy, i.clip.z, matched );
-    const float3 fogged = FinishTransparentColor( AlphaRimFrame - 1u, TF_MODE_BLEND, i.clip.xy, i.wpos, c.rgb, c.rgb, a );
+    const float3 fogged = TransparencyFogAndLight( AlphaRimFrame - 1u, i.clip.xy, i.wpos, c.rgb, smp );
     return float4( fogged * ( 1.0 - veil.a ) + veil.rgb, a * matched );
 }
 

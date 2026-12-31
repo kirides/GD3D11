@@ -58,7 +58,8 @@ void D3D11OcclusionQuerry::DoOcclusionForBSP( BspInfo* root ) {
     }
 
     // Check last frustum-culling state
-    int fstate = Engine::GAPI->GetCameraBBox3DInFrustum( root->OriginalNode->BBox3D,
+    // ExpandedBBox: the plain BSP box spans only the polygons, not a tall VOB standing on them
+    int fstate = Engine::GAPI->GetCameraBBox3DInFrustum( root->ExpandedBBox,
         EGothicCullFlags::CullAll );
 
     // If this node wasn't inside the frustum last frame, but got inside it this frame, just draw it
@@ -88,7 +89,7 @@ void D3D11OcclusionQuerry::DoOcclusionForBSP( BspInfo* root ) {
 
         // Take those which have the camera inside as visible
         // Also make leafs which don't contain anything just visible so we can save the draw-call
-        if ( Toolbox::PositionInsideBox( Engine::GAPI->GetCameraPosition(), root->OriginalNode->BBox3D.Min, root->OriginalNode->BBox3D.Max ) ||
+        if ( Toolbox::PositionInsideBox( Engine::GAPI->GetCameraPosition(), root->ExpandedBBox.Min, root->ExpandedBBox.Max ) ||
             (root->IsEmpty() && root->OriginalNode->IsLeaf()) ) {
             DoOcclusionForBSP( root->Front );
             DoOcclusionForBSP( root->Back );
@@ -164,8 +165,8 @@ void D3D11OcclusionQuerry::AdvanceFrameCounter() {
 /** Creates the occlusion-node-mesh for the specific bsp-node */
 void D3D11OcclusionQuerry::CreateOcclusionNodeMeshFor( BspInfo* node ) {
     MeshInfo* mi = new MeshInfo;
-    float3 bbmin = node->OriginalNode->BBox3D.Min;
-    float3 bbmax = node->OriginalNode->BBox3D.Max;
+    float3 bbmin = node->ExpandedBBox.Min;
+    float3 bbmax = node->ExpandedBBox.Max;
     float3 n3 = float3( 0, 0, 0 );
     float2 n2 = float2( 0, 0 );
 
