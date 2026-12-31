@@ -73,14 +73,16 @@ void D3D12GraphicsEngine::DrawLines( const std::vector<LineVertex>& lines, bool 
     DX_ZONE( m_CmdList.Get(), "Draw debug lines" );
 
     const UINT frame = m_FrameIndex;
-    const UINT bytes = static_cast<UINT>( lines.size() * sizeof( LineVertex ) );
-    if ( m_LineVertexBufferOffset + bytes > m_LineVertexBufferCapacity ) {
+    UINT bytes = static_cast<UINT>( lines.size() * sizeof( LineVertex ) );
+    const UINT space = m_LineVertexBufferCapacity - m_LineVertexBufferOffset;
+    if ( bytes > space ) {
         if ( !m_LineOverflowLogged ) {
             Logging::Wrn( "D3D12: debug-line vertex ring overflow ({} bytes/frame). Some debug lines dropped this frame.",
                 m_LineVertexBufferCapacity );
             m_LineOverflowLogged = true;
         }
-        return;
+        bytes = space - space % ( 2 * sizeof( LineVertex ) );   // whole lines only
+        if ( !bytes ) return;
     }
 
     memcpy( m_LineVertexBufferPtr[frame] + m_LineVertexBufferOffset, lines.data(), bytes );
@@ -141,7 +143,7 @@ void D3D12GraphicsEngine::DrawLines( const std::vector<LineVertex>& lines, bool 
 
     const D3D12_VERTEX_BUFFER_VIEW vbv = { gpuVA, bytes, sizeof( LineVertex ) };
     m_CmdList->IASetVertexBuffers( 0, 1, &vbv );
-    m_CmdList->DrawInstanced( static_cast<UINT>( lines.size() ), 1, 0, 0 );
+    m_CmdList->DrawInstanced( bytes / sizeof( LineVertex ), 1, 0, 0 );
 
     // No binding to restore: every pass after this one (TAA, DoF, bloom, the resolve) sets its own targets.
 }

@@ -479,6 +479,14 @@ void PointLightSlotSelector::Select( std::span<const Candidate> cands,
     // NOT gated on cands being non-empty: the dome release below still has to tick with zero lights in range.
     if ( !resourcesReady || m_Static.empty() ) return;
 
+    // A bake only holds the casters that were drawn when it ran, so showing or hiding them makes every cube stale.
+    const GothicRendererSettings& rs = Engine::GAPI->GetRendererState().RendererSettings;
+    const uint8_t drawnCasters = ( rs.DrawVOBs ? 1 : 0 ) | ( rs.DrawMobs ? 2 : 0 ) | ( rs.DrawSkeletalMeshes ? 4 : 0 );
+    if ( m_DrawnCasters != drawnCasters ) {
+        m_DrawnCasters = drawnCasters;
+        for ( uint32_t s = 0; s < static_cast<uint32_t>( m_Static.size() ); ++s ) InvalidateStatic( s, PLR_MODE_CHANGED );
+    }
+
     const XMVECTOR camPos = Engine::GAPI->GetCameraPositionXM();
     // PLS_FULL is the no-caching escape hatch: it never trusts a cached bake, so every light asks to
     // re-render and the frame budget round-robins them.

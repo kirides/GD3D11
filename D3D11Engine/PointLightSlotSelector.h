@@ -242,4 +242,5 @@ private:
     bool m_HaveCachedStatic = false;
 
     uint32_t m_StarvedThisFrame = 0;
+    uint8_t m_DrawnCasters = 0;   // DrawVOBs, DrawMobs, DrawSkeletalMeshes as bits, from the last Select()
 };
