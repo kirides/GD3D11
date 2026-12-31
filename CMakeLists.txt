@@ -7,6 +7,8 @@ include(GD3D11Helpers)
 
 option(GD3D11_BUILD_ENGINE "Build the D3D11Engine ddraw.dll target" ON)
 option(GD3D11_BUILD_LAUNCHER "Build the Launcher ddraw.dll target" ON)
+option(GD3D11_BUILD_GDX_FIXES "Build the GDX_Fixes.dll target" OFF)
+option(GD3D11_BUILD_AUTOMATION "Build the GothicAutomation.dll target" OFF)
 option(GD3D11_DEPLOY_AFTER_BUILD "Copy build output into game system path after build" OFF)
 
 set(GD3D11_GAME "G2" CACHE STRING "Game target (G2, G1, G1_12F)")
@@ -87,6 +89,14 @@ endif()
 
 if(GD3D11_BUILD_LAUNCHER)
   add_subdirectory(Launcher)
+endif()
+
+if(GD3D11_BUILD_GDX_FIXES)
+  add_subdirectory(GDX_Fixes)
+endif()
+
+if(GD3D11_BUILD_AUTOMATION)
+  add_subdirectory(GothicAutomation)
 endif()
 
 set(GD3D11_REDIST_DIR "" CACHE PATH "Optional output directory for prepare_redist target")

@@ -73,7 +73,15 @@ namespace {
         return mask;
     }
 
+    // Clang only accepts AVX2 intrinsics in functions marked for it, MSVC everywhere.
+#ifdef __clang__
+#define GDX_TARGET_AVX2 __attribute__( ( target( "avx2" ) ) )
+#else
+#define GDX_TARGET_AVX2
+#endif
+
     /** Eight centers at a time; only called when Cpu::Avx2(). Returns how many were done. */
+    GDX_TARGET_AVX2
     size_t ClassifyChildrenAvx2( const float* const axis[3], const float split[3][3], const uint32_t* list, size_t count,
                                  const std::array<uint8_t, 64>& table, uint8_t* masks ) {
         size_t i = 0;

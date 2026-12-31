@@ -223,6 +223,122 @@
         "GD3D11_BUILD_ENGINE": "OFF",
         "GD3D11_BUILD_LAUNCHER": "ON"
       }
+    },
+    {
+      "name": "base-linux",
+      "hidden": true,
+      "description": "clang-cl cross build, see 'Building on Linux' in README.md",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "VCPKG_CHAINLOAD_TOOLCHAIN_FILE": "${sourceDir}/cmake/msvc-clang-linux.cmake",
+        "VCPKG_OVERLAY_PORTS": "${sourceDir}/cmake/linux/ports",
+        "VCPKG_OVERLAY_TRIPLETS": "${sourceDir}/cmake/linux/triplets",
+        "VCPKG_TARGET_TRIPLET": "x86-windows-static-md",
+        "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed/linux",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "GD3D11_COMPILER": "CLANG",
+        "GD3D11_GAME": "G2",
+        "GD3D11_SIMD": "SSE2",
+        "GD3D11_PROFILE": "RELEASE",
+        "GD3D11_PUBLIC_RELEASE": "ON",
+        "GD3D11_WIN32_LEAN_AND_MEAN": "ON"
+      }
+    },
+    {
+      "name": "Release_Linux",
+      "inherits": "base-linux"
+    },
+    {
+      "name": "Release_AVX_Linux",
+      "inherits": "base-linux",
+      "cacheVariables": {
+        "GD3D11_SIMD": "AVX"
+      }
+    },
+    {
+      "name": "Release_AVX2_Linux",
+      "inherits": "base-linux",
+      "cacheVariables": {
+        "GD3D11_SIMD": "AVX2"
+      }
+    },
+    {
+      "name": "Release_G1_Linux",
+      "inherits": "base-linux",
+      "cacheVariables": {
+        "GD3D11_GAME": "G1"
+      }
+    },
+    {
+      "name": "Release_G1_AVX_Linux",
+      "inherits": "base-linux",
+      "cacheVariables": {
+        "GD3D11_GAME": "G1",
+        "GD3D11_SIMD": "AVX"
+      }
+    },
+    {
+      "name": "Release_G1_AVX2_Linux",
+      "inherits": "base-linux",
+      "cacheVariables": {
+        "GD3D11_GAME": "G1",
+        "GD3D11_SIMD": "AVX2"
+      }
+    },
+    {
+      "name": "Release_G1_12f_Linux",
+      "inherits": "base-linux",
+      "cacheVariables": {
+        "GD3D11_GAME": "G1_12F"
+      }
+    },
+    {
+      "name": "Spacer_NET_Linux",
+      "inherits": "base-linux",
+      "cacheVariables": {
+        "GD3D11_SPACER_NET": "ON"
+      }
+    },
+    {
+      "name": "Spacer_NET_G1_Linux",
+      "inherits": "base-linux",
+      "cacheVariables": {
+        "GD3D11_GAME": "G1",
+        "GD3D11_SPACER_NET": "ON"
+      }
+    },
+    {
+      "name": "Release_NoOpt_Linux",
+      "inherits": "base-linux",
+      "cacheVariables": {
+        "GD3D11_PROFILE": "NOOPT",
+        "GD3D11_PUBLIC_RELEASE": "OFF"
+      }
+    },
+    {
+      "name": "Release_NoOpt_G1_Linux",
+      "inherits": "base-linux",
+      "cacheVariables": {
+        "GD3D11_GAME": "G1",
+        "GD3D11_PROFILE": "NOOPT",
+        "GD3D11_PUBLIC_RELEASE": "OFF"
+      }
+    },
+    {
+      "name": "Tools_Linux",
+      "inherits": "base-linux",
+      "cacheVariables": {
+        "GD3D11_BUILD_ENGINE": "OFF",
+        "GD3D11_BUILD_GDX_FIXES": "ON",
+        "GD3D11_BUILD_AUTOMATION": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -328,6 +444,87 @@
       "name": "Launcher_Clang",
       "configurePreset": "Launcher_Clang",
       "targets": ["Launcher"]
+    },
+    {
+      "name": "base-linux",
+      "hidden": true,
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    },
+    {
+      "name": "Release_Linux",
+      "inherits": "base-linux",
+      "configurePreset": "Release_Linux",
+      "targets": ["D3D11Engine"]
+    },
+    {
+      "name": "Release_AVX_Linux",
+      "inherits": "base-linux",
+      "configurePreset": "Release_AVX_Linux",
+      "targets": ["D3D11Engine"]
+    },
+    {
+      "name": "Release_AVX2_Linux",
+      "inherits": "base-linux",
+      "configurePreset": "Release_AVX2_Linux",
+      "targets": ["D3D11Engine"]
+    },
+    {
+      "name": "Release_G1_Linux",
+      "inherits": "base-linux",
+      "configurePreset": "Release_G1_Linux",
+      "targets": ["D3D11Engine"]
+    },
+    {
+      "name": "Release_G1_AVX_Linux",
+      "inherits": "base-linux",
+      "configurePreset": "Release_G1_AVX_Linux",
+      "targets": ["D3D11Engine"]
+    },
+    {
+      "name": "Release_G1_AVX2_Linux",
+      "inherits": "base-linux",
+      "configurePreset": "Release_G1_AVX2_Linux",
+      "targets": ["D3D11Engine"]
+    },
+    {
+      "name": "Release_G1_12f_Linux",
+      "inherits": "base-linux",
+      "configurePreset": "Release_G1_12f_Linux",
+      "targets": ["D3D11Engine"]
+    },
+    {
+      "name": "Spacer_NET_Linux",
+      "inherits": "base-linux",
+      "configurePreset": "Spacer_NET_Linux",
+      "targets": ["D3D11Engine"]
+    },
+    {
+      "name": "Spacer_NET_G1_Linux",
+      "inherits": "base-linux",
+      "configurePreset": "Spacer_NET_G1_Linux",
+      "targets": ["D3D11Engine"]
+    },
+    {
+      "name": "Release_NoOpt_Linux",
+      "inherits": "base-linux",
+      "configurePreset": "Release_NoOpt_Linux",
+      "targets": ["D3D11Engine"]
+    },
+    {
+      "name": "Release_NoOpt_G1_Linux",
+      "inherits": "base-linux",
+      "configurePreset": "Release_NoOpt_G1_Linux",
+      "targets": ["D3D11Engine"]
+    },
+    {
+      "name": "Tools_Linux",
+      "inherits": "base-linux",
+      "configurePreset": "Tools_Linux",
+      "targets": ["Launcher", "GDX_Fixes", "GothicAutomation"]
     }
   ]
 }

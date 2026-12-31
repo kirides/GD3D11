@@ -16,7 +16,7 @@ if(MSVC)
   set_property(TARGET Launcher PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
   target_compile_options(Launcher PRIVATE
     /W3
-    /MP
+    $<$<CXX_COMPILER_ID:MSVC>:/MP>
     /fp:fast
     /Zi
   )

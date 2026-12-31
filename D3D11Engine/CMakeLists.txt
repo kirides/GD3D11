@@ -65,6 +65,9 @@ endif()
 
 find_package(directxmath CONFIG REQUIRED)
 find_package(directxtk CONFIG REQUIRED)
+# Not find_package: its config asks this project's compiler for OpenMP when vcpkg built the library with MSVC.
+find_library(GD3D11_DIRECTXTEX_LIB DirectXTex
+  PATHS "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/lib" NO_DEFAULT_PATH REQUIRED)
 # directx-headers only supplies d3d12.h/d3dx12*.h here. Its compiled GUID/helper
 # libs are deliberately not linked: dxguid.lib (already linked below) already
 # supplies the D3D12 IIDs this project needs, and D3D12 stays dynamically loaded
@@ -76,6 +79,7 @@ find_package(zstd CONFIG REQUIRED)
 target_link_libraries(D3D11Engine PRIVATE
   Microsoft::DirectXMath
   Microsoft::DirectXTK
+  ${GD3D11_DIRECTXTEX_LIB}
   unofficial::sqlite3::sqlite3
   $<IF:$<TARGET_EXISTS:zstd::libzstd_static>,zstd::libzstd_static,zstd::libzstd_shared>
 )

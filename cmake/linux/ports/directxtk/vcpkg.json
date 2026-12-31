@@ -1,0 +1,20 @@
+{
+  "name": "directxtk",
+  "version-date": "2026-05-07",
+  "port-version": 2,
+  "description": "DirectXTK without the parts that need fxc.exe at build time (effects, post-processing, sprites, models).",
+  "homepage": "https://github.com/Microsoft/DirectXTK",
+  "license": "MIT",
+  "supports": "windows & !xbox & !arm32",
+  "dependencies": [
+    "directxmath",
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    },
+    {
+      "name": "vcpkg-cmake-config",
+      "host": true
+    }
+  ]
+}
