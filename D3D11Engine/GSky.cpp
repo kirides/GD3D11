@@ -23,6 +23,16 @@
 #include <chrono>
 
 GSky::GSky() {
+    ResetSavedSettings();
+    //Atmosphere.WaveLengths = float3(0.65f, 0.57f, 0.475f);
+    Atmosphere.WaveLengths = float3( 0.63f, 0.57f, 0.50f );
+    Atmosphere.SpherePosition = XMFLOAT3( 0, 0, 0 );
+    XMStoreFloat3( &Atmosphere.LightDirection, XMVector3Normalize( XMVectorSplatOne() ) );
+
+    ZeroMemory( &AtmosphereCB, sizeof( AtmosphereCB ) );
+}
+
+void GSky::ResetSavedSettings() {
     Atmosphere.Kr = 0.0075f;
     Atmosphere.Km = 0.0010f;
     Atmosphere.ESun = 20.0f;
@@ -31,14 +41,8 @@ GSky::GSky() {
     Atmosphere.Samples = 3;
     Atmosphere.RayleightScaleDepth = 0.18f;
     Atmosphere.G = -0.995f;
-    //Atmosphere.WaveLengths = float3(0.65f, 0.57f, 0.475f);
-    Atmosphere.WaveLengths = float3( 0.63f, 0.57f, 0.50f );
-    Atmosphere.SpherePosition = XMFLOAT3( 0, 0, 0 );
     Atmosphere.SphereOffsetY = -820000;
     Atmosphere.SkyTimeScale = 1.0f;
-    XMStoreFloat3( &Atmosphere.LightDirection, XMVector3Normalize( XMVectorSplatOne() ) );
-
-    ZeroMemory( &AtmosphereCB, sizeof( AtmosphereCB ) );
 }
 
 GSky::~GSky() {
